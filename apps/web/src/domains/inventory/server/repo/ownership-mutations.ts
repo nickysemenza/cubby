@@ -259,6 +259,9 @@ export const applyInventoryOwnershipInTransaction = async (
       productId: source.productId,
       locationId: source.locationId,
       placement: source.placement,
+      verifiedAt: source.verifiedAt,
+      sourceExpenseId: source.sourceExpenseId,
+      sourcePurchaseId: source.sourcePurchaseId,
       ...ownership,
       ...amountToColumns(movedAmount),
     });

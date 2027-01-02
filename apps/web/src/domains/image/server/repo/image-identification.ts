@@ -95,7 +95,7 @@ async function loadCurrentIdentifications(
         ),
       ),
     )
-    .orderBy(desc(aiAnalysis.createdAt));
+    .orderBy(desc(aiAnalysis.createdAt), desc(aiAnalysis.id));
   const current = new Map<string, RetainedIdentification>();
   const productsByImage = new Map<string, Map<string, string>>();
   for (const row of rows) {

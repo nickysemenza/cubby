@@ -4,7 +4,9 @@ import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import * as financeDuplicateConvergence from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import * as splitOrderPaymentsModule from "~/domains/financial-transaction/server/repo/split-order-payments";
 import * as financialBooking from "~/domains/purchase-money/server/repo/financial-booking";
 import { getDb } from "~/server/db/helpers/core";
 import * as moneyLock from "~/server/db/money-lock";
@@ -18,6 +20,7 @@ import {
 import {
   convergeP2pReimbursementsPage,
   convergeRefundsPage,
+  convergeTargetedFinance,
 } from "./converge-finance-duplicates";
 
 describe("finance credit convergence", () => {
@@ -940,5 +943,93 @@ describe("finance credit convergence", () => {
     expect([refund1.id, refund2.id]).toContain(
       committedRefunds[0]!.transactionId,
     );
+  });
+
+  it("converges split-order payments from vendor-only hints and ignores soft-deleted purchase hints", async () => {
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic Targeted Airline",
+    });
+    const unpaidOrder = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-10-04",
+      orderId: "SYN-SPLIT-VENDOR-1",
+      statedTotal: 8_000n,
+    });
+    const deletedOrder = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-10-04",
+      deletedAt: new Date(),
+    });
+
+    const spy = vi
+      .spyOn(splitOrderPaymentsModule, "splitOrderPayments")
+      .mockResolvedValue([]);
+    try {
+      // A soft-deleted Purchase hint must not widen the scan to same-vendor unpaid orders.
+      await convergeTargetedFinance(ctx.db, {
+        purchaseIds: [deletedOrder.id],
+      });
+      expect(spy).not.toHaveBeenCalled();
+
+      // Vendor-only hints (empty purchaseIds/transactionIds) must still scan unpaid orders.
+      await convergeTargetedFinance(ctx.db, {
+        vendorIds: [vendor.id],
+      });
+      expect(spy).toHaveBeenCalledWith(ctx.db, unpaidOrder.id);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ignores planned future expenses when computing fallback purchase totals for targeted duplicate convergence", async () => {
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic Future Fallback Vendor",
+    });
+
+    const settled = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-06-15",
+      statedTotal: null,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: settled.id,
+      date: "2026-06-15",
+      name: "Synthetic Future Fallback Vendor",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "allocation",
+      trade: "other",
+      future: false,
+    });
+    // Planned future installment on the settled purchase must not inflate total_minor.
+    await insert(ctx.db, "expense", {
+      purchaseId: settled.id,
+      date: "2026-07-15",
+      name: "Planned future installment",
+      cost: 5_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+      future: true,
+    });
+
+    const spy = vi
+      .spyOn(financeDuplicateConvergence, "loadDuplicatePurchaseCandidates")
+      .mockResolvedValue([]);
+    try {
+      await convergeTargetedFinance(ctx.db, {
+        purchaseIds: [settled.id],
+      });
+      expect(spy).toHaveBeenCalledWith(
+        ctx.db,
+        expect.objectContaining({ total: 10_000n }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

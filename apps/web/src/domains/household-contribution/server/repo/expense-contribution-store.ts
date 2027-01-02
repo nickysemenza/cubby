@@ -82,6 +82,7 @@ const CONTRIBUTION_EXPENSE_COLUMNS = [
   "projectId",
   "productId",
   "productQuantity",
+  "productQuantityUnit",
   "lineKind",
   "economicRole",
   "bookingTransactionCode",
@@ -431,12 +432,18 @@ const dirtyExpenseContributionsCtesSql = (
       WHERE ${narrowGuard}
         AND d.compute = 'table:FinancialTransactionAllocation'
       UNION
-      SELECT NULLIF(val, '')::uuid
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:FinancialTransactionAllocation'
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
       UNION
       SELECT fta."purchaseId"
       FROM "DerivedDirtyTarget" d
@@ -472,13 +479,19 @@ const dirtyExpenseContributionsCtesSql = (
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
         AND soo."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid AS "purchaseId"
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:SourceOrderObservation'
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
       UNION
       SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
@@ -540,13 +553,19 @@ const dirtyExpenseContributionsCtesSql = (
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)}
         AND e."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:Expense'
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)}
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
       UNION
       SELECT e."purchaseId"
       FROM "DerivedDirtyTarget" d
@@ -559,18 +578,30 @@ const dirtyExpenseContributionsCtesSql = (
       SELECT e."purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS val
-      JOIN "Expense" e ON e.id = NULLIF(val, '')::uuid
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS expense_id
+      ) parsed
+      JOIN "Expense" e ON e.id = parsed.expense_id
       WHERE ${narrowGuard}
         AND d.compute = 'table:ExpenseAttribution'
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.expense_id IS NOT NULL
         AND e."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid AS "purchaseId"
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:ImportSourceOrder'
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
     ), dirty_purchases AS MATERIALIZED (
       -- Evidence can keep naming an absorbed Purchase, so its survivor is dirty too.
       SELECT "purchaseId" FROM written_purchases
@@ -603,10 +634,16 @@ const dirtyExpenseContributionsCtesSql = (
       SELECT s.id
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS val
-      JOIN scoped_ids s ON s.id = NULLIF(val, '')::uuid
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS expense_id
+      ) parsed
+      JOIN scoped_ids s ON s.id = parsed.expense_id
       WHERE ${narrowGuard}
         AND d.compute = 'table:ExpenseAttribution'
-        AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND parsed.expense_id IS NOT NULL
       UNION
       SELECT s.id
       FROM scoped_ids s

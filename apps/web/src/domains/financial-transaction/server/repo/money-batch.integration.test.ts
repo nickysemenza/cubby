@@ -11,7 +11,9 @@ import {
   purchase,
   expenseAttribution,
   expense,
+  externalSource,
   financialTransaction,
+  sourceTransactionRecord,
   auditLog,
 } from "~/server/db/schema";
 import {
@@ -19,9 +21,14 @@ import {
   decisionCurrentState,
 } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-import { updateBankTransactions } from "./bank-mutations";
+import {
+  createBankTransactions,
+  updateBankTransactions,
+} from "./bank-mutations";
 import { updatePurchaseEventRecords } from "./purchase-event-mutations";
+import { reconcileBankTransaction } from "./reconcile-bank-transaction";
 
 describe.each(["expense", "financialTransaction"] as const)(
   "%s money patches",
@@ -306,5 +313,245 @@ describe("money follow-ups", () => {
     expect(await read()).toMatchObject([
       { weight: 1234567890123, deletedAt: null },
     ]);
+  });
+
+  it("guards fallback sourceTransactionRecord linking with version bump, audit, and acceptedTransactionId IS NULL", async () => {
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Fallback Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    await unwrapDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch" })
+      .onConflictDoNothing();
+    const batch = await insert(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "synthetic-fallback.csv",
+      fingerprint: "synthetic-fallback",
+    });
+
+    // Event row with reviewState="pending" causes reconcileBankTransaction to skip,
+    // exercising createBankTransactions' direct fallback insert + linking path.
+    const eventId = parseEntityId(
+      "sourceTransactionRecord",
+      crypto.randomUUID(),
+    );
+    const eventRow = await insert(ctx.db, "sourceTransactionRecord", {
+      id: eventId,
+      eventId,
+      currentObservationId: eventId,
+      source: "monarch",
+      batchId: batch.id,
+      identityScope: "monarch:fallback",
+      identityKind: "provider",
+      providerIdentity: "syn-fallback-1",
+      accountId: account.entityId,
+      accountDescriptor: "Synthetic Fallback Card",
+      statementDate: "2026-09-10",
+      amount: 4_500n,
+      providerAmount: -4_500n,
+      rawDescription: "SYNTHETIC FALLBACK SHOP",
+      providerStatus: "posted",
+      reviewState: "identity_conflict",
+      factFingerprint: "syn-fallback-1",
+    });
+
+    const fallbackInput = {
+      kind: "purchase" as const,
+      status: "posted" as const,
+      amount: 45,
+      transactionDate: "2026-09-10",
+      postedDate: "2026-09-10",
+      merchant: "Synthetic Fallback Shop",
+      rawDescription: "SYNTHETIC FALLBACK SHOP",
+      sourceCategory: null,
+      notes: null,
+      spendingCategoryId: null,
+      merchantVendorId: null,
+      itemizationExpectation: null,
+      proofTier: "member_pinned" as const,
+      purchaseId: null,
+      allocations: [],
+      sourceRefs: [{ source: "monarch", externalId: eventRow.shortcode }],
+    };
+
+    const [created] = await createBankTransactions(
+      ctx.db,
+      [
+        {
+          accountId: parseEntityId("financialAccount", account.entityId),
+          data: fallbackInput,
+        },
+      ],
+      ctx.actor,
+    );
+    expect(created).toBeDefined();
+
+    const db = unwrapDb(ctx.db);
+    const [updatedEvent] = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, eventId));
+    expect(updatedEvent?.acceptedTransactionId).toBe(created!.id);
+    expect(updatedEvent?.version).toBe(eventRow.version + 1);
+
+    const audits = await db
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "sourceTransactionRecord"),
+          eq(auditLog.entityId, eventId),
+        ),
+      );
+    expect(audits).toHaveLength(1);
+
+    // Retrying fallback linking when acceptedTransactionId is already set must refuse
+    // instead of silently overwriting acceptedTransactionId.
+    await expect(
+      createBankTransactions(
+        ctx.db,
+        [
+          {
+            accountId: parseEntityId("financialAccount", account.entityId),
+            data: fallbackInput,
+          },
+        ],
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({
+      reason: "FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT",
+    });
+
+    const [stillLinked] = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, eventId));
+    expect(stillLinked?.acceptedTransactionId).toBe(created!.id);
+  });
+
+  it("emits large_assumed_charge signal when bookAlways books an unsettled ambiguous duplicate as assumed", async () => {
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic BookAlways Card",
+      identity: { kind: "credit_card", network: "visa" },
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Synthetic BookAlways Card",
+          externalAccountId: null,
+        },
+        {
+          source: "copilot",
+          alias: "Synthetic BookAlways Card",
+          externalAccountId: null,
+        },
+      ],
+    });
+    await unwrapDb(ctx.db)
+      .insert(externalSource)
+      .values([
+        { slug: "monarch", label: "Monarch" },
+        { slug: "copilot", label: "Copilot" },
+      ])
+      .onConflictDoNothing();
+    const batchA = await insert(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "synthetic-ba-a.csv",
+      fingerprint: "synthetic-ba-a",
+    });
+    const batchB = await insert(ctx.db, "transactionImport", {
+      source: "copilot",
+      label: "synthetic-ba-b.csv",
+      fingerprint: "synthetic-ba-b",
+    });
+
+    // Seed two existing transactions with the same $600 amount on the same account
+    // from another source with distinct descriptors so the incoming row is an
+    // unsettled cross-source ambiguous duplicate (closestFungibleCandidate = null).
+    for (const [index, [merchant, desc]] of (
+      [
+        ["Synthetic Alpha Outfitters", "SYNTHETIC ALPHA OUTFITTERS"],
+        ["Synthetic Beta Supply", "SYNTHETIC BETA SUPPLY"],
+      ] as const
+    ).entries()) {
+      const existingTx = await insert(ctx.db, "financialTransaction", {
+        accountId: account.entityId,
+        amount: 60_000n,
+        kind: "purchase",
+        status: "posted",
+        postedDate: "2026-08-10",
+        transactionDate: "2026-08-10",
+        merchant,
+        rawDescription: desc,
+        proofTier: "proven",
+      });
+      const recId = parseEntityId(
+        "sourceTransactionRecord",
+        crypto.randomUUID(),
+      );
+      await insert(ctx.db, "sourceTransactionRecord", {
+        id: recId,
+        eventId: recId,
+        currentObservationId: recId,
+        source: "monarch",
+        batchId: batchA.id,
+        identityScope: "monarch:ba",
+        identityKind: "provider",
+        providerIdentity: `syn-ba-existing-${index}`,
+        accountId: account.entityId,
+        accountDescriptor: "Synthetic BookAlways Card",
+        statementDate: "2026-08-10",
+        amount: 60_000n,
+        providerAmount: -60_000n,
+        merchant,
+        rawDescription: desc,
+        providerStatus: "posted",
+        reviewState: "ready",
+        factFingerprint: `syn-ba-existing-${index}`,
+        acceptedTransactionId: existingTx.id,
+      });
+    }
+
+    // Incoming row on a credit card (baseCreatePlan resolves purchase without holding)
+    // that hits ambiguous duplicate settlement -> existenceTier = "assumed".
+    const incomingId = parseEntityId(
+      "sourceTransactionRecord",
+      crypto.randomUUID(),
+    );
+    await insert(ctx.db, "sourceTransactionRecord", {
+      id: incomingId,
+      eventId: incomingId,
+      currentObservationId: incomingId,
+      source: "copilot",
+      batchId: batchB.id,
+      identityScope: "copilot:ba",
+      identityKind: "provider",
+      providerIdentity: "syn-ba-incoming",
+      accountId: account.entityId,
+      accountDescriptor: "Synthetic BookAlways Card",
+      statementDate: "2026-08-11",
+      amount: 60_000n,
+      providerAmount: -60_000n,
+      merchant: "Synthetic Gamma Hardware",
+      rawDescription: "SYNTHETIC GAMMA HARDWARE",
+      providerStatus: "posted",
+      reviewState: "ready",
+      factFingerprint: "syn-ba-incoming",
+    });
+
+    const outcome = await reconcileBankTransaction(ctx.db, incomingId, {
+      actor: ctx.actor,
+      bookAlways: true,
+    });
+    expect(outcome.kind).toBe("created");
+    if (outcome.kind !== "created") return;
+    expect(outcome.proofTier).toBe("assumed");
+    expect(outcome.signals).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          dedupeKey: `anomaly:large_assumed_charge:${outcome.transactionId}`,
+        }),
+      ]),
+    );
   });
 });

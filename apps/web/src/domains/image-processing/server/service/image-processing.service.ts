@@ -28,8 +28,7 @@ import {
   retryImageProcessingNow,
   completeImageProcessingJob,
   getLeasedImageProcessingOutputKey,
-  claimImageProcessingOrphans,
-  finalizeImageProcessingOrphans,
+  cleanupClaimedImageProcessingOrphans,
   getLeasedImageProcessingJobContext,
   withImageProcessingTransaction,
   type DeviceImageClaimBatch,
@@ -61,10 +60,7 @@ export async function cleanupExpiredImageProcessingOrphans(
   db: Database,
   limit: number,
 ): Promise<number> {
-  const keys = await claimImageProcessingOrphans(db, limit);
-  await Promise.all(keys.map((key) => deleteS3Object(key)));
-  await finalizeImageProcessingOrphans(db, keys);
-  return keys.length;
+  return cleanupClaimedImageProcessingOrphans(db, limit, deleteS3Object);
 }
 
 class TransparentOutputMismatchError extends Error {
@@ -170,44 +166,66 @@ export async function completeCompanionImageProcessingResult(
     db,
     imageProcessingTerminalResult.parse(result),
   );
-  if (!prepared) {
+  if (prepared.status === "failed") {
+    return { adopted: false };
+  }
+  if (prepared.status === "rejected") {
     await recordImageProcessingEvent(db, {
       jobId: result.jobId,
       eventKey: `${result.attemptId}:rejected`,
       event: "completion.rejected",
       level: "debug",
       details: {
-        reason:
-          "Attempt or input is no longer current, or output validation failed",
+        reason: "Attempt or input is no longer current",
       },
     });
     return { adopted: false };
   }
-  const completion = await completeImageProcessingJob(db, prepared);
+  const completion = await completeImageProcessingJob(db, prepared.completion);
   return { adopted: completion.adopted };
 }
+
+type PreparedCompanionCompletion =
+  | {
+      status: "ready";
+      completion: Parameters<typeof completeImageProcessingJob>[1];
+    }
+  | { status: "rejected" }
+  | { status: "failed" };
 
 async function prepareCompanionCompletion(
   db: Database,
   result: ImageProcessingResult,
-) {
+): Promise<PreparedCompanionCompletion> {
   if (
     result.outcome.kind === "subject_lift" &&
     result.outcome.status === "completed"
   ) {
-    const verifiedDerivative = await prepareSubjectLiftCompletion(
+    const lifted = await prepareSubjectLiftCompletion(
       db,
       result,
       result.outcome,
     );
-    return verifiedDerivative ? { result, verifiedDerivative } : null;
+    if (lifted.status !== "verified") return lifted;
+    return {
+      status: "ready",
+      completion: { result, verifiedDerivative: lifted.verifiedDerivative },
+    };
   }
   if (
     result.outcome.kind === "describe_image" &&
     result.outcome.status === "completed"
-  )
-    return prepareAppleDescriptionCompletion(db, result, result.outcome);
-  return { result };
+  ) {
+    const description = await prepareAppleDescriptionCompletion(
+      db,
+      result,
+      result.outcome,
+    );
+    return description
+      ? { status: "ready", completion: description }
+      : { status: "rejected" };
+  }
+  return { status: "ready", completion: { result } };
 }
 
 async function prepareSubjectLiftCompletion(
@@ -217,11 +235,19 @@ async function prepareSubjectLiftCompletion(
     ImageProcessingResult["outcome"],
     { kind: "subject_lift"; status: "completed" }
   >,
-): Promise<VerifiedImageDerivative | null> {
+): Promise<
+  | { status: "verified"; verifiedDerivative: VerifiedImageDerivative }
+  | { status: "rejected" }
+  | { status: "failed" }
+> {
   const outputKey = await getLeasedImageProcessingOutputKey(db, result);
-  if (!outputKey) return null;
+  if (!outputKey) return { status: "rejected" };
   try {
-    return await verifyTransparentOutput(outputKey, outcome);
+    const verifiedDerivative = await verifyTransparentOutput(
+      outputKey,
+      outcome,
+    );
+    return { status: "verified", verifiedDerivative };
   } catch (error) {
     // The key belongs to this attempt. Failure and delayed cleanup commit as
     // one unit so invalid bytes cannot be stranded by a worker crash.
@@ -245,7 +271,7 @@ async function prepareSubjectLiftCompletion(
           ? error.outputCheck
           : undefined,
     });
-    return null;
+    return { status: "failed" };
   }
 }
 

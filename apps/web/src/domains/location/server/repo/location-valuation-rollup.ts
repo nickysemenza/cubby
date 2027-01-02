@@ -153,11 +153,14 @@ export function rollupLocationValuations(
   }
 
   type Rollup = LocationValuation & { basis: LocationValuationBasisEvidence };
+  const acyclicMemo = new Map<LocationId, Rollup>();
   const rollups = new Map<LocationId, Rollup>();
   const visiting = new Set<LocationId>();
-  const computeTotal = (id: LocationId): Rollup => {
-    const memo = rollups.get(id);
-    if (memo) return memo;
+  const computeTotal = (
+    id: LocationId,
+  ): { rollup: Rollup; cyclic: boolean } => {
+    const memo = acyclicMemo.get(id);
+    if (memo) return { rollup: memo, cyclic: false };
     const d = direct.get(id) ?? emptyAgg();
     let totalValuation = d.valuation;
     let totalItemCount = d.itemCount;
@@ -175,31 +178,35 @@ export function rollupLocationValuations(
     let totalInstalledItemCount = d.installedItemCount;
     let totalContainerValuation = d.containerValuation;
     let totalContainerItemCount = d.containerItemCount;
-    if (!visiting.has(id)) {
-      // Guard against a malformed parent cycle (wouldCreateParentCycle should
-      // prevent these, but never recurse forever on bad data).
-      visiting.add(id);
-      for (const childId of childrenOf.get(id) ?? []) {
-        const ct = computeTotal(childId);
-        totalValuation += ct.totalValuation;
-        totalItemCount += ct.totalItemCount;
-        tPriced += ct.total.priced;
-        tReceipt += ct.basis.total.receipt;
-        tAveragePaid += ct.basis.total.averagePaid;
-        tKitShare += ct.basis.total.kitShare;
-        replacement += ct.basis.total.replacement?.value ?? 0;
-        replacementCount += ct.basis.total.replacement?.count ?? 0;
-        tMissing += ct.total.missingPricing;
-        tConversion += ct.total.missingConversion ?? 0;
-        tUnknown += ct.total.unknownValuation ?? 0;
-        tMisc += ct.total.miscNoPrice;
-        totalInstalledValuation += ct.installed?.totalValuation ?? 0;
-        totalInstalledItemCount += ct.installed?.totalItemCount ?? 0;
-        totalContainerValuation += ct.container?.totalValuation ?? 0;
-        totalContainerItemCount += ct.container?.totalItemCount ?? 0;
+    // Guard against a malformed parent cycle (wouldCreateParentCycle should
+    // prevent these, but never recurse forever or double-count on bad data).
+    visiting.add(id);
+    let cyclic = false;
+    for (const childId of childrenOf.get(id) ?? []) {
+      if (visiting.has(childId)) {
+        cyclic = true;
+        continue;
       }
-      visiting.delete(id);
+      const { rollup: ct, cyclic: childCyclic } = computeTotal(childId);
+      if (childCyclic) cyclic = true;
+      totalValuation += ct.totalValuation;
+      totalItemCount += ct.totalItemCount;
+      tPriced += ct.total.priced;
+      tReceipt += ct.basis.total.receipt;
+      tAveragePaid += ct.basis.total.averagePaid;
+      tKitShare += ct.basis.total.kitShare;
+      replacement += ct.basis.total.replacement?.value ?? 0;
+      replacementCount += ct.basis.total.replacement?.count ?? 0;
+      tMissing += ct.total.missingPricing;
+      tConversion += ct.total.missingConversion ?? 0;
+      tUnknown += ct.total.unknownValuation ?? 0;
+      tMisc += ct.total.miscNoPrice;
+      totalInstalledValuation += ct.installed?.totalValuation ?? 0;
+      totalInstalledItemCount += ct.installed?.totalItemCount ?? 0;
+      totalContainerValuation += ct.container?.totalValuation ?? 0;
+      totalContainerItemCount += ct.container?.totalItemCount ?? 0;
     }
+    visiting.delete(id);
     const v: Rollup = {
       basis: {
         direct: {
@@ -260,9 +267,9 @@ export function rollupLocationValuations(
         totalItemCount: totalContainerItemCount,
       },
     };
-    rollups.set(id, v);
-    return v;
+    if (!cyclic) acyclicMemo.set(id, v);
+    return { rollup: v, cyclic };
   };
-  for (const l of locations) computeTotal(l.id);
+  for (const l of locations) rollups.set(l.id, computeTotal(l.id).rollup);
   return rollups;
 }

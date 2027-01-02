@@ -20,7 +20,11 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { type UploadedImage, useImageUpload } from "./use-image-upload";
+import {
+  ALLOWED_IMAGE_TYPES_DESCRIPTION,
+  type UploadedImage,
+  useImageUpload,
+} from "./use-image-upload";
 
 /**
  * `/images` toolbar entry point: device file drop/picker/paste (multiple) +
@@ -109,7 +113,14 @@ export function UploadImageDialog({
         toast.success(`${result.image.filename} uploaded.`);
         return;
       }
-      if (result.state === "in-flight") return;
+      if (result.state === "in-flight") {
+        setDrafts((items) => {
+          const duplicate = items.find((item) => item.id === draft.id);
+          if (duplicate) URL.revokeObjectURL(duplicate.url);
+          return items.filter((item) => item.id !== draft.id);
+        });
+        return;
+      }
       setDrafts((items) =>
         items.map((item) =>
           item.id === draft.id
@@ -196,7 +207,7 @@ export function UploadImageDialog({
             <FileDropField
               accept="image/*"
               label="Choose images"
-              description="JPEG, PNG, GIF, WebP, or HEIC"
+              description={ALLOWED_IMAGE_TYPES_DESCRIPTION}
               mode="compact"
               multiple
               onFilesAdded={(files) => void handleFilesSelected(files)}

@@ -3172,13 +3172,11 @@ async function attachOrCreateBankTransaction(
   }
 
   // Book-always: the safest kind at `assumed`; nothing waits on a member.
-  let assumed = false;
   if (
     plan.createKind.kind === "hold" &&
     bookAlways &&
     !options?.requireHistoricalAttach
   ) {
-    assumed = true;
     const hasPriorPurchase =
       needsPriorMerchantPurchaseForFallback({
         effectiveAmount: input.effectiveAmount,
@@ -3210,31 +3208,32 @@ async function attachOrCreateBankTransaction(
     transactionKind: plan.createKind.transactionKind,
   });
 
-  const signal = assumed
-    ? assumedBookingSignal({
-        clusterKey: context.clusterKey,
-        transaction: {
-          id: created.transactionId,
-          shortcode: created.transactionShortcode,
-        },
-        transactionKind: created.transactionKind,
-        effectiveAmount: input.effectiveAmount,
-        descriptor: assumedSignalDescriptor(
-          record.merchant,
-          input.observationDescription,
-        ),
-        accountName: resolvedAccount.name,
-        p2pApp: context.p2pApp,
-        hasP2pDetails: context.p2pApp
-          ? p2pRowHasCounterpartyAndMemo({
-              merchant: record.merchant,
-              rawDescription: input.observationDescription,
-              p2pApp: context.p2pApp,
-            })
-          : false,
-        memberPartyId: resolvedAccount.ledgerPartyId ?? null,
-      })
-    : null;
+  const signal =
+    proofTier === "assumed"
+      ? assumedBookingSignal({
+          clusterKey: context.clusterKey,
+          transaction: {
+            id: created.transactionId,
+            shortcode: created.transactionShortcode,
+          },
+          transactionKind: created.transactionKind,
+          effectiveAmount: input.effectiveAmount,
+          descriptor: assumedSignalDescriptor(
+            record.merchant,
+            input.observationDescription,
+          ),
+          accountName: resolvedAccount.name,
+          p2pApp: context.p2pApp,
+          hasP2pDetails: context.p2pApp
+            ? p2pRowHasCounterpartyAndMemo({
+                merchant: record.merchant,
+                rawDescription: input.observationDescription,
+                p2pApp: context.p2pApp,
+              })
+            : false,
+          memberPartyId: resolvedAccount.ledgerPartyId ?? null,
+        })
+      : null;
   const signals = signal ? [signal] : [];
   if (!options?.skipDownstream) await openBookingSignals(tx, signals);
   return { ...created, signals };

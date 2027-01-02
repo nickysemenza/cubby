@@ -294,6 +294,7 @@ async function loadDistinctPairPredicate(
             ...subjects,
           ]),
           inArray(decision.other, subjects),
+          inArray(decision.field, subjects),
         ),
       ),
     )
@@ -946,7 +947,7 @@ export async function linkConfirmedTransferPair(
   if (outflow.bank.accountId === inflow.bank.accountId) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Both legs are both on account ${outflow.accountShortcode}; a pair spans distinct accounts.`,
+      `Both legs are on account ${outflow.accountShortcode}; a pair spans distinct accounts.`,
     );
   }
   for (const leg of [outflow, inflow]) {

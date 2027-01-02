@@ -472,6 +472,9 @@ export const updateLocation = defineMutationWriter({
         .from(location)
         .where(and(eq(location.id, id), notDeleted(location)))
         .limit(1);
+      if (!before) {
+        throw createAppError("LOCATION_NOT_FOUND", `Location ${id} not found`);
+      }
       const parentId = await resolveUpdatedParentId(tx);
       // `type` (form factor) and `productId` (identity) are independent facts
       // now — neither write clears the other.

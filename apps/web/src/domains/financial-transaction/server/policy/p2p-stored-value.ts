@@ -473,7 +473,7 @@ export function matchP2pReimbursementToPurchase(
   if (distinctiveMemo.length < 4) return null;
 
   const matches = purchases.filter((candidate) => {
-    if (candidate.vendorTotalMinor < absAmount) return null;
+    if (candidate.vendorTotalMinor < absAmount) return false;
     const daysAfterPurchase = plainDateDaysBetween(
       candidate.date,
       reimbursement.date,

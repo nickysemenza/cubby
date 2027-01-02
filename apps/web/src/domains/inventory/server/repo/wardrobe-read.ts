@@ -52,6 +52,7 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 import { loadEffectiveInventoryOwnership } from "./ownership";
+import { sumStockQuantities } from "./stock-quantity";
 
 export const wardrobeConflict = (message: string) =>
   createAppError("CONSTRAINT_VIOLATION", message);
@@ -195,7 +196,7 @@ export async function readAvailableWardrobeStock(
         group.tags.some((tag) =>
           ["needs tailoring", "to discard"].includes(tag.trim().toLowerCase()),
         )
-          ? quantity + group.quantity
+          ? sumStockQuantities(quantity, group.quantity)
           : quantity,
       0,
     );

@@ -202,7 +202,11 @@ export async function editInventoryShelf(
                 ),
               );
           }
-          care = { ...care, reminders: others };
+          if (!previous && !archived) {
+            noOpReminder = true;
+          } else {
+            care = { ...care, reminders: others };
+          }
         } else {
           if (archived)
             throw inventoryShelfHold(

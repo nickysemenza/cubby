@@ -23,6 +23,25 @@ type ImageUploadResult =
 
 type AllowedImageContentType = (typeof ALLOWED_IMAGE_TYPES)[number];
 
+const IMAGE_TYPE_LABELS: Record<AllowedImageContentType, string> = {
+  "image/jpeg": "JPEG",
+  "image/png": "PNG",
+  "image/gif": "GIF",
+  "image/webp": "WebP",
+  "image/avif": "AVIF",
+  "image/heic": "HEIC",
+  "image/heif": "HEIF",
+};
+
+const ALLOWED_IMAGE_TYPE_LABELS = ALLOWED_IMAGE_TYPES.map(
+  (type) => IMAGE_TYPE_LABELS[type],
+);
+
+export const ALLOWED_IMAGE_TYPES_DESCRIPTION =
+  ALLOWED_IMAGE_TYPE_LABELS.length > 1
+    ? `${ALLOWED_IMAGE_TYPE_LABELS.slice(0, -1).join(", ")}, or ${ALLOWED_IMAGE_TYPE_LABELS.at(-1)}`
+    : (ALLOWED_IMAGE_TYPE_LABELS[0] ?? "");
+
 export function validateImageUploadFile(
   file: File,
   options: { emptyTypeLabel?: string } = {},
@@ -34,7 +53,7 @@ export function validateImageUploadFile(
     const label = file.type || options.emptyTypeLabel || "";
     return {
       ok: false,
-      message: `Unsupported image type: ${label}. Allowed: JPEG, PNG, GIF, WebP, HEIC.`,
+      message: `Unsupported image type: ${label}. Allowed: ${ALLOWED_IMAGE_TYPE_LABELS.join(", ")}.`,
     };
   }
   if (file.size > MAX_IMAGE_UPLOAD_BYTES) {

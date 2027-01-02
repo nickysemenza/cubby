@@ -182,9 +182,12 @@ export function useEntityPhotoCapture<E extends GalleryEntity>(
 
       // The write returns a bounded receipt. Gallery expansion is a separate read.
       const images = await readImages(entity, String(id));
-      const newCode = images.at(-1)?.id;
-      if (!newCode)
-        throw new Error("The saved gallery contains no attached image");
+      const attached = images.find((img) => img.id === init.imageId);
+      if (!attached)
+        throw new Error(
+          "The saved gallery does not contain the attached image",
+        );
+      const newCode = attached.id;
 
       // Order off the server's own post-attach list rather than a
       // caller-held snapshot. A stale or filtered list would omit ids, and

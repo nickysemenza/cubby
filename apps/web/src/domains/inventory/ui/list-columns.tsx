@@ -356,7 +356,7 @@ export const inventoryListOverride = defineListOverride<
                     "product",
                   ),
                   className: "min-w-0 w-40 truncate",
-                  filterConfig: { placeholder: "Filter by brandName..." },
+                  filterConfig: { placeholder: "Filter by manufacturer..." },
                 },
                 cell: (info) => info.getValue() || <NoneValue />,
               },

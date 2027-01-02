@@ -232,4 +232,50 @@ describe("useEntityPhotoCapture", () => {
     ).rejects.toThrow("Image upload failed (500)");
     expect(commands).toEqual([]);
   });
+
+  it("promotes init.imageId to cover even when another image is last in readImages", async () => {
+    const concurrentImage = mock(imageOut, {
+      seed: 3,
+      overrides: {
+        id: testShortcode("image", "IMG-OTH1"),
+        filename: "concurrent.jpg",
+      },
+    });
+    const commands: EntityBrowserMutationInput[] = [];
+    const transport: EntityMutationTransport = {
+      execute: async (command) => {
+        commands.push(command);
+        return {
+          action: "update",
+          entity: "location",
+          item: { id: locationId },
+          appliedFields: [],
+          sideEffects: {},
+        };
+      },
+    };
+
+    const { result } = renderHook(
+      () =>
+        useEntityPhotoCapture("location", {
+          transport,
+          uploadImageOperation: fakeUploadImage(),
+          readImages: async () => [oldImage, newImage, concurrentImage],
+        }),
+      { wrapper: harness.wrapper },
+    );
+
+    const file = new File(["data"], "after.jpg", { type: "image/jpeg" });
+    let captured: string | undefined;
+    await act(async () => {
+      captured = await result.current.capture(locationId, file);
+    });
+
+    expect(captured).toBe(newImage.id);
+    expect(commands[1]).toMatchObject({
+      action: "update",
+      id: locationId,
+      data: { imageOrder: [newImage.id, oldImage.id, concurrentImage.id] },
+    });
+  });
 });

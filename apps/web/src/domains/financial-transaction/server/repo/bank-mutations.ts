@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { syncBankEventKindDecision } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
@@ -29,6 +29,7 @@ import {
   logAuditEntries,
   type AuditEntryInput,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import {
@@ -173,7 +174,12 @@ export async function createBankTransactions(
         ? q
             .select()
             .from(sourceTransactionRecord)
-            .where(inArray(sourceTransactionRecord.shortcode, sourceShortcodes))
+            .where(
+              and(
+                inArray(sourceTransactionRecord.shortcode, sourceShortcodes),
+                eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+              ),
+            )
         : Promise.resolve([]),
     ]);
 
@@ -265,13 +271,50 @@ export async function createBankTransactions(
             data,
             actor,
           );
-          await q
+          const now = new Date();
+          const [linked] = await q
             .update(sourceTransactionRecord)
             .set({
               acceptedTransactionId: txRow.id,
               accountId: account.id,
+              version: sql`${sourceTransactionRecord.version} + 1`,
+              updatedAt: now,
             })
-            .where(eq(sourceTransactionRecord.id, occurrence.eventId));
+            .where(
+              and(
+                eq(sourceTransactionRecord.id, occurrence.eventId),
+                isNull(sourceTransactionRecord.acceptedTransactionId),
+              ),
+            )
+            .returning({ id: sourceTransactionRecord.id });
+          if (!linked) {
+            throw createAppError(
+              "FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT",
+              "The source transaction record is already linked to a financial transaction.",
+            );
+          }
+          await Promise.all([
+            logAuditEntry(tx, actor, {
+              entityKind: "sourceTransactionRecord",
+              entityId: occurrence.eventId,
+              action: "update",
+              changes: {
+                acceptedTransactionId: { from: null, to: txRow.id },
+                ...(occurrence.accountId !== account.id
+                  ? {
+                      accountId: {
+                        from: occurrence.accountId,
+                        to: account.id,
+                      },
+                    }
+                  : {}),
+              },
+            }),
+            recordChange(tx, {
+              kind: "source",
+              categories: ["financialTransaction"],
+            }),
+          ]);
         }
         results.push(txRow);
         continue;

@@ -398,7 +398,7 @@ const stageBrowserUploadsWithPorts = async <TDatabase>(
     files.map(async (file, index) => {
       const filename =
         file.filename ??
-        `browser-clip-${index + 1}.${file.contentType === PDF_CONTENT_TYPE ? "pdf" : file.contentType.split("/")[1]}`;
+        `browser-clip-${index + 1}.${file.contentType === PDF_CONTENT_TYPE ? "pdf" : ports.objectStorage.contentTypeToExtension(file.contentType)}`;
       const key =
         file.contentType === PDF_CONTENT_TYPE
           ? allocateAttachmentDocumentKey(ports, filename, "browser-companion")
@@ -449,17 +449,39 @@ const importImageFromUrlWithPorts = async <TDatabase>(
         };
       }
 
-      // `contentType` is a placeholder here — the key is reused from our own
-      // bucket with no re-fetch, so there are no bytes to extract metadata
-      // from; never `image/*`, so no extraction task is worth publishing.
+      const response = await ports.objectStorage.getObject(key);
+      if (!response.ok) return null;
+      const bytes = await ports.externalFetch.readResponseWithLimit(
+        response,
+        MAX_IMAGE_UPLOAD_BYTES,
+      );
+      const declaredType =
+        response.headers.get("content-type")?.split(";", 1)[0]?.trim() ||
+        "application/octet-stream";
+      const inspected = await inspectImageFile(bytes, declaredType);
       const createdImage = await ports.repository.createUploadedImageRecord(
         db,
         {
           key,
-          filename: params.filenamePrefix,
-          size: 0,
-          contentType: "application/octet-stream",
+          filename: filenameForContentType(
+            params.filenamePrefix,
+            inspected.detectedContentType,
+          ),
+          size: bytes.byteLength,
+          contentType: inspected.detectedContentType,
+          detectedContentType: inspected.detectedContentType,
+          width: inspected.width,
+          height: inspected.height,
+          sha256: inspected.sha256,
+          renderStatus: inspected.renderStatus,
+          storageStatus: inspected.storageStatus,
+          verifiedAt: inspected.verifiedAt,
         },
+      );
+      await ports.backgroundTasks.publishImageMetadataExtraction(
+        db,
+        parseEntityId("image", createdImage.id),
+        inspected.detectedContentType,
       );
       return {
         imageId: parseShortcodeFor("image", createdImage.shortcode),

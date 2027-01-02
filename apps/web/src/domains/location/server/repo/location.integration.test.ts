@@ -24,7 +24,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { createLocation, readLocationById } from "./crud";
+import { createLocation, readLocationById, updateLocation } from "./crud";
 import { loadLocationSubtreeRollups } from "./rollup";
 import {
   buildLocationTree,
@@ -382,5 +382,12 @@ describe("location canonical subtree rollups", () => {
       b.entityId,
     ]);
     expect(wouldCycle).toBe(true);
+  });
+
+  it("throws LOCATION_NOT_FOUND before classification checks when updating a missing location as furniture", async () => {
+    const missingId = parseEntityId("location", crypto.randomUUID());
+    await expect(
+      updateLocation(ctx.db, missingId, { type: "furniture" }, ctx.actor),
+    ).rejects.toMatchObject({ reason: "LOCATION_NOT_FOUND" });
   });
 });

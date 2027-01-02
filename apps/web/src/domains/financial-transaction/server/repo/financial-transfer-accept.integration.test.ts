@@ -114,7 +114,11 @@ describe("acceptFinancialTransferPair", () => {
       [out, otherOut, /Opposite signs required/],
       [inn, out, /Opposite signs required/],
       [out, unequalIn, /Amounts differ/],
-      [out, sameAccountIn, new RegExp(`both on account ${accountA.shortcode}`)],
+      [
+        out,
+        sameAccountIn,
+        new RegExp(`Both legs are on account ${accountA.shortcode}`),
+      ],
       [out, unownedIn, new RegExp(`Account ${unowned.shortcode} .*no owner`)],
       [out, linkedIn, new RegExp(`${linkedIn} already evidences`)],
     ];

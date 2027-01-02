@@ -61,7 +61,7 @@ function ImageAnalysisHistory({
         .flatMap((page) => page.items)
         .map((analysis) => (
           <Disclosure
-            key={`${analysis.provider}:${analysis.model}:${analysis.inputFingerprint}`}
+            key={`${analysis.provider}:${analysis.model}:${analysis.promptRevision}:${analysis.resultSchemaRevision}:${analysis.inputFingerprint}:${analysis.createdAt}`}
             summary={`${analysis.provider} · ${formatInstant(analysis.createdAt, "dateShortTime")}`}
             className="border-b border-border py-2 text-sm"
           >
@@ -80,7 +80,7 @@ function ImageAnalysisHistory({
         .flatMap((page) => page.unparsed)
         .map((analysis) => (
           <Disclosure
-            key={`${analysis.createdAt}:${analysis.promptVersion}`}
+            key={`${analysis.createdAt}:${analysis.promptVersion}:${analysis.provider ?? ""}:${analysis.model ?? ""}:${analysis.rawResultJson}`}
             summary={
               <>
                 Unparsed result · {analysis.provider ?? "Unknown provider"} ·{" "}
@@ -160,7 +160,7 @@ function DescriptionSummary({
         >
           {status.analyses.map((analysis) => (
             <div
-              key={`${analysis.provider}:${analysis.model}:${analysis.inputFingerprint}`}
+              key={`${analysis.provider}:${analysis.model}:${analysis.promptRevision}:${analysis.resultSchemaRevision}:${analysis.inputFingerprint}:${analysis.createdAt}`}
               className="border-b border-border py-2"
             >
               <p className="text-xs text-muted-foreground">

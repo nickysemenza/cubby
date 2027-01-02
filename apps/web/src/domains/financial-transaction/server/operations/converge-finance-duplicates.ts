@@ -1081,8 +1081,10 @@ async function convergeTargetedSplitOrderPayments(
 ): Promise<boolean> {
   const q = repositoryQueries(db);
   let incomplete = false;
-  const splitTargetIds = new Set<string>(purchaseIds);
-  if (purchaseIds.length || vendorIds.length) {
+  const splitTargetIds = new Set<string>();
+  const vendorHintSet = new Set<string>(vendorIds);
+
+  if (purchaseIds.length) {
     const { rows: relatedOrders } = await q.execute<{
       id: string;
       vendor_id: string | null;
@@ -1093,15 +1095,19 @@ async function convergeTargetedSplitOrderPayments(
         p."vendorId"::text AS vendor_id,
         p.date::text AS date
       FROM "Purchase" p
-      WHERE p.id = ANY(${uuidArrayParam(purchaseIds)})
+      WHERE ${notDeleted("p")}
+        AND p.id = ANY(${uuidArrayParam(purchaseIds)})
     `);
-    const touchedVendors = new Set<string>(vendorIds);
+    const purchaseOnlyVendors = new Set<string>();
     const dates: string[] = [];
     for (const row of relatedOrders) {
-      if (row.vendor_id) touchedVendors.add(row.vendor_id);
+      splitTargetIds.add(row.id);
+      if (row.vendor_id && !vendorHintSet.has(row.vendor_id)) {
+        purchaseOnlyVendors.add(row.vendor_id);
+      }
       if (row.date) dates.push(row.date);
     }
-    if (touchedVendors.size && dates.length) {
+    if (purchaseOnlyVendors.size && dates.length) {
       dates.sort();
       const minDate = shiftPlainDate(dates[0]!, -14);
       const maxDate = shiftPlainDate(dates.at(-1)!, 14);
@@ -1109,7 +1115,7 @@ async function convergeTargetedSplitOrderPayments(
         SELECT p.id::text AS id
         FROM "Purchase" p
         WHERE ${notDeleted("p")}
-          AND p."vendorId" = ANY(${uuidArrayParam([...touchedVendors])})
+          AND p."vendorId" = ANY(${uuidArrayParam([...purchaseOnlyVendors])})
           AND p.date BETWEEN ${minDate}::date AND ${maxDate}::date
           AND NOT EXISTS (
             SELECT 1 FROM "FinancialTransactionAllocation" fa
@@ -1121,6 +1127,23 @@ async function convergeTargetedSplitOrderPayments(
       for (const row of sameVendorUnpaid.slice(0, 100))
         splitTargetIds.add(row.id);
     }
+  }
+
+  if (vendorHintSet.size) {
+    const { rows: vendorUnpaid } = await q.execute<{ id: string }>(sql`
+      SELECT p.id::text AS id
+      FROM "Purchase" p
+      WHERE ${notDeleted("p")}
+        AND p."vendorId" = ANY(${uuidArrayParam([...vendorHintSet])})
+        AND NOT EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" fa
+          WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
+        )
+      ORDER BY p.date DESC NULLS LAST, p.id
+      LIMIT 101
+    `);
+    if (vendorUnpaid.length > 100) incomplete = true;
+    for (const row of vendorUnpaid.slice(0, 100)) splitTargetIds.add(row.id);
   }
 
   for (const targetId of splitTargetIds) {
@@ -1227,6 +1250,7 @@ async function convergeTargetedDuplicatePurchases(
           FROM "Expense" e
           WHERE e."purchaseId" = p.id
             AND ${notDeleted("e")}
+            AND ${sql.raw(actualExpenseSql("e"))}
             AND e."economicRole" = ${vendorRole}
         )
       )::text AS total_minor
