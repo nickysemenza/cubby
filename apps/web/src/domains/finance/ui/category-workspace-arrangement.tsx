@@ -28,7 +28,7 @@ export function CategoryWorkspaceArrangement({
       </span>
       <a
         href="#category-spending-coverage"
-        className="text-sm underline underline-offset-4"
+        className="text-sm text-link underline underline-offset-4"
       >
         Spending coverage
       </a>

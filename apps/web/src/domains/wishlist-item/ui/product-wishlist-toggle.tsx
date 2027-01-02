@@ -22,6 +22,7 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Row } from "~/ui/surfaces/row";
 
@@ -138,9 +139,7 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
         <QueryError query={partiesQuery} title="Wishlist members" />
       ) : (parties.length > 0 && itemsQuery.isPending) ||
         partiesQuery.isPending ? (
-        <div className="flex items-center justify-center py-2 text-xs text-muted-foreground">
-          <Spinner className="size-3.5" />
-        </div>
+        <LoadingLine label="Loading wishlists…" className="px-1 py-2" />
       ) : parties.length === 0 ? (
         <p className="px-1 py-1 text-xs text-muted-foreground">
           No household members configured yet.
@@ -160,7 +159,7 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
                   void toggleParty(party);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2 rounded-control px-1.5 py-1.5 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60",
+                  "flex w-full items-center justify-between gap-2 rounded-control px-1.5 py-1.5 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 pointer-coarse:min-h-11",
                   saved && "font-medium text-foreground-strong",
                 )}
               >
@@ -170,7 +169,9 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
                     name={party.name}
                     size="default"
                   />
-                  <span className="truncate">{party.name}</span>
+                  <span className="truncate" title={party.name}>
+                    {party.name}
+                  </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {saved?.effectiveBought ? (

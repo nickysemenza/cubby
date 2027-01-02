@@ -259,6 +259,7 @@ export function SpendingAttributionBar({
   role,
   onRoleChange,
   parties,
+  totalsLoading = false,
   selectedKeys,
   onSelectedKeysChange,
   effectiveHouseholdSplit,
@@ -267,6 +268,7 @@ export function SpendingAttributionBar({
   role: ContributionRole;
   onRoleChange: (next: ContributionRole) => void;
   parties: readonly SpendingPartySummary[];
+  totalsLoading?: boolean;
   selectedKeys: readonly string[];
   onSelectedKeysChange: (next: string[], nextEffective?: boolean) => void;
   effectiveHouseholdSplit: boolean;
@@ -376,9 +378,11 @@ export function SpendingAttributionBar({
               />
               <span>{party.label}</span>
               {!isSplitHousehold ? (
-                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  {formatPlotValue(party.totalCents, "currency_cents", true)}
-                </span>
+                totalsLoading ? null : (
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    {formatPlotValue(party.totalCents, "currency_cents")}
+                  </span>
+                )
               ) : (
                 <span className="text-2xs text-muted-foreground">
                   {memberCount === 2 ? "50/50" : "split"}
@@ -488,13 +492,11 @@ export function SpendingAttributionRibbon({
           const share = party.totalCents / denominator;
           const segmentLabel = `${party.label}: ${formatPlotValue(party.totalCents, "currency_cents")} (${formatPercent(share, { maximumFractionDigits: 1 })})`;
           return (
-            <button
+            <span
               key={party.key}
-              type="button"
-              {...partySelectButtonProps((solo) => onSelectParty(party, solo))}
-              aria-label={segmentLabel}
+              aria-hidden="true"
               title={segmentLabel}
-              className="h-full transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="block h-full"
               style={{
                 width: `${Math.max(1.5, share * 100)}%`,
                 backgroundColor: party.colorVar,
@@ -513,7 +515,7 @@ export function SpendingAttributionRibbon({
               type="button"
               {...partySelectButtonProps((solo) => onSelectParty(party, solo))}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-xs transition-opacity hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                "inline-flex items-center gap-1.5 rounded-xs transition-opacity hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-11",
                 !active && "opacity-45",
               )}
             >

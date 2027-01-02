@@ -5,6 +5,7 @@ import type {
   ShipmentTimingExclusionReason,
 } from "@cubby/schemas/plot";
 import { humanize } from "@cubby/schemas/values/text-case";
+import { defaultParseSearch, Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useState } from "react";
 
@@ -168,6 +169,162 @@ interface CarrierBreakdownTableProps {
   onSelectCarrier: (row: RankedCarrierRow) => void;
   onClearHighlight: () => void;
   onInspectCarrier?: (row: RankedCarrierRow) => void;
+}
+
+function CarrierBreakdownLabelCell({
+  row,
+  logoUrl,
+  markKind,
+  isHighlighted,
+  onSelectCarrier,
+  onInspectCarrier,
+}: {
+  row: RankedCarrierRow;
+  logoUrl: string | null;
+  markKind: "named" | "other" | "unresolved";
+  isHighlighted: boolean;
+  onSelectCarrier: (row: RankedCarrierRow) => void;
+  onInspectCarrier?: (row: RankedCarrierRow) => void;
+}) {
+  const isNamed = row.role === "named" && isNamedCarrierKey(row.key);
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <ChartSwatch color={row.color} />
+      <ShipmentPartyMark name={row.label} logoUrl={logoUrl} kind={markKind} />
+      {isNamed ? (
+        <span
+          title={row.label}
+          className="min-w-0 truncate font-medium text-foreground-strong"
+        >
+          <EntityRefLink entity="vendor" id={row.key} name={row.label} bare />
+        </span>
+      ) : (
+        <button
+          type="button"
+          aria-pressed={isHighlighted}
+          title={row.label}
+          onClick={() => onSelectCarrier(row)}
+          className="min-w-0 truncate rounded-xs text-left font-medium text-foreground-strong hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+        >
+          {row.label}
+        </button>
+      )}
+      <PlotSeriesRoleBadge series={{ role: row.role }} />
+      {isNamed ? (
+        <Button
+          type="button"
+          size="xs"
+          variant={isHighlighted ? "secondary" : "ghost"}
+          aria-pressed={isHighlighted}
+          aria-label={`Highlight ${row.label}`}
+          className="sr-only focus:not-sr-only"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectCarrier(row);
+          }}
+        >
+          {isHighlighted ? "Highlighted" : "Highlight"}
+        </Button>
+      ) : null}
+      {onInspectCarrier && row.volumeSeries ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          className="ms-auto inline-flex shrink-0 text-muted-foreground"
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspectCarrier(row);
+          }}
+        >
+          Inspect
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function ShipmentTableHeaderControls({
+  rowsData,
+  exclusionFilter,
+  inclusion,
+  onInclusionChange,
+  listHref,
+  pivotHref,
+}: {
+  rowsData: PlotShipmentRowsOutput | null | undefined;
+  exclusionFilter: ShipmentTimingExclusionReason | null;
+  inclusion: ShipmentTimingInclusion;
+  onInclusionChange: (next: ShipmentTimingInclusion) => void;
+  listHref: string;
+  pivotHref: string;
+}) {
+  const inclusionSpecs: ReadonlyArray<
+    readonly [ShipmentTimingInclusion, string, number | undefined]
+  > = [
+    ["all", "All", rowsData?.totalCohort],
+    ["eligible", "Measured", rowsData?.eligibleCount],
+    ["excluded", "Excluded", rowsData?.excludedCount],
+  ];
+  const inclusionOptions = inclusionSpecs.map(([id, text, count]) => ({
+    value: id,
+    label: count === undefined ? text : `${text} (${formatCount(count)})`,
+  }));
+  const value = exclusionFilter ? "excluded" : inclusion;
+  const handleValueChange = (v: string | null) => {
+    if (v) onInclusionChange(v as ShipmentTimingInclusion);
+  };
+  const listUrl = new URL(listHref, "http://local");
+  const pivotUrl = new URL(pivotHref, "http://local");
+
+  return (
+    <Row gap="xs" align="center" className="max-w-full flex-wrap">
+      <div className="sm:hidden">
+        <Picker
+          mode="choose"
+          compact
+          label="Row inclusion"
+          value={value}
+          onValueChange={handleValueChange}
+          options={inclusionOptions}
+        />
+      </div>
+      <div className="hidden sm:block">
+        <Picker
+          mode="segmented"
+          compact
+          label="Row inclusion"
+          value={value}
+          onValueChange={handleValueChange}
+          options={inclusionOptions}
+        />
+      </div>
+      <Link
+        to={listUrl.pathname as "/shipments"}
+        search={defaultParseSearch(listUrl.search) as never}
+        title="Opens the Shipment list filtered by activity date"
+        className={cn(
+          buttonVariants({ size: "sm", variant: "outline" }),
+          "gap-1.5",
+        )}
+      >
+        Open list
+        <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+      </Link>
+      <Link
+        to={pivotUrl.pathname as "/shipments"}
+        search={defaultParseSearch(pivotUrl.search) as never}
+        title="Opens the Shipment pivot filtered by activity date"
+        className={cn(
+          buttonVariants({ size: "sm", variant: "ghost" }),
+          "gap-1.5",
+        )}
+      >
+        Open pivot
+        <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+      </Link>
+    </Row>
+  );
 }
 
 /**
@@ -341,24 +498,15 @@ export function CarrierBreakdownTable({
             return (
               <TableRow
                 key={row.key}
-                tabIndex={0}
-                aria-selected={isHighlighted}
                 data-selected={isHighlighted || undefined}
                 className={cn(
-                  "cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                  "cursor-pointer transition-opacity focus-within:bg-fill-1/60",
                   isHighlighted && "bg-fill-1",
                   isDimmed && "opacity-55 hover:opacity-100",
                 )}
                 onClick={(e) => {
                   if ((e.target as HTMLElement).closest("a, button")) return;
                   onSelectCarrier(row);
-                }}
-                onKeyDown={(e) => {
-                  if ((e.target as HTMLElement).closest("a, button")) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelectCarrier(row);
-                  }
                 }}
               >
                 <TableCell
@@ -367,43 +515,14 @@ export function CarrierBreakdownTable({
                     isHighlighted ? "bg-fill-1" : "bg-card",
                   )}
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <ChartSwatch color={row.color} />
-                    <ShipmentPartyMark
-                      name={row.label}
-                      logoUrl={logoUrl}
-                      kind={markKind}
-                    />
-                    {row.role === "named" && isNamedCarrierKey(row.key) ? (
-                      <span className="min-w-0 truncate font-medium text-foreground-strong">
-                        <EntityRefLink
-                          entity="vendor"
-                          id={row.key}
-                          name={row.label}
-                          bare
-                        />
-                      </span>
-                    ) : (
-                      <span className="min-w-0 truncate font-medium text-foreground-strong">
-                        {row.label}
-                      </span>
-                    )}
-                    <PlotSeriesRoleBadge series={{ role: row.role }} />
-                    {onInspectCarrier && row.volumeSeries ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        className="ms-auto hidden text-muted-foreground sm:inline-flex"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInspectCarrier(row);
-                        }}
-                      >
-                        Inspect
-                      </Button>
-                    ) : null}
-                  </div>
+                  <CarrierBreakdownLabelCell
+                    row={row}
+                    logoUrl={logoUrl}
+                    markKind={markKind}
+                    isHighlighted={isHighlighted}
+                    onSelectCarrier={onSelectCarrier}
+                    onInspectCarrier={onInspectCarrier}
+                  />
                 </TableCell>
                 <TableCell className="text-right font-mono tabular-nums">
                   {row.volumeCount !== null ? (
@@ -917,60 +1036,14 @@ export function ShipmentContributingTable({
               )}
             </p>
           </div>
-          <Row gap="xs" align="center" className="flex-wrap">
-            <Picker
-              mode="segmented"
-              compact
-              label="Row inclusion"
-              value={exclusionFilter ? "excluded" : inclusion}
-              onValueChange={(v) => {
-                const next = v as ShipmentTimingInclusion;
-                onInclusionChange(next);
-              }}
-              options={[
-                {
-                  value: "all",
-                  label: rowsData
-                    ? `All (${formatCount(rowsData.totalCohort)})`
-                    : "All",
-                },
-                {
-                  value: "eligible",
-                  label: rowsData
-                    ? `Measured (${formatCount(rowsData.eligibleCount)})`
-                    : "Measured",
-                },
-                {
-                  value: "excluded",
-                  label: rowsData
-                    ? `Excluded (${formatCount(rowsData.excludedCount)})`
-                    : "Excluded",
-                },
-              ]}
-            />
-            <a
-              href={listHref}
-              title="Opens the Shipment list filtered by activity date"
-              className={cn(
-                buttonVariants({ size: "sm", variant: "outline" }),
-                "gap-1.5",
-              )}
-            >
-              Open list
-              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-            </a>
-            <a
-              href={pivotHref}
-              title="Opens the Shipment pivot filtered by activity date"
-              className={cn(
-                buttonVariants({ size: "sm", variant: "ghost" }),
-                "gap-1.5",
-              )}
-            >
-              Open pivot
-              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-            </a>
-          </Row>
+          <ShipmentTableHeaderControls
+            rowsData={rowsData}
+            exclusionFilter={exclusionFilter}
+            inclusion={inclusion}
+            onInclusionChange={onInclusionChange}
+            listHref={listHref}
+            pivotHref={pivotHref}
+          />
         </Row>
 
         {appliedCarrierLabel || exclusionFilter ? (
@@ -982,7 +1055,7 @@ export function ShipmentContributingTable({
                   type="button"
                   onClick={onClearAppliedCarrier}
                   aria-label={`Clear carrier filter ${appliedCarrierLabel}`}
-                  className="hover:text-foreground-strong"
+                  className="relative inline-flex items-center justify-center rounded-xs px-0.5 hover:text-foreground-strong focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-1/2 pointer-coarse:after:content-['']"
                 >
                   ×
                 </button>
@@ -995,7 +1068,7 @@ export function ShipmentContributingTable({
                   type="button"
                   onClick={() => onSelectExclusion(null)}
                   aria-label="Clear exclusion filter"
-                  className="hover:text-foreground-strong"
+                  className="relative inline-flex items-center justify-center rounded-xs px-0.5 hover:text-foreground-strong focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-1/2 pointer-coarse:after:content-['']"
                 >
                   ×
                 </button>
@@ -1017,7 +1090,7 @@ export function ShipmentContributingTable({
                   type="button"
                   aria-label={`Filter excluded by ${formatExclusionReason(item.reason)} (${formatCount(item.count)})`}
                   onClick={() => onSelectExclusion(active ? null : item.reason)}
-                  className="focus-visible:outline-none"
+                  className="rounded-chip focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                 >
                   <Badge
                     variant={active ? "warning" : "outline"}

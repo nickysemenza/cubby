@@ -53,6 +53,7 @@ import {
 } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { StatusText } from "~/ui/primitives/status-text";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import {
   ColumnHeader,
@@ -1108,7 +1109,15 @@ export function UnknownSendersTable({
               mono: true,
             }),
             cell: ({ row: { original: row } }) => (
-              <span className="truncate font-mono text-xs">{row.sender}</span>
+              <LazyTooltip content={row.sender}>
+                <button
+                  type="button"
+                  title={row.sender}
+                  className="block max-w-full cursor-help truncate border-0 bg-transparent p-0 text-left font-mono text-xs text-inherit focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {row.sender}
+                </button>
+              </LazyTooltip>
             ),
           }),
         );

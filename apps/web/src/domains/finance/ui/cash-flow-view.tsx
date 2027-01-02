@@ -278,8 +278,8 @@ function ScenarioEditor({
         {touched && !parsed.success ? (
           <p className="my-0 basis-full text-xs text-destructive">
             {parsed.error.issues
-              .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
-              .join("; ")}
+              .map((issue) => formatScenarioIssue(issue))
+              .join(". ")}
           </p>
         ) : null}
         {full ? (
@@ -455,9 +455,32 @@ export function CashFlowView({
   );
 }
 
+function formatScenarioIssue(issue: {
+  path: readonly PropertyKey[];
+  message: string;
+}): string {
+  const field = String(issue.path[0] ?? "");
+  if (field === "label" || field === "name") return "Enter a scenario label";
+  if (field === "amount") return "Enter an amount greater than $0";
+  if (field === "date") return "Choose a valid start date";
+  if (field === "until") return "End date must be on or after the start date";
+  return issue.message;
+}
+
+function formatSignedDelta(value: number): string {
+  if (Math.round(value * 100) === 0) return formatCurrency(0);
+  return value > 0 ? `+${formatCurrency(value)}` : formatCurrency(value);
+}
+
 const PENDING_BAND = { pending: true, content: null } as const;
 
-const FAILED_BAND = { content: "—" } as const;
+const FAILED_BAND = {
+  content: (
+    <Description className="my-0">
+      Unavailable while projection failed to load.
+    </Description>
+  ),
+} as const;
 
 /** Static figures and pending bands, or a failed read, around the live scenario editor. */
 function CashFlowPlaceholder({
@@ -637,7 +660,7 @@ function CashFlowProjection({
             ? ` · ${countLabel(data.history.incompleteMonths, "incomplete historical month")}`
             : ""}
           {scenarioCount > 0 && scenarioDelta !== 0
-            ? ` · scenarios shift outflow by ${scenarioDelta > 0 ? "+" : "−"}${formatCurrency(Math.abs(scenarioDelta))}`
+            ? ` · scenarios shift outflow by ${formatSignedDelta(scenarioDelta)}`
             : ""}
         </p>
         <Disclosure summary="How calculated" className="text-xs">
@@ -668,8 +691,9 @@ function CashFlowProjection({
               {countLabel(data.estimateCoverage.excludedProjects, "project")}{" "}
               excluded by status or the not-started filter. Parent project
               estimates cover sub-projects unless marked extra. Unpriced
-              expenses contribute $0 and mark their month incomplete; import
-              completeness is unknown.
+              expenses are excluded from dollar totals and mark their month
+              incomplete; months with only unpriced expenses read Unpriced
+              rather than $0. Import completeness is unknown.
               {data.totals.upperEstimateExtra > 0
                 ? ` Upper project estimates add up to ${formatCurrency(data.totals.upperEstimateExtra)} across all projects.`
                 : ""}
@@ -715,7 +739,7 @@ function CashFlowProjection({
                 {
                   label: "Modeled outflow",
                   context:
-                    formatCurrency(
+                    formatSignedDelta(
                       data.totals.horizonOutflow -
                         data.totals.currentPlanOutflow,
                     ) + " change from plan",
@@ -906,9 +930,16 @@ function HistoricalSpending({ data }: { data: CashFlowProjectionOut }) {
               {monthLabel(row.month)}
             </Link>
           )),
-          col.number("Recorded net", (row) => tableMoney(row.recorded), {
-            unit: "$",
-          }),
+          col.number(
+            "Recorded net",
+            (row) =>
+              row.hasRecordedAmounts
+                ? tableMoney(row.recorded)
+                : row.hasUnpricedExpenses
+                  ? "Unpriced"
+                  : "—",
+            { unit: "$" },
+          ),
           col.text("Ledger coverage", (row) =>
             row.hasUnpricedExpenses
               ? "Contains unpriced expenses"

@@ -9,7 +9,7 @@ import {
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AnalyticsRangeControls,
@@ -40,6 +40,7 @@ import { InfoIcon } from "~/ui/icons/info.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -184,8 +185,16 @@ function HighlightFilterBar({
           >
             Filter report
           </Button>
-          <Button type="button" size="xs" variant="ghost" onClick={onClear}>
-            Clear (Esc)
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-keyshortcuts="Escape"
+            onClick={onClear}
+            className="gap-1.5"
+          >
+            <span>Clear</span>
+            <Kbd>Esc</Kbd>
           </Button>
         </Row>
       </Row>
@@ -224,6 +233,9 @@ function AppliedFilterChips({
   ) {
     return null;
   }
+  const removeButtonClass =
+    "relative inline-flex items-center justify-center rounded-xs px-0.5 hover:text-foreground-strong focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-1/2 pointer-coarse:after:content-['']";
+
   return (
     <Row gap="xs" align="center" className="flex-wrap px-0.5 text-xs">
       <span className="font-medium text-muted-foreground">Report filters:</span>
@@ -234,7 +246,7 @@ function AppliedFilterChips({
             type="button"
             aria-label={`Remove carrier filter ${appliedCarrierLabel}`}
             onClick={onClearCarrier}
-            className="hover:text-foreground-strong"
+            className={removeButtonClass}
           >
             ×
           </button>
@@ -253,7 +265,7 @@ function AppliedFilterChips({
             type="button"
             aria-label="Remove delivery date filter"
             onClick={onClearDelivery}
-            className="hover:text-foreground-strong"
+            className={removeButtonClass}
           >
             ×
           </button>
@@ -272,7 +284,7 @@ function AppliedFilterChips({
             type="button"
             aria-label="Remove activity date filter"
             onClick={onClearActivity}
-            className="hover:text-foreground-strong"
+            className={removeButtonClass}
           >
             ×
           </button>
@@ -285,7 +297,7 @@ function AppliedFilterChips({
             type="button"
             aria-label="Remove exclusion filter"
             onClick={onClearExclusion}
-            className="hover:text-foreground-strong"
+            className={removeButtonClass}
           >
             ×
           </button>
@@ -374,9 +386,13 @@ function TimingReportHeader({
                   displayedDeliveryTo,
                 )}
               </span>
-              <span aria-hidden="true">·</span>
+              <span aria-hidden="true" className="hidden sm:inline">
+                ·
+              </span>
               <span>{timingSpec.dateBasisLabel}</span>
-              <span aria-hidden="true">·</span>
+              <span aria-hidden="true" className="hidden sm:inline">
+                ·
+              </span>
               <span>
                 {volumeError
                   ? "Activity volume unavailable"
@@ -393,20 +409,31 @@ function TimingReportHeader({
             </Row>
           </Stack>
 
-          <Row gap="xs" align="center" className="flex-wrap">
-            <Picker
-              mode="segmented"
-              compact
-              label="Timing measure"
-              value={timingView}
-              onValueChange={(value) =>
-                onChangeView(value as ShipmentTimingViewId)
-              }
-              options={SHIPMENT_TIMING_VIEW_ORDER.map((id) => ({
-                value: id,
-                label: SHIPMENT_TIMING_VIEWS[id].shortLabel,
-              }))}
-            />
+          <Row gap="xs" align="center" className="max-w-full flex-wrap">
+            {(() => {
+              const timingPickerProps = {
+                compact: true,
+                label: "Timing measure",
+                value: timingView,
+                onValueChange: (value: string | null) => {
+                  if (value) onChangeView(value as ShipmentTimingViewId);
+                },
+                options: SHIPMENT_TIMING_VIEW_ORDER.map((id) => ({
+                  value: id,
+                  label: SHIPMENT_TIMING_VIEWS[id].shortLabel,
+                })),
+              };
+              return (
+                <>
+                  <div className="sm:hidden">
+                    <Picker mode="choose" {...timingPickerProps} />
+                  </div>
+                  <div className="hidden sm:block">
+                    <Picker mode="segmented" {...timingPickerProps} />
+                  </div>
+                </>
+              );
+            })()}
             <Button
               type="button"
               size="sm"
@@ -484,7 +511,7 @@ function TimingReportHeader({
                           onClick={() =>
                             onToggleExclusion(active ? null : reason)
                           }
-                          className="focus-visible:outline-none"
+                          className="rounded-chip focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                         >
                           <Badge
                             variant={active ? "warning" : "outline"}
@@ -630,7 +657,7 @@ function TimingTrendSection({
                 type="button"
                 onClick={() => onHighlightBucket(bucket)}
                 className={cn(
-                  "rounded px-1 font-mono tabular-nums hover:bg-fill-1",
+                  "rounded-chip px-1 font-mono tabular-nums hover:bg-fill-1",
                   isHighlighted &&
                     "bg-fill-2 font-medium text-foreground-strong",
                 )}
@@ -975,6 +1002,34 @@ function buildCarrierLogoMap(
   return map;
 }
 
+function useCopiedLinkState(search: ShipmentsInsightsSearch) {
+  const [copiedLink, setCopiedLink] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const handleCopyLink = async () => {
+    const relative = buildShipmentsInsightsUrl(
+      window.location.pathname,
+      search,
+    );
+    const fullUrl = new URL(relative, window.location.origin).toString();
+    const ok = await copyTextWithToast(fullUrl, "Copied report link");
+    if (ok) {
+      setCopiedLink(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setCopiedLink(false);
+      }, 1800);
+    }
+  };
+  return { copiedLink, handleCopyLink };
+}
+
 export function ShipmentsInsights({
   search,
   onSearchChange,
@@ -1032,7 +1087,7 @@ export function ShipmentsInsights({
   const [highlightedBucket, setHighlightedBucket] =
     useState<HighlightedBucket | null>(null);
   const [showMethodology, setShowMethodology] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const { copiedLink, handleCopyLink } = useCopiedLinkState(search);
 
   const timingSpec = SHIPMENT_TIMING_VIEWS[timingView];
 
@@ -1399,19 +1454,6 @@ export function ShipmentsInsights({
       exclusion: undefined,
       inclusion: undefined,
     });
-
-  const handleCopyLink = async () => {
-    const relative = buildShipmentsInsightsUrl(
-      window.location.pathname,
-      search,
-    );
-    const fullUrl = new URL(relative, window.location.origin).toString();
-    const ok = await copyTextWithToast(fullUrl, "Copied report link");
-    if (ok) {
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 1800);
-    }
-  };
 
   const exploreScope = {
     from: analyticsWindow.storedFrom,

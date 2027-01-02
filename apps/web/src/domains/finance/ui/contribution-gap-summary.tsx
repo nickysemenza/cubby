@@ -193,28 +193,16 @@ function ContributionGapSummary({
             <div className="flex flex-wrap items-start justify-between gap-3 px-3.5 py-2.5">
               <div className="flex min-w-0 grow basis-48 items-start gap-2">
                 {group.hasExpandableRecords ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-expanded={isOpen}
-                    aria-controls={panelId}
-                    aria-label={`${isOpen ? "Collapse" : "Expand"} ${group.label}`}
-                    onClick={() => toggle(group.code)}
-                    className="mt-0.5 shrink-0"
+                  <span
+                    aria-hidden="true"
+                    className="mt-1 inline-flex size-5 shrink-0 items-center justify-center text-muted-foreground"
                   >
                     {isOpen ? (
-                      <ChevronDownIcon
-                        className="size-3.5"
-                        aria-hidden="true"
-                      />
+                      <ChevronDownIcon className="size-3.5" />
                     ) : (
-                      <ChevronRightIcon
-                        className="size-3.5"
-                        aria-hidden="true"
-                      />
+                      <ChevronRightIcon className="size-3.5" />
                     )}
-                  </Button>
+                  </span>
                 ) : (
                   <span
                     className="mt-1 inline-flex size-5 shrink-0 items-center justify-center"

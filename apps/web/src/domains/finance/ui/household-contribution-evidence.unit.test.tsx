@@ -218,10 +218,10 @@ describe("ContributionTermEvidenceTable", () => {
     ).toHaveAttribute("href", "/finance/expenses/EXP-2A3B");
     expect(screen.getByText("Shared groceries")).toBeVisible();
     expect(screen.getByText("Split")).toBeVisible();
-    expect(screen.getByText("$60.00")).toBeVisible();
+    expect(screen.getByText("60.00")).toBeVisible();
     expect(
       screen.getByText(/Authoritative total/).closest("tr"),
-    ).toHaveTextContent("$160.00");
+    ).toHaveTextContent("160.00");
 
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
     expect(onLoadMore).toHaveBeenCalledTimes(1);
@@ -249,7 +249,7 @@ describe("ContributionTermEvidenceTable", () => {
     expect(screen.getByText("1 leg")).toBeVisible();
     expect(
       screen.getByText("Authoritative total").closest("tr"),
-    ).toHaveTextContent("$45.75");
+    ).toHaveTextContent("45.75");
   });
 });
 

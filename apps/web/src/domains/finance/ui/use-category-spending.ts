@@ -67,6 +67,7 @@ export function useCategorySpending<
     const cents = new Map<string, number>();
     const suggestedCents = new Map<string, number>();
     const incomplete = new Set<string>();
+    const unpricedCounts = new Map<string, number>();
     if (
       analysis.data?.status !== "ready" ||
       taxonomy.isLoading ||
@@ -86,10 +87,16 @@ export function useCategorySpending<
             id,
             (suggestedCents.get(id) ?? 0) + suggestedAmountCents,
           );
-        if (cell.current.unpricedCount > 0) incomplete.add(id);
+        if (cell.current.unpricedCount > 0) {
+          incomplete.add(id);
+          unpricedCounts.set(
+            id,
+            (unpricedCounts.get(id) ?? 0) + cell.current.unpricedCount,
+          );
+        }
       },
     );
-    return { cents, suggestedCents, incomplete };
+    return { cents, suggestedCents, incomplete, unpricedCounts };
   }, [analysis.data, taxonomy.records, taxonomy.isLoading, taxonomy.error]);
   return {
     totals,

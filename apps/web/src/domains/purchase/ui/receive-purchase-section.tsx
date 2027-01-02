@@ -12,6 +12,7 @@ import {
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
+import { formatCount } from "~/lib/number-format";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -79,6 +80,12 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
           />
         ))}
       </div>
+      {lines.totalCount != null && lines.totalCount > lines.records.length ? (
+        <Description size="xs">
+          Showing {formatCount(lines.records.length)} of{" "}
+          {formatCount(lines.totalCount)} lines with a product.
+        </Description>
+      ) : null}
       {receiving ? (
         <ReceiveExpenseDialog
           open
@@ -109,7 +116,14 @@ const ReceiveLine: FC<{
       className="px-2 py-1.5 transition-colors hover:bg-muted/40"
     >
       <span className="flex min-w-0 grow basis-48 flex-wrap items-center gap-1.5 text-sm wrap-anywhere">
-        {line.name !== line.productName ? line.name : null}
+        {line.name !== line.productName ? (
+          <>
+            <span>{line.name}</span>
+            <span aria-hidden="true" className="text-muted-foreground">
+              ·
+            </span>
+          </>
+        ) : null}
         <EntityRefLink
           entity="product"
           id={productId}

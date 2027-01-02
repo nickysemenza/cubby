@@ -28,7 +28,7 @@ import {
 } from "~/entity/table/list-workbench";
 import { purchase as purchaseOperations } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
@@ -155,7 +155,11 @@ export function LinkProductsDialog({
               const value = info.getValue();
               return (
                 <FieldRecordValue record={info.row.original} field="price">
-                  {value === null ? <NoneValue /> : formatCurrency(value)}
+                  {value === null ? (
+                    <NoneValue />
+                  ) : (
+                    formatCurrency(value, 2, { fixedCents: true })
+                  )}
                 </FieldRecordValue>
               );
             },
@@ -190,13 +194,15 @@ export function LinkProductsDialog({
       summary={
         <Row align="center" gap="xs" className="mr-auto">
           {selected.size > 0 && <ActionGlyph outcome="link" />}
-          <Description size="xs">{selected.size} selected</Description>
+          <Description size="xs">
+            {formatCount(selected.size)} selected
+          </Description>
         </Row>
       }
       onCancel={() => resetAndClose(false)}
       primary={{
-        label: `Attach ${selected.size}`,
-        pendingLabel: "Attaching...",
+        label: `Attach ${formatCount(selected.size)}`,
+        pendingLabel: "Attaching…",
         pending: attach.isPending,
         disabled: selected.size === 0,
         onClick: () =>

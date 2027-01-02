@@ -89,12 +89,19 @@ const AMOUNT_CELL = "text-right font-mono text-xs tabular-nums";
 
 /** A ledger column figure that keeps zero quiet so movement stands out. */
 function ledgerAmount(value: number) {
-  const text = formatCurrency(value, 2, { fixedCents: true });
+  const text = formatCurrency(value, 2, { fixedCents: true }).replace("$", "");
   return Math.round(value * 100) === 0 ? (
     <span className="text-muted-foreground">{text}</span>
   ) : (
     text
   );
+}
+
+function formatSignedProse(value: number) {
+  const cents = Math.round(value * 100);
+  if (cents === 0) return formatCurrency(0);
+  if (cents > 0) return `+${formatCurrency(value)}`;
+  return formatCurrency(value);
 }
 
 function signedPositionCell(value: number, muted = false) {
@@ -107,7 +114,7 @@ function signedPositionCell(value: number, muted = false) {
         (muted || cents === 0) && "text-muted-foreground",
       )}
     >
-      {formatSignedPosition(value)}
+      {formatSignedPosition(value).replace("$", "")}
     </span>
   );
 }
@@ -138,24 +145,24 @@ export function accountingChecks(
       label: "Consumption equation",
       ok: consumptionComplete,
       value: consumptionComplete ? "Matches" : "Mismatch",
-      detail: `Attributed + unattributed = ${formatCurrency(data.checks.expenseTotal, 2, { fixedCents: true })}`,
+      detail: `Attributed + unattributed = ${formatCurrency(data.checks.expenseTotal)}`,
     },
     {
       label: "Funding equation",
       ok: fundingComplete,
       value: fundingComplete ? "Matches" : "Mismatch",
-      detail: `Attributed + unattributed = ${formatCurrency(data.checks.fundedExpenseTotal, 2, { fixedCents: true })}`,
+      detail: `Attributed + unattributed = ${formatCurrency(data.checks.fundedExpenseTotal)}`,
     },
     {
       label: "Transfers net to zero",
       ok: transfersNet,
-      value: formatCurrency(data.checks.transferNet, 2, { fixedCents: true }),
+      value: formatCurrency(data.checks.transferNet),
       detail: "Sent transfers equal received transfers",
     },
     {
       label: "Positions reconcile",
       ok: positionMatches,
-      value: formatSignedPosition(data.checks.positionNet),
+      value: formatSignedProse(data.checks.positionNet),
       detail: "Sum of positions = funded − consumed",
     },
   ];
@@ -235,6 +242,111 @@ export function buildContributionTakeaway(
   return `${formatCurrency(data.checks.expenseTotal)} tracked across ${countLabel(data.parties.length, "party")}`;
 }
 
+function SharedPoolSummaryCard({
+  data,
+  households,
+  memberSharedTotal,
+  unattributedOffset,
+  hasUnattributedOffset,
+}: {
+  data: HouseholdContributionLedgerOut;
+  households: readonly PartyRow[];
+  memberSharedTotal: number;
+  unattributedOffset: number;
+  hasUnattributedOffset: boolean;
+}) {
+  const sharedConsumed = households.reduce((sum, row) => sum + row.consumed, 0);
+  const sharedNetContribution = households.reduce(
+    (sum, row) => sum + row.netContribution,
+    0,
+  );
+  // Household netContribution = outlay + sent - received; negative means shared accounts retained net inflow.
+  const sharedRetained = -sharedNetContribution;
+  const sharedPoolTotal = households.reduce(
+    (sum, row) => sum + Math.abs(row.position),
+    0,
+  );
+  return (
+    <Panel tone="default" flush className="p-4">
+      <h2 className="text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
+        {households.length > 0 ? "Shared household pool" : "Group totals"}
+      </h2>
+      <p className="my-0.5 text-xs text-muted-foreground">
+        {households.length > 0
+          ? "Where member contributions go — not a deficit"
+          : "Whole-group cost and reconciliation summary"}
+      </p>
+      <p className="mt-2 font-mono text-xl font-normal tracking-[-0.02em] text-foreground-strong tabular-nums">
+        {formatCurrency(
+          households.length > 0 ? sharedPoolTotal : data.checks.expenseTotal,
+        )}
+      </p>
+
+      <dl className="mt-3 divide-y divide-hairline text-xs">
+        {households.length > 0 ? (
+          <>
+            <div className="flex items-baseline justify-between gap-3 py-1.5">
+              <dt className="text-muted-foreground">
+                Shared household consumption
+              </dt>
+              <dd className="font-mono text-foreground-strong tabular-nums">
+                {formatCurrency(sharedConsumed)}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3 py-1.5">
+              <dt className="text-muted-foreground">
+                {sharedRetained >= 0
+                  ? "Net retained in shared accounts"
+                  : "Net drawn from shared accounts"}
+              </dt>
+              <dd className="font-mono text-foreground-strong tabular-nums">
+                {formatCurrency(Math.abs(sharedRetained))}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3 py-1.5">
+              <dt className="text-muted-foreground">Funded by members</dt>
+              <dd className="font-mono font-medium text-positive tabular-nums">
+                {formatCurrency(memberSharedTotal)}
+              </dd>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-baseline justify-between gap-3 py-1.5">
+              <dt className="text-muted-foreground">Attributed consumption</dt>
+              <dd className="font-mono text-foreground-strong tabular-nums">
+                {formatCurrency(data.checks.consumedTotal)}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3 py-1.5">
+              <dt className="text-muted-foreground">Initial outlays</dt>
+              <dd className="font-mono text-foreground-strong tabular-nums">
+                {formatCurrency(data.checks.fundedTotal)}
+              </dd>
+            </div>
+          </>
+        )}
+
+        {hasUnattributedOffset ? (
+          <div className="flex items-baseline justify-between gap-3 py-1.5">
+            <dt className="text-muted-foreground">
+              Unattributed offset (
+              {formatCurrency(data.unattributed.consumption)} −{" "}
+              {Math.round(data.unattributed.funding * 100) < 0
+                ? `(${formatCurrency(data.unattributed.funding)})`
+                : formatCurrency(data.unattributed.funding)}
+              )
+            </dt>
+            <dd className="font-mono font-medium text-warning-ink tabular-nums">
+              {formatSignedProse(unattributedOffset)}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+    </Panel>
+  );
+}
+
 /**
  * Shared-Pot Split 2-column hero:
  * - Left: Member share of shared funding (50/50 split bar + clickable member tiles)
@@ -253,19 +365,9 @@ function SharedPotSplitHero({
   expandedPartyId: string | null;
   onSelectParty: (partyId: string) => void;
 }) {
+  const isSharedFundingPot =
+    households.length > 0 && allMembersPositive(members);
   const memberSharedTotal = members.reduce((sum, row) => sum + row.position, 0);
-
-  const sharedConsumed = households.reduce((sum, row) => sum + row.consumed, 0);
-  const sharedNetContribution = households.reduce(
-    (sum, row) => sum + row.netContribution,
-    0,
-  );
-  // Household netContribution = outlay + sent - received; negative means shared accounts retained net inflow.
-  const sharedRetained = -sharedNetContribution;
-  const sharedPoolTotal = households.reduce(
-    (sum, row) => sum + Math.abs(row.position),
-    0,
-  );
   const unattributedOffset =
     data.unattributed.consumption - data.unattributed.funding;
   const hasUnattributedOffset = Math.round(unattributedOffset * 100) !== 0;
@@ -275,16 +377,22 @@ function SharedPotSplitHero({
       <Panel tone="default" flush className="flex flex-col justify-between p-4">
         <div>
           <h2 className="text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
-            Member share of shared funding
+            {isSharedFundingPot
+              ? "Member share of shared funding"
+              : "Member net positions"}
           </h2>
           <p className="my-0.5 text-xs text-muted-foreground">
-            Net contribution above each member&apos;s personal consumption
+            {isSharedFundingPot
+              ? "Net contribution above each member's personal consumption"
+              : "Net imbalance across recorded member positions"}
           </p>
-          <p className="mt-2 font-mono text-xl font-medium tracking-[-0.02em] text-foreground-strong tabular-nums">
-            {formatCurrency(memberSharedTotal, 2, { fixedCents: true })}
+          <p className="mt-2 font-mono text-xl font-normal tracking-[-0.02em] text-foreground-strong tabular-nums">
+            {isSharedFundingPot
+              ? formatCurrency(memberSharedTotal)
+              : formatSignedProse(memberSharedTotal)}
           </p>
 
-          {allMembersPositive(members) ? (
+          {isSharedFundingPot ? (
             <div className="mt-3 space-y-1.5">
               <div className="relative">
                 <figure
@@ -361,8 +469,10 @@ function SharedPotSplitHero({
           ) : (
             <p className="mt-3 text-xs text-muted-foreground">
               {members.every((row) => Math.round(row.position * 100) === 0)
-                ? "All members are settled at $0.00 for this range."
-                : "Click a member below to inspect their full funding and consumption equation."}
+                ? "All members are settled at $0 for this range."
+                : hasUnattributedOffset
+                  ? "Net imbalance reflects the unattributed offset. Click a member below to inspect their full equation."
+                  : "Click a member below to inspect their full funding and consumption equation."}
             </p>
           )}
         </div>
@@ -411,7 +521,7 @@ function SharedPotSplitHero({
                       cents === 0 && "text-muted-foreground",
                     )}
                   >
-                    {formatSignedPosition(row.position)}
+                    {formatSignedProse(row.position)}
                   </div>
                   <div className="mt-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
                     {formatCurrency(row.netContribution)} net −{" "}
@@ -424,100 +534,13 @@ function SharedPotSplitHero({
         ) : null}
       </Panel>
 
-      <Panel tone="default" flush className="p-4">
-        <h2 className="text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
-          Shared household pool
-        </h2>
-        <p className="my-0.5 text-xs text-muted-foreground">
-          {households.length > 0
-            ? "Where member contributions go — not a deficit"
-            : "Whole-group cost and reconciliation summary"}
-        </p>
-        <p className="mt-2 font-mono text-xl font-medium tracking-[-0.02em] text-foreground-strong tabular-nums">
-          {formatCurrency(
-            households.length > 0 ? sharedPoolTotal : data.checks.expenseTotal,
-            2,
-            { fixedCents: true },
-          )}
-        </p>
-
-        <dl className="mt-3 divide-y divide-hairline text-xs">
-          {households.length > 0 ? (
-            <>
-              <div className="flex items-baseline justify-between gap-3 py-1.5">
-                <dt className="text-muted-foreground">
-                  Shared household consumption
-                </dt>
-                <dd className="font-mono text-foreground-strong tabular-nums">
-                  {formatCurrency(sharedConsumed, 2, { fixedCents: true })}
-                </dd>
-              </div>
-              <div className="flex items-baseline justify-between gap-3 py-1.5">
-                <dt className="text-muted-foreground">
-                  {sharedRetained >= 0
-                    ? "Net retained in shared accounts"
-                    : "Net drawn from shared accounts"}
-                </dt>
-                <dd className="font-mono text-foreground-strong tabular-nums">
-                  {formatCurrency(Math.abs(sharedRetained), 2, {
-                    fixedCents: true,
-                  })}
-                </dd>
-              </div>
-              <div className="flex items-baseline justify-between gap-3 py-1.5">
-                <dt className="text-muted-foreground">Funded by members</dt>
-                <dd className="font-mono font-medium text-positive tabular-nums">
-                  {formatCurrency(memberSharedTotal, 2, { fixedCents: true })}
-                </dd>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="flex items-baseline justify-between gap-3 py-1.5">
-                <dt className="text-muted-foreground">
-                  Attributed consumption
-                </dt>
-                <dd className="font-mono text-foreground-strong tabular-nums">
-                  {formatCurrency(data.checks.consumedTotal, 2, {
-                    fixedCents: true,
-                  })}
-                </dd>
-              </div>
-              <div className="flex items-baseline justify-between gap-3 py-1.5">
-                <dt className="text-muted-foreground">Initial outlays</dt>
-                <dd className="font-mono text-foreground-strong tabular-nums">
-                  {formatCurrency(data.checks.fundedTotal, 2, {
-                    fixedCents: true,
-                  })}
-                </dd>
-              </div>
-            </>
-          )}
-
-          {hasUnattributedOffset ? (
-            <div className="flex items-baseline justify-between gap-3 py-1.5">
-              <dt className="text-muted-foreground">
-                Unattributed offset (
-                {formatCurrency(data.unattributed.consumption, 2, {
-                  fixedCents: true,
-                })}{" "}
-                −{" "}
-                {Math.round(data.unattributed.funding * 100) < 0
-                  ? `(${formatCurrency(data.unattributed.funding, 2, {
-                      fixedCents: true,
-                    })})`
-                  : formatCurrency(data.unattributed.funding, 2, {
-                      fixedCents: true,
-                    })}
-                )
-              </dt>
-              <dd className="font-mono font-medium text-warning-ink tabular-nums">
-                {formatSignedPosition(unattributedOffset)}
-              </dd>
-            </div>
-          ) : null}
-        </dl>
-      </Panel>
+      <SharedPoolSummaryCard
+        data={data}
+        households={households}
+        memberSharedTotal={memberSharedTotal}
+        unattributedOffset={unattributedOffset}
+        hasUnattributedOffset={hasUnattributedOffset}
+      />
     </div>
   );
 }
@@ -848,19 +871,25 @@ function HouseholdContributionLedgerReport({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="sticky left-0 z-10 w-48 bg-sheet">
+                  <TableHead className="sticky left-0 z-10 w-48 bg-sheet pl-8">
                     Party
                   </TableHead>
                   <TableHead className="w-28 text-right">
-                    Initial outlay
+                    Initial outlay ($)
                   </TableHead>
-                  <TableHead className="w-24 text-right">Sent</TableHead>
-                  <TableHead className="w-24 text-right">Received</TableHead>
+                  <TableHead className="w-24 text-right">Sent ($)</TableHead>
+                  <TableHead className="w-24 text-right">
+                    Received ($)
+                  </TableHead>
                   <TableHead className="w-32 border-s border-border text-right">
-                    Contribution
+                    Contribution ($)
                   </TableHead>
-                  <TableHead className="w-28 text-right">Consumed</TableHead>
-                  <TableHead className="w-28 text-right">Position</TableHead>
+                  <TableHead className="w-28 text-right">
+                    Consumed ($)
+                  </TableHead>
+                  <TableHead className="w-28 text-right">
+                    Position ($)
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -880,7 +909,7 @@ function HouseholdContributionLedgerReport({
                         <Fragment key={row.party.id}>
                           <TableRow
                             onClick={() => toggleParty(row.party.id)}
-                            className="cursor-pointer hover:bg-fill-1"
+                            className="cursor-pointer focus-within:bg-fill-1 hover:bg-fill-1"
                           >
                             <TableCell className="sticky left-0 z-10 bg-sheet">
                               <div className="flex items-start gap-2">
@@ -1071,47 +1100,51 @@ export function HouseholdContributionLedger({
 
   return (
     <Stack gap="lg" className={FRAME}>
-      <Row align="end" wrap gap="sm" className="border-b border-border pb-3">
-        <label className="grid gap-1 text-xs" htmlFor={sinceId}>
-          <span className="text-muted-foreground">From</span>
-          <DatePickerInput
-            id={sinceId}
-            value={since}
-            onChange={handleSinceChange}
-            clearable
-            placeholder="All time"
-          />
-        </label>
-        <label className="grid gap-1 text-xs" htmlFor={asOfId}>
-          <span className="text-muted-foreground">As of</span>
-          <DatePickerInput
-            id={asOfId}
-            value={asOf}
-            onChange={handleAsOfChange}
-            clearable={false}
-            placeholder="Today"
-          />
-        </label>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => onRangeChange({ since: null })}
-          disabled={since === null}
-        >
-          All time
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => onRangeChange({ asOf: null })}
-          disabled={asOf === null}
-        >
-          <TransferIcon className="size-3" />
-          Today
-        </Button>
-      </Row>
+      <div className="flex flex-wrap items-end gap-3 border-b border-border pb-3">
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-end">
+          <label className="grid gap-1 text-xs" htmlFor={sinceId}>
+            <span className="text-muted-foreground">From</span>
+            <DatePickerInput
+              id={sinceId}
+              value={since}
+              onChange={handleSinceChange}
+              clearable
+              placeholder="All time"
+            />
+          </label>
+          <label className="grid gap-1 text-xs" htmlFor={asOfId}>
+            <span className="text-muted-foreground">As of</span>
+            <DatePickerInput
+              id={asOfId}
+              value={asOf}
+              onChange={handleAsOfChange}
+              clearable={false}
+              placeholder="Today"
+            />
+          </label>
+        </div>
+        <Row align="center" gap="xs">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onRangeChange({ since: null })}
+            disabled={since === null}
+          >
+            All time
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onRangeChange({ asOf: null })}
+            disabled={asOf === null}
+          >
+            <TransferIcon className="size-3" />
+            Today
+          </Button>
+        </Row>
+      </div>
 
       <QuerySection
         key={hashKey(options.queryKey)}

@@ -41,6 +41,7 @@ import { TransferIcon } from "~/ui/icons/transfer.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
 import { Row } from "~/ui/surfaces/row";
@@ -133,6 +134,7 @@ const EMPTY_AGGREGATE: ExpenseAnalyzeAggregate = {
 function ExpenseAnalysisResult({
   isLoading,
   isError,
+  error,
   data,
   filters,
   metric,
@@ -142,6 +144,7 @@ function ExpenseAnalysisResult({
 }: {
   isLoading: boolean;
   isError: boolean;
+  error: unknown;
   data: ExpenseAnalyzeOut | undefined;
   filters: ExpenseFilters;
   metric: ExpenseAnalyzeMetric;
@@ -158,16 +161,11 @@ function ExpenseAnalysisResult({
   }
   if (isError) {
     return (
-      <Row
-        align="center"
-        gap="sm"
-        className="border border-destructive/30 p-4 text-sm"
-      >
-        Couldn&apos;t load this analysis.
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          Retry
-        </Button>
-      </Row>
+      <InlineLoadFailure
+        title="expense analysis"
+        error={error}
+        onRetry={onRetry}
+      />
     );
   }
   if (data?.status === "too_large") {
@@ -362,7 +360,9 @@ function expenseAnalyzeSuggestedBasis(
 
 function formatMetric(value: number | null, metric: ExpenseAnalyzeMetric) {
   if (value === null) return "—";
-  return metric === "count" ? formatCount(value) : formatCurrency(value);
+  return metric === "count"
+    ? formatCount(value)
+    : formatCurrency(value, 2, { fixedCents: true });
 }
 
 export function formatExpenseAnalyzeValue(
@@ -1310,6 +1310,7 @@ export function ExpenseAggregateExplorer({
       <ExpenseAnalysisResult
         isLoading={query.isLoading}
         isError={query.isError}
+        error={query.error}
         data={query.data}
         filters={filters}
         metric={metric}

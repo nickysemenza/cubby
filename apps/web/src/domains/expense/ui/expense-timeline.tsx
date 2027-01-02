@@ -8,7 +8,7 @@ import {
 } from "~/domains/finance/ui/money-timeline";
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { shiftPlainDate, shiftPlainDateMonths } from "~/lib/household-date";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 
 import { postingMonths } from "./charts/posting-months";
@@ -57,7 +57,7 @@ export function ExpenseTimeline({
               dateTo: shiftPlainDate(next, -1),
             }}
           >
-            Open expenses · {row.count}
+            Open expenses · {formatCount(row.count)}
           </Link>
         ) : null,
       });

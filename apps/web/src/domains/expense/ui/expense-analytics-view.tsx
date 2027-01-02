@@ -365,6 +365,11 @@ function ExpenseAnalytics({
           onOpenLedger={onOpenLedger}
         />
 
+        <p className="my-0 text-xs text-muted-foreground">
+          Tax, shipping, and fees follow the items they were charged on across
+          all breakdowns below.
+        </p>
+
         <ExpenseAnalyticsSections
           embedded={embedded}
           sections={[
@@ -388,7 +393,7 @@ function ExpenseAnalytics({
               id: "spending-category",
               title: "Spending by category",
               description:
-                "Net per root category. Tax, shipping, and fees follow the items they were charged on; Uncategorized and Unclassified close the total. Click a bar to open its rows in the Ledger.",
+                "Net per root category. Uncategorized and Unclassified close the total. Click a bar to open its rows in the Ledger.",
               content: (
                 <SpendingCategoryBreakdown
                   filters={filters}
@@ -400,8 +405,7 @@ function ExpenseAnalytics({
               id: "cost-type",
               pairs: true,
               title: "Spending by Cost Type",
-              description:
-                "Tax, shipping, and fees follow the items they were charged on.",
+              description: "Click a bar to filter Spending by Trade below.",
               content: (
                 <RankedBarBreakdown
                   data={byCostType.map((row) => ({
@@ -437,7 +441,7 @@ function ExpenseAnalytics({
                   Clear selection
                 </button>
               ) : (
-                "Tax, shipping, and fees follow the items they were charged on."
+                "Net spend grouped by trade."
               ),
               content: (
                 <TradeBarsAggregate
@@ -454,8 +458,7 @@ function ExpenseAnalytics({
             {
               id: "trade-cost-type",
               title: "Trade × Cost Type",
-              description:
-                "Tax, shipping, and fees follow the items they were charged on. Click a cell to filter the Ledger view.",
+              description: "Click a cell to filter the Ledger view.",
               content: (
                 <TradeCostMatrixAggregate
                   tradeCostMatrix={tradeCostMatrix}

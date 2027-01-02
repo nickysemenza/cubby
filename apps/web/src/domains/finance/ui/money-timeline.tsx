@@ -41,7 +41,9 @@ export interface MoneyMonth {
     pattern?: SunroomPattern;
     label: string;
     provenance?: string;
-    amount: number;
+    amount: number | null;
+    missingLabel?: string;
+    signed?: boolean;
     tone?: "positive" | "destructive";
     open?: () => void;
   }[];
@@ -51,7 +53,23 @@ export interface MoneyMonth {
 }
 
 const amount = (value: number | null) =>
-  value === null ? "—" : formatCurrency(value, 2, { fixedCents: true });
+  value === null ? "—" : formatCurrency(value);
+
+const signedAmount = (value: number) =>
+  Math.round(value * 100) === 0
+    ? formatCurrency(0)
+    : value > 0
+      ? `+${formatCurrency(value)}`
+      : formatCurrency(value);
+
+const formatDetailAmount = (
+  value: number | null,
+  missingLabel?: string,
+  signed?: boolean,
+) => {
+  if (value === null) return missingLabel ?? "—";
+  return signed ? signedAmount(value) : amount(value);
+};
 
 const tableAmount = (value: number | null) =>
   value === null
@@ -601,6 +619,8 @@ export function MoneyTimeline({
                 label,
                 provenance,
                 amount: value,
+                missingLabel,
+                signed,
                 tone,
                 open,
                 color,
@@ -646,7 +666,7 @@ export function MoneyTimeline({
                           : "shrink-0 font-mono tabular-nums"
                     }
                   >
-                    {amount(value)}
+                    {formatDetailAmount(value, missingLabel, signed)}
                   </dd>
                 </div>
               ),
@@ -735,6 +755,37 @@ export function MoneyTimeline({
   );
 }
 
+function formatReadoutStatus(
+  current: MoneyMonth,
+  scrubbing: boolean,
+  locked: boolean,
+  projection: boolean,
+  forecastCount: number,
+) {
+  if (!scrubbing) {
+    return projection ? `${forecastCount} forecast months` : "Window";
+  }
+  const kindSuffix =
+    current.kind === "history"
+      ? " (recorded)"
+      : current.kind === "forecast"
+        ? " (forecast)"
+        : "";
+  return `${locked ? "Pinned · " : "Preview · "}${monthLabel(current.month)}${kindSuffix}`;
+}
+
+function formatReadoutDelta(
+  scrubbing: boolean,
+  idleNote: string,
+  change: number | null,
+  previous: MoneyMonth | undefined,
+) {
+  if (!scrubbing) return idleNote;
+  if (change === null || !previous) return undefined;
+  const prefix = change > 0 ? "+" : change < 0 ? "−" : "";
+  return `${prefix}${amount(Math.abs(change))} vs ${monthLabel(previous.month)}`;
+}
+
 /** The live header: the window's total idle, the cursor month scrubbing. */
 function TimelineReadout({
   visible,
@@ -767,47 +818,37 @@ function TimelineReadout({
       ? current.value - previous.value
       : null;
   const idleNote = projection ? "projected outflow" : "net";
+  const deltaTone =
+    scrubbing && change ? (change > 0 ? "destructive" : "positive") : "muted";
+  const context = scrubbing
+    ? current.running !== null
+      ? `running ${amount(current.running)}`
+      : "recorded history"
+    : undefined;
   return (
-    <LiveReadout
-      className="py-1"
-      state={locked ? "locked" : scrubbing ? "scrub" : "idle"}
-      status={
-        scrubbing
-          ? (locked ? "Pinned · " : "Preview · ") +
-            monthLabel(current.month) +
-            (current.kind === "history"
-              ? " (recorded)"
-              : current.kind === "forecast"
-                ? " (forecast)"
-                : "")
-          : projection
-            ? `${totalPool.length} forecast months`
-            : "Window"
-      }
-      value={amount(scrubbing ? current.value : windowTotal)}
-      delta={
-        !scrubbing
-          ? idleNote
-          : change !== null && previous
-            ? `${change > 0 ? "+" : change < 0 ? "−" : ""}${amount(Math.abs(change))} vs ${monthLabel(previous.month)}`
-            : undefined
-      }
-      deltaTone={
-        scrubbing && change
-          ? change > 0
-            ? "destructive"
-            : "positive"
-          : "muted"
-      }
-      context={
-        scrubbing
-          ? current.running !== null
-            ? `running ${amount(current.running)}`
-            : "recorded history"
-          : "Hover to preview, click to pin, or use ←/→ keys"
-      }
-      onUnlock={onUnlock}
-      action={bridge}
-    />
+    <div className="space-y-0.5">
+      <LiveReadout
+        className="py-1"
+        state={locked ? "locked" : scrubbing ? "scrub" : "idle"}
+        status={formatReadoutStatus(
+          current,
+          scrubbing,
+          locked,
+          projection,
+          totalPool.length,
+        )}
+        value={amount(scrubbing ? current.value : windowTotal)}
+        delta={formatReadoutDelta(scrubbing, idleNote, change, previous)}
+        deltaTone={deltaTone}
+        context={context}
+        onUnlock={onUnlock}
+        action={bridge}
+      />
+      {!scrubbing ? (
+        <p className="my-0 text-2xs text-muted-foreground">
+          Hover to preview, click to pin, or use ←/→ keys
+        </p>
+      ) : null}
+    </div>
   );
 }

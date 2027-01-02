@@ -30,9 +30,8 @@ export function SpendingPaymentSummary({
           search={scope}
           className="inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring md:min-h-7"
         >
-          {formatCurrency(totalCents / 100, 2, { fixedCents: true })} from{" "}
-          {formatCount(count)} {count === 1 ? "order" : "orders"} with no
-          payment found
+          {formatCurrency(totalCents / 100)} from {formatCount(count)}{" "}
+          {count === 1 ? "order" : "orders"} with no payment found
         </Link>
       )}
     </p>

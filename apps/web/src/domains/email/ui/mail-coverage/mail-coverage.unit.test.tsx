@@ -342,7 +342,9 @@ describe("MailCoveragePage", () => {
     expect(within(health).getByText("Alex")).toBeInTheDocument();
     expect(within(health).getByText("Sam")).toBeInTheDocument();
     expect(within(health).getByText("Import off")).toBeInTheDocument();
-    expect(health.textContent).toContain("1 of Sam’s Shop orders is waiting");
+    expect(health.textContent).toContain(
+      "1 Shop order is waiting on Sam’s mailbox",
+    );
 
     // Turn on import for Sam invokes setMailImport with Sam's member shortcode.
     const turnOn = within(health).getByRole("button", {

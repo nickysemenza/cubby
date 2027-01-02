@@ -11,7 +11,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { shipment } from "~/integrations/tanstack-query/generated/domains/shipment.gen";
 import { formatPlainDate } from "~/lib/date-format";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -19,7 +19,9 @@ import {
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
 
 type Sale = ShipmentSalesOutput["sales"][number];
 type MoneyColumn = {
@@ -192,16 +194,22 @@ export function ShipmentsSalesPage() {
     {
       id: "gain",
       header: "Gain/loss",
-      cell: ({ gainMinor }) => <Gain value={gainMinor} />,
+      cell: ({ paidMinor, gainMinor }) =>
+        paidMinor !== null && gainMinor === null ? (
+          <LazyTooltip content="Some booked lines need clarification">
+            <button
+              type="button"
+              className="inline cursor-help border-0 bg-transparent p-0 text-muted-foreground underline decoration-border decoration-dotted underline-offset-2 focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              Unknown
+            </button>
+          </LazyTooltip>
+        ) : (
+          <Gain value={gainMinor} />
+        ),
       align: "right",
       headClassName: "w-24",
       headProps: { scope: "col" },
-      cellProps: ({ paidMinor, gainMinor }) => ({
-        title:
-          paidMinor !== null && gainMinor === null
-            ? "Some booked lines need clarification"
-            : undefined,
-      }),
     },
   ];
 
@@ -239,8 +247,8 @@ export function ShipmentsSalesPage() {
             {search.seller === undefined ? (
               "No sales recorded."
             ) : (
-              <>
-                No sales for this seller.
+              <Row align="center" gap="sm" wrap>
+                <span>No sales for this seller.</span>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -248,7 +256,7 @@ export function ShipmentsSalesPage() {
                 >
                   Show everyone
                 </Button>
-              </>
+              </Row>
             )}
           </div>
         ) : (
@@ -266,13 +274,14 @@ export function ShipmentsSalesPage() {
               aria-live="polite"
             >
               <span>
-                {data.summary.count}{" "}
+                {formatCount(data.summary.count)}{" "}
                 {data.summary.count === 1 ? "sale" : "sales"} ·{" "}
                 {fixedMoney(data.summary.netMinor)} net
               </span>
               <span className="flex gap-2">
                 <span>
-                  Gain/loss on {data.summary.knownCount} of {data.summary.count}{" "}
+                  Gain/loss on {formatCount(data.summary.knownCount)} of{" "}
+                  {formatCount(data.summary.count)}{" "}
                   {data.summary.count === 1 ? "sale" : "sales"}
                 </span>
                 <Gain value={data.summary.gainMinor} />

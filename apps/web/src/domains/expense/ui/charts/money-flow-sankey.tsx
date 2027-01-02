@@ -18,7 +18,11 @@ import {
 } from "~/lib/chart-theme";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
-import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
+import {
+  formatCompactCurrency,
+  formatCount,
+  formatCurrency,
+} from "~/lib/number-format";
 import { suggestedSpendText } from "~/lib/suggested-spend";
 import { ChartCard, ChartRows } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
@@ -197,7 +201,7 @@ export function MoneyFlowSankey({
           ) {
             const src = labels.get(item.data.source) ?? item.data.source;
             const tgt = labels.get(item.data.target) ?? item.data.target;
-            return `${escapeTooltipHtml(src)} → ${escapeTooltipHtml(tgt)} — <strong style="font-family:${tokens.fontMono};font-weight:500;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.data.value ?? item.value ?? 0)))}</strong>`;
+            return `${escapeTooltipHtml(src)} → ${escapeTooltipHtml(tgt)} — <strong style="font-family:${tokens.fontMono};font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.data.value ?? item.value ?? 0)))}</strong>`;
           }
           const id = item.data?.name ?? "";
           const suggested = suggestedSpendText(nodeById.get(id)?.suggestedNet);
@@ -252,7 +256,7 @@ export function MoneyFlowSankey({
   const excludedFooter =
     data && data.nonPositivePaths.length > 0 ? (
       <Disclosure
-        summary={`Excluded: ${data.nonPositivePaths.length} non-positive ${data.nonPositivePaths.length === 1 ? "path" : "paths"}`}
+        summary={`Excluded: ${formatCount(data.nonPositivePaths.length)} non-positive ${data.nonPositivePaths.length === 1 ? "path" : "paths"}`}
         meta={
           <span className="font-mono tabular-nums">
             {formatCurrency(data.totals.nonPositive, 2)}

@@ -166,7 +166,7 @@ function ExpenseReclassify({
         )}
       </div>
       {open && (
-        <div className="rounded-md border border-border bg-muted/20 p-3">
+        <div className="rounded-well border border-border bg-muted/20 p-3">
           {eligibleRows.length > 0 ? (
             <Stack gap="xs">
               {skippedCount > 0 && (
@@ -455,8 +455,8 @@ function buildExpensesLinkedTab(
                       name={workspace.spendingById.get(id)?.name}
                     />
                   ) : (
-                    <Badge variant="destructive" size="xs">
-                      Unclassified
+                    <Badge variant="warning" size="xs">
+                      Uncategorized
                     </Badge>
                   );
                 }),

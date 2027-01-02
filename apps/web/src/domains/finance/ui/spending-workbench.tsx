@@ -93,6 +93,7 @@ import { RefundIcon } from "~/ui/icons/refund.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- clickable category rows with stopPropagation drill/inspect controls
@@ -283,6 +284,35 @@ function SpendingControlBar({
   );
 }
 
+const isInitialLoading = (query: { isLoading: boolean; data: unknown }) =>
+  query.isLoading && !query.data;
+
+function buildExpensesKpiContext(
+  unpricedCount: number,
+  hasTotalSeries: boolean,
+  onReviewUnpriced?: () => void,
+): ReactNode {
+  if (unpricedCount <= 0) {
+    return hasTotalSeries ? "All lines priced" : "Settled expense lines";
+  }
+  if (onReviewUnpriced) {
+    return (
+      <button
+        type="button"
+        onClick={onReviewUnpriced}
+        className="text-left font-medium text-warning-ink hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        {formatCount(unpricedCount)} unpriced · Review ›
+      </button>
+    );
+  }
+  return (
+    <span className="font-medium text-warning-ink">
+      {formatCount(unpricedCount)} unpriced
+    </span>
+  );
+}
+
 /** The 4-cell Spending strip, read from the category request's rollup. */
 function buildSpendingKpis({
   totalSeries,
@@ -389,7 +419,7 @@ function buildSpendingKpis({
       icon: RefundIcon,
       value: hasCredits
         ? `−${formatPlotValue(creditsCents, "currency_cents")}`
-        : formatPlotValue(creditsCents ?? 0, "currency_cents"),
+        : formatPlotValue(creditsCents, "currency_cents"),
       money: true,
       tone: hasCredits ? "positive" : undefined,
       context: hasCredits ? (
@@ -420,26 +450,13 @@ function buildSpendingKpis({
       id: "expenses",
       label: "Expenses",
       icon: NumberIcon,
-      value: formatCount(expenseCount),
+      value: totalSeries ? formatCount(expenseCount) : "—",
       tone: unpricedCount > 0 ? "warning" : undefined,
-      context:
-        unpricedCount > 0 ? (
-          onReviewUnpriced ? (
-            <button
-              type="button"
-              onClick={onReviewUnpriced}
-              className="text-left font-medium text-destructive hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {formatCount(unpricedCount)} unpriced · Review ›
-            </button>
-          ) : (
-            <span className="font-medium text-destructive">
-              {formatCount(unpricedCount)} unpriced
-            </span>
-          )
-        ) : (
-          "All lines priced"
-        ),
+      context: buildExpensesKpiContext(
+        unpricedCount,
+        totalSeries !== null,
+        onReviewUnpriced,
+      ),
     },
   ];
 }
@@ -467,9 +484,13 @@ function SpendingSummaryHeader({
   return (
     <div className="space-y-1.5 border-b border-border pb-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-base font-semibold tracking-[-0.02em] text-foreground-strong">
-          {isLoading ? "Loading spending summary…" : takeaway}
-        </h2>
+        {isLoading ? (
+          <LoadingLine label="Loading spending summary…" />
+        ) : (
+          <h2 className="text-base font-semibold tracking-[-0.02em] text-foreground-strong">
+            {takeaway}
+          </h2>
+        )}
         <span className="font-mono text-xs text-muted-foreground tabular-nums">
           {formatHumanDateRange(dateFrom, dateTo)}
         </span>
@@ -488,7 +509,7 @@ function SpendingSummaryHeader({
         <p className="my-0 text-xs text-muted-foreground">
           {formatCount(unmatchedSpending.count)} unmatched bank{" "}
           {unmatchedSpending.count === 1 ? "transaction" : "transactions"} ·{" "}
-          {formatCentsFixed(unmatchedSpending.netCents)} net · excluded from
+          {formatCentsProse(unmatchedSpending.netCents)} net · excluded from
           spending
         </p>
       )}
@@ -1501,6 +1522,9 @@ export function SpendingWorkbench({
     isLoading: heroChartLoading,
   } = spendingHeroChart(splitMode, heroQuery, partySplitQuery);
 
+  const isSummaryLoading = isInitialLoading(heroQuery);
+  const isPartyTotalsLoading = isInitialLoading(partyTotalsQuery);
+
   const inspectorScopeLabel = [search.parentLabel, attributionLabel]
     .filter(Boolean)
     .join(" · ");
@@ -1543,6 +1567,7 @@ export function SpendingWorkbench({
               });
             }}
             parties={parties}
+            totalsLoading={isPartyTotalsLoading}
             selectedKeys={selectedParties}
             onSelectedKeysChange={updateSelectedParties}
             effectiveHouseholdSplit={effectiveHouseholdSplit}
@@ -1565,7 +1590,7 @@ export function SpendingWorkbench({
           />
 
           <SpendingSummaryHeader
-            isLoading={heroQuery.isLoading && !heroQuery.data}
+            isLoading={isSummaryLoading}
             takeaway={takeaway}
             dateFrom={displayedDateFrom}
             dateTo={displayedDateTo}
@@ -1589,10 +1614,8 @@ export function SpendingWorkbench({
           <KeyNumbers
             layout="strip"
             label="Spending summary"
-            loadingCount={
-              heroQuery.isLoading && !heroQuery.data ? 4 : undefined
-            }
-            items={kpiItems}
+            loadingCount={isSummaryLoading ? 4 : undefined}
+            items={isSummaryLoading ? [] : kpiItems}
           />
           <SpendingPaymentSummary
             scope={{ dateFrom, dateTo, filters: categoryFilters }}
@@ -2238,7 +2261,7 @@ function ShareBreakdownCard({
   return (
     <ChartCard
       eyebrow={title}
-      hero={formatCentsFixed(grandTotal)}
+      hero={formatCentsProse(grandTotal)}
       meta={subtitle}
       rows={rows}
       rowsLabel={title}
@@ -2384,6 +2407,12 @@ function SpendingDistributionTab({
 const formatCentsFixed = (cents: number | null | undefined) =>
   cents == null ? "—" : formatCurrency(cents / 100, 2, { fixedCents: true });
 
+const formatCentsProse = (cents: number | null | undefined) =>
+  cents == null ? "—" : formatCurrency(cents / 100);
+
+const formatCentsUnitless = (cents: number | null | undefined) =>
+  cents == null ? "—" : formatCentsFixed(cents).replace("$", "");
+
 /** Shared two-column ranked drivers + over-time chart for Vendors and Projects. */
 function EntityDriversPanel({
   error,
@@ -2491,7 +2520,7 @@ function EntityDriversPanel({
     <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
       <ChartCard
         eyebrow={eyebrow}
-        hero={formatCentsFixed(view.listedTotal)}
+        hero={formatCentsProse(view.listedTotal)}
         meta={meta}
         rows={[]}
         rowsLabel={rowsLabel}
@@ -2506,7 +2535,7 @@ function EntityDriversPanel({
                 : view.other.label}{" "}
               ·{" "}
               <span className="font-mono tabular-nums">
-                {formatCentsFixed(view.other.total)}
+                {formatCentsProse(view.other.total)}
               </span>
             </p>
           ) : null
@@ -2560,7 +2589,7 @@ function EntityDriversPanel({
         deltaPolarity="up-bad"
         footnote={
           showOmittedFootnote && !partyData && view.remainingCount > 0
-            ? `Top ${view.topSevenCount} named vendors shown; ${formatCount(view.remainingCount)} other vendors (${formatCentsFixed(view.remainingTotal)}) omitted from stacked bars`
+            ? `Top ${view.topSevenCount} named vendors shown; ${formatCount(view.remainingCount)} other vendors (${formatCentsProse(view.remainingTotal)}) omitted from stacked bars`
             : undefined
         }
         onInspect={onInspect}
@@ -2828,15 +2857,15 @@ function SpendingCategoryTable({
               <TableHead className="sticky left-0 z-10 bg-sheet">
                 Category
               </TableHead>
-              <TableHead className="text-right">Window</TableHead>
+              <TableHead className="text-right">Window ($)</TableHead>
               <TableHead className="text-right" aria-live="polite">
                 {bucket
-                  ? bucket.label + (bucket.isPartial ? " · partial" : "")
-                  : "Period"}
+                  ? `${bucket.label}${bucket.isPartial ? " · partial" : ""} ($)`
+                  : "Period ($)"}
               </TableHead>
               {compare !== "none" ? (
                 <TableHead className="text-right">
-                  vs {compare === "prior_year" ? "prior yr" : "prior"}
+                  vs {compare === "prior_year" ? "prior yr" : "prior"} ($)
                 </TableHead>
               ) : null}
               <TableHead className="text-right">Share</TableHead>
@@ -2872,7 +2901,8 @@ function SpendingCategoryTable({
                   key={s.id}
                   onClick={inspectable ? () => onInspect(s) : undefined}
                   className={cn(
-                    inspectable && "cursor-pointer hover:bg-muted/40",
+                    inspectable &&
+                      "cursor-pointer focus-within:bg-muted/40 hover:bg-muted/40",
                   )}
                 >
                   <TableCell className="sticky left-0 z-10 bg-sheet">
@@ -2890,7 +2920,7 @@ function SpendingCategoryTable({
                     </Row>
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatCentsFixed(s.total)}
+                    {formatCentsUnitless(s.total)}
                     <SuggestedSpendNote
                       amount={
                         s.meta?.suggestedCents === undefined
@@ -2900,13 +2930,13 @@ function SpendingCategoryTable({
                     />
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatCentsFixed(value)}
+                    {formatCentsUnitless(value)}
                   </TableCell>
                   {compare !== "none" ? (
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {delta ? (
                         <span className={deltaClass(delta.direction)}>
-                          {delta.text}
+                          {delta.text.replace("$", "")}
                           {delta.pctText ? ` (${delta.pctText})` : ""}
                           <SeriesCompareNote series={[s]} />
                         </span>
@@ -2989,16 +3019,16 @@ function SpendingCategoryTable({
                   Total
                 </TableCell>
                 <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-                  {formatCentsFixed(totals.window)}
+                  {formatCentsUnitless(totals.window)}
                 </TableCell>
                 <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-                  {formatCentsFixed(totals.period)}
+                  {formatCentsUnitless(totals.period)}
                 </TableCell>
                 {compare !== "none" ? (
                   <TableCell className="text-right font-mono text-xs font-semibold tabular-nums">
                     {totalDelta ? (
                       <span className={deltaClass(totalDelta.direction)}>
-                        {totalDelta.text}
+                        {totalDelta.text.replace("$", "")}
                         {totalDelta.pctText ? ` (${totalDelta.pctText})` : ""}
                         <SeriesCompareNote series={series} />
                       </span>

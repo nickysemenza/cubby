@@ -79,19 +79,21 @@ export function SettlementCandidateList({
               type="button"
               aria-pressed={selectedId === transaction.id}
               data-suggested={suggested ? "true" : undefined}
-              className="flex w-full items-start justify-between gap-3 rounded-well border border-border p-3 text-left text-sm aria-pressed:border-primary aria-pressed:bg-action-create-surface data-[suggested=true]:border-primary/60"
+              className="flex w-full items-start justify-between gap-3 rounded-well border border-border p-3 text-left text-sm aria-pressed:border-primary aria-pressed:bg-action-create-surface data-[suggested=true]:border-proposal-border data-[suggested=true]:bg-proposal-surface"
               onClick={() => onSelect(candidate)}
             >
               <span className="min-w-0">
                 {badge ? (
                   <Badge
-                    variant={suggested ? "default" : "secondary"}
+                    variant={suggested ? "outline" : "secondary"}
                     className="mb-1"
                   >
                     {badge}
                   </Badge>
                 ) : null}
-                <strong className="block truncate">{candidate.title}</strong>
+                <strong className="block truncate" title={candidate.title}>
+                  {candidate.title}
+                </strong>
                 {candidate.lines.map((line) => (
                   <span
                     key={line}

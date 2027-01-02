@@ -168,53 +168,56 @@ function DrainCard() {
           guesses ($500+) raise an alert and mid-size ones ($250+) a missing
           fact.
         </p>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={preview.isFetching}
-            onClick={() => {
-              if (previewing) void preview.refetch();
-              else setPreviewing(true);
-            }}
-          >
-            {preview.isFetching ? "Pricing…" : "Preview AI cost"}
-          </Button>
-          <DrainSwitch checked={ai} onCheckedChange={setAi}>
-            Use AI triage (
-            {formatCurrency(microsToDollars(DRAIN_BUDGET_MICROS), 0)} cap)
-          </DrainSwitch>
-          <DrainSwitch checked={bookAlways} onCheckedChange={setBookAlways}>
-            Book always (proof tiers)
-          </DrainSwitch>
-          <Button
-            size="sm"
-            className="ml-auto max-sm:ml-0"
-            disabled={drain.isPending}
-            onClick={() =>
-              drain.mutate(
-                {
-                  ai,
-                  bookAlways,
-                  maxCostMicros: DRAIN_BUDGET_MICROS,
-                },
-                {
-                  onSuccess: (result) => {
-                    setRunId(result.runId);
-                    toast.success(
-                      result.started
-                        ? "Drain started."
-                        : "A drain is already running; following it.",
-                    );
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+            <DrainSwitch checked={ai} onCheckedChange={setAi}>
+              Use AI triage (
+              {formatCurrency(microsToDollars(DRAIN_BUDGET_MICROS), 0)} cap)
+            </DrainSwitch>
+            <DrainSwitch checked={bookAlways} onCheckedChange={setBookAlways}>
+              Book always (proof tiers)
+            </DrainSwitch>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={preview.isFetching}
+              onClick={() => {
+                if (previewing) void preview.refetch();
+                else setPreviewing(true);
+              }}
+            >
+              {preview.isFetching ? "Pricing…" : "Preview AI cost"}
+            </Button>
+            <Button
+              size="sm"
+              disabled={drain.isPending}
+              onClick={() =>
+                drain.mutate(
+                  {
+                    ai,
+                    bookAlways,
+                    maxCostMicros: DRAIN_BUDGET_MICROS,
                   },
-                  onError: (error) =>
-                    showErrorToast(error, "Couldn't start the drain"),
-                },
-              )
-            }
-          >
-            {drain.isPending ? "Starting…" : "Start drain"}
-          </Button>
+                  {
+                    onSuccess: (result) => {
+                      setRunId(result.runId);
+                      toast.success(
+                        result.started
+                          ? "Drain started."
+                          : "A drain is already running; following it.",
+                      );
+                    },
+                    onError: (error) =>
+                      showErrorToast(error, "Couldn't start the drain"),
+                  },
+                )
+              }
+            >
+              {drain.isPending ? "Starting…" : "Start drain"}
+            </Button>
+          </div>
         </div>
         {preview.isError ? (
           <QueryError query={preview} title="the cost preview" />

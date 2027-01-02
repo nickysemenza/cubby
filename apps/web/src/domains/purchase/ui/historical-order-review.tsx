@@ -1,4 +1,5 @@
 import type { SourceOrderReconciliationResolution } from "@cubby/schemas/purchase-import";
+import { humanize } from "@cubby/schemas/values/text-case";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -12,12 +13,15 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { formatCurrency } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
 } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 type ExpenseId = Extract<
   SourceOrderReconciliationResolution,
@@ -60,30 +64,37 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
       {resolve.error ? (
         <ActionFailureNotice error={resolve.error} />
       ) : readError ? (
-        <InlineLoadFailure error={readError} />
+        <InlineLoadFailure
+          title={details.error ? "order lines" : "replacement preview"}
+          error={readError}
+          onRetry={details.error ? () => void details.refetch() : undefined}
+        />
       ) : null}
+      {details.isPending ? <LoadingLine label="Loading order lines…" /> : null}
       {data && recordedExpenses && (
-        <>
-          <fieldset disabled={pending}>
-            <legend>Recorded Expenses to replace</legend>
+        <Stack gap="md">
+          <fieldset disabled={pending} className="space-y-2">
+            <legend className="text-sm font-medium text-foreground-strong">
+              Recorded Expenses to replace
+            </legend>
             {recordedExpenses.map((row) => (
               <Row key={row.id} align="center" gap="sm" wrap>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
+                <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm pointer-coarse:min-h-11">
+                  <Checkbox
                     checked={selected.includes(row.id)}
-                    onChange={(e) => {
+                    onCheckedChange={(checked) => {
+                      const isChecked = Boolean(checked);
                       preview.reset();
                       setSelected(
-                        e.target.checked
+                        isChecked
                           ? [...selected, row.id]
-                          : selected.filter((id) => id !== row.id),
+                          : selected.filter((itemId) => itemId !== row.id),
                       );
-                      if (!e.target.checked)
+                      if (!isChecked)
                         setBindings(
                           Object.fromEntries(
                             Object.entries(bindings).filter(
-                              ([, id]) => id !== row.id,
+                              ([, itemId]) => itemId !== row.id,
                             ),
                           ),
                         );
@@ -100,15 +111,21 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
               </Row>
             ))}
           </fieldset>
-          <fieldset disabled={pending}>
-            <legend>Printed lines and their recorded Expense context</legend>
+          <fieldset disabled={pending} className="space-y-3">
+            <legend className="text-sm font-medium text-foreground-strong">
+              Printed lines and their recorded Expense context
+            </legend>
             {/* Printed positions are immutable identities within this preparation. */}
             {data.lines.map((line, index) => (
-              <label
+              <Stack
                 key={`${data.fingerprint}-line-${index}`}
-                className="block"
+                gap="tight"
+                className="text-sm"
               >
-                {line.title} · {money(line.amount)} · {line.lineKind}
+                <div className="text-foreground">
+                  {line.title} · {money(line.amount)} ·{" "}
+                  {humanize(line.lineKind)}
+                </div>
                 <Picker
                   mode="choose"
                   label={`Recorded Expense for printed line ${index + 1}`}
@@ -129,57 +146,61 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
                       label: row.label,
                     }))}
                 />
-              </label>
+              </Stack>
             ))}
           </fieldset>
-          <Button
-            disabled={pending}
-            onClick={() =>
-              resolve.mutate(
-                {
+          <Row gap="sm" wrap>
+            <Button
+              variant="outline"
+              disabled={pending}
+              onClick={() =>
+                resolve.mutate(
+                  {
+                    id,
+                    action: "dismiss",
+                    reviewedFingerprint: data.fingerprint,
+                  },
+                  { onSuccess: close },
+                )
+              }
+            >
+              Keep recorded lines
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={pending || !data.lines.every((_, i) => bindings[i])}
+              onClick={() =>
+                preview.mutate({
                   id,
-                  action: "dismiss",
-                  reviewedFingerprint: data.fingerprint,
-                },
-                { onSuccess: close },
-              )
-            }
-          >
-            Keep recorded lines
-          </Button>
-          <Button
-            disabled={pending || !data.lines.every((_, i) => bindings[i])}
-            onClick={() =>
-              preview.mutate({
-                id,
-                resolution: {
-                  kind: "replace_lines",
-                  expenseIds: selected,
-                  lines: data.lines.map((line, lineIndex) => {
-                    const expense = data.expenses.find(
-                      (row) => row.id === bindings[lineIndex],
-                    );
-                    return {
-                      lineIndex,
-                      expenseId: expense?.id ?? null,
-                      productId:
-                        line.lineKind === "principal"
-                          ? (expense?.productId ?? null)
-                          : null,
-                    };
-                  }),
-                },
-              })
-            }
-          >
-            Preview replacement
-          </Button>
+                  resolution: {
+                    kind: "replace_lines",
+                    expenseIds: selected,
+                    lines: data.lines.map((line, lineIndex) => {
+                      const expense = data.expenses.find(
+                        (row) => row.id === bindings[lineIndex],
+                      );
+                      return {
+                        lineIndex,
+                        expenseId: expense?.id ?? null,
+                        productId:
+                          line.lineKind === "principal"
+                            ? (expense?.productId ?? null)
+                            : null,
+                      };
+                    }),
+                  },
+                })
+              }
+            >
+              Preview replacement
+            </Button>
+          </Row>
           {review?.resolution.kind === "replace_lines" &&
             (() => {
               const replacement = review.resolution;
               return (
-                <section>
-                  <p>
+                <section className="space-y-2 border-t border-border pt-4 text-sm">
+                  <p className="font-medium text-foreground-strong">
                     Recorded spend {money(review.spend.before)} →{" "}
                     {money(review.spend.after)}
                   </p>
@@ -218,7 +239,7 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
                       <RecordPillHost host="prose">
                         Recorded{" "}
                         <EntityRefLink entity="expense" id={share.expenseId} />{" "}
-                        · {share.role} ·{" "}
+                        · {humanize(share.role)} ·{" "}
                         {share.partyId ? (
                           <EntityRefLink
                             entity="ledgerParty"
@@ -248,7 +269,7 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
                       key={`${share.lineIndex}-${share.role}-${share.partyId}`}
                     >
                       <RecordPillHost host="prose">
-                        Line {share.lineIndex + 1} · {share.role} ·{" "}
+                        Line {share.lineIndex + 1} · {humanize(share.role)} ·{" "}
                         {share.partyId ? (
                           <EntityRefLink
                             entity="ledgerParty"
@@ -262,26 +283,29 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
                     </p>
                   ))}
                   <p>Statement allocations {money(review.allocationTotal)}</p>
-                  <Button
-                    disabled={pending}
-                    onClick={() =>
-                      resolve.mutate(
-                        {
-                          id,
-                          action: "apply",
-                          reviewedReplacement: replacement,
-                          reviewedFingerprint: review.reviewedFingerprint,
-                        },
-                        { onSuccess: close },
-                      )
-                    }
-                  >
-                    Apply reviewed replacement
-                  </Button>
+                  <Row gap="sm" wrap className="pt-1">
+                    <Button
+                      variant="default"
+                      disabled={pending}
+                      onClick={() =>
+                        resolve.mutate(
+                          {
+                            id,
+                            action: "apply",
+                            reviewedReplacement: replacement,
+                            reviewedFingerprint: review.reviewedFingerprint,
+                          },
+                          { onSuccess: close },
+                        )
+                      }
+                    >
+                      Apply reviewed replacement
+                    </Button>
+                  </Row>
                 </section>
               );
             })()}
-        </>
+        </Stack>
       )}
     </Overlay>
   );

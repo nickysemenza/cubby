@@ -21,6 +21,7 @@ import {
   formatCurrency,
   formatUnits,
 } from "~/lib/number-format";
+import { Image } from "~/ui/domain/image";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
@@ -240,10 +241,12 @@ export function ShopOrderPayload({
                   className="flex items-start gap-2 py-2"
                 >
                   {image && (
-                    <img
+                    <Image
+                      unoptimized
                       src={image}
                       alt={title}
-                      className="size-10 shrink-0 rounded border border-border object-cover"
+                      preview={false}
+                      className="size-10 shrink-0 rounded-well border border-border object-cover"
                     />
                   )}
                   <div className="min-w-0 flex-1">

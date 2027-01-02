@@ -1,8 +1,17 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
+import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
 
+import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
+import {
+  getEntityListItemSchema,
+  getEntityListOutputSchema,
+} from "~/entity/model/read-schemas/list-contracts";
 const financialTransactionOut =
   entityFieldEnvelopeSchemas.financialTransaction.detail;
+const purchaseDetailOut = entityFieldEnvelopeSchemas.purchase.detail;
+const purchaseListItem = getEntityListItemSchema("purchase");
+const purchaseListOut = getEntityListOutputSchema("purchase");
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
@@ -16,10 +25,83 @@ import {
 import { z } from "zod";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { mock } from "~/lib/test/mock-schema";
 
 import { MatchStatementDialog } from "./match-statement";
+
+const purchaseRecord = (code: PurchaseShortcode, name: string) =>
+  mock(purchaseDetailOut, {
+    seed: code === "PUR-2345" ? 11 : 12,
+    overrides: {
+      id: code,
+      displayName: name,
+      displayLabel: name,
+      vendorName: null,
+      orderId: null,
+    },
+  });
+
+const purchaseListRecord = (code: PurchaseShortcode, name: string) =>
+  mock(purchaseListItem, {
+    seed: code === "PUR-2345" ? 11 : 12,
+    overrides: {
+      id: code,
+      displayName: name,
+      displayLabel: name,
+      vendorName: null,
+      orderId: null,
+    },
+  });
+
+function handlePurchasePickerOp(operation: string, input: unknown) {
+  if (operation === "entity.detail") {
+    const { entity, shortcode } = z
+      .object({ entity: z.string(), shortcode: z.string() })
+      .parse(input);
+    if (entity === "purchase") {
+      return {
+        ok: true as const,
+        data: {
+          ...purchaseRecord(
+            shortcode as PurchaseShortcode,
+            shortcode === "PUR-2345" ? "Order Alpha" : "Order Beta",
+          ),
+          actions: [],
+        },
+      };
+    }
+  }
+  if (operation === "entity.list") {
+    const { entity } = z.object({ entity: z.string() }).parse(input);
+    if (entity === "purchase") {
+      const items = [
+        {
+          ...purchaseListRecord("PUR-2345" as PurchaseShortcode, "Order Alpha"),
+          actions: [],
+        },
+        {
+          ...purchaseListRecord("PUR-3456" as PurchaseShortcode, "Order Beta"),
+          actions: [],
+        },
+      ];
+      return {
+        ok: true as const,
+        data: mock(purchaseListOut, {
+          overrides: {
+            items,
+            meta: {
+              hasNextPage: false,
+              totalCount: items.length,
+              pageIndex: 0,
+              pageSize: 25,
+            },
+          },
+        }),
+      };
+    }
+  }
+  return null;
+}
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: (() => void) | undefined;
@@ -80,6 +162,8 @@ describe("MatchStatementDialog", () => {
   it("starts from the server's proposal and saves only the allocations the server validated", async () => {
     const updates = vi.fn();
     restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      const pickerReply = handlePurchasePickerOp(operation, input);
+      if (pickerReply) return pickerReply;
       if (operation === "purchase.settlementCandidates")
         return { ok: true, data: review };
       if (operation === "purchase.checkSettlementAllocation") {
@@ -134,9 +218,10 @@ describe("MatchStatementDialog", () => {
     );
 
     fireEvent.click(await screen.findByRole("button", { name: /\$91(?!\.)/ }));
-    expect(
-      screen.getByRole("textbox", { name: "Purchase code 1" }),
-    ).toHaveValue("PUR-2345");
+    const purchase1 = await screen.findByRole("combobox", {
+      name: "Purchase 1",
+    });
+    await waitFor(() => expect(purchase1).toHaveValue("Order Alpha"));
     // The blank remainder row is the server's reason, and saving waits for it.
     expect(
       await screen.findByText("Row 2: enter a Purchase code such as PUR-4K7M."),
@@ -145,9 +230,10 @@ describe("MatchStatementDialog", () => {
       screen.getByRole("button", { name: "Save allocation" }),
     ).toBeDisabled();
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Purchase code 2" }), {
-      target: { value: "PUR-3456" },
-    });
+    const purchase2 = screen.getByRole("combobox", { name: "Purchase 2" });
+    purchase2.focus();
+    fireEvent.keyDown(purchase2, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: /Order Beta/ }));
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Save allocation" }),
@@ -170,6 +256,8 @@ describe("MatchStatementDialog", () => {
     const saves = vi.fn();
     const close = vi.fn();
     restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      const pickerReply = handlePurchasePickerOp(operation, input);
+      if (pickerReply) return pickerReply;
       if (operation === "purchase.settlementCandidates")
         return {
           ok: true,
@@ -225,9 +313,11 @@ describe("MatchStatementDialog", () => {
         "Settlement allocations changed after this proposal. SQLSTATE 40001 synthetic detail",
       ),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("textbox", { name: "Purchase code 1" }),
-    ).toHaveValue("PUR-2345");
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Purchase 1" })).toHaveValue(
+        "Order Alpha",
+      ),
+    );
     expect(saves).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
   });
@@ -247,7 +337,9 @@ describe("MatchStatementDialog", () => {
   });
 
   it("keeps the existing allocation when an unwanted blank row is removed", async () => {
-    restoreDispatch = overrideOperationDispatch(async (operation) => {
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      const pickerReply = handlePurchasePickerOp(operation, input);
+      if (pickerReply) return pickerReply;
       if (operation === "purchase.settlementCandidates") {
         return { ok: true, data: review };
       }
@@ -278,14 +370,14 @@ describe("MatchStatementDialog", () => {
       await screen.findByRole("button", { name: /Example Hardware/ }),
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Remove allocation 2" }),
+      await screen.findByRole("button", { name: "Remove allocation 2" }),
     );
 
-    expect(
-      screen.queryByRole("textbox", { name: "Purchase code 2" }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("textbox", { name: "Purchase code 1" }),
-    ).toHaveValue("PUR-2345");
+    expect(screen.queryByRole("combobox", { name: "Purchase 2" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Purchase 1" })).toHaveValue(
+        "Order Alpha",
+      ),
+    );
   });
 });

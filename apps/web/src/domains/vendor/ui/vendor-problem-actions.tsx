@@ -13,6 +13,8 @@ import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.g
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 /** `1 purchase` / `4 purchases` — a vendor's weight in the merge decision. */
@@ -140,17 +142,13 @@ export function VendorMergeReview({
 
   return (
     <Stack gap="sm">
-      {preview.isPending && (
-        <output className="text-xs">Checking shared order IDs…</output>
-      )}
+      {preview.isPending && <LoadingLine label="Checking shared order IDs…" />}
       {preview.isError && (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void preview.refetch()}
-        >
-          Retry order check
-        </Button>
+        <InlineLoadFailure
+          title="shared order check"
+          error={preview.error}
+          onRetry={() => void preview.refetch()}
+        />
       )}
       {choices.map(({ survivor, absorbed, orderId }) => {
         const choice = selected.find((item) => item.absorbed === absorbed);

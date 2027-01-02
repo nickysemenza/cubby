@@ -288,8 +288,8 @@ describe("manual payment conflict guard", () => {
 
     const reloadedSummary = await screen.findByRole("status");
     expect(reloadedSummary).toHaveTextContent("Reloaded");
-    expect(reloadedSummary).toHaveTextContent("$125.00");
-    expect(reloadedSummary).toHaveTextContent("1 payment ($40.00)");
+    expect(reloadedSummary).toHaveTextContent("$125");
+    expect(reloadedSummary).toHaveTextContent("1 payment ($40)");
     expect(
       screen.queryByRole("alert", { name: "Purchase changed" }),
     ).toBeNull();

@@ -83,6 +83,7 @@ const expenses = (count: number) =>
   countLabel(count, "expense", { formatted: true });
 const cents = (dollars: number) =>
   formatCurrency(dollars, 2, { fixedCents: true });
+const proseMoney = (dollars: number) => formatCurrency(dollars);
 
 type AssignmentRequest = Extract<
   SpendingClassificationReviewInput,
@@ -1117,11 +1118,11 @@ function SellerHeader({
       facts={
         seller && [
           expenses(seller.expenseCount),
-          `${cents(seller.spent)} spent`,
+          `${proseMoney(seller.spent)} spent`,
           ...(seller.back > 0
             ? [
                 <span key="back" className="text-positive">
-                  {cents(seller.back)} back
+                  {proseMoney(seller.back)} back
                 </span>,
               ]
             : []),
@@ -1496,7 +1497,7 @@ function ConfirmStep({
     categoryOf.has(row.expenseId),
   );
   const total = (side: "beforeCents" | "afterCents") =>
-    cents(
+    proseMoney(
       Number(
         review.categoryDeltas.reduce((sum, row) => sum + BigInt(row[side]), 0n),
       ) / 100,
@@ -1534,7 +1535,7 @@ function ConfirmStep({
                 {expenses(count)}
               </span>
             </h3>
-            <ul className="max-h-48 min-w-0 space-y-1 overflow-y-auto border-l border-border pl-3 text-xs">
+            <ul className="max-h-48 min-w-0 space-y-1 overflow-y-auto pl-3 text-xs">
               {named.map((row) => (
                 <li key={row.expenseId} className="min-w-0">
                   <EntityRefLink

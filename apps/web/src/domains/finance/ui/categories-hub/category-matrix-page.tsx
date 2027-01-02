@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMemo, useState } from "react";
 
 import { suggestedFooterRows } from "~/domains/expense/ui/suggested-spend";
@@ -130,8 +131,8 @@ function CategoryMatrixSlice({
               name={selectedSpc.name}
             />
           ) : isUncategorizedSelection ? (
-            <Badge variant="destructive" size="sm">
-              Unclassified
+            <Badge variant="warning" size="sm">
+              Uncategorized
             </Badge>
           ) : (
             <Badge variant="secondary" size="sm">
@@ -330,9 +331,9 @@ function CategoryMatrixWorkspace() {
         groupKey:
           granularity === "all" ? UNCATEGORIZED_SPENDING_KEY : undefined,
         title: "Expenses without a resolved Spending category",
-        exportLabel: "Unclassified",
+        exportLabel: "Uncategorized",
         data: {
-          name: "Unclassified",
+          name: "Uncategorized",
           emoji: null,
           isUncategorized: true,
         },
@@ -372,7 +373,7 @@ function CategoryMatrixWorkspace() {
           if (!metric || (metric.netCents === 0 && metric.count === 0)) {
             return "";
           }
-          return formatDecimal(metric.netCents / 100, 2).replace("−", "-");
+          return formatDecimal(metric.netCents / 100, 2).replaceAll("−", "-");
         },
       },
       ...suggestedFooterRows(totalsMap),
@@ -429,12 +430,12 @@ function CategoryMatrixWorkspace() {
             />
             Spend override
           </Badge>
-          <Badge variant="destructive" size="sm">
+          <Badge variant="warning" size="sm">
             <span
               aria-hidden="true"
-              className="size-1.5 rounded-full bg-destructive"
+              className="size-1.5 rounded-full bg-warning-ink"
             />
-            Unclassified
+            Uncategorized
           </Badge>
         </div>
 
@@ -529,7 +530,7 @@ function CategoryMatrixWorkspace() {
             granularity === "all"
               ? (groupKey) =>
                   groupKey === UNCATEGORIZED_SPENDING_KEY
-                    ? "Unclassified"
+                    ? "Uncategorized"
                     : (workspace.spendingById.get(groupKey)?.name ?? groupKey)
               : undefined
           }
@@ -565,7 +566,7 @@ function CategoryMatrixWorkspace() {
               if (!isMapped) return null;
               return {
                 content: "0",
-                exportText: formatCurrency(0, 0),
+                exportText: "0.00",
                 numericValue: 0,
                 tone: "muted",
                 title: `${row.data.name} maps to ${col.data.name}, with no booked spend yet`,
@@ -579,10 +580,14 @@ function CategoryMatrixWorkspace() {
             const fullLabel = formatCurrency(metric.netCents / 100, 2, {
               fixedCents: true,
             });
+            const exportLabel = formatDecimal(
+              metric.netCents / 100,
+              2,
+            ).replaceAll("−", "-");
             const hasDiverged = metric.divergedCount > 0;
             const hasUnmapped = metric.unmappedCount > 0;
             const tone = col.data.isUncategorized
-              ? "destructive"
+              ? "warning"
               : hasDiverged || hasUnmapped
                 ? "warning"
                 : "positive";
@@ -592,7 +597,7 @@ function CategoryMatrixWorkspace() {
                 ? ("override" as const)
                 : undefined;
             const statusDetail = col.data.isUncategorized
-              ? "unclassified"
+              ? "uncategorized"
               : hasDiverged
                 ? `${formatCount(metric.divergedCount)} override configured mapping`
                 : hasUnmapped
@@ -603,13 +608,17 @@ function CategoryMatrixWorkspace() {
                 ? null
                 : metric.suggestedCents / 100,
             );
-            const detail = suggested
-              ? `${statusDetail} · ${suggested}`
-              : statusDetail;
+            const unpricedDetail =
+              metric.unpricedCount > 0
+                ? `${countLabel(metric.unpricedCount, "unpriced expense", { formatted: true })} excluded`
+                : null;
+            const detail = [statusDetail, unpricedDetail, suggested]
+              .filter(Boolean)
+              .join(" · ");
 
             return {
               content: compactLabel,
-              exportText: fullLabel,
+              exportText: exportLabel,
               numericValue: metric.netCents / 100,
               tone,
               marker,

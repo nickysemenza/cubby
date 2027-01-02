@@ -7,6 +7,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { Picker } from "~/entity/picker/picker";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
+import { formatCount } from "~/lib/number-format";
 import { broadcastSender } from "~/lib/vendor/domains";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Badge } from "~/ui/primitives/badge";
@@ -116,14 +117,14 @@ export function SenderAttributionDetails({
         imported Purchases are never rewritten here.
       </Description>
       <h3 className="text-sm font-semibold">
-        Accepted receipt evidence · {attribution.evidenceCount}
+        Accepted receipt evidence · {formatCount(attribution.evidenceCount)}
       </h3>
       {attribution.evidence.length ? (
         <>
           <p className="text-xs text-muted-foreground">
-            Showing {attribution.evidence.length} of {attribution.evidenceCount}{" "}
-            accepted source links. These are local retained records, not Gmail
-            coverage totals.
+            Showing {formatCount(attribution.evidence.length)} of{" "}
+            {formatCount(attribution.evidenceCount)} accepted source links.
+            These are local retained records, not Gmail coverage totals.
           </p>
           <ul className="space-y-2 text-xs">
             {attribution.evidence.map((row) => (

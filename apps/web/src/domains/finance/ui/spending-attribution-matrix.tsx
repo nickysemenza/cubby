@@ -64,6 +64,11 @@ function formatUnitlessTableMoney(cents: number): string {
   return formatTableMoney(cents).replace("$", "");
 }
 
+/** Machine-readable numeric export value (no `$`, ASCII `-` for RFC 4180 CSV/TSV). */
+function formatExportMoney(cents: number): string {
+  return formatDecimal(cents / 100, 2).replaceAll("−", "-");
+}
+
 function formatShareFixed(ratio: number): string {
   return `${formatDecimal(ratio * 100, 1)}%`;
 }
@@ -373,10 +378,10 @@ export function SpendingAttributionMatrix({
   const leadingColumns: RelationalMatrixLeadingColumn<MatrixRow>[] = [
     {
       key: "total",
-      header: cellUnit === "dollars" ? "Total ($)" : "Total",
+      header: "Total ($)",
       align: "right",
       width: "6.5rem",
-      exportValue: (row) => formatTableMoney(row.data.totalCents),
+      exportValue: (row) => formatExportMoney(row.data.totalCents),
       cellClassName: "p-0",
       cell: (row) => (
         <button
@@ -392,9 +397,7 @@ export function SpendingAttributionMatrix({
               "bg-fill-2 ring-2 ring-foreground-strong ring-inset",
           )}
         >
-          {cellUnit === "dollars"
-            ? formatUnitlessTableMoney(row.data.totalCents)
-            : formatTableMoney(row.data.totalCents)}
+          {formatUnitlessTableMoney(row.data.totalCents)}
         </button>
       ),
     },
@@ -436,13 +439,11 @@ export function SpendingAttributionMatrix({
   const matrixFooter: CrossTabFooterRow[] = [
     {
       key: "total",
-      label: cellUnit === "dollars" ? "Total ($)" : "Total",
+      label: "Total ($)",
       cellClassName: "font-semibold text-foreground-strong",
       pinnedCell: (pinnedKey) => {
         if (pinnedKey === "total") {
-          return cellUnit === "dollars"
-            ? formatUnitlessTableMoney(model.grandTotalCents)
-            : formatTableMoney(model.grandTotalCents);
+          return formatUnitlessTableMoney(model.grandTotalCents);
         }
         if (pinnedKey === "split") {
           return renderSplitBar(
@@ -609,15 +610,21 @@ export function SpendingAttributionMatrix({
                                 type="button"
                                 onClick={() => onInspectSeries(cell, data)}
                                 title={`${row.label} × ${col.label}: ${formatPlotValue(val, "currency_cents")} (${formatPercent(val / rowPosTotal, { maximumFractionDigits: 1 })})`}
-                                className="relative flex items-center justify-center overflow-hidden px-1 font-mono text-2xs font-medium text-primary-foreground tabular-nums transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                className="relative flex items-center justify-center overflow-hidden px-1 font-mono text-2xs font-medium tabular-nums transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                                 style={{
                                   height: `${Math.max(2, heightPct)}%`,
                                   backgroundColor: col.colorVar,
                                 }}
                               >
-                                {showInline
-                                  ? formatPlotValue(val, "currency_cents", true)
-                                  : null}
+                                {showInline ? (
+                                  <span className="rounded-chip bg-sheet/90 px-1 text-foreground-strong">
+                                    {formatPlotValue(
+                                      val,
+                                      "currency_cents",
+                                      true,
+                                    )}
+                                  </span>
+                                ) : null}
                               </button>
                             );
                           })}
@@ -668,7 +675,7 @@ export function SpendingAttributionMatrix({
               return (
                 <div
                   key={row.key}
-                  className="grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)_84px] items-center gap-3"
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[minmax(120px,180px)_minmax(0,1fr)_84px]"
                 >
                   <div className="truncate text-xs font-medium text-foreground-strong">
                     {drillable && onDrillRow ? (
@@ -688,7 +695,7 @@ export function SpendingAttributionMatrix({
                     )}
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="order-3 col-span-2 space-y-1 sm:order-2 sm:col-span-1">
                     {model.columns.map((col) => {
                       const cell = row.cells.get(col.key);
                       const val = cell?.total ?? 0;
@@ -727,7 +734,7 @@ export function SpendingAttributionMatrix({
                     })}
                   </div>
 
-                  <div className="text-right font-mono text-xs font-medium text-foreground-strong tabular-nums">
+                  <div className="order-2 text-right font-mono text-xs font-medium text-foreground-strong tabular-nums sm:order-3">
                     {formatPlotValue(row.totalCents, "currency_cents", true)}
                   </div>
                 </div>
@@ -906,7 +913,7 @@ export function SpendingAttributionMatrix({
               return {
                 numericValue: val / 100,
                 exportText:
-                  cellUnit === "dollars" ? formatTableMoney(val) : text,
+                  cellUnit === "dollars" ? formatExportMoney(val) : text,
                 style:
                   viewMode === "heat"
                     ? heatCellStyle(heatRatio, col.data.colorVar)

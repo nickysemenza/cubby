@@ -1,6 +1,7 @@
 import type { MailCoverage } from "@cubby/schemas/mail-coverage";
 import { mailCoverageLabel } from "@cubby/schemas/mail-coverage";
 import type { SourcesOverview } from "@cubby/schemas/observability";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo } from "react";
@@ -354,11 +355,15 @@ function MailboxHealthCard({
               <>
                 {" "}
                 <span className="font-mono tabular-nums">
-                  {formatCount(waitingShopOrders)}
+                  {countLabel(waitingShopOrders, "Shop order", {
+                    formatted: true,
+                  })}
                 </span>{" "}
-                of {mailbox.isSelf ? "your" : `${ownerFirstName}’s`} Shop{" "}
-                {waitingShopOrders === 1 ? "orders is" : "orders are"} waiting
-                on this mailbox.
+                {waitingShopOrders === 1 ? "is" : "are"} waiting on{" "}
+                {mailbox.isSelf
+                  ? "this mailbox"
+                  : `${ownerFirstName}’s mailbox`}
+                .
               </>
             ) : null}
           </p>
