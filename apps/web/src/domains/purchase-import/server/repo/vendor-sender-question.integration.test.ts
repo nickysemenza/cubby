@@ -2936,7 +2936,8 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       partyId: party.id,
       mailboxId,
       messageId: "msg-two-vendor-b",
-      sender: display,
+      // Display-name tier, so Beta wins consensus over Alpha's subject match.
+      sender: `Synthetic Beta Vendor <${sender}>`,
       subject: "Synthetic Beta Vendor order #7002",
       checksum: "bb".repeat(32),
       claimSenderVendor: null,
@@ -3941,5 +3942,158 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     expect(
       directMultiQuestions.every((row) => row.status === "dismissed"),
     ).toBe(true);
+  });
+
+  /**
+   * Two Vendors and the waiting Emails that can name them from one sender:
+   * `aName` at the display-name tier, `aSubject` / `bSubject` at the subject tier.
+   */
+  async function seedConsensusSender(label: string) {
+    const { party, mailboxId } = await seedMemberAndMailbox(`box-${label}`);
+    const vendorA = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Maple Goods",
+      orderEmailSenders: [],
+    });
+    const vendorB = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Cedar Tools",
+      orderEmailSenders: [],
+    });
+    const mailFor = (sender: string) => ({
+      aName: {
+        sender: `Synthetic Maple Goods <${sender}>`,
+        subject: "Your order shipped",
+      },
+      aSubject: {
+        sender: `Orders <${sender}>`,
+        subject: "Your Synthetic Maple Goods order",
+      },
+      bSubject: {
+        sender: `Orders <${sender}>`,
+        subject: "Your Synthetic Cedar Tools order",
+      },
+    });
+    let sequence = 0;
+    const arrive = async (
+      sender: string,
+      step: keyof ReturnType<typeof mailFor>,
+    ) => {
+      sequence += 1;
+      const { emailRow } = await settleUnresolvedIdentityEmail({
+        partyId: party.id,
+        mailboxId,
+        messageId: `msg-${label}-${sequence}`,
+        ...mailFor(sender)[step],
+        checksum: sequence.toString(16).padStart(64, "0"),
+        claimSenderVendor: null,
+      });
+      return emailRow;
+    };
+    const questionFor = async (sender: string, vendorId: string) => {
+      const [row] = await getDb(ctx.db)
+        .select()
+        .from(needsYouQuestion)
+        .where(
+          eq(
+            needsYouQuestion.dedupeKey,
+            vendorSenderDedupeKey(sender, parseEntityId("vendor", vendorId)),
+          ),
+        );
+      return row;
+    };
+    const openVendorIds = async (sender: string) =>
+      (
+        await getDb(ctx.db)
+          .select({ vendorId: needsYouQuestion.secondaryEntityId })
+          .from(needsYouQuestion)
+          .where(
+            and(
+              eq(needsYouQuestion.kind, "vendor_sender"),
+              eq(needsYouQuestion.status, "open"),
+              sql`${needsYouQuestion.metadata}->>'senderAddress' = ${sender}`,
+            ),
+          )
+      ).map((row) => row.vendorId);
+    return { party, vendorA, vendorB, arrive, questionFor, openVendorIds };
+  }
+
+  it("opens the consensus Vendor's question in every arrival order, re-opening a system dismissal but never a member's", async () => {
+    const { party, vendorA, arrive, questionFor, openVendorIds } =
+      await seedConsensusSender("consensus-order");
+
+    for (const [index, order] of (
+      [
+        ["aSubject", "bSubject", "aName"],
+        ["bSubject", "aSubject", "aName"],
+        ["aName", "bSubject", "aSubject"],
+      ] as const
+    ).entries()) {
+      const sender = `orders@mail.synth-consensus-${index}.example`;
+      for (const step of order) await arrive(sender, step);
+      expect({ order, open: await openVendorIds(sender) }).toEqual({
+        order,
+        open: [vendorA.entityId],
+      });
+    }
+
+    // A member's "Not this vendor" outlives the same stronger evidence.
+    const sender = "orders@mail.synth-consensus-member.example";
+    await arrive(sender, "aSubject");
+    const question = await questionFor(sender, vendorA.entityId);
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: question!.id,
+        actionId: `dismiss_vendor_sender:${vendorA.entityId}`,
+      },
+      { memberPartyId: party.id },
+    );
+    await arrive(sender, "bSubject");
+    await arrive(sender, "aName");
+    expect(await openVendorIds(sender)).toEqual([]);
+    expect(await questionFor(sender, vendorA.entityId)).toMatchObject({
+      status: "dismissed",
+      answeredByUserId: ctx.actor.userId,
+    });
+  });
+
+  it("dismisses instead of re-pointing when the Emails left after the primary settles tie between Vendors", async () => {
+    const { vendorA, arrive, questionFor, openVendorIds } =
+      await seedConsensusSender("consensus-replace");
+    const sender = "orders@mail.synth-consensus-replace.example";
+    const named = await arrive(sender, "aName");
+    await arrive(sender, "aSubject");
+    await arrive(sender, "bSubject");
+    expect(await openVendorIds(sender)).toEqual([vendorA.entityId]);
+
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, named.id));
+    await reconcileEmail(ctx.db, named.id);
+
+    expect(await openVendorIds(sender)).toEqual([]);
+    expect(await questionFor(sender, vendorA.entityId)).toMatchObject({
+      status: "dismissed",
+      answeredByUserId: null,
+      answeredActionId: null,
+    });
+  });
+
+  it("refuses to confirm a sender that a not-yet-synced Email contests, and closes the question", async () => {
+    const { party, vendorA, arrive, questionFor } =
+      await seedConsensusSender("consensus-confirm");
+    const sender = "orders@mail.synth-consensus-confirm.example";
+    await arrive(sender, "aSubject");
+    const question = await questionFor(sender, vendorA.entityId);
+    expect(question?.status).toBe("open");
+    await arrive(sender, "bSubject");
+    // Put the question back as it stood before B's post-commit sync ran.
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({ status: "open" })
+      .where(eq(needsYouQuestion.id, question!.id));
+
+    await expectRejectedAndDismissed(question!.id, vendorA.entityId, party.id);
   });
 });

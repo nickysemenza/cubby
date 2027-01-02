@@ -1240,7 +1240,8 @@ async function loadLiveEmailById(
 /**
  * Finds all other unsettled related Emails from the same sender, in any
  * member's mailbox, that independently satisfy the full `vendor_sender`
- * eligibility predicate for the exact candidate Vendor. Runs in a fixed O(1)
+ * eligibility predicate for the exact candidate Vendor. Returns none unless
+ * those Emails together still agree on that Vendor. Runs in a fixed O(1)
  * number of SQL queries independent of how many waiting Emails exist.
  */
 async function findEligibleWaitingEmailsForVendorSender(
@@ -1269,10 +1270,15 @@ async function findEligibleWaitingEmailsForVendorSender(
   ]);
   if (!senderStatus.ok) return [];
 
-  return evaluateWaitingEmails(preFiltered, input.senderAddress, {
+  const evaluated = evaluateWaitingEmails(preFiltered, input.senderAddress, {
     senderStatus,
     catalog,
-  })
+  });
+  const { winnerId } = resolveSenderConsensus(
+    evaluated.map(({ match }) => match),
+  );
+  if (winnerId !== input.vendorId) return [];
+  return evaluated
     .filter(({ match }) => match.candidate.id === input.vendorId)
     .map(({ row }) => row);
 }
@@ -1400,8 +1406,10 @@ export async function reconcilePrimaryVendorSenderQuestion(
 /**
  * Revalidates an open `vendor_sender` question's primary Email immediately
  * before `confirm_vendor_sender` applies a standing sender assignment, reusing
- * the exact same eligibility predicate as question creation and replacement
- * selection.
+ * the exact same eligibility predicate and sender-wide consensus as question
+ * creation and replacement selection. Checking consensus here catches a
+ * conflicting Email whose own post-commit sync has not run yet. Only reads, so
+ * it adds no locks to the caller's order.
  */
 export async function validateVendorSenderQuestionForConfirmation(
   db: Database,
@@ -1501,20 +1509,18 @@ export async function validateVendorSenderQuestionForConfirmation(
   }
 
   const cache = new SenderEvaluationCache();
-  const [purchaserHoldIds, provenClaimIds, catalog, senderStatus] =
-    await Promise.all([
-      loadOpenPurchaserHoldEmailIds(db, [emailRow.id]),
-      loadProvenSenderClaimEmailIds(db, [emailRow]),
-      cache.getCatalog(db),
-      cache.getSenderStatus(db, validated.address),
-    ]);
+  const [batch, catalog, senderStatus] = await Promise.all([
+    cache.getCandidateBatchForSender(db, validated.address, emailRow),
+    cache.getCatalog(db),
+    cache.getSenderStatus(db, validated.address),
+  ]);
 
-  return evaluateEligibilityFromLoadedData(
+  const eligibility = evaluateEligibilityFromLoadedData(
     emailRow,
     context,
     {
-      hasPurchaserHold: purchaserHoldIds.has(emailRow.id),
-      hasProvenSenderClaim: provenClaimIds.has(emailRow.id),
+      hasPurchaserHold: batch.purchaserHoldEmailIds.has(emailRow.id),
+      hasProvenSenderClaim: batch.provenClaimEmailIds.has(emailRow.id),
       senderStatus,
       catalog,
     },
@@ -1524,6 +1530,23 @@ export async function validateVendorSenderQuestionForConfirmation(
       expectedVendorId: targetVendor.id,
     },
   );
+  if (!eligibility.eligible) return eligibility;
+
+  const { winnerId } = resolveSenderConsensus([
+    eligibility,
+    ...evaluateWaitingEmails(
+      preFilterWaitingEmailsForSender(batch, emailRow.id, validated.address),
+      validated.address,
+      { senderStatus, catalog },
+    ).map(({ match }) => match),
+  ]);
+  return winnerId === targetVendor.id
+    ? eligibility
+    : {
+        eligible: false,
+        reason: "candidate_mismatch_or_ambiguous",
+        address: validated.address,
+      };
 }
 
 async function upsertVendorSenderNeedsYouQuestion(
@@ -1534,6 +1557,8 @@ async function upsertVendorSenderNeedsYouQuestion(
   unblocksCount: number,
 ): Promise<NeedsYouQuestionRow | null> {
   return upsertNeedsYouQuestion(db, {
+    // A tie auto-dismisses the question; a later, stronger Email can break it.
+    reopenSystemDismissed: true,
     dedupeKey: vendorSenderDedupeKey(address, candidate.id),
     kind: "vendor_sender",
     urgency: "missing_fact",
@@ -1669,7 +1694,7 @@ async function syncVendorSenderWithLoadedContext(
  * - a single live, eligible `Vendor` candidate is validated.
  *
  * Respects `NeedsYouQuestion_dedupeKey_uidx`: never duplicates an open proposal
- * and never re-opens a member-answered or dismissed proposal.
+ * and never re-opens a member-answered or member-dismissed proposal.
  */
 export async function syncVendorSenderNeedsYouForEmail(
   db: Database,
@@ -2075,10 +2100,9 @@ function groupOpenQuestionsByLockKey(
  * proposed, in three passes:
  * 1. close every question whose sender address is no longer allowed (e.g. a
  *    shared platform or delivery/relay host),
- * 2. re-sync each remaining question's primary Email. Only this pass compares
- *    Vendors across all of the sender's waiting Emails, and
- * 3. revalidate each question still open against its own primary Email and
- *    Vendor alone, without looking at sibling Emails.
+ * 2. re-sync each remaining question's primary Email, and
+ * 3. revalidate each question still open with the same check confirmation
+ *    runs, including consensus across the sender's waiting Emails.
  * A failed re-sync or revalidation is logged and its question left for the
  * next run. Safe to run outside `cubby:money` (e.g. during nightly or manual
  * maintenance).
