@@ -384,3 +384,65 @@ describe("entity_read.get set-based batches", () => {
     expect(test.singles.map((s) => s.id)).toEqual(["PRD-2AAA", "PRD-2BBB"]);
   });
 });
+
+describe("entity_read.stored_record", () => {
+  it("reads via the normal authorized full entity read, redacts orderStatusToken, and omits raw JSON", async () => {
+    const calls: Array<{
+      action: string;
+      entity: string;
+      id: string;
+      detail: string | undefined;
+    }> = [];
+    const secretToken = "synthetic-order-status-token-9f8e7d";
+    const execute: McpEntityExecutor = async (_context, command, detail) => {
+      const id = "id" in command ? String(command.id) : "";
+      calls.push({
+        action: command.action,
+        entity: command.entity,
+        id,
+        detail,
+      });
+      return {
+        action: "get",
+        entity: "shopOrder",
+        item: {
+          id,
+          orderNumber: "SYN-1001",
+          orderStatusToken: secretToken,
+          orderStatusUrl: "https://shop.app/orders/synthetic-private",
+          orderUrl: `https://example.test/orders/${secretToken}`,
+          notes: `Synthetic note carrying ${secretToken}`,
+          rawPayload: { nestedSecret: secretToken, raw: true },
+          total: null,
+        },
+      };
+    };
+
+    const actions = createKernelMcpActions(execute);
+    const output = await actions.storedRecord.run(
+      { entity: "shopOrder", id: "SHO-2AAA" },
+      mcpTestPrincipal({}),
+    );
+
+    expect(calls).toEqual([
+      { action: "get", entity: "shopOrder", id: "SHO-2AAA", detail: "full" },
+    ]);
+    expect(output).toEqual({
+      entity: "shopOrder",
+      id: "SHO-2AAA",
+      fields: {
+        id: "SHO-2AAA",
+        orderNumber: "SYN-1001",
+        orderStatusToken: "Recorded",
+        orderStatusUrl: "Recorded",
+        orderUrl: "[Redacted]",
+        notes: "Synthetic note carrying [Redacted]",
+        total: null,
+      },
+      omitted: [{ field: "rawPayload", reason: "untyped-json" }],
+    });
+    const serialized = JSON.stringify(output);
+    expect(serialized).not.toContain(secretToken);
+    expect(serialized).not.toContain("nestedSecret");
+  });
+});

@@ -5,6 +5,8 @@ import {
   dataCheckKind,
   dataCheckLabel,
   dataCheckWeight,
+  dataQualityBlankReasonLabel,
+  isProblemOnlyEntity,
   type DataQuality,
   scoredEntities,
   type ScoredEntity,
@@ -12,7 +14,9 @@ import {
 import type { Entity } from "@cubby/schemas/entity";
 import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
+import { progressValueSchema } from "@cubby/schemas/progress";
 import { PAGE_HEADER } from "@cubby/schemas/record-page";
+import { runDisplayStatus, runStatusLabel } from "@cubby/schemas/run-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -25,6 +29,7 @@ import {
 } from "react";
 
 import { segmentsFromQuality } from "~/entity/display/quality-segments";
+import { readRecordField } from "~/entity/entity-references";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
@@ -46,7 +51,8 @@ const QualityContext = createContext<{
   resolution?: ReadableFieldEnvelope;
 } | null>(null);
 const scored = new Set<Entity>(scoredEntities);
-const isScored = (entity: Entity): entity is ScoredEntity => scored.has(entity);
+export const isScored = (entity: Entity): entity is ScoredEntity =>
+  scored.has(entity);
 
 const placementOf = (check: RecordQualityCheck) => {
   const parsed = dataCheck.safeParse(check.check);
@@ -394,6 +400,143 @@ function AssessedRecordQuality({
     <QualityContext value={qualityValue}>
       <AssessmentContext value={assessment}>{children}</AssessmentContext>
     </QualityContext>
+  );
+}
+
+type QualityReasonInput = Pick<
+  DataQuality,
+  | "status"
+  | "passed"
+  | "missing"
+  | "exempt"
+  | "score"
+  | "blankReason"
+  | "totalWeight"
+>;
+
+/** Applicable check count for a record's Checklist tab badge. */
+export function recordCheckCount(
+  entity: Entity,
+  quality?: DataQuality | null,
+): number | undefined {
+  if (!isScored(entity) || !quality) return undefined;
+  const base = quality.passed + quality.missing + quality.exempt;
+  if (isProblemOnlyEntity(entity)) return base;
+  const defects = quality.gaps.filter(({ kind }) => kind === "defect").length;
+  return base + defects;
+}
+
+/** A blank score explains the record's current state using its authorized detail. */
+export function recordScoreReason(
+  entity: Entity,
+  record: object,
+  quality?: Partial<QualityReasonInput> | null,
+) {
+  if (entity === "run") {
+    const status =
+      readRecordField(record, "displayStatus", runDisplayStatus.nullish()) ??
+      readRecordField(record, "status", runDisplayStatus.nullish());
+    const progress = readRecordField(
+      record,
+      "progressMeter",
+      progressValueSchema.nullish(),
+    );
+    const state =
+      progress?.stalled && status === "running"
+        ? "Stalled"
+        : status && status !== "completed"
+          ? runStatusLabel(status)
+          : quality?.blankReason
+            ? dataQualityBlankReasonLabel[quality.blankReason]
+            : quality?.status === "defect"
+              ? dataQualityBlankReasonLabel.failed
+              : dataQualityBlankReasonLabel.not_checked;
+    if (!progress) return state;
+    const completed =
+      progress.total == null
+        ? String(progress.done)
+        : `${progress.done} of ${progress.total}`;
+    return `${state} · ${completed} ${progress.unit} completed`;
+  }
+  if (quality?.blankReason)
+    return dataQualityBlankReasonLabel[quality.blankReason];
+  if (quality?.status === "defect") return dataQualityBlankReasonLabel.failed;
+  if (
+    quality?.exempt &&
+    (quality.totalWeight ?? (quality.passed ?? 0) + (quality.missing ?? 0)) ===
+      0
+  )
+    return dataQualityBlankReasonLabel.all_exempt;
+  return quality?.status === "not_assessed"
+    ? dataQualityBlankReasonLabel.not_checked
+    : dataQualityBlankReasonLabel.nothing_to_check;
+}
+
+export function RecordHeaderScore({
+  entity,
+  record,
+  quality,
+  onOpen,
+}: {
+  entity: Entity;
+  record: object;
+  quality?: DataQuality | null;
+  onOpen: () => void;
+}) {
+  const score = quality?.score;
+  const problemOnly = isScored(entity) && isProblemOnlyEntity(entity);
+  const problems =
+    quality?.gaps.filter(({ kind }) => kind === "defect").length ?? 0;
+  const missing = problemOnly ? 0 : (quality?.missing ?? 0);
+  const health = [
+    problems > 0 ? countLabel(problems, "problem") : null,
+    missing > 0 ? `${missing} missing` : null,
+    quality?.exempt ? `${quality.exempt} exempt` : null,
+  ].filter(Boolean);
+  const summary = health.length
+    ? health.join(" · ")
+    : quality?.status === "defect" && score != null
+      ? "Problem"
+      : score != null
+        ? "All checked"
+        : "Checklist";
+  const reason =
+    score == null ? recordScoreReason(entity, record, quality) : null;
+  const segments =
+    quality && score != null
+      ? segmentsFromQuality({
+          ...quality,
+          earnedWeight: quality.earnedWeight || undefined,
+        })
+      : [];
+  return (
+    <button
+      type="button"
+      data-record-header-score
+      className="inline-flex min-h-8 w-fit flex-wrap items-center gap-x-2 gap-y-1 rounded-sm text-start text-sm focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11"
+      onClick={onOpen}
+      aria-label={`Open Checklist · ${score != null ? `${score} of 100` : reason} · ${summary}`}
+    >
+      {score != null ? (
+        <span className="font-mono text-foreground tabular-nums">
+          {score} of 100
+        </span>
+      ) : (
+        <span>{reason}</span>
+      )}
+      <span className="text-link underline decoration-transparent hover:decoration-current">
+        {summary}
+      </span>
+      {score != null && segments.length > 0 ? (
+        <span aria-hidden className="w-16">
+          <SegmentedScoreBar
+            variant="mini"
+            segments={segments}
+            label={`Score ${score} of 100 by check`}
+          />
+        </span>
+      ) : null}
+    </button>
   );
 }
 

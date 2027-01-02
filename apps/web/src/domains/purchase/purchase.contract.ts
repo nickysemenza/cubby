@@ -85,6 +85,7 @@ export const purchaseContract = defineContract(
   "purchase",
   {
     noPaymentFound: query({
+      exposure: "capability",
       input: noPaymentFoundScope,
       output: noPaymentFoundOutput,
       description:

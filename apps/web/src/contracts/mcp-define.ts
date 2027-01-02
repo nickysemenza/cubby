@@ -20,6 +20,7 @@ type Kind = "query" | "mutation";
 /** Entity-kernel verbs; their schemas and executor live in `server/mcp/kernel-actions.ts`. */
 export const kernelActionName = z.enum([
   "get",
+  "storedRecord",
   "list",
   "search",
   "preview",

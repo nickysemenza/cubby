@@ -9,6 +9,7 @@ import {
   TAB_DOM_ID_PREFIX,
 } from "@cubby/schemas/record-page";
 import { useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
 import { useEntityActions } from "~/entity/actions/entity-actions";
@@ -38,21 +39,31 @@ import {
   type MoreItem,
   planDetailPage,
   type PlannedSection,
-  type ReadLoad,
 } from "../plan/plan-detail-page";
+import {
+  PurchasePaymentFacts,
+  purchaseSectionTabs,
+  PurchaseStorySections,
+  PurchaseStorySupplement,
+  purchaseStoryTabs,
+  STORED_RECORD_TAB,
+} from "../purchase-story-tabs";
+import { CHECKLIST_TAB, RecordChecklistTab } from "../record-checklist-tab";
 import {
   aiSummaryOf,
   RecordAiSummary,
   recordOpeningOf,
 } from "../record-header";
 import {
-  QualityTally,
+  recordCheckCount,
+  RecordHeaderScore,
   RecordQualityProvider,
   useQualityAssessment,
 } from "../record-quality";
 import { similarSection } from "../record-relations";
 import { isTracedEntity } from "../record-trace-strip";
 import { sectionActionsFor } from "../section-actions";
+import { StoredRecordPanel } from "../stored-record-panel";
 import {
   executePageAddAction,
   permittedEdit,
@@ -279,15 +290,24 @@ function buildRecordTabs(
   plan: DetailPagePlan,
   fullViews: ReadonlyMap<string, PlannedSection>,
   view: string,
+  purchase: boolean,
+  checkCount: number | undefined,
 ): RecordTab[] {
-  const tabs: RecordTab[] = [
-    { id: OVERVIEW, label: "Overview" },
-    ...plan.tabs.map((section) => ({
-      id: section.id,
-      label: section.title,
-      count: section.count || undefined,
-    })),
-  ];
+  const tabs: RecordTab[] = purchase
+    ? purchaseStoryTabs(checkCount)
+    : [
+        { id: OVERVIEW, label: "Overview" },
+        ...plan.tabs.map((section) => ({
+          id: section.id,
+          label: section.title,
+          count: section.count || undefined,
+        })),
+      ];
+  if (!purchase)
+    tabs.push(
+      { id: CHECKLIST_TAB, label: "Checklist", count: checkCount },
+      { id: STORED_RECORD_TAB, label: "Stored record" },
+    );
   // What More opened joins the strip while it is open.
   if (!tabs.some((tab) => tab.id === view)) {
     const section = fullViews.get(view);
@@ -324,17 +344,22 @@ function placeSections({
   sections,
   view,
   keeps,
+  purchase,
+  expandedSection,
 }: {
   plan: DetailPagePlan;
   sections: ReadonlyMap<string, ResolvedSection>;
   view: string;
   /** Must stay mounted while nothing draws it. */
   keeps: (section: ResolvedSection) => boolean;
+  purchase: boolean;
+  expandedSection?: string;
 }): { main: DrawnSection[]; side: DrawnSection[] } {
   const inMain = new Set(plan.main.map(({ id }) => id));
   const fullViews = [...plan.tabs, ...plan.moreTabs];
   const fullIds = new Set(fullViews.map(({ id }) => id));
-  const isFull = (id: string) => view === ALL || view === id;
+  const isFull = (id: string) =>
+    view === ALL || view === id || expandedSection === id;
   const kept = ({ id }: PlannedSection) => {
     const section = sections.get(id);
     return section !== undefined && keeps(section);
@@ -349,9 +374,15 @@ function placeSections({
     ...fullViews.filter(({ id }) => !inMain.has(id)),
   ].flatMap((section): DrawnSection[] => {
     const full = isFull(section.id);
-    const shown = full || (view === OVERVIEW && inMain.has(section.id));
+    const story = purchase ? purchaseSectionTabs(section.id) : undefined;
+    const shown =
+      full ||
+      (story
+        ? story.includes(view)
+        : view === OVERVIEW && inMain.has(section.id));
     if (
       !shown &&
+      !story &&
       !inMain.has(section.id) &&
       (isSide(section) || !kept(section))
     )
@@ -444,69 +475,6 @@ function useWidenedSections(
   return { widened, widen, openFull };
 }
 
-function renderMainSections({
-  entity,
-  surface,
-  sections,
-  record,
-  overview,
-  shipmentLoad,
-  draw,
-}: {
-  entity: GenericDetailEntity;
-  surface: PageSurface;
-  sections: readonly DrawnSection[];
-  record: object;
-  overview: boolean;
-  shipmentLoad: ReadLoad | undefined;
-  draw: (section: DrawnSection, place: "main") => ReactNode;
-}) {
-  const render = (section: DrawnSection) => draw(section, "main");
-  if (entity !== "purchase" || surface !== "page") return sections.map(render);
-
-  const count =
-    shipmentLoad?.state === "ready" ? shipmentLoad.count : undefined;
-  const hasShipments =
-    count === undefined
-      ? shipmentLoad?.state === "empty"
-        ? false
-        : undefined
-      : count > 0;
-  const lines = [];
-  const delivery = [];
-  const rest = [];
-  let payment: DrawnSection | undefined;
-  for (const item of sections) {
-    switch (item.section.id) {
-      case "expenses":
-      case "reconciliation":
-        lines.push(item);
-        break;
-      case "financial-settlement":
-        payment = item;
-        break;
-      case "shipments":
-      case "receiving":
-      case "inventory":
-        delivery.push(item);
-        break;
-      default:
-        rest.push(item);
-    }
-  }
-  return (
-    <>
-      {overview ? (
-        <PurchaseReceiptStatus record={record} hasShipments={hasShipments} />
-      ) : null}
-      {lines.map(render)}
-      {payment ? render(payment) : null}
-      {delivery.map(render)}
-      {rest.map(render)}
-    </>
-  );
-}
-
 function PageSheet<E extends GenericDetailEntity>({
   entity,
   record,
@@ -524,6 +492,10 @@ function PageSheet<E extends GenericDetailEntity>({
   const { isDebugEnabled } = useDebug();
   const identity = usePageDetailContext()?.identity;
   const owner = surface === "page";
+  const purchase = owner && entity === "purchase";
+  const hash = useLocation({
+    select: (location) => location.hash.replace(/^#/u, ""),
+  });
   const { id } = record;
   const workspaceRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -531,15 +503,30 @@ function PageSheet<E extends GenericDetailEntity>({
   const [noticeHost, setNoticeHost] = useState<HTMLElement | null>(null);
   const assessment = useQualityAssessment();
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
+  const checkCount = recordCheckCount(entity, quality);
+  const storyViews = useMemo(
+    () =>
+      new Set(
+        purchase
+          ? purchaseStoryTabs(checkCount).map((tab) => tab.id)
+          : [CHECKLIST_TAB, STORED_RECORD_TAB],
+      ),
+    [purchase, checkCount],
+  );
 
   // An inspector may sit on the page of the same record.
   const domId = useCallback(
     (section: string) => (owner ? section : `inspector-${id}-${section}`),
     [id, owner],
   );
-  const anchorOf = (hash: string): PageVisit | null => {
+  const anchorOf = (target: string): PageVisit | null => {
+    if (owner && storyViews.has(target))
+      return { kind: "full", id: target, descendants: false };
+    if (purchase && target === "activity")
+      return { kind: "full", id: "changes", descendants: false };
+    if (purchase && target === "gaps") return { kind: "gaps" };
     const check = assessment?.all.find(
-      (candidate) => assessment.anchor(candidate) === hash,
+      (candidate) => assessment.anchor(candidate) === target,
     );
     if (!assessment || !check) return null;
     if (!assessment.checks.includes(check))
@@ -600,7 +587,11 @@ function PageSheet<E extends GenericDetailEntity>({
     quality,
     operations,
     isOpen: (sectionId) =>
-      view === ALL || view === sectionId || folds[sectionId] === true,
+      view === ALL ||
+      view === sectionId ||
+      (purchase && purchaseSectionTabs(sectionId)?.includes(view)) ||
+      (visit.kind === "full" && visit.id === sectionId) ||
+      folds[sectionId] === true,
   });
   usePublishPageLoads(owner ? loadsContext : null);
   const presentation = negotiatedDetail(record, surface);
@@ -630,13 +621,28 @@ function PageSheet<E extends GenericDetailEntity>({
   const fullViews = new Map(
     [...plan.tabs, ...plan.moreTabs].map((section) => [section.id, section]),
   );
+  const tabs = owner
+    ? buildRecordTabs(plan, fullViews, view, purchase, checkCount)
+    : [];
   // Until counts say a section overflows, its full view is the overview.
   const drawable =
-    view === OVERVIEW ||
     view === ALL ||
     view === SIMILAR ||
-    fullViews.has(view);
+    view === OVERVIEW ||
+    fullViews.has(view) ||
+    (owner && storyViews.has(view));
+  const requested = "id" in visit ? visit.id : undefined;
+  const targetStory =
+    purchase && requested ? purchaseSectionTabs(requested) : undefined;
   const wanted =
+    (purchase && visit.kind === "machinery"
+      ? hash === "operator"
+        ? "changes"
+        : "evidence"
+      : null) ??
+    (purchase && visit.kind === "gaps" ? OVERVIEW : null) ??
+    (owner && requested && storyViews.has(requested) ? requested : null) ??
+    (targetStory?.includes(view) ? view : targetStory?.[0]) ??
     resolveViewForVisit(visit, view, fullViews, plan) ??
     (drawable ? view : OVERVIEW);
   if (wanted !== view) setView(wanted);
@@ -745,7 +751,18 @@ function PageSheet<E extends GenericDetailEntity>({
     sections: sectionById,
     view,
     keeps,
+    purchase,
+    expandedSection: purchase && visit.kind === "full" ? visit.id : undefined,
   });
+  const shipmentLoad = purchase ? loadOf("relation:shipments") : undefined;
+  const hasShipments =
+    shipmentLoad?.state === "ready"
+      ? shipmentLoad.count !== undefined
+        ? shipmentLoad.count > 0
+        : true
+      : shipmentLoad?.state === "empty"
+        ? false
+        : undefined;
   const figures = plan.side.flatMap(({ id: key, title, body }) =>
     body.kind === "figures" ? [{ id: key, title, figures: body.figures }] : [],
   );
@@ -790,8 +807,6 @@ function PageSheet<E extends GenericDetailEntity>({
     }),
   );
 
-  const tabs = buildRecordTabs(plan, fullViews, view);
-
   const [hosted] = useState(isHosted);
   const fine = useFineDesktop(hosted);
   const cursor = useRecordKeys(workspaceRef, owner && fine);
@@ -828,9 +843,15 @@ function PageSheet<E extends GenericDetailEntity>({
               </div>
             </div>
           ) : null}
-          {owner && identity != null ? (
-            <div ref={titleRef} className="record-title">
+          {owner ? (
+            <div ref={titleRef} className="record-title record-page-heading">
               {identity}
+              <RecordHeaderScore
+                entity={entity}
+                record={record}
+                quality={quality}
+                onOpen={() => openFull(CHECKLIST_TAB)}
+              />
             </div>
           ) : null}
           <PageNoticeProvider value={noticeHost}>
@@ -840,6 +861,12 @@ function PageSheet<E extends GenericDetailEntity>({
                 aria-label="Record details"
                 className="record-page-side"
                 data-collapsed={detailsOpen ? undefined : ""}
+                hidden={
+                  purchase &&
+                  view !== OVERVIEW &&
+                  view !== ALL &&
+                  !plan.side.some(({ id }) => requested === id)
+                }
               >
                 {/* First, so a phone and a screen reader meet it before the facts. */}
                 <div className="record-page-side-block record-page-needs">
@@ -863,11 +890,6 @@ function PageSheet<E extends GenericDetailEntity>({
                     />
                   </div>
                 ))}
-                {entity === "product" ? (
-                  <div className="record-page-side-block">
-                    <QualityTally />
-                  </div>
-                ) : null}
                 <div id={sideId} className="contents">
                   {sideSections}
                   <div
@@ -879,16 +901,18 @@ function PageSheet<E extends GenericDetailEntity>({
                       shownElsewhere={(check) => gapsShown.has(check)}
                     />
                   </div>
-                  <div className="record-page-side-item" data-phone-facts={0}>
-                    <MachineryFold
-                      entity={entity}
-                      record={record}
-                      domId={domId}
-                      open={machineryOpen}
-                      onOpenChange={setMachineryOpen}
-                      onOpenTrace={() => open("provenance")}
-                    />
-                  </div>
+                  {!purchase ? (
+                    <div className="record-page-side-item" data-phone-facts={0}>
+                      <MachineryFold
+                        entity={entity}
+                        record={record}
+                        domId={domId}
+                        open={machineryOpen}
+                        onOpenChange={setMachineryOpen}
+                        onOpenTrace={() => open("provenance")}
+                      />
+                    </div>
+                  ) : null}
                 </div>
                 <button
                   type="button"
@@ -910,7 +934,10 @@ function PageSheet<E extends GenericDetailEntity>({
                       tabId={tabId}
                       panelId={panelId}
                       onSelect={(tab, how) =>
-                        (fullViews.has(tab) ? openFull : open)(tab, {
+                        (fullViews.has(tab) ||
+                          (storyViews.has(tab) && tab !== OVERVIEW)
+                          ? openFull
+                          : open)(tab, {
                           focus: false,
                           replace: how === "keys",
                         })
@@ -949,16 +976,49 @@ function PageSheet<E extends GenericDetailEntity>({
                       />
                     </div>
                   ) : null}
-                  {renderMainSections({
-                    entity,
-                    surface,
-                    sections: placed.main,
-                    record,
-                    overview: view === OVERVIEW,
-                    shipmentLoad: loadOf("relation:shipments"),
-                    draw,
-                  })}
-                  {view === OVERVIEW ? (
+                  {purchase ? (
+                    <>
+                      {view === OVERVIEW ? (
+                        <>
+                          <PurchaseReceiptStatus
+                            record={record}
+                            hasShipments={hasShipments}
+                          />
+                          <PurchasePaymentFacts record={record} />
+                        </>
+                      ) : null}
+                      <PurchaseStorySections
+                        sections={placed.main}
+                        view={view}
+                        render={(section) => draw(section, "main")}
+                      />
+                      <PurchaseStorySupplement
+                        record={record}
+                        view={view}
+                        quality={quality}
+                      />
+                    </>
+                  ) : (
+                    placed.main.map((section) => draw(section, "main"))
+                  )}
+                  {view === CHECKLIST_TAB || view === STORED_RECORD_TAB ? (
+                    <div
+                      id={view}
+                      tabIndex={-1}
+                      className="section-frame-anchor min-w-0 p-4 outline-none"
+                    >
+                      {view === CHECKLIST_TAB ? (
+                        <RecordChecklistTab
+                          entity={entity}
+                          record={record}
+                          quality={quality}
+                        />
+                      ) : (
+                        <StoredRecordPanel entity={entity} record={record} />
+                      )}
+                    </div>
+                  ) : null}
+                  {view === OVERVIEW && !purchase ? (
                     <EmptyOverview
                       filled={summary !== null}
                       main={placed.main}

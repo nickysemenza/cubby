@@ -14,6 +14,7 @@ import {
   productResolveNamesInput,
   productResolveNamesOut,
 } from "@cubby/schemas/product";
+import { buildStoredRecord } from "@cubby/schemas/stored-record";
 import {
   mergeVendorsInput,
   vendorMergePreviewOut,
@@ -358,6 +359,19 @@ const batchCommandReference = z
 type BatchCommand = z.output<typeof batchCommandItemInput>;
 
 const singleGetInput = entityMcpGetCommandSchema.omit({ action: true });
+const storedRecordInput = entityMcpGetCommandSchema
+  .pick({ entity: true, id: true })
+  .strict();
+const storedRecordOmittedSchema = z.object({
+  field: z.string(),
+  reason: z.literal("untyped-json"),
+});
+const storedRecordOutput = z.object({
+  entity: entityMcpGetCommandSchema.shape.entity,
+  id: entityMcpGetCommandSchema.shape.id,
+  fields: z.record(z.string(), z.json()),
+  omitted: z.array(storedRecordOmittedSchema),
+});
 const batchGetItemInput = singleGetInput.extend({
   // Validated per item so one malformed or mismatched id never fails its neighbors.
   id: z.string().min(1),
@@ -717,6 +731,34 @@ export const createKernelMcpActions = (
           );
         }
         return runSingleGet(execute, raw, principal);
+      },
+    },
+    storedRecord: {
+      input: storedRecordInput,
+      output: storedRecordOutput,
+      run: async (raw, principal) => {
+        const { entity, id } = parseInput(storedRecordInput, raw);
+        const result = z
+          .object({
+            action: z.literal("get"),
+            entity: z.string(),
+            item: z.record(z.string(), z.unknown()),
+          })
+          .parse(
+            await execute(
+              principal.context,
+              kernelCommand({ action: "get", entity, id, missing: "error" }),
+              "full",
+              null,
+            ),
+          );
+        const { fields, omitted } = buildStoredRecord(entity, result.item);
+        return {
+          entity,
+          id: typeof result.item.id === "string" ? result.item.id : id,
+          fields,
+          omitted,
+        };
       },
     },
     list: commandAction(
