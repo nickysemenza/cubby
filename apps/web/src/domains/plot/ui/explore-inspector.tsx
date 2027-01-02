@@ -924,6 +924,19 @@ export function ExploreInspector({
   );
 }
 
+function resolveSeriesRowPresentation(
+  series: PlotSeriesOut,
+  tokens: ReturnType<typeof useChartTokens>,
+  selectedRows: ReadonlySet<PlotSeriesOut>,
+) {
+  return {
+    style: resolvePlotSeriesStyle(series, tokens),
+    selected: selectedRows.has(series),
+    delta: formatPlotDelta(series.total, series.compareTotal, series.unit),
+    label: seriesDisplayLabel(series),
+  };
+}
+
 function SummaryGrid({
   series,
   data,
@@ -949,10 +962,11 @@ function SummaryGrid({
   return (
     <div className="divide-y divide-hairline">
       {series.slice(0, 12).map((s) => {
-        const style = resolvePlotSeriesStyle(s, tokens);
-        const selected = selectedRows.has(s);
-        const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
-        const label = seriesDisplayLabel(s);
+        const { style, selected, delta, label } = resolveSeriesRowPresentation(
+          s,
+          tokens,
+          selectedRows,
+        );
         return (
           <button
             key={s.id}
@@ -1098,15 +1112,18 @@ function RowsLedger({
 
         <ul className="divide-y divide-hairline">
           {series.map((s) => {
-            const style = resolvePlotSeriesStyle(s, tokens);
-            const highlighted = selectedRows.has(s);
-            const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
+            const {
+              style,
+              selected: highlighted,
+              delta,
+              label: displayLabel,
+            } = resolveSeriesRowPresentation(s, tokens, selectedRows);
             const samples = s.meta?.sampleCount ?? s.count;
             const isOpen = openSeriesId === s.id;
             const rowLabel =
               s.path && s.path.length > 0
                 ? s.path.map((step) => step.label).join(" › ")
-                : seriesDisplayLabel(s);
+                : displayLabel;
 
             return (
               // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape bubbles from the toggle and the records it opened.

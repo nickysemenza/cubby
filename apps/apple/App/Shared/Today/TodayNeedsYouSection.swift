@@ -91,25 +91,36 @@ struct NeedsYouRows: View {
     }
 
     @ViewBuilder private func priorityRows(_ groups: [NeedsYouListResponseGroupsItem]) -> some View {
+        clusterRows(groups, isAlert: true)
+    }
+
+    @ViewBuilder private func optionalRows(_ groups: [NeedsYouListResponseGroupsItem]) -> some View {
+        clusterRows(groups, isAlert: false)
+    }
+
+    @ViewBuilder private func clusterRows(
+        _ groups: [NeedsYouListResponseGroupsItem], isAlert: Bool
+    ) -> some View {
         if style == .inline {
             if let firstKey = groups.first?.clusterKey {
                 SheetCard(padding: 0, spacing: 0) {
                     ForEach(groups, id: \.clusterKey) { group in
                         if group.clusterKey != firstKey { Separator(inset: CubbyTokens.Space.md) }
-                        priorityRow(group)
+                        clusterRow(group, isAlert: isAlert)
                     }
                 }
             }
         } else {
             ForEach(groups, id: \.clusterKey) { group in
-                priorityRow(group)
+                clusterRow(group, isAlert: isAlert)
             }
         }
     }
 
-    private func priorityRow(_ group: NeedsYouListResponseGroupsItem) -> some View {
+    private func clusterRow(_ group: NeedsYouListResponseGroupsItem, isAlert: Bool) -> some View {
         NeedsYouClusterRow(
-            group: group, isAlert: true, style: style, domain: model.domain, refresh: model.refresh)
+            group: group, isAlert: isAlert, style: style, domain: model.domain,
+            refresh: model.refresh)
     }
 
     @ViewBuilder private func workQueueLink(title: String, action: @escaping () -> Void) -> some View {
@@ -136,27 +147,6 @@ struct NeedsYouRows: View {
             SheetCard(padding: 0, spacing: 0) { button }
         } else {
             button
-        }
-    }
-
-    @ViewBuilder private func optionalRows(_ groups: [NeedsYouListResponseGroupsItem]) -> some View {
-        if style == .inline {
-            if let firstKey = groups.first?.clusterKey {
-                SheetCard(padding: 0, spacing: 0) {
-                    ForEach(groups, id: \.clusterKey) { group in
-                        if group.clusterKey != firstKey { Separator(inset: CubbyTokens.Space.md) }
-                        NeedsYouClusterRow(
-                            group: group, isAlert: false, style: style, domain: model.domain,
-                            refresh: model.refresh)
-                    }
-                }
-            }
-        } else {
-            ForEach(groups, id: \.clusterKey) { group in
-                NeedsYouClusterRow(
-                    group: group, isAlert: false, style: style, domain: model.domain,
-                    refresh: model.refresh)
-            }
         }
     }
 
@@ -210,13 +200,7 @@ private struct NeedsYouClusterRow: View {
 
     private var inlineLabel: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            leadingMark
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(group.sample.prompt ?? "Needs your answer")
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(CubbyTokens.foreground)
-                context
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            clusterSummary(monospacedPrompt: true, emphasizePrompt: true) {
                 if let anomaly = group.sample.anomaly {
                     Text(anomaly.codeLabel)
                         .font(.caption.weight(.semibold))
@@ -264,14 +248,28 @@ private struct NeedsYouClusterRow: View {
     }
 
     private var queueLead: some View {
+        clusterSummary(monospacedPrompt: false, emphasizePrompt: isAlert) { EmptyView() }
+    }
+
+    private func clusterSummary<Extra: View>(
+        monospacedPrompt: Bool,
+        emphasizePrompt: Bool,
+        @ViewBuilder extra: () -> Extra
+    ) -> some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             leadingMark
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(group.sample.prompt ?? "Needs your answer")
-                    .font(.subheadline.weight(isAlert ? .semibold : .regular))
-                    .foregroundStyle(isAlert ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
+                    .font(
+                        monospacedPrompt
+                            ? .subheadline.weight(.semibold).monospacedDigit()
+                            : .subheadline.weight(emphasizePrompt ? .semibold : .regular)
+                    )
+                    .foregroundStyle(
+                        emphasizePrompt ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
                 context
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
+                extra()
             }
         }
     }
