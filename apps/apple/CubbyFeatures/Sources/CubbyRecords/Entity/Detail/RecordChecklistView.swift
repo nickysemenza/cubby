@@ -122,29 +122,12 @@ struct RecordHeaderScoreView: View {
 
     var body: some View {
         Button(action: open) {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack {
-                    Text(presentation.label).font(.subheadline.weight(.semibold).monospacedDigit())
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    Label("Checklist", icon: .info)
-                        .font(.footnote)
-                        .foregroundStyle(CubbyTokens.interaction)
-                }
-                if let progress = presentation.progress {
-                    Text(progress).font(.footnote)
-                        .foregroundStyle(CubbyTokens.foregroundSecondary)
-                }
-                if let counts = presentation.counts {
-                    Text(counts).font(.footnote.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.foregroundSecondary)
-                }
-                if let segments = presentation.score?.segments, !segments.isEmpty {
-                    SegmentedScoreBar(segments: segments, label: "Quality checks")
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(minHeight: CubbyTokens.touchTarget)
-            .contentShape(Rectangle())
+            QualityScoreHeaderContent(
+                label: presentation.label,
+                progress: presentation.progress,
+                counts: presentation.counts,
+                segments: presentation.score?.segments ?? []
+            )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("recordPage.header.score")
@@ -161,40 +144,12 @@ struct RecordChecklistView: View {
     var body: some View {
         SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.md) {
             if let breakdown = quality?.breakdown {
-                let score = quality?.score ?? QualityScore(breakdown: breakdown)
-                if score.totalWeight > 0 {
-                    Text(
-                        "\(ValueFormat.count(score.earnedWeight)) of \(ValueFormat.count(score.totalWeight)) points"
-                    )
-                    .font(.subheadline.monospacedDigit())
-                    if score.halved {
-                        Text("An open essential check halves the score.").font(.footnote)
-                    }
-                    if let cap = score.scoreCap {
-                        Text("Score capped at \(ValueFormat.count(cap)).").font(.footnote)
-                    }
-                }
-                if score.score == nil {
-                    let blankHeading = score.blankSummary ?? score.blankReason
-                    Text(blankHeading).font(.subheadline.weight(.semibold))
-                    if !breakdown.summary.isEmpty, breakdown.summary != blankHeading {
-                        Text(breakdown.summary).font(.footnote)
-                            .foregroundStyle(CubbyTokens.foregroundSecondary)
-                    }
-                } else if breakdown.checks.isEmpty {
-                    Text(breakdown.summary).font(.footnote)
-                        .foregroundStyle(CubbyTokens.foregroundSecondary)
-                }
-                if !breakdown.checks.isEmpty {
-                    checkGroup("Missing", checks: breakdown.checks.filter { $0.state == .gap })
-                    checkGroup("Passed", checks: breakdown.checks.filter { $0.state == .satisfied })
-                    checkGroup("Exempt", checks: breakdown.checks.filter { $0.state == .excepted })
-                    checkGroup(
-                        "Other checks",
-                        checks: breakdown.checks.filter {
-                            $0.state != .gap && $0.state != .satisfied && $0.state != .excepted
-                        })
-                }
+                QualityChecklistBreakdownContent(
+                    breakdown: breakdown,
+                    score: quality?.score ?? QualityScore(breakdown: breakdown),
+                    nextSection: nextSection,
+                    openSection: openSection
+                )
             } else if quality?.error == nil, quality != nil, quality?.checkCount == nil {
                 LoadingIndicator(label: "Loading checklist")
             } else {
@@ -212,37 +167,5 @@ struct RecordChecklistView: View {
             if quality?.checkCount == nil, quality?.error == nil { await load() }
         }
         .accessibilityIdentifier("recordPage.checklist")
-    }
-
-    @ViewBuilder
-    private func checkGroup(_ title: String, checks: [ExplainedQualityCheck]) -> some View {
-        if !checks.isEmpty {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader(title)
-                ForEach(checks.sorted { $0.exceptionRank < $1.exceptionRank }, id: \.check) { check in
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        Text(check.label).font(.subheadline.weight(.semibold))
-                        let points =
-                            check.weight == 1
-                            ? "1 point" : "\(ValueFormat.count(check.weight)) points"
-                        Text("\(check.weightLabel) · \(points) · \(check.stateLabel)")
-                            .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        if check.state == .gap || check.state == .excepted {
-                            let activeNote =
-                                check.exception?.state == .active
-                                ? check.exception?.note.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-                            Text(activeNote.flatMap { $0.isEmpty ? nil : $0 } ?? check.description)
-                        }
-                        if check.state == .gap, let section = nextSection(check.check) {
-                            Button("Open \(section)") { openSection(check.check) }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(CubbyTokens.interaction)
-                                .frame(minHeight: CubbyTokens.touchTarget)
-                        }
-                    }
-                    .font(.footnote)
-                }
-            }
-        }
     }
 }

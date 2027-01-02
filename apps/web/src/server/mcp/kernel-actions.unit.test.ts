@@ -435,7 +435,7 @@ describe("entity_read.stored_record", () => {
         orderNumber: "SYN-1001",
         orderStatusToken: "Recorded",
         orderStatusUrl: "Recorded",
-        orderUrl: "[Redacted]",
+        orderUrl: "Recorded",
         notes: "Synthetic note carrying [Redacted]",
         total: null,
       },

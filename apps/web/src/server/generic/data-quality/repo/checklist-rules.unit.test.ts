@@ -31,7 +31,7 @@ describe("checklist 100/100 rules and helpers", () => {
     ]);
     expect(runChecks.rulesVersion).toBe(3);
     expect(imageJobChecks.rulesVersion).toBe(4);
-    expect(shipmentChecks.rulesVersion).toBe(7);
+    expect(shipmentChecks.rulesVersion).toBe(8);
   });
 
   it("validates targetSettled rules for completed, skipped, unavailable, and unresolved targets", () => {
