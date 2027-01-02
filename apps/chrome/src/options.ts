@@ -17,11 +17,7 @@ import type {
   Stage,
 } from "./api.ts";
 import { clipSummary, cubby, isHttpsUrl, isPendingOrderClip } from "./api.ts";
-import {
-  ALLOW_LOCAL_ORIGINS,
-  BROWSER_TARGET,
-  CAPTURE_ORIGINS,
-} from "./capture-origins.ts";
+import { ALLOW_LOCAL_ORIGINS, BROWSER_TARGET } from "./capture-origins.ts";
 import { clipRunScope, type ClipResult, type ClipTargets } from "./clip.ts";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
@@ -342,8 +338,7 @@ async function stateFor(info: PageInfo, rev: number) {
     tab?.url === info.url &&
     !state.paused &&
     connection &&
-    !connection.refusedAt &&
-    !connection.signedOut &&
+    isActiveGrant(state, null) &&
     connectionKeyOf(connection, grantId) === info.connKey
     ? { ...state, connection, grantId }
     : null;
@@ -766,7 +761,7 @@ function paint(answer: Answer) {
   if (answer.note?.link)
     note.append(" ", link(answer.note.link.href, answer.note.link.text));
   if (focused !== null)
-    (document.getElementById(focused ?? "") ?? title).focus({
+    ((focused ? document.getElementById(focused) : null) ?? title).focus({
       preventScroll: true,
     });
 }
@@ -938,8 +933,7 @@ function accountAnswer(state: ExtensionState): Answer | null {
           : primary(
               "signin-link",
               "Sign in",
-              new URL("/auth/sign-in", connection.origin || CAPTURE_ORIGINS[0])
-                .href,
+              new URL("/auth/sign-in", connection.origin).href,
             ),
         retry,
       ],
@@ -2001,12 +1995,7 @@ function retryParcel(
   const check = async () => {
     retry.disabled = true;
     const current = await readState();
-    if (
-      current.config?.config.grant.id !== initiatingGrantId ||
-      current.paused ||
-      current.connection?.signedOut ||
-      current.connection?.refusedAt
-    ) {
+    if (current.paused || !isActiveGrant(current, null, initiatingGrantId)) {
       feedback.textContent =
         "Check the current browser connection before retrying.";
       retry.disabled = false;

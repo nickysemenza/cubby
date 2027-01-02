@@ -417,26 +417,9 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
         let title_has_id = extract_order_numbers(&bundle.title)
             .iter()
             .any(|found| normalize_order_key(found) == id_key);
-        let shown_query_has_id = bundle
-            .query_order_ids
-            .iter()
-            .any(|q| q.shown && normalize_order_key(&q.value) == id_key);
         let order_url_hint = page.is_some_and(|u| ORDER_URL_HINT.is_match(u.path()));
 
         if let Some(ctx) = bundle.passive_context.as_ref() {
-            let primary_has_id = ctx
-                .primary_order_ids
-                .iter()
-                .any(|found| normalize_order_key(found) == id_key)
-                || bundle.headings.iter().take(12).any(|h| {
-                    extract_order_numbers(h)
-                        .iter()
-                        .any(|found| normalize_order_key(found) == id_key)
-                });
-            let anchored_identity = primary_has_id
-                || title_has_id
-                || shown_query_has_id
-                || (order_url_hint && ctx.has_transaction_context);
             // A metadata price needs a printed total or an item row with transaction context.
             let items = has_item_row;
             let context = ctx.has_transaction_context;
@@ -444,7 +427,6 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
                 (items && context) || (total.is_some() && (items || context) && ctx.has_total_line);
             if ctx.primary_order_ids.len() == 1
                 && normalize_order_key(&ctx.primary_order_ids[0]) == id_key
-                && anchored_identity
                 && corroborated
             {
                 return PassiveDecision::Capture {
@@ -618,24 +600,25 @@ fn product_identifiers(bundle: &PageBundle) -> Vec<ProductIdentifier> {
     identifiers
 }
 
-/// Whether `value` is an absolute `https:` URL the clip contract accepts.
-pub fn is_https_url(value: Option<&str>) -> bool {
-    let Some(value) = value else { return false };
+fn parse_https_url(value: Option<&str>) -> Option<Url> {
+    let value = value?;
     if value.is_empty() || js::len16(value) > 2_000 {
-        return false;
+        return None;
     }
-    Url::parse(value).is_ok_and(|url| {
+    Url::parse(value).ok().filter(|url| {
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
     })
+}
+
+/// Whether `value` is an absolute `https:` URL the clip contract accepts.
+pub fn is_https_url(value: Option<&str>) -> bool {
+    parse_https_url(value).is_some()
 }
 
 /// `value` as origin and path only; `None` for anything not https or whose
 /// path carries malformed percent-encoding or an email (single- or double-encoded).
 pub fn bare_url(value: Option<&str>) -> Option<String> {
-    if !is_https_url(value) {
-        return None;
-    }
-    bare_origin_path(&Url::parse(value?).ok()?)
+    bare_origin_path(&parse_https_url(value)?)
 }
 
 fn path_of(url: &Url) -> String {

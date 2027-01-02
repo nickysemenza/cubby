@@ -278,13 +278,11 @@ pub fn prepare_analysis_png(
         ((f64::from(source.0) * scale).round() as u32).max(1),
         ((f64::from(source.1) * scale).round() as u32).max(1),
     );
-    let channels = match reader.output_color_type().0 {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return Err("PNG palette was not expanded".into()),
-    };
+    let color_type = reader.output_color_type().0;
+    if color_type == png::ColorType::Indexed {
+        return Err("PNG palette was not expanded".into());
+    }
+    let channels = color_type.samples();
     let mut reducer = AreaReducer {
         source,
         output,

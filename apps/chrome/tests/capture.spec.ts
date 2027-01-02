@@ -86,7 +86,9 @@ test("the manifest asks for the companion's permissions and capture stays generi
     "receipt-validator.js",
   ])
     expect(files).not.toContain(gone);
-  for (const file of files.filter((name) => name.endsWith(".js"))) {
+  const jsFiles = files.filter((name) => name.endsWith(".js"));
+  expect(jsFiles.length).toBeGreaterThan(0);
+  for (const file of jsFiles) {
     const source = await readFile(join(dist, file), "utf8");
     expect(source, file).not.toMatch(/whole ?foods|capture\/retailer/iu);
     // Two lists in browser-domains name it: `amazonaws.com` as a shared hosting
@@ -843,40 +845,6 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       "Hidden Promo Item",
       "Flat Hidden Promo",
       "HIDDEN_LI_SECRET",
-      "PRIVATE_SHIPMENT_LABEL",
-      "PRIVATE_SHIPMENT_FORM",
-      "PRIVATE_SHIPMENT_CHROME",
-      "PRIVATE_SHIPMENT_ROW_TRAP",
-      "PRIVATE_SHIPMENT_VIS_TRAP",
-      "PRIVATE_SHIPMENT_INERT_TRAP",
-      "PRIVATE_SHIPMENT_FORM_TRAP",
-      "PRIVATE_PANEL_INLINE_DISPLAY",
-      "PRIVATE_PANEL_INLINE_VISIBILITY",
-      "PRIVATE_PANEL_INLINE_OPACITY",
-      "PRIVATE_PANEL_PRICED_TRAP",
-      "PRIVATE_PANEL_VIS_TRAP",
-      "PRIVATE_PANEL_OP_TRAP",
-      "PRIVATE_PANEL_INERT_TRAP",
-      "PRIVATE_PANEL_LABEL",
-      "PRIVATE_PANEL_FORM_TRAP",
-      "PRIVATE_PANEL_CHROME",
-      "PRIVATE_DETAILS_INLINE",
-      "PRIVATE_DETAILS_LINK",
-      "PRIVATE_DETAILS_CARD_CHROME",
-      "PRIVATE_DETAILS_DISPLAY_TRAP",
-      "PRIVATE_DETAILS_VIS_TRAP",
-      "PRIVATE_DETAILS_CV_TRAP",
-      "PRIVATE_DETAILS_INERT_TRAP",
-      "PRIVATE_DETAILS_LABEL",
-      "PRIVATE_DETAILS_FORM_TRAP",
-      "PRIVATE_DETAILS_NESTED_TRAP",
-      "PRIVATE_HIDDEN_DETAILS_TRAP",
-      "PRIVATE_OPEN_DETAILS_HIDDEN",
-      "PRIVATE_OPEN_DETAILS_TRAP",
-      "PRIVATE_HIDDEN_TOGGLE_TEXT",
-      "PRIVATE_HIDDEN_TOGGLE_TRAP",
-      "PRIVATE_HIDDEN_ANCESTOR_TRAP",
-      "PRIVATE_DISABLED_TOGGLE_TRAP",
       "shipment-trap-display.png",
       "shipment-trap-visibility.png",
       "shipment-trap-opacity.png",

@@ -57,7 +57,7 @@ def amount(value):
         parsed = parsed.copy_negate()
     if parsed == 0:
         parsed = abs(parsed)
-    if not parsed.is_finite() or not math.isfinite(float(parsed)):
+    if not math.isfinite(float(parsed)):
         raise ValueError("non-finite amount")
     return parsed
 

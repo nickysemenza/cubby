@@ -3866,8 +3866,7 @@ test("investigation reads structural disclosures and order-detail proximity on u
       "Linen Cloth · Free",
     ]);
     // Privacy: hidden nodes and inputs never enter text, disclosures, links or images.
-    const serialized = JSON.stringify(obs);
-    for (const secret of [
+    const sharedSecrets = [
       "PRIVATE_ARIA_SECRET",
       "PRIVATE_HIDDEN_SECRET",
       "PRIVATE_INPUT_SECRET",
@@ -3895,9 +3894,10 @@ test("investigation reads structural disclosures and order-detail proximity on u
       "panel-row-visibility.png",
       "panel-inert.png",
       "hidden.png",
-      "badge.png",
       "promo.png",
-    ]) {
+    ];
+    const serialized = JSON.stringify(obs);
+    for (const secret of [...sharedSecrets, "badge.png"]) {
       expect(serialized).not.toContain(secret);
     }
     expect(obs.links.map((l) => l.href)).toEqual([
@@ -3964,38 +3964,11 @@ test("investigation reads structural disclosures and order-detail proximity on u
     });
     const serializedEvidence = JSON.stringify(evidenceBundle);
     for (const secret of [
-      "PRIVATE_ARIA_SECRET",
-      "PRIVATE_HIDDEN_SECRET",
-      "PRIVATE_INPUT_SECRET",
-      "PRIVATE_UNCONTROLLED_SECRET",
-      "PRIVATE_DETAILS_INLINE_DISPLAY",
-      "PRIVATE_DETAILS_DISPLAY_SECRET",
-      "PRIVATE_DETAILS_VISIBILITY_SECRET",
-      "PRIVATE_DETAILS_INERT_SECRET",
+      ...sharedSecrets,
       "PRIVATE_LABEL_SECRET",
       "PRIVATE_FORM_SECRET",
       "PRIVATE_CHROME_SECRET",
       "PRIVATE_CARD_CHROME_SECRET",
-      "PRIVATE_PANEL_INLINE_DISPLAY",
-      "PRIVATE_PANEL_INLINE_VISIBILITY",
-      "PRIVATE_PANEL_DISPLAY_SECRET",
-      "PRIVATE_PANEL_VISIBILITY_SECRET",
-      "PRIVATE_PANEL_INERT_SECRET",
-      "PRIVATE_PANEL_LABEL_SECRET",
-      "PRIVATE_PANEL_FORM_SECRET",
-      "PRIVATE_PANEL_CHROME_SECRET",
-      "private.png",
-      "private-card.png",
-      "private-display.png",
-      "private-visibility.png",
-      "private-inert.png",
-      "panel-display.png",
-      "panel-visibility.png",
-      "panel-row-display.png",
-      "panel-row-visibility.png",
-      "panel-inert.png",
-      "hidden.png",
-      "promo.png",
     ]) {
       expect(serializedEvidence, secret).not.toContain(secret);
     }

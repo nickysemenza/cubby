@@ -1690,7 +1690,6 @@ mod tests {
         );
     }
 
-    /// A portions-only food, for asserting the synthesized portion `a` unit.
     #[test]
     fn named_options_preserve_sizes_and_drop_conflicts() {
         let mut food = food_with_portions(vec![
@@ -1726,6 +1725,7 @@ mod tests {
         assert!(named_food_portions(&food).is_empty());
     }
 
+    /// A portions-only food, for asserting the synthesized portion `a` unit.
     fn food_with_portions(portions: Vec<WFoodPortion>) -> WFoodInput {
         WFoodInput {
             fdc_id: 170393,
@@ -2024,11 +2024,6 @@ mod tests {
             price,
             count,
             estimated,
-        };
-        let amount = |value: f64, unit: &str| WAmount {
-            value,
-            unit: unit.to_string(),
-            upper_value: None,
         };
 
         // 1. Real $3/each + estimated $16/lb (no weight mapping):

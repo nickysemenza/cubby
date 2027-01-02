@@ -177,10 +177,7 @@ pub(crate) fn is_nutrition(kind: &MeasureKind) -> bool {
 }
 
 fn as_each_measure(amount: &Measure) -> Measure {
-    match amount.upper_value() {
-        Some(upper) if upper > amount.value() => Measure::with_range("each", amount.value(), upper),
-        _ => Measure::new("each", amount.value()),
-    }
+    super::engine::measure_with_optional_upper("each", amount.value(), amount.upper_value())
 }
 
 fn prepend_container_step(
@@ -648,9 +645,7 @@ impl ProductGraphs {
             convert(&each, qualifier, graph, MeasureKind::Money)
                 .map(|resolved| prepend_container_step(amount, resolved))
         };
-        canonical_measure(amounts)
-            .and_then(convert_one)
-            .or_else(|| amounts.iter().find_map(convert_one))
+        resolve_with_fallback(amounts, convert_one)
     }
 
     fn resolve_price_edge(
@@ -743,10 +738,7 @@ impl ProductGraphs {
         if !lower.is_finite() || upper.is_some_and(|bound| !bound.is_finite()) {
             return None;
         }
-        let measure = match upper {
-            Some(bound) if bound > lower => Measure::with_range("dollar", lower, bound),
-            _ => Measure::new("dollar", lower),
-        };
+        let measure = super::engine::measure_with_optional_upper("dollar", lower, upper);
         // Sorted, because the last digit of a sum depends on its order.
         let exact_mean = |bound: fn((f64, f64)) -> f64| {
             let mut parts: Vec<f64> = chosen
@@ -840,10 +832,8 @@ impl ProductGraphs {
                 let cents = price * 100.0;
                 value.is_finite().then(|| {
                     let upper = each.measure.upper_value().map(|bound| bound * price);
-                    let measure = match upper {
-                        Some(bound) if bound > value => Measure::with_range("dollar", value, bound),
-                        _ => Measure::new("dollar", value),
-                    };
+                    let measure =
+                        super::engine::measure_with_optional_upper("dollar", value, upper);
                     let mut steps = each.steps;
                     steps.push(ConversionStep {
                         from_unit: Unit::Each,
@@ -913,24 +903,8 @@ impl ProductGraphs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{WAmount, WUnitMapping};
-
-    fn unit_mapping(a_val: f64, a_unit: &str, b_val: f64, b_unit: &str) -> WUnitMapping {
-        WUnitMapping {
-            a: WAmount {
-                value: a_val,
-                unit: a_unit.to_string(),
-                upper_value: None,
-            },
-            b: WAmount {
-                value: b_val,
-                unit: b_unit.to_string(),
-                upper_value: None,
-            },
-            source: None,
-            source_metadata: None,
-        }
-    }
+    use crate::WUnitMapping;
+    use crate::conversion::test_fixtures::mapping as unit_mapping;
 
     fn product(id: &str, mappings: Vec<WUnitMapping>, price: Option<f64>) -> WProductInput {
         WProductInput {

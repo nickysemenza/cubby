@@ -9,8 +9,9 @@
  * an upload error) leaves that image out: a page clip never fails because of
  * a picture, and its `candidateImageUrls` still name it.
  *
- * Every fetch is checked twice against the deny list: the URL asked for, and
- * the URL a redirect ended on, before a single byte of the body is read.
+ * Every fetch uses manual redirects so each hop target is checked against
+ * `isHttpsUrl` and the deny list before the next request is issued or any body
+ * byte is read.
  */
 import type { BrowserCaptureMs } from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -91,10 +92,6 @@ async function encodeImage(blob: Blob): Promise<Blob | null> {
   }
 }
 
-/**
- * Fetches `url` from the worker, or null when it or the URL a redirect ended
- * on is not https or is denied. The body is left unread for the caller.
- */
 const MAX_REDIRECT_HOPS = 4;
 
 /**
@@ -247,7 +244,6 @@ async function stageEach(
   expectedGrantId?: string | null,
   phases?: ImagePhases,
 ): Promise<(string | null)[]> {
-  // Cubby stages only JPEG, PNG and WebP images; anything else stays a URL.
   const accepted = files
     .map((file, index) => ({ file, index }))
     .filter((entry): entry is { file: StagedFile; index: number } =>
@@ -417,14 +413,11 @@ function thumbnailAllowed(
   pageUrl: string,
   state: ExtensionState,
 ): boolean {
-  if (!URL.canParse(url) || !URL.canParse(pageUrl)) return false;
+  if (!URL.canParse(pageUrl)) return false;
   const image = new URL(url);
   const page = new URL(pageUrl);
   return (
-    image.protocol === "https:" &&
     page.protocol === "https:" &&
-    !image.username &&
-    !image.password &&
     !image.port &&
     !isDenied(image.href, state) &&
     !isDenied(page.href, state)

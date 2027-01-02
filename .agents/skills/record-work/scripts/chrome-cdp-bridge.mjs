@@ -863,7 +863,16 @@ export async function createBridgeServer({
     return res?.result?.value;
   }
 
-  /** Per-action handlers. `ctx` carries the bounded timeout and allowed origins. */
+  async function attachApprovedTarget(targetId, origins, deadline, timeoutMs) {
+    const currentUrl = await getTargetUrl(
+      targetId,
+      remainingMs(deadline, timeoutMs),
+    );
+    const origin = assertApprovedOrigin(currentUrl, origins);
+    const sid = await ensureSession(targetId, remainingMs(deadline, timeoutMs));
+    return { origin, sid };
+  }
+
   const actions = {
     ping: () => ({
       shuttingDown: closed,
@@ -1025,14 +1034,11 @@ export async function createBridgeServer({
       }
       const targetId = req.targetId;
       if (!targetId) throw new Error("extract requires targetId");
-      const currentUrl = await getTargetUrl(
+      const { origin, sid } = await attachApprovedTarget(
         targetId,
-        remainingMs(deadline, timeoutMs),
-      );
-      const origin = assertApprovedOrigin(currentUrl, origins);
-      const sid = await ensureSession(
-        targetId,
-        remainingMs(deadline, timeoutMs),
+        origins,
+        deadline,
+        timeoutMs,
       );
       const value = await evaluateReadOnly(
         sid,
@@ -1045,13 +1051,11 @@ export async function createBridgeServer({
     async mhtml(req, { timeoutMs, deadline, allowedOrigins: origins }) {
       const targetId = req.targetId;
       if (!targetId) throw new Error("mhtml requires targetId");
-      const origin = assertApprovedOrigin(
-        await getTargetUrl(targetId, remainingMs(deadline, timeoutMs)),
-        origins,
-      );
-      const sid = await ensureSession(
+      const { origin, sid } = await attachApprovedTarget(
         targetId,
-        remainingMs(deadline, timeoutMs),
+        origins,
+        deadline,
+        timeoutMs,
       );
       const { data } = await send(
         "Page.captureSnapshot",
@@ -1077,14 +1081,11 @@ export async function createBridgeServer({
         targetId = hit.targetId;
       }
       if (!targetId) throw new Error("eval requires targetId or urlMatch");
-      const currentUrl = await getTargetUrl(
+      const { origin, sid } = await attachApprovedTarget(
         targetId,
-        remainingMs(deadline, timeoutMs),
-      );
-      const origin = assertApprovedOrigin(currentUrl, origins);
-      const sid = await ensureSession(
-        targetId,
-        remainingMs(deadline, timeoutMs),
+        origins,
+        deadline,
+        timeoutMs,
       );
       const value = await evaluateReadOnly(
         sid,

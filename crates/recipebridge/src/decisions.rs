@@ -247,7 +247,7 @@ pub(crate) fn option_amounts_or_primary(
     }
 }
 
-fn non_empty_str(s: Option<&str>) -> Option<&str> {
+pub(crate) fn non_empty_str(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|v| !v.is_empty())
 }
 

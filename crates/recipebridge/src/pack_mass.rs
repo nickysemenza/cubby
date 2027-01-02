@@ -19,14 +19,12 @@ static PER_PIECE: LazyLock<Regex> =
 static TOTAL: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i-u)[[:space:]]+total$"));
 static MULTIPACK: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^([0-9]+)[[:space:]]*[xX×][[:space:]]*(.+)$"));
+use crate::reconcile::positive;
+
 static CONVERSIONS: LazyLock<MeasureConversions> = LazyLock::new(|| MeasureConversions::new(&[]));
 
 fn pattern(source: &str) -> Regex {
     Regex::new(source).unwrap_or_else(|_| unreachable!())
-}
-
-fn positive(value: f64) -> Option<f64> {
-    (value.is_finite() && value > 0.0).then_some(value)
 }
 
 /// Convert a positive, explicitly weighed quantity to pounds.

@@ -30,7 +30,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::costing::{ProductGraphs, valid_measured_price};
 use crate::food_mappings::{WMeasuredPrice, WProductInput, stored_money_edge};
-use crate::reconcile::finite;
+use crate::reconcile::{finite, positive};
 use crate::{WAmount, WUnitMapping};
 
 /// Tiny tolerance so float rounding doesn't flip an exact match to "short".
@@ -581,10 +581,6 @@ pub fn package_count_for(shortfall: f64, basis_per_package: f64) -> f64 {
     (shortfall / basis_per_package - PACKAGE_COUNT_EPSILON)
         .ceil()
         .max(1.0)
-}
-
-fn positive(value: f64) -> Option<f64> {
-    (value.is_finite() && value > 0.0).then_some(value)
 }
 
 /// The two kinds of quantity a label states a size in.

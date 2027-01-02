@@ -5,12 +5,15 @@
 //! over an alias to the real one, so a field or variant added upstream fails this
 //! crate to compile instead of silently dropping data. Modules mirror the
 //! recipebridge modules they wrap:
+//! - [`display`] — currency, FX, micro-dollar cost, number, amount, and estimate labels
+//! - [`food`] — food/ingredient lookup and nutrition helpers
 //! - [`ingredient`] — ingredient-line parsing, quantities, rich text, and `Amount`
 //! - [`isbn`] — ISBN normalization, scan-code GTIN-14 identity, and search terms
-//! - [`display`] — currency, FX, micro-dollar cost, number, amount, and estimate labels
-//! - [`scaling`] — scale-factor anchors, per-amount/batched scaling, scaled counts
-//! - [`portion_plan`] — dividing a cooked batch between diners
 //! - [`photo_hash`] — separable 2D DCT perceptual hashing and exact MIH lookup
+//! - [`portion_plan`] — dividing a cooked batch between diners
+//! - [`recipe_portion`] — per-serving recipe portion calculation
+//! - [`scaling`] — scale-factor anchors, per-amount/batched scaling, scaled counts
+//! - [`servings`] — serving-size parsing and conversion
 
 uniffi::setup_scaffolding!();
 

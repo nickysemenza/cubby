@@ -847,12 +847,7 @@ mod tests {
         let parsed = parse_ingredient(line);
         assert_eq!(parsed.items.len(), 1);
         assert_eq!(parsed.items[0].name, name);
-        let amounts: Vec<_> = parsed
-            .effective_amounts
-            .into_iter()
-            .map(|a| (a.unit, (a.value * 1000.0).round() / 1000.0))
-            .collect();
-        assert_eq!(amounts, vec![("g".to_string(), grams)]);
+        assert_eq!(effective(line), vec![("g".to_string(), grams)]);
     }
 
     #[rstest]

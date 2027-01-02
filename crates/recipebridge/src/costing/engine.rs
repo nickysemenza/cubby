@@ -1,17 +1,15 @@
-//! The two-pass recipe costing engine. Port of `calculateTotals` (+ the per-row
-//! view helpers) from the old apps/web/src/lib/recipe-costing.ts.
+//! The two-pass recipe costing engine.
 //!
-//! Parity notes (the TS engine's observable behavior, preserved deliberately):
-//! - All unit *conversions* run through the same `ingredient` graph code the TS
-//!   engine called via WASM (which rounds a result to 6 significant figures at
-//!   the normalized unit); fraction scaling, basis accumulation, and totals sum
-//!   in f64, in the same order (pass-1 rows in input order, then pass-2 rows).
+//! Observable invariants:
+//! - Unit conversions run through the `ingredient` graph (rounding results to
+//!   6 significant figures at the normalized unit); fraction scaling, basis
+//!   accumulation, and totals sum in f64 (pass-1 rows in input order, then
+//!   pass-2 rows).
 //! - Error strings are verbatim ("ingredient {id} has no amounts",
 //!   "no basis for estimate", …) — diagnostics consumers match on them.
-//! - Sub-recipe totals are memoized per engine (per `cost_recipes` call) —
-//!   identical results to the TS per-encounter recursion, minus the redundant
-//!   recomputes. Only cycle-free computations are cached: a result produced
-//!   under a fired cycle guard depends on the visited set, not just the id.
+//! - Sub-recipe totals are memoized per engine (per `cost_recipes` call). Only
+//!   cycle-free computations are cached: a result produced under a fired cycle
+//!   guard depends on the visited set, not just the id.
 //!
 //! - Each linked product is evaluated alone (`ProductAlternatives`), then the
 //!   results are compared. Weight and each nutrient span the lowest to highest
@@ -485,7 +483,7 @@ enum SubrecipeYieldStatus {
 
 /// Build a measure carrying an optional range upper bound (the sub-recipe rate
 /// edges and any ranged total). Collapses a degenerate/absent upper to a point.
-fn measure_with_optional_upper(unit: &str, value: f64, upper: Option<f64>) -> Measure {
+pub(super) fn measure_with_optional_upper(unit: &str, value: f64, upper: Option<f64>) -> Measure {
     match upper {
         Some(u) if u > value => Measure::with_range(unit, value, u),
         _ => Measure::new(unit, value),
@@ -1540,6 +1538,20 @@ impl<'a> Engine<'a> {
     /// The row's own-amount trio (the old `getIngredientMeasures`): sub-recipe
     /// rows roll up their own totals scaled by yield; ingredient rows convert
     /// through their product mappings.
+    fn all_missing(&self) -> (WRowMissing, HashSet<String>) {
+        (
+            WRowMissing {
+                price: true,
+                weight: true,
+                nutrients: true,
+            },
+            self.targets
+                .iter()
+                .map(|target| target.code.clone())
+                .collect(),
+        )
+    }
+
     fn own_trio(
         &self,
         p: &Planned<'_, 'a>,
@@ -1550,18 +1562,11 @@ impl<'a> Engine<'a> {
         let measures = &p.measures;
         if measures.is_empty() {
             let trio = Trio::all_err(format!("ingredient {} has no amounts", p.row.id));
+            let (missing, missing_nutrient_codes) = self.all_missing();
             return TrioWithMissing {
                 trio,
-                missing: WRowMissing {
-                    price: true,
-                    weight: true,
-                    nutrients: true,
-                },
-                missing_nutrient_codes: self
-                    .targets
-                    .iter()
-                    .map(|target| target.code.clone())
-                    .collect(),
+                missing,
+                missing_nutrient_codes,
             };
         }
         let qualifier = p.resolved.effective_density_qualifier();
@@ -1624,21 +1629,17 @@ impl<'a> Engine<'a> {
                         }
                         (trio, sub.missing, sub.missing_nutrient_codes)
                     }
-                    None => (
-                        Trio::all_err(format!(
-                            "sub-recipe {} could not be costed",
-                            p.resolved.target_id
-                        )),
-                        WRowMissing {
-                            price: true,
-                            weight: true,
-                            nutrients: true,
-                        },
-                        self.targets
-                            .iter()
-                            .map(|target| target.code.clone())
-                            .collect(),
-                    ),
+                    None => {
+                        let (missing, missing_nutrient_codes) = self.all_missing();
+                        (
+                            Trio::all_err(format!(
+                                "sub-recipe {} could not be costed",
+                                p.resolved.target_id
+                            )),
+                            missing,
+                            missing_nutrient_codes,
+                        )
+                    }
                 }
             }
             WRowKind::Ingredient => {
@@ -2287,19 +2288,13 @@ impl<'a> Engine<'a> {
             // rather than panic — keeps own_grams / rows_out index-aligned.
             let (trio, own, basis, missing_flags, missing_nutrient_codes) =
                 outcomes[idx].take().unwrap_or_else(|| {
+                    let (missing, missing_nutrient_codes) = self.all_missing();
                     (
                         Trio::all_err(format!("internal: row {idx} not resolved")),
                         None,
                         None,
-                        WRowMissing {
-                            price: true,
-                            weight: true,
-                            nutrients: true,
-                        },
-                        self.targets
-                            .iter()
-                            .map(|target| target.code.clone())
-                            .collect(),
+                        missing,
+                        missing_nutrient_codes,
                     )
                 });
             let yield_status = self.subrecipe_yield_status(p);
@@ -3302,7 +3297,7 @@ mod tests {
             WNutrientsResult::Ok(n) if (n.entries[0].value - 720.0).abs() < 0.5
         );
 
-        // Row 1: marinade section would default to 20%, but retained_fraction: 1.0 overrides to 100%
+        // Row 1: marinade section would default to 15%, but retained_fraction: 1.0 overrides to 100%
         assert_matches!(
             &result.rows[1].gram,
             WMeasureResult::Ok(m) if (m.value - 100.0).abs() < 1e-2
@@ -3660,28 +3655,13 @@ mod tests {
         }
     }
 
-    fn wamt(value: f64, unit: &str) -> WAmount {
-        WAmount {
-            value,
-            unit: unit.into(),
-            upper_value: None,
-        }
-    }
+    use crate::conversion::test_fixtures::{amt as wamt, mapping as wmap};
 
     fn wrange(value: f64, upper: f64, unit: &str) -> WAmount {
         WAmount {
             value,
             unit: unit.into(),
             upper_value: Some(upper),
-        }
-    }
-
-    fn wmap(a_val: f64, a_unit: &str, b_val: f64, b_unit: &str) -> crate::WUnitMapping {
-        crate::WUnitMapping {
-            a: wamt(a_val, a_unit),
-            b: wamt(b_val, b_unit),
-            source: None,
-            source_metadata: None,
         }
     }
 

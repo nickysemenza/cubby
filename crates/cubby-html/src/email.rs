@@ -135,16 +135,18 @@ fn is_email_hidden(element: &ElementRef) -> bool {
             && (value("max-height").is_some_and(is_zero) || value("height").is_some_and(is_zero)))
 }
 
+fn is_noncontent_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "script" | "style" | "noscript" | "template" | "svg" | "head"
+    )
+}
+
 fn has_noncontent_ancestor(element: &ElementRef) -> bool {
     element
         .ancestors()
         .filter_map(ElementRef::wrap)
-        .any(|ancestor| {
-            matches!(
-                ancestor.value().name(),
-                "script" | "style" | "noscript" | "template" | "svg" | "head"
-            )
-        })
+        .any(|ancestor| is_noncontent_tag(ancestor.value().name()))
 }
 
 fn is_footer(element: &ElementRef) -> bool {
@@ -335,10 +337,7 @@ fn walk(element: ElementRef, footer: bool, state: &mut Walk) {
     }
     let name = element.value().name();
     if is_email_hidden(&element) {
-        if !matches!(
-            name,
-            "script" | "style" | "noscript" | "template" | "svg" | "head"
-        ) {
+        if !is_noncontent_tag(name) {
             // Hidden text does not include image labels or link destinations.
             state.truncated |= element
                 .descendants()
@@ -393,23 +392,14 @@ fn walk(element: ElementRef, footer: bool, state: &mut Walk) {
                 });
         }
         // The preheader is the hidden summary placed before any visible text.
-        if state.preheader.is_none()
-            && !state.visible_seen
-            && !matches!(
-                name,
-                "script" | "style" | "noscript" | "template" | "svg" | "head"
-            )
-        {
+        if state.preheader.is_none() && !state.visible_seen && !is_noncontent_tag(name) {
             let mut text = clean(&element.text().collect::<String>());
             state.truncated |= text.len() > MAX_PREHEADER_BYTES;
             text.truncate(text.floor_char_boundary(MAX_PREHEADER_BYTES));
             if !text.is_empty() {
                 state.preheader = Some(text);
             }
-        } else if !matches!(
-            name,
-            "script" | "style" | "noscript" | "template" | "svg" | "head"
-        ) {
+        } else if !is_noncontent_tag(name) {
             let hidden_text = clean(&element.text().collect::<String>());
             let omitted = purchase_cues(&hidden_text);
             state.truncated |= omitted.omitted > 0;
@@ -443,7 +433,6 @@ fn walk(element: ElementRef, footer: bool, state: &mut Walk) {
             out.push_str(&row.join(" | "));
             out.push('\n');
         }
-        state.visible_seen = true;
         return;
     }
     let block = is_block(name);
@@ -1088,15 +1077,10 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
     let document = Html::parse_document(html);
 
     let mut state = Walk::default();
-    for image in select(&document, "img").into_iter().filter(|image| {
-        is_fixed_tracking_pixel(image)
-            && !image.ancestors().filter_map(ElementRef::wrap).any(|node| {
-                matches!(
-                    node.value().name(),
-                    "script" | "style" | "noscript" | "template" | "svg" | "head"
-                )
-            })
-    }) {
+    for image in select(&document, "img")
+        .into_iter()
+        .filter(|image| is_fixed_tracking_pixel(image) && !has_noncontent_ancestor(image))
+    {
         let label = clean(image.value().attr("alt").unwrap_or(""));
         if label.is_empty() || state.tracking_image_labels.contains(&label) {
             continue;
@@ -1149,12 +1133,7 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
 
     let mut links: Vec<(usize, WEmailLink)> = Vec::new();
     for anchor in select(&document, "a[href]") {
-        if anchor.ancestors().filter_map(ElementRef::wrap).any(|node| {
-            matches!(
-                node.value().name(),
-                "script" | "style" | "noscript" | "template" | "svg" | "head"
-            )
-        }) {
+        if has_noncontent_ancestor(&anchor) {
             continue;
         }
         let Some(href) = anchor

@@ -261,20 +261,6 @@ fn usable_yield(recipe_yield: &WAmount) -> bool {
 /// conversion: the whole point here is to stop the shopping list being
 /// confidently wrong.
 ///
-/// This is the single implementation of yield scaling. The tree UI reaches it
-/// through the [`recipe_yield_fraction`] export rather than approximating it.
-#[cfg(test)]
-pub(crate) fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<f64> {
-    yield_ratio_measure(recipe_yield, amounts).map(|fraction| fraction.value())
-}
-
-/// The validated batch conversion shared with meal food calculation. Returning
-/// the measure preserves range bounds; each caller owns its disclosure policy.
-#[cfg(test)]
-pub(crate) fn yield_ratio_measure(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<Measure> {
-    yield_ratio_measure_multi(std::slice::from_ref(recipe_yield), amounts)
-}
-
 /// Multi-equivalent yield ratio: connects every usable yield equivalent (plus
 /// `"1 batch"` / `"1 recipe"` via `Unit::Batch`) via upstream `ingredient::yield_ratio`.
 pub(crate) fn yield_ratio_measure_multi(
@@ -522,11 +508,8 @@ impl<'a> Expander<'a> {
 
             if should_emit_node {
                 let default_sub_clean = default_sub.and_then(|(id, name)| {
-                    let clean_id = id.trim();
-                    (!clean_id.is_empty()).then_some((
-                        clean_id,
-                        name.map(str::trim).filter(|value| !value.is_empty()),
-                    ))
+                    crate::decisions::non_empty_str(Some(id))
+                        .map(|clean_id| (clean_id, crate::decisions::non_empty_str(name)))
                 });
                 let mut node_options = Vec::with_capacity(row.options.len() + 2);
                 node_options.push(WDecisionNodeOption {
@@ -985,6 +968,11 @@ mod tests {
             f.is_some_and(|v| (v - expected).abs() <= tolerance),
             "got {f:?}"
         );
+    }
+
+    fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<f64> {
+        yield_ratio_measure_multi(std::slice::from_ref(recipe_yield), amounts)
+            .map(|fraction| fraction.value())
     }
 
     #[rstest]

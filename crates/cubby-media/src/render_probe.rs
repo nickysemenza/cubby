@@ -114,13 +114,11 @@ fn probe_png(bytes: &[u8]) -> Result<Probe, String> {
     } else {
         u64::from(height)
     };
-    let channels = match reader.output_color_type().0 {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return Err("PNG palette was not expanded".into()),
-    };
+    let color_type = reader.output_color_type().0;
+    if color_type == png::ColorType::Indexed {
+        return Err("PNG palette was not expanded".into());
+    }
+    let channels = color_type.samples();
     let mut seen = channels % 2 == 1;
     // Stop at the last expected row: reading on would judge trailing data,
     // an extra scanline or the zlib trailer, which browsers ignore.

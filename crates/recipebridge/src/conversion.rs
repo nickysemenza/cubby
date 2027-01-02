@@ -134,14 +134,17 @@ pub fn unit_graph_bridges(mappings: WUnitMappings) -> WUnitBridges {
 /// the `map_err` is dead today — but keep it: it returns an error rather than
 /// panicking if upstream ever makes the parse fallible. `measure_kind_from_str_contract`
 /// pins the current behavior and would flag that change.
+fn parse_kind(kind_str: &str) -> Result<MeasureKind, String> {
+    MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))
+}
+
 #[cfg(any(feature = "wasm", test))]
 fn conv_to_kind_core(
     pairs: &[(Measure, Measure)],
     kind_str: &str,
     measure: &Measure,
 ) -> Result<WAmount, String> {
-    let kind =
-        MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
+    let kind = parse_kind(kind_str)?;
     measure
         .convert_measure_via_mappings(kind.clone(), pairs)
         .ok_or_else(|| format!("Failed to convert '{measure}' to '{kind}'"))
@@ -190,8 +193,7 @@ fn conv_to_kind_core_batch(
     kind_str: &str,
     measures: &[Measure],
 ) -> Result<Vec<WMeasureResult>, String> {
-    let kind =
-        MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
+    let kind = parse_kind(kind_str)?;
     let graph = make_graph(pairs);
     Ok(measures
         .iter()
@@ -234,9 +236,7 @@ fn explain_conversion_to_kind(
     kind_str: &str,
     graph: &MeasureGraph,
 ) -> Result<WAmountExplained, String> {
-    // Defensive map_err — see conv_amount_to_kind: `from_str` is infallible today.
-    let kind =
-        MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
+    let kind = parse_kind(kind_str)?;
     Ok(
         match convert_measure_with_qualifier_explained(measure, None, kind, graph) {
             Some((m, steps)) => WAmountExplained {
@@ -613,9 +613,7 @@ mod tests {
             );
         }
     }
-    use ingredient::unit::{
-        Measure, MeasureKind, convert_measure_with_graph_explained, make_graph,
-    };
+    use ingredient::unit::{Measure, MeasureKind, make_graph};
     use rstest::rstest;
     use std::collections::HashSet;
     use std::str::FromStr;
@@ -845,35 +843,28 @@ mod tests {
         assert_eq!(r.value, 0.2);
     }
 
-    /// `conv_amount_explain`'s happy path: the engine it wraps converts 2 cup → g
+    /// `explain_conversion_to_kind`'s happy path: converts 2 cup → g
     /// and returns a non-empty step path.
     #[test]
     fn conv_explain_happy_path() {
         let graph = make_graph(&WUnitMappings(vec![mapping(1.0, "cup", 120.0, "g")]).to_pairs());
-        let (m, steps) = convert_measure_with_graph_explained(
-            &Measure::new("cup", 2.0),
-            MeasureKind::Weight,
-            &graph,
-        )
-        .expect("cup→g path");
-        assert_eq!(m.value(), 240.0);
-        assert_eq!(&*m.unit().to_str(), "g");
-        assert!(!steps.is_empty());
+        let explained = explain_conversion_to_kind(&Measure::new("cup", 2.0), "weight", &graph)
+            .expect("cup→g explained");
+        let result = explained.result.expect("cup→g result");
+        assert_eq!(result.value, 240.0);
+        assert_eq!(result.unit, "g");
+        assert!(explained.path.is_some_and(|steps| !steps.is_empty()));
     }
 
-    /// The no-path case: no edge bridges volume to money, so the engine returns
-    /// `None` (the public fn's `{result: None, path: None}`).
+    /// The no-path case: no edge bridges volume to money, so
+    /// `explain_conversion_to_kind` returns `{result: None, path: None}`.
     #[test]
     fn conv_explain_no_path_is_none() {
         let graph = make_graph(&WUnitMappings(vec![mapping(1.0, "cup", 120.0, "g")]).to_pairs());
-        assert!(
-            convert_measure_with_graph_explained(
-                &Measure::new("cup", 2.0),
-                MeasureKind::Money,
-                &graph,
-            )
-            .is_none()
-        );
+        let explained = explain_conversion_to_kind(&Measure::new("cup", 2.0), "money", &graph)
+            .expect("money explain ok");
+        assert!(explained.result.is_none());
+        assert!(explained.path.is_none());
     }
 
     #[test]
