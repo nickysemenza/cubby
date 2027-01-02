@@ -52,7 +52,7 @@ interface ProductFamilyChild {
   match: SearchHit | null;
 }
 
-export function PlacementDetail({
+function PlacementDetail({
   placement,
 }: {
   placement: SearchInventoryPlacement;
