@@ -19,8 +19,25 @@
  * image references carry fetchable URLs for worker staging.
  */
 
+import type {
+  BundleOrderRow as CaptureBundleOrderRow,
+  BundlePassiveContext as CaptureBundlePassiveContext,
+  BundleTable as CaptureBundleTable,
+  PageBundle as CapturePageBundle,
+  QueryOrderId as CaptureQueryOrderId,
+} from "@cubby/recipebridge/capture-web";
 import type { PagePrice } from "@cubby/schemas/browser-companion";
 import type { pagePrice } from "@cubby/schemas/values/page-price";
+
+// `cubby-capture` marks structs `#[serde(default)]`, so Tsify emits optional
+// fields for serde input compatibility. Tighten required runtime fields here
+// while keeping the generated WASM types as the single structural source.
+type BundleTable = Pick<CaptureBundleTable, "caption"> &
+  Required<Pick<CaptureBundleTable, "rows">>;
+export type BundleOrderRow = Pick<CaptureBundleOrderRow, "conflictingDetail"> &
+  Required<Pick<CaptureBundleOrderRow, "orderId" | "detailUrl">>;
+type BundlePassiveContext = Required<CaptureBundlePassiveContext>;
+type QueryOrderId = Required<CaptureQueryOrderId>;
 
 /** `pagePrice`, which the build writes into the reader below. */
 declare const PAGE_PRICE: typeof pagePrice | undefined;
@@ -28,8 +45,6 @@ declare const PAGE_PRICE: typeof pagePrice | undefined;
 /** What the page itself suggests; `inspect.ts` decides the final kind. */
 type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
 
-/** One visible table, as `browserClipInput.tables` takes it. */
-type BundleTable = { caption?: string; rows: string[][] };
 /** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
 type BundleLink = {
   href: string;
@@ -72,21 +87,6 @@ type BundleEvidenceDoc = {
   images: BundleEvidenceImage[];
 };
 
-/** One order card or row of an order list, with its own detail link. */
-export type BundleOrderRow = {
-  orderId: string;
-  detailUrl: string;
-  conflictingDetail?: true;
-};
-
-/** Structural provenance measured locally for deterministic passive receipt decisions. */
-type BundlePassiveContext = {
-  primaryOrderIds: string[];
-  multiRecordView: boolean;
-  hasTotalLine: boolean;
-  hasTransactionContext: boolean;
-};
-
 /** Primary-region hydration readiness measured locally in one pass. */
 type BundleReadiness = {
   ready: boolean;
@@ -98,14 +98,23 @@ type BundleReadiness = {
 
 export type BundleReadMode = "probe" | "context" | "evidence" | "investigation";
 
-export type PageBundle = {
-  pageUrl: string;
+/** Extension page bundle: the generated `cubby-capture` shape plus DOM-reader fields. */
+export type PageBundle = Required<
+  Omit<
+    CapturePageBundle,
+    | "headings"
+    | "kind"
+    | "hasItemRow"
+    | "passiveContext"
+    | "tables"
+    | "orderRows"
+    | "queryOrderIds"
+  >
+> & {
   /** Local billing navigation guard when scripting supplies no document ID. */
   documentTimeOrigin?: number;
   canonicalUrl?: string;
-  title: string;
   kind: BundleKind;
-  compactText: string;
   /** The page has more text than `compactText` holds. */
   textCut?: boolean;
   tables: BundleTable[];
@@ -116,7 +125,6 @@ export type PageBundle = {
     imageSrc?: string;
     alt?: string;
   }[];
-  jsonLd: unknown[];
   /** `pagePrice` of the raw scripts this read scrubbed; the build adds it. */
   pagePrice?: PagePrice;
   labelEvidenceComplete?: boolean;
@@ -136,13 +144,6 @@ export type PageBundle = {
     height: number;
     source: string;
   }[];
-  /** Product identifiers from JSON-LD, OpenGraph and the URL, by field name. */
-  identifiers: Record<string, string>;
-  /**
-   * Short visible lines naming an order, confirmation, receipt or total, or a
-   * refund, return, cancellation, adjustment or status.
-   */
-  lines: string[];
   /** Whether the page contains at least one priced order-item row. */
   hasItemRow?: boolean;
   /** Mounted, collapsed item text for Pi. Never visible proof or navigation. */
@@ -155,18 +156,14 @@ export type PageBundle = {
   /** Same-row (order number, detail link) pairs of an order list. */
   orderRows: BundleOrderRow[];
   /** Order-number query parameters of the page URL, and whether the page shows them. */
-  queryOrderIds: { value: string; shown: boolean }[];
+  queryOrderIds: QueryOrderId[];
   /** Structural provenance for Rust `PassiveDecision` (zero blocklists). */
   passiveContext?: BundlePassiveContext;
   /** Primary-region hydration readiness for SPA wait/retry loops. */
   readiness?: BundleReadiness;
   /** Length/hash snapshot of `document.body` at read time; stays in the worker for SPA settle checks. */
   domSignature?: string;
-  /** A sign-in, CAPTCHA or bot challenge rather than the page asked for. */
-  challenge: boolean;
   challengeReason?: ChallengeReason;
-  /** A cart or checkout form, not a finished order. */
-  checkoutForm: boolean;
 };
 
 type ChallengeReason = "captcha" | "login_required";

@@ -3,8 +3,8 @@ import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { sql, type SQL } from "drizzle-orm";
 
-import { standaloneExpenseDiscardSql } from "~/domains/expense/server/policy/expense-discard";
 import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { standaloneExpenseDiscardSql } from "~/domains/expense/server/repo/expense-discard-sql";
 import {
   effectiveExpenseProjectSql,
   effectiveExpenseTradeSql,

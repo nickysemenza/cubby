@@ -29,7 +29,7 @@ import {
   LENGTH_UNIT_PATTERN,
   PACK_COUNT_NOUNS,
   PACK_OF_NOUNS,
-} from "~/domains/product/server/repo/product-identity-variant-guards";
+} from "~/domains/product/server/policy/product-identity-variant-guards";
 import { normalizeSizeValue } from "~/domains/product/server/repo/proven-identity";
 import { declaredSize } from "~/domains/product/server/repo/separate-package";
 import {

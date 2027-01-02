@@ -21,6 +21,10 @@ import { commitUrl } from "@cubby/schemas/values/repository";
 import { build } from "esbuild";
 
 import { parseCaptureOrigins } from "./capture-origins.ts";
+import {
+  buildPagePriceRule,
+  injectPagePriceRule,
+} from "./compact-bundle-reader.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(root, "../..");
@@ -123,18 +127,7 @@ if (
 
 // Chrome serializes the page reader without its imports, so the price rule it
 // judges the page with is written into its body.
-const READER_ANCHOR = "// PAGE_PRICE is declared here by the build.";
-const [priceRule] = (
-  await build({
-    entryPoints: [join(repo, "packages/schemas/src/values/page-price.ts")],
-    bundle: true,
-    format: "iife",
-    globalName: "rule",
-    platform: "browser",
-    target: "esnext",
-    write: false,
-  })
-).outputFiles;
+const pagePriceRule = await buildPagePriceRule();
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -180,15 +173,9 @@ await build({
       setup({ onLoad, onResolve }) {
         onLoad({ filter: /[/\\]compact-bundle\.ts$/ }, async ({ path }) => {
           const source = await readFile(path, "utf8");
-          if (!source.includes(READER_ANCHOR))
-            throw new Error("compact-bundle.ts lost its PAGE_PRICE anchor");
           return {
             loader: "ts",
-            contents: source.replace(
-              READER_ANCHOR,
-              () =>
-                `const PAGE_PRICE = (() => { ${priceRule!.text}\nreturn rule.pagePrice; })();`,
-            ),
+            contents: injectPagePriceRule(source, pagePriceRule),
           };
         });
         onResolve({ filter: /.*/ }, ({ kind, path, resolveDir }) => {

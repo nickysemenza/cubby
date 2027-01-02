@@ -13,7 +13,7 @@ import {
 import {
   independentBankOccurrences,
   type OccurrenceIdentity,
-} from "~/domains/transaction-import/server/repo/statement-evidence";
+} from "~/domains/transaction-import/server/policy/statement-evidence";
 
 const KEY_SEP = "\u001f";
 const PROVIDER_TX_PREFIX = `provider-tx${KEY_SEP}`;

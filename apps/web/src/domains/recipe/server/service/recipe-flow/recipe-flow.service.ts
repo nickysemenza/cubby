@@ -21,21 +21,28 @@ import {
 import { validateRecipeFlowPlan } from "~/domains/recipe/server/repo/recipe-flow-validation";
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import { RECIPE_FLOW_PRIMARY_FEATURE } from "~/server/ai/policy/features";
-import { recordFeatureUsage } from "~/server/ai/usage";
-import { getAiClient } from "~/server/clients/ai";
+import { runStructuredFeature } from "~/server/ai/run-feature";
+import { type AiRunContext, recordFeatureUsage } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 
 interface RecipeFlowPorts extends RecipeFlowReadPorts {
   readonly recordFeatureUsage: typeof recordFeatureUsage;
-  readonly generateRecipeFlow: ReturnType<
-    typeof getAiClient
-  >["generateRecipeFlow"];
+  readonly generateRecipeFlow: (
+    recipeJson: string,
+    guidance: string | null,
+    ctx: AiRunContext<RecipeFlowAiPlan>,
+  ) => Promise<RecipeFlowAiPlan>;
 }
 
 const productionRecipeFlowPorts: RecipeFlowPorts = {
   ...productionRecipeFlowReadPorts,
   recordFeatureUsage,
-  generateRecipeFlow: (...args) => getAiClient().generateRecipeFlow(...args),
+  generateRecipeFlow: (recipeJson, guidance, ctx) =>
+    runStructuredFeature(
+      RECIPE_FLOW_PRIMARY_FEATURE,
+      RECIPE_FLOW_PRIMARY_FEATURE.request(recipeJson, guidance),
+      ctx,
+    ),
 };
 
 // The public router accepts a recipe shortcode, then resolves it at its

@@ -20,7 +20,7 @@ import {
   settleFungibleDuplicate,
   type FungibleDuplicateRow,
 } from "~/domains/financial-transaction/server/policy/bank-reconciliation";
-import { independentBankEvents } from "~/domains/transaction-import/server/repo/statement-evidence";
+import { independentBankEvents } from "~/domains/transaction-import/server/policy/statement-evidence";
 import type { Database } from "~/server/db/database";
 
 import {

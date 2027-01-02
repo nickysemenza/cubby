@@ -21,11 +21,19 @@
  * and loaded by `wasm.ts`), the same code the Cubby server runs; only the
  * live DOM reading in `compact-bundle.ts` stays in page-world JavaScript.
  */
+import type {
+  BundleOrderRow as CaptureBundleOrderRow,
+  PageInspection as CapturePageInspection,
+  PassiveDecision,
+  ProductIdentifier as CaptureProductIdentifier,
+} from "@cubby/recipebridge/capture-web";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { receiptDigest } from "@cubby/schemas/values/receipt-digest";
 import type { ProductIdentifier } from "./api.ts";
 import type { BundleOrderRow, PageBundle } from "./compact-bundle.ts";
 import { captureWasm } from "./wasm.ts";
+
+export type { PassiveDecision };
 
 export type PageKind =
   | "pdf"
@@ -35,36 +43,76 @@ export type PageKind =
   | "product"
   | "page";
 
-export type PassiveDecision =
-  | { action: "capture"; orderId: string; basis: string }
-  | { action: "suggest"; reason: string }
-  | { action: "ignore"; reason: string };
+const PAGE_KIND_SET = new Set<string>(
+  Object.keys({
+    pdf: true,
+    recipe: true,
+    order: true,
+    order_list: true,
+    product: true,
+    page: true,
+  } satisfies Record<PageKind, true>),
+);
 
-export type PageInspection = {
+const IDENTIFIER_KIND_SET = new Set<string>(
+  Object.keys({
+    asin: true,
+    ean: true,
+    gtin: true,
+    isbn: true,
+    mpn: true,
+    sku: true,
+    upc: true,
+    variant_id: true,
+  } satisfies Record<ProductIdentifier["kind"], true>),
+);
+
+function narrowPageKind(raw: string | undefined): PageKind {
+  return raw !== undefined && PAGE_KIND_SET.has(raw)
+    ? (raw as PageKind)
+    : "page";
+}
+
+function narrowIdentifiers(
+  raw: readonly CaptureProductIdentifier[] | undefined,
+): ProductIdentifier[] {
+  const out: ProductIdentifier[] = [];
+  for (const entry of raw ?? []) {
+    if (IDENTIFIER_KIND_SET.has(entry.kind)) {
+      out.push({
+        kind: entry.kind as ProductIdentifier["kind"],
+        value: entry.value,
+      });
+    }
+  }
+  return out;
+}
+
+function narrowOrderRows(
+  raw: readonly CaptureBundleOrderRow[] | undefined,
+): BundleOrderRow[] {
+  const out: BundleOrderRow[] = [];
+  for (const row of raw ?? []) {
+    if (typeof row.orderId === "string" && typeof row.detailUrl === "string") {
+      out.push({
+        orderId: row.orderId,
+        detailUrl: row.detailUrl,
+        ...(row.conflictingDetail ? { conflictingDetail: true } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+// `cubby-capture` marks structs `#[serde(default)]`, so Tsify emits optional
+// fields for serde input compatibility. Tighten the returned shape here while
+// keeping the generated WASM type as the single structural source.
+export type PageInspection = Required<
+  Omit<CapturePageInspection, "kind" | "identifiers" | "visibleOrders">
+> & {
   kind: PageKind;
-  title: string;
-  /** The single unambiguous strong order number, or null. */
-  orderId: string | null;
-  /** Strong order numbers, strongest first; more than one is a conflict. */
-  strongOrderIds: string[];
-  conflictingOrderIds: boolean;
-  /** Up to 5 order numbers, strongest first, for Cubby's context lookup. */
-  candidateOrderIds: string[];
-  /** The opaque same-origin detail URL, origin and path only. */
-  orderLocatorUrl: string | null;
   identifiers: ProductIdentifier[];
-  /** Same-row order numbers and detail links of an order list. */
   visibleOrders: BundleOrderRow[];
-  /** The order's printed total, when the page states one. */
-  total: number | null;
-  /** The page's store host, without a leading `www.`. */
-  storeHost: string | null;
-  /** The page reads as a finished receipt: lines, an Order, or a total. */
-  receiptSignals: boolean;
-  /** Deterministic passive-browsing decision computed in Rust. */
-  passiveDecision: PassiveDecision;
-  challenge: boolean;
-  checkoutForm: boolean;
 };
 
 /**
@@ -84,7 +132,27 @@ export async function inspectBundle(
   bundle: PageBundle,
 ): Promise<PageInspection> {
   const wasm = await captureWasm();
-  return wasm.inspect_page_bundle(bundle) as PageInspection;
+  const raw = wasm.inspect_page_bundle(bundle);
+  return {
+    kind: narrowPageKind(raw.kind),
+    title: raw.title ?? "",
+    orderId: raw.orderId ?? null,
+    strongOrderIds: raw.strongOrderIds ?? [],
+    conflictingOrderIds: raw.conflictingOrderIds ?? false,
+    candidateOrderIds: raw.candidateOrderIds ?? [],
+    orderLocatorUrl: raw.orderLocatorUrl ?? null,
+    identifiers: narrowIdentifiers(raw.identifiers),
+    visibleOrders: narrowOrderRows(raw.visibleOrders),
+    total: raw.total ?? null,
+    storeHost: raw.storeHost ?? null,
+    receiptSignals: raw.receiptSignals ?? false,
+    passiveDecision: raw.passiveDecision ?? {
+      action: "ignore",
+      reason: "not_a_receipt",
+    },
+    challenge: raw.challenge ?? false,
+    checkoutForm: raw.checkoutForm ?? false,
+  };
 }
 
 /** An unresolved set of order IDs can start account review. It cannot

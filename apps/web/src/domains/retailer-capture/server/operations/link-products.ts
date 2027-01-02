@@ -31,7 +31,7 @@ import {
   compareVariantQualifiers,
   extractNetQuantities,
   extractVariantQualifiers,
-} from "~/domains/product/server/repo/product-identity-variant-guards";
+} from "~/domains/product/server/policy/product-identity-variant-guards";
 import {
   evaluateProvenIdentityMatch,
   leavesVariantUnstated,

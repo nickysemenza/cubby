@@ -53,7 +53,7 @@ export interface AiMessage {
 }
 
 /** Everything a `chat()` call needs that the feature record does not own:
- * the prompt itself. Request builders in `clients/ai.ts` return this. */
+ * the prompt itself. */
 export interface AiChatRequest {
   systemPrompts: string[];
   messages: AiMessage[];

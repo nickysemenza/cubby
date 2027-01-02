@@ -228,7 +228,7 @@ function wasm(key: string, outputs: string[]) {
     input: [
       `.cubby-tasks/${key}.key`,
       "tools/{ensure,wasm,rust-fingerprint}.ts",
-      "tools/lib/tree-digest.ts",
+      "tools/lib/{machine-cache,tree-digest}.ts",
       "packages/wasm/*.{js,json}",
     ],
     output: outputs.map((name) => `packages/wasm/${name}/**`),

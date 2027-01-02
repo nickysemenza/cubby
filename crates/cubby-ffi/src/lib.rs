@@ -7,8 +7,10 @@
 //! recipebridge modules they wrap:
 //! - [`display`] — currency, FX, micro-dollar cost, number, amount, and estimate labels
 //! - [`food`] — food/ingredient lookup and nutrition helpers
+//! - [`food_estimate`] — heuristic voice/text food estimate parsing and macro kcal
 //! - [`ingredient`] — ingredient-line parsing, quantities, rich text, and `Amount`
 //! - [`isbn`] — ISBN normalization, scan-code GTIN-14 identity, and search terms
+//! - [`measured_amount`] — `MeasuredAmount` interval arithmetic and goal progress
 //! - [`photo_hash`] — separable 2D DCT perceptual hashing and exact MIH lookup
 //! - [`portion_plan`] — dividing a cooked batch between diners
 //! - [`recipe_portion`] — per-serving recipe portion calculation

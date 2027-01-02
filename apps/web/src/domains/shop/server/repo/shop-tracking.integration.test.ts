@@ -4,7 +4,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { shopTrackingOnlySql } from "~/domains/shipment/server/policy/carrier-notification";
+import { shopTrackingOnlySql } from "~/domains/shipment/server/repo/carrier-notification";
 import {
   carrierFamilyName,
   carrierFamilyNameSql,

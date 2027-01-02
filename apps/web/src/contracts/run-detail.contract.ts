@@ -1,8 +1,6 @@
-import { suggestionStatus } from "@cubby/schemas/ai";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { sweepRunInput } from "@cubby/schemas/run-fields";
 import { runStepErrors, runStepState } from "@cubby/schemas/run-step";
-import { suggestionFamily } from "@cubby/schemas/suggestion";
 import { z } from "zod";
 
 import { defineContract, query } from "~/contracts/define";
@@ -39,33 +37,6 @@ const runDetailStepsOut = z.object({
   steps: z.array(runDetailStep),
 });
 export type RunDetailStepsOut = z.infer<typeof runDetailStepsOut>;
-
-export type RunDecisionStatus = z.infer<typeof suggestionStatus>;
-const runDecision = z.object({
-  id: z.uuid(),
-  family: suggestionFamily,
-  status: suggestionStatus,
-  /** False once a later publication replaced it. */
-  active: z.boolean(),
-  /** The family's stored judgment; the family's presenter parses it. */
-  judgment: z.json(),
-  producer: z
-    .object({
-      kind: z.string(),
-      model: z.string().nullable(),
-      revision: z.string().nullable(),
-    })
-    .nullable(),
-  createdAt: z.iso.datetime(),
-  updatedAt: z.iso.datetime(),
-});
-export type RunDecision = z.infer<typeof runDecision>;
-
-const runDecisionsOut = z.object({
-  rows: z.array(runDecision),
-  total: z.number().int().nonnegative(),
-});
-export type RunDecisionsOut = z.infer<typeof runDecisionsOut>;
 
 /** One record kind's AI evaluations within a Run. */
 const runEvaluationKind = z.object({
@@ -125,11 +96,6 @@ export const runDetailContract = defineContract(
       }),
       output: runEvaluationsOut,
       cache: { tags: [["run"]], profile: "live-status" },
-    }),
-    decisions: query({
-      input: z.strictObject({ runId: runShortcode, family: suggestionFamily }),
-      output: runDecisionsOut,
-      cache: { tags: [["run"], ["suggestions"]] },
     }),
   },
   { exposure: "view" },

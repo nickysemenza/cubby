@@ -15,7 +15,7 @@ import { compileRelatedViews } from "./related-views.ts";
 
 import { entitySchema } from "@cubby/schemas/entity-core";
 import { CUTOUT_ELIGIBLE_ENTITY_KINDS } from "@cubby/schemas/image-summary";
-import { createConnectionCatalog } from "@cubby/schemas/connected-view-definitions";
+import { createConnectionCatalog } from "@cubby/schemas/compiler/connected-view-definitions";
 import { entityRelationshipSchema } from "@cubby/schemas/entity-integrity";
 
 import { tsJsonString, tsModule, tsReference } from "../../artifacts.ts";

@@ -161,7 +161,7 @@ jobs:
               - '.cargo/**'
               - 'vite.config.ts'
               - 'tools/{ensure,wasm,rust-fingerprint,vite/tasks}.ts'
-              - 'tools/lib/tree-digest.ts'
+              - 'tools/lib/{machine-cache,run,tree-digest}.ts'
               - 'packages/wasm/*.{js,json}'
               - '.github/actions/setup-node-with-deps/**'
             apple:
@@ -170,6 +170,7 @@ jobs:
               - 'fixtures/demo-household/**'
               - '.github/actions/setup-apple/**'
               - '{vite.config.ts,tools/{ensure,apple-ffi,rust-fingerprint,vite/tasks}.ts}'
+              - 'tools/lib/{machine-cache,machine-queue,run,tree-digest}.ts'
               - 'package.json'
               - 'pnpm-workspace.yaml'
               - 'pnpm-lock.yaml'
@@ -186,6 +187,7 @@ jobs:
               - '.github/workflows/ci.yaml'
             chrome:
               - 'tools/{ensure,wasm,rust-fingerprint,vite/tasks}.ts'
+              - 'tools/lib/{machine-cache,run,tree-digest}.ts'
               - 'vite.config.ts'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'

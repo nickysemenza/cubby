@@ -2,7 +2,7 @@
 //! the Worker and browser wasm packages and linked natively by `cubby-ffi`.
 //!
 //! The `wasm` feature owns the whole JavaScript boundary: `#[wasm_bindgen]`
-//! exports, Tsify derives, the `AmountKind` extern, and the wasm init below.
+//! exports, Tsify derives, and the wasm init below.
 //! Without it the same `pub fn`s and structs compile as plain Rust, so native
 //! builds and tests never link wasm-bindgen, js-sys, or tsify.
 //!
@@ -192,20 +192,6 @@ impl WUnitMappings {
     pub(crate) fn to_pairs(&self) -> UnitMappingPairs {
         self.0.iter().map(WUnitMapping::to_pair).collect()
     }
-}
-
-// serde boundary helpers shared by the export modules.
-#[cfg(feature = "wasm")]
-pub(crate) fn from_js<T: for<'de> Deserialize<'de>>(
-    v: impl Into<JsValue>,
-    ctx: &str,
-) -> Result<T, String> {
-    serde_wasm_bindgen::from_value(v.into()).map_err(|e| format!("Failed to parse {ctx}: {e}"))
-}
-
-#[cfg(feature = "wasm")]
-pub(crate) fn to_js<T: Serialize>(v: &T, ctx: &str) -> Result<JsValue, String> {
-    serde_wasm_bindgen::to_value(v).map_err(|e| format!("Failed to serialize {ctx}: {e}"))
 }
 
 #[cfg(test)]

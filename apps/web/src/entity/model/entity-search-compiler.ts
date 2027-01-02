@@ -1,7 +1,7 @@
 import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
-import { isInventoryCatalogSpecKey } from "~/domains/inventory/catalog-grouping";
+import { isInventoryCatalogSpecKey } from "~/lib/catalog-grouping";
 import {
   urlEnumListParam,
   urlPlainDateParam,

@@ -119,7 +119,7 @@ import {
   statementLoanInput,
   type StatementEffectiveMovement,
 } from "~/domains/transaction-import/server/policy/statement-effective-movement";
-import { independentBankEvents } from "~/domains/transaction-import/server/repo/statement-evidence";
+import { independentBankEvents } from "~/domains/transaction-import/server/policy/statement-evidence";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import {

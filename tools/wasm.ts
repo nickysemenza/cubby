@@ -6,16 +6,18 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
-  utimesSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { listStaleCacheEntries } from "./apple-ffi.ts";
+import {
+  listStaleCacheEntries,
+  stageCacheEntry,
+  touchCacheEntry,
+} from "./lib/machine-cache.ts";
 import {
   ROOT,
   cargoMetadata,
@@ -280,43 +282,35 @@ export async function buildWasmWithMachineCache(
         }
         console.log(`wasm: restored packages/wasm/${build.output} from cache`);
       }
-      const now = new Date();
-      try {
-        utimesSync(entryDir, now, now);
-      } catch {
-        // Best-effort LRU touch.
-      }
+      touchCacheEntry(entryDir);
       return "restored";
     }
 
     await runBuild(builds);
 
-    const stageDir = join(
-      cacheRoot,
-      `.tmp-${entryName}-${process.pid}-${Date.now()}`,
-    );
-    try {
-      mkdirSync(stageDir, { recursive: true });
-      for (const build of builds) {
-        cpSync(
-          join(root, "packages/wasm", build.output),
-          join(stageDir, build.output),
-          { recursive: true, force: true },
+    const published = stageCacheEntry(cacheRoot, entryName, {
+      stage: (stageDir) => {
+        for (const build of builds) {
+          cpSync(
+            join(root, "packages/wasm", build.output),
+            join(stageDir, build.output),
+            { recursive: true, force: true },
+          );
+        }
+        if (!isValidCacheEntry(stageDir, builds)) {
+          throw new Error("Staged WASM output is incomplete");
+        }
+        return true;
+      },
+      onError: (error, targetDir) => {
+        console.warn(
+          `wasm: could not publish machine cache entry ${targetDir}`,
+          error,
         );
-      }
-      if (!isValidCacheEntry(stageDir, builds)) {
-        throw new Error("Staged WASM output is incomplete");
-      }
-      rmSync(entryDir, { recursive: true, force: true });
-      renameSync(stageDir, entryDir);
+      },
+    });
+    if (published) {
       await pruneMachineCache(cacheRoot, entryName, options.maxEntries);
-    } catch (error) {
-      console.warn(
-        `wasm: could not publish machine cache entry ${entryDir}`,
-        error,
-      );
-    } finally {
-      rmSync(stageDir, { recursive: true, force: true });
     }
     return "built";
   } finally {

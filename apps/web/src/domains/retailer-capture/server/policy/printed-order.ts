@@ -11,7 +11,7 @@ import { readOrderMarkup } from "@cubby/schemas/values/browser-order";
 import { cents as toCents } from "@cubby/schemas/values/money";
 import { escapeRegExp, groupBy, uniqBy } from "es-toolkit";
 
-import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
+import { isMeasureUnit } from "~/domains/product/server/policy/product-identity-variant-guards";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { recommendationHeadingForTitle } from "~/lib/evidence-text";
 import { formatDecimal } from "~/lib/number-format";

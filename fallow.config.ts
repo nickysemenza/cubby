@@ -5,9 +5,90 @@ const webZone = <Name extends string>(
   ...patterns: readonly string[]
 ) => ({ name, root: "apps/web/src", patterns }) as const;
 
+/**
+ * Ratcheted allowlist of legacy `domains/* /server/operations/**` modules that
+ * still value-import `drizzle-orm`, `db-tables`, or `generated-db`. Zero new
+ * SQL/table imports may enter `d-operations`; removing SQL from a listed file
+ * must also remove it here (enforced by `tools/fallow/architecture.test.ts`).
+ */
+export const D_OPERATIONS_SQL_RATCHET = [
+  "domains/account/server/operations/account.server.ts",
+  "domains/calendar/server/operations/calendar-caldav.ts",
+  "domains/financial-transaction/server/operations/converge-finance-duplicates.ts",
+  "domains/image/server/operations/image-analysis.server.ts",
+  "domains/maintenance/server/operations/converge-product-identity.ts",
+  "domains/maintenance/server/operations/repair-referential-liveness.ts",
+  "domains/maintenance/server/operations/structured-backfill.ts",
+  "domains/message-intake/server/operations/toast-receipt-handler.ts",
+  "domains/purchase-import/server/operations/agent-services.ts",
+  "domains/purchase-import/server/operations/capture-convergence.ts",
+  "domains/purchase-import/server/operations/gmail/controlled-import.ts",
+  "domains/purchase-import/server/operations/gmail/discovery.ts",
+  "domains/purchase-import/server/operations/gmail/session-classification.ts",
+  "domains/purchase-import/server/operations/import-orders.ts",
+  "domains/purchase-import/server/operations/ingest-and-settle-captures.ts",
+  "domains/purchase-import/server/operations/ingest-retailer-capture.ts",
+  "domains/purchase-import/server/operations/line-thumbnails.ts",
+  "domains/purchase-import/server/operations/mail-attachment-purpose.ts",
+  "domains/purchase-import/server/operations/mail-import-claim.ts",
+  "domains/purchase-import/server/operations/mail-source-admission.ts",
+  "domains/purchase-import/server/operations/mail-tool.ts",
+  "domains/purchase-import/server/operations/order-export-import.ts",
+  "domains/purchase-import/server/operations/receipt-repair-order.ts",
+  "domains/purchase-import/server/operations/run-review.ts",
+  "domains/recipe/server/operations/recipe-line-patch.ts",
+  "domains/retailer-capture/server/operations/admit-purchase-gap.ts",
+  "domains/retailer-capture/server/operations/answer-repair-question.ts",
+  "domains/retailer-capture/server/operations/book-saved-order.ts",
+  "domains/retailer-capture/server/operations/browser-command-lifecycle.ts",
+  "domains/retailer-capture/server/operations/browser-repair.ts",
+  "domains/retailer-capture/server/operations/capture-routes.ts",
+  "domains/retailer-capture/server/operations/clip-ai.ts",
+  "domains/retailer-capture/server/operations/clip-vendor.ts",
+  "domains/retailer-capture/server/operations/context-lookup.ts",
+  "domains/retailer-capture/server/operations/fill-charges.ts",
+  "domains/retailer-capture/server/operations/fill-from-billing.ts",
+  "domains/retailer-capture/server/operations/held-receipt-release.ts",
+  "domains/retailer-capture/server/operations/itemize-purchase.ts",
+  "domains/retailer-capture/server/operations/link-products.ts",
+  "domains/retailer-capture/server/operations/member-browser.ts",
+  "domains/retailer-capture/server/operations/order-enrichment.ts",
+  "domains/retailer-capture/server/operations/order-search.ts",
+  "domains/retailer-capture/server/operations/product-capture-research-actions.ts",
+  "domains/retailer-capture/server/operations/product-capture-research.ts",
+  "domains/retailer-capture/server/operations/repair-target.ts",
+  "domains/retailer-capture/server/operations/save-order-page.ts",
+  "domains/retailer-capture/server/operations/save-product-cover.ts",
+  "domains/retailer-capture/server/operations/staged-media.ts",
+  "domains/run/server/operations/investigation-mail.ts",
+  "domains/run/server/operations/run-command.ts",
+  "domains/run/server/operations/run.server.ts",
+  "domains/shipment/server/operations/parcel-account.ts",
+  "domains/shipment/server/operations/parcel-sync.ts",
+  "domains/shop/server/operations/order-intake.ts",
+  "domains/shop/server/operations/order-relink.ts",
+  "domains/shop/server/operations/source-pause.ts",
+  "domains/shop/server/operations/sync.ts",
+  "domains/usda-release/server/operations/durable-object.ts",
+  "domains/work/server/operations/retailer-preview.ts",
+] as const;
+
 // First matching zone wins. Keep role folders and composition roots above broader zones.
 const ZONES = [
   webZone("roots", "server/entity-kernel/{plugins,scaffolds}.ts"),
+  {
+    name: "test-helpers",
+    patterns: [
+      "apps/web/src/server/testing/**",
+      "apps/web/src/lib/test/**",
+      "**/*.fixtures.*",
+    ],
+  },
+  webZone(
+    "d-policy",
+    "domains/*/server/policy.*",
+    "domains/*/server/policy/**",
+  ),
   webZone("d-repo", "domains/*/server/repo.*", "domains/*/server/repo/**"),
   webZone("g-repo", "server/generic/*/repo.*", "server/generic/*/repo/**"),
   webZone(
@@ -20,6 +101,7 @@ const ZONES = [
     "server/generic/*/service.*",
     "server/generic/*/service/**",
   ),
+  webZone("d-operations-sql-ratchet", ...D_OPERATIONS_SQL_RATCHET),
   webZone(
     "d-operations",
     "domains/*/server/operations.*",
@@ -46,16 +128,24 @@ const ZONES = [
     "entry",
     "server/{worker,workflows,mcp}.*",
     "server/{worker,workflows}/**",
-    "server/kernel/modules.ts",
     // The lazy operation-handler registry composes domain entry points.
     "server/operation-runtime/operation-handlers.server.ts",
   ),
-  webZone("wasm", "server/{wasm,wasm-media,wasm-html,wasm-telemetry}.ts"),
+  webZone(
+    "wasm",
+    "server/{wasm,wasm-media,wasm-html,wasm-capture,wasm-telemetry}.ts",
+  ),
   webZone("fresh", "server/db/freshness.*", "server/db/freshness/**"),
   webZone(
-    "internal",
-    "server/db/{schema,helpers,database-runtime,repository-access,*tables}.*",
-    "server/db/{schema,helpers,database-runtime,repository-access,*tables}/**",
+    "db-tx",
+    "server/db/helpers/{core,deadlock-retry}.*",
+    "server/db/repository-access.*",
+    "server/db/{advisory-lock,money-lock,money-lock-state}.*",
+  ),
+  webZone(
+    "db-tables",
+    "server/db/{schema,helpers,database-runtime,*tables}.*",
+    "server/db/{schema,helpers,database-runtime,*tables}/**",
     "server/db/*schema*.*",
   ),
   webZone(
@@ -63,6 +153,11 @@ const ZONES = [
     "server/generated/{declared-edges,entity-edges,entity-table-definitions,entity-tables,identity-storage-tables}.gen.*",
   ),
   webZone("db", "server/db.*", "server/db/**"),
+  webZone(
+    "server-pure",
+    "server/errors/app-error.ts",
+    "server/lib/{canonical-json,sha256-text}.ts",
+  ),
   webZone("platform", "server/**"),
   webZone(
     "feature",
@@ -77,6 +172,8 @@ const ZONES = [
   webZone("integrations", "integrations/**"),
   webZone("browser", "routes/**", "**/*.tsx"),
   webZone("env", "env.ts"),
+  webZone("domain-contracts", "domains/*/*.contract.ts"),
+  webZone("domain-shared", "domains/*/*.ts"),
   webZone("shared", "**"),
   {
     name: "setup",
@@ -106,15 +203,23 @@ const ZONES = [
 type ZoneName = (typeof ZONES)[number]["name"];
 
 const ALL_ZONES: readonly ZoneName[] = ZONES.map((zone) => zone.name);
+const DOMAIN_OPERATIONS: readonly ZoneName[] = [
+  "d-operations",
+  "d-operations-sql-ratchet",
+];
 const DOMAIN_SERVER: readonly ZoneName[] = [
+  "d-policy",
   "d-repo",
   "d-service",
-  "d-operations",
+  ...DOMAIN_OPERATIONS,
   "domain",
 ];
 const ALL_REPOS: readonly ZoneName[] = ["d-repo", "g-repo", "ai-repo"];
 const ALL_SERVICES: readonly ZoneName[] = ["d-service", "g-service"];
-const ALL_OPERATIONS: readonly ZoneName[] = ["d-operations", "g-operations"];
+const ALL_OPERATIONS: readonly ZoneName[] = [
+  ...DOMAIN_OPERATIONS,
+  "g-operations",
+];
 const CLIENT_JSX_AND_FEATURE: readonly ZoneName[] = [
   "feature",
   "ui-x",
@@ -124,11 +229,12 @@ const CLIENT_JSX_AND_FEATURE: readonly ZoneName[] = [
 ];
 const SERVER_AND_ENV: readonly ZoneName[] = [
   "roots",
+  "d-policy",
   "d-repo",
   "g-repo",
   "d-service",
   "g-service",
-  "d-operations",
+  ...DOMAIN_OPERATIONS,
   "g-operations",
   "domain",
   "core",
@@ -139,9 +245,11 @@ const SERVER_AND_ENV: readonly ZoneName[] = [
   "entry",
   "wasm",
   "fresh",
-  "internal",
+  "db-tx",
+  "db-tables",
   "generated-db",
   "db",
+  "server-pure",
   "platform",
   "env",
 ];
@@ -152,12 +260,25 @@ function profile(
     readonly allow?: readonly ZoneName[];
     readonly deny?: readonly ZoneName[];
     readonly typeOnly?: readonly ZoneName[];
+    readonly allowTestHelpers?: boolean;
   },
 ): BoundaryRule[] {
   const sources = typeof from === "string" ? [from] : from;
   return sources.map((source) => {
-    if (spec.allow) return { from: source, allow: [...spec.allow] };
-    const denied = new Set<ZoneName>(spec.deny ?? []);
+    if (spec.allow) {
+      const typeOnly = (spec.typeOnly ?? []).filter(
+        (zone) => zone !== source && !spec.allow!.includes(zone),
+      );
+      return {
+        from: source,
+        allow: spec.allow.filter((zone) => zone !== source),
+        ...(typeOnly.length ? { allowTypeOnly: typeOnly } : {}),
+      };
+    }
+    const denied = new Set<ZoneName>([
+      ...(spec.allowTestHelpers ? [] : (["test-helpers"] as const)),
+      ...(spec.deny ?? []),
+    ]);
     const typeOnly = (spec.typeOnly ?? []).filter(
       (zone) => zone !== source && !denied.has(zone),
     );
@@ -173,16 +294,35 @@ function profile(
   });
 }
 
-// 13 boundary profiles covering the 31 constrained zones (packages and other are unrestricted).
+// Boundary profiles covering all constrained zones (test-helpers and other are unrestricted).
 const BOUNDARY_RULES: readonly BoundaryRule[] = [
+  // Workspace packages never import test helpers or fixtures.
+  ...profile("packages", {}),
   // Pure AI policy imports only itself and workspace packages, types included.
   ...profile("ai-policy", { allow: ["packages"] }),
-  // Platform, WASM, AI, generated-db, and unlayered domain helpers stay off domain service/operations and client JSX.
-  ...profile(["platform", "wasm", "ai", "generated-db", "domain"], {
-    typeOnly: ["d-service", "d-operations", ...CLIENT_JSX_AND_FEATURE],
+  // Pure domain policy stays off DB runtimes, repos, services, operations, HTTP, platform, and client UI.
+  ...profile("d-policy", {
+    allow: [
+      "packages",
+      "shared",
+      "domain-shared",
+      "domain-contracts",
+      "ai-policy",
+      "d-policy",
+      "wasm",
+      "server-pure",
+    ],
+    typeOnly: ["db-tables", "generated-db", "d-repo", "core"],
   }),
+  // Platform, pure server helpers, WASM, AI, generated-db, and unlayered domain helpers stay off domain service/operations and client JSX.
+  ...profile(
+    ["platform", "server-pure", "wasm", "ai", "generated-db", "domain"],
+    {
+      typeOnly: ["d-service", ...DOMAIN_OPERATIONS, ...CLIENT_JSX_AND_FEATURE],
+    },
+  ),
   // Database layers never value-import repos, services, operations, or client JSX.
-  ...profile(["db", "internal", "fresh"], {
+  ...profile(["db", "db-tx", "db-tables", "fresh"], {
     typeOnly: [
       ...ALL_REPOS,
       ...ALL_SERVICES,
@@ -190,9 +330,13 @@ const BOUNDARY_RULES: readonly BoundaryRule[] = [
       ...CLIENT_JSX_AND_FEATURE,
     ],
   }),
-  // Composition roots, entry points, HTTP, and domain operations compose any server layer, never client JSX.
-  ...profile(["entry", "http", "roots", "d-operations"], {
+  // Composition roots, entry points, HTTP, and ratcheted legacy operations compose any server layer, never client JSX.
+  ...profile(["entry", "http", "roots", "d-operations-sql-ratchet"], {
     typeOnly: CLIENT_JSX_AND_FEATURE,
+  }),
+  // Domain operations compose repos, services, and db-tx, but never value-import db-tables, generated-db, or client JSX.
+  ...profile("d-operations", {
+    typeOnly: ["db-tables", "generated-db", ...CLIENT_JSX_AND_FEATURE],
   }),
   // Domain and AI repos stay off services, operations, AI model code, HTTP values, and client JSX.
   ...profile(["d-repo", "ai-repo"], {
@@ -215,14 +359,14 @@ const BOUNDARY_RULES: readonly BoundaryRule[] = [
       ...CLIENT_JSX_AND_FEATURE,
     ],
   }),
-  // Domain services reach the database only through repos and freshness (never internal/generated-db).
+  // Domain services reach the database only through repos and freshness (never db-tx/db-tables/generated-db).
   ...profile("d-service", {
-    deny: ["internal", "generated-db"],
+    deny: ["db-tx", "db-tables", "generated-db"],
     typeOnly: [...ALL_OPERATIONS, "db", ...CLIENT_JSX_AND_FEATURE],
   }),
-  // Generic services stay off domain server zones as well as internal/generated-db.
+  // Generic services stay off domain server zones as well as db-tx/db-tables/generated-db.
   ...profile("g-service", {
-    deny: [...DOMAIN_SERVER, "internal", "generated-db"],
+    deny: [...DOMAIN_SERVER, "db-tx", "db-tables", "generated-db"],
     typeOnly: ["g-operations", "db", ...CLIENT_JSX_AND_FEATURE],
   }),
   // Generic operations and server core stay off domain server zones and client JSX.
@@ -230,11 +374,13 @@ const BOUNDARY_RULES: readonly BoundaryRule[] = [
     deny: DOMAIN_SERVER,
     typeOnly: CLIENT_JSX_AND_FEATURE,
   }),
-  // Entity-free UI kit never imports Worker WASM, domain server, features, entity, or integrations.
+  // Entity-free UI kit never imports Worker WASM, domain server, domain-shared/contracts, features, entity, or integrations.
   ...profile(["ui", "ui-x"], {
     deny: ["wasm"],
     typeOnly: [
       ...DOMAIN_SERVER,
+      "domain-shared",
+      "domain-contracts",
       "feature",
       "entity-x",
       "entity",
@@ -242,21 +388,35 @@ const BOUNDARY_RULES: readonly BoundaryRule[] = [
       "integrations",
     ],
   }),
-  // Generic entity platform stays off Worker WASM, domain server, and domain UI features.
+  // Generic entity platform stays off Worker WASM, domain server, domain-shared/contracts, and domain UI features.
   ...profile(["entity", "entity-x"], {
     deny: ["wasm"],
-    typeOnly: [...DOMAIN_SERVER, "feature"],
+    typeOnly: [
+      ...DOMAIN_SERVER,
+      "domain-shared",
+      "domain-contracts",
+      "feature",
+    ],
   }),
-  // Browser, features, integrations, env, and shared stay off Worker WASM and domain server values.
+  // Browser, features, integrations, env, domain-contracts, domain-shared, and shared stay off Worker WASM and domain server values.
   ...profile(
-    ["env", "shared", "browser", "feature", "integrations", "integrations-x"],
+    [
+      "env",
+      "domain-contracts",
+      "domain-shared",
+      "shared",
+      "browser",
+      "feature",
+      "integrations",
+      "integrations-x",
+    ],
     {
       deny: ["wasm"],
       typeOnly: DOMAIN_SERVER,
     },
   ),
   // Integration global setup stays off server and env values.
-  ...profile("setup", { typeOnly: SERVER_AND_ENV }),
+  ...profile("setup", { typeOnly: SERVER_AND_ENV, allowTestHelpers: true }),
 ];
 
 const TEST_AND_TOOLING_EXCLUDES = [
@@ -485,7 +645,6 @@ const config: FallowConfig = {
     minLines: 5,
     minOccurrences: 2,
     ignore: [
-      "apps/web/src/routes/_authenticated/(generated)/**",
       "**/*.test.*",
       "**/*.spec.*",
       "**/*.fixtures.*",
@@ -506,10 +665,7 @@ const config: FallowConfig = {
     maxCognitive: 25,
     maxCrap: 0,
     cyclomaticPolicy: "standard",
-    ignore: [
-      "**/*.gen.{ts,tsx,json}",
-      "apps/web/src/routes/_authenticated/(generated)/**",
-    ],
+    ignore: ["**/*.gen.{ts,tsx,json}"],
   },
   boundaries: {
     zones: ZONES,
@@ -572,6 +728,36 @@ const config: FallowConfig = {
           ],
           denyNames: ["Pool"],
           ignoreTypeOnly: true,
+          message:
+            "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.",
+        },
+        {
+          id: "pool-default",
+          kind: "banned-import",
+          specifiers: ["pg"],
+          files: [],
+          exclude: [
+            "**/*.{test,spec}.{ts,tsx}",
+            "apps/web/src/server/db.ts",
+            "apps/web/src/server/db/db-pg-client.ts",
+            "apps/web/src/server/db/db-pg-tracing.ts",
+            "apps/web/tooling/db/postgres-pool.ts",
+          ],
+          denyNames: ["default"],
+          ignoreTypeOnly: true,
+          message:
+            "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of importing pg's default export.",
+        },
+        {
+          id: "pool-call",
+          kind: "banned-call",
+          callees: ["pg.Pool"],
+          files: [],
+          exclude: [
+            "**/*.{test,spec}.{ts,tsx}",
+            "apps/web/src/server/db.ts",
+            "apps/web/tooling/db/postgres-pool.ts",
+          ],
           message:
             "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.",
         },
@@ -673,6 +859,8 @@ const config: FallowConfig = {
           exclude: SOURCE_TEST_EXCLUDES,
           zones: [
             "env",
+            "domain-contracts",
+            "domain-shared",
             "shared",
             "ui",
             "ui-x",
@@ -685,6 +873,28 @@ const config: FallowConfig = {
           ],
           message:
             "Use the server WASM boundary for media and HTML processing.",
+        },
+        {
+          id: "operations-drizzle",
+          kind: "banned-import",
+          specifiers: ["drizzle-orm", "drizzle-orm/*"],
+          files: ["apps/web/src/domains/*/server/**/*.ts"],
+          exclude: SOURCE_TEST_EXCLUDES,
+          zones: ["d-operations"],
+          ignoreTypeOnly: true,
+          message:
+            "Keep Drizzle SQL and table queries out of domain operations; push queries into domains/*/server/repo/** and compose transactions via db-tx.",
+        },
+        {
+          id: "policy-drizzle",
+          kind: "banned-import",
+          specifiers: ["drizzle-orm", "drizzle-orm/*"],
+          files: ["apps/web/src/domains/*/server/**/*.ts"],
+          exclude: SOURCE_TEST_EXCLUDES,
+          zones: ["d-policy"],
+          ignoreTypeOnly: true,
+          message:
+            "Keep domain policies pure; move Drizzle SQL expressions to domains/*/server/repo/**.",
         },
         {
           id: "guard",

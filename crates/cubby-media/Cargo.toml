@@ -38,8 +38,8 @@ serde = { workspace = true, optional = true }
 
 # The JavaScript boundary, all behind `wasm`.
 wasm-bindgen = { workspace = true, optional = true }
-tsify-next = { version = "0.5", features = ["js"], optional = true }
-serde-wasm-bindgen = { version = "0.6", optional = true }
+tsify-next = { workspace = true, optional = true }
+serde-wasm-bindgen = { workspace = true, optional = true }
 console_error_panic_hook = { workspace = true, optional = true }
 
 [features]

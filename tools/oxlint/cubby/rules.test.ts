@@ -413,7 +413,7 @@ test("ui and clipboard rules reject unmigrated patterns", () => {
   }
 });
 
-test("server safety and boundary rules reject intervals, raw pools, RQB objects, flat RQB reads, and unparenthesized OR", () => {
+test("server safety and boundary rules reject intervals, RQB objects, flat RQB reads, and unparenthesized OR", () => {
   const root = join(repoRoot, "apps", "web", "src", "server");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   const fixture = join(directory, "fixture.ts");
@@ -428,7 +428,6 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
     assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [12]);
     // Nested `with`/`extras`/spread reads (12, 18, 19) stay on RQB.
     assert.deepEqual(byCode.get("cubby(no-flat-rqb-query)"), [16, 17]);
-    assert.deepEqual(byCode.get("eslint(no-restricted-properties)"), [13]);
     assert.deepEqual(byCode.get("cubby(no-hardcoded-sentry-dsn)"), [14]);
     assert.deepEqual(byCode.get("cubby(no-direct-ai-provider-url)"), [15]);
     assert.deepEqual(

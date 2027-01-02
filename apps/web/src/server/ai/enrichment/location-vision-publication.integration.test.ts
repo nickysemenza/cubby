@@ -6,7 +6,6 @@ import { insertInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import { readLocationAiDescription } from "~/domains/location/server/repo/ai-description";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { runRecordAnalysisJob } from "~/server/ai/fields/fill-job";
-import { getAiClient } from "~/server/clients/ai";
 import { getDb } from "~/server/db/helpers/core";
 import { answer, location, run } from "~/server/db/schema";
 import * as semanticSearch from "~/server/generic/embedding/service/semantic-search.service";
@@ -23,6 +22,7 @@ import {
   describeLocation,
   detectInventoryItems,
   enqueueLocationDescriptionBackfill,
+  productionLocationVisionAiPort,
 } from "./location-vision";
 
 describe("Location vision publication", () => {
@@ -53,7 +53,7 @@ describe("Location vision publication", () => {
     const { entityId } = await shelf("Synthetic shelf", 1);
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "background" });
     const provider = vi
-      .spyOn(getAiClient(), "describeLocation")
+      .spyOn(productionLocationVisionAiPort, "describeLocation")
       .mockImplementation(async () => {
         await getDb(ctx.db)
           .update(run)
@@ -103,7 +103,7 @@ describe("Location vision publication", () => {
         .set({ name })
         .where(eq(location.id, entityId));
     const provider = vi
-      .spyOn(getAiClient(), "describeLocation")
+      .spyOn(productionLocationVisionAiPort, "describeLocation")
       .mockImplementation(async (urls, name) => {
         expect(urls).toEqual(photos.map((photo) => photo.url));
         if (name === before) {
@@ -190,7 +190,7 @@ describe("Location vision publication", () => {
         },
       ]);
     const provider = vi
-      .spyOn(getAiClient(), "detectInventoryItems")
+      .spyOn(productionLocationVisionAiPort, "detectInventoryItems")
       .mockResolvedValue({
         items: [
           {

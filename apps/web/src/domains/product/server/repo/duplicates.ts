@@ -21,7 +21,7 @@ import {
   type ProductDuplicateEvidence,
   type ProductDuplicateExternalId,
   type ProductDuplicateRecord,
-} from "~/domains/product/server/policy/duplicates";
+} from "~/domains/product/server/repo/duplicate-evidence";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import type { Database } from "~/server/db/database";

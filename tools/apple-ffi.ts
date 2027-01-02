@@ -1,20 +1,23 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
-  closeSync,
   cpSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  pruneCacheEntries,
+  stageCacheEntry,
+  touchCacheEntry,
+} from "./lib/machine-cache.ts";
+import { withFileLock } from "./lib/machine-queue.ts";
 import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
 
 const SLICES = ["device", "sim", "mac"];
@@ -168,82 +171,8 @@ function restoreFfiFromCache(
     rmSync(tempFramework, { recursive: true, force: true });
     rmSync(tempShim, { force: true });
   }
-  const now = new Date();
-  try {
-    utimesSync(entryDir, now, now);
-  } catch {
-    // Best-effort LRU touch.
-  }
+  touchCacheEntry(entryDir);
   console.log("apple-ffi: restored CubbyFFI.xcframework from cache");
-}
-
-export function listStaleCacheEntries(
-  cacheRoot: string,
-  keepEntryName: string,
-  namePattern: RegExp,
-  maxEntries: number,
-): { name: string; fullPath: string; mtimeMs: number }[] {
-  const entries = readdirSync(cacheRoot, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isDirectory() &&
-        entry.name !== keepEntryName &&
-        namePattern.test(entry.name),
-    )
-    .map((entry) => {
-      const fullPath = join(cacheRoot, entry.name);
-      let mtimeMs = 0;
-      try {
-        mtimeMs = statSync(fullPath).mtimeMs;
-      } catch {
-        // Ignore races with concurrent pruners.
-      }
-      return { name: entry.name, fullPath, mtimeMs };
-    })
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return entries.slice(Math.max(0, maxEntries - 1));
-}
-
-function pruneAppleFfiCache(
-  cacheRoot: string,
-  keepEntryName: string,
-  maxEntries = MAX_APPLE_FFI_CACHE_ENTRIES,
-): void {
-  try {
-    for (const stale of listStaleCacheEntries(
-      cacheRoot,
-      keepEntryName,
-      /^[a-f0-9]{32}$/,
-      maxEntries,
-    )) {
-      rmSync(stale.fullPath, { recursive: true, force: true });
-    }
-  } catch {
-    // Cache pruning is best-effort.
-  }
-}
-
-function withDarwinFfiLock<T>(lockPath: string, run: () => T): T {
-  const descriptor = openSync(lockPath, "a");
-  try {
-    // Perl's `flock` blocks in the kernel without spinning a CPU core like macOS `lockf`.
-    const { error, signal, status } = spawnSync(
-      "/usr/bin/perl",
-      [
-        "-MFcntl=:flock",
-        "-e",
-        'open(my $file, ">>&=", 3) or die; exit(flock($file, LOCK_EX) ? 0 : 1)',
-      ],
-      { stdio: ["ignore", "ignore", "ignore", descriptor] },
-    );
-    if (error) throw error;
-    if (signal) throw new Error(`Lock helper terminated by ${signal}`);
-    if (status !== 0)
-      throw new Error(`Could not lock ${lockPath} (flock exited ${status})`);
-    return run();
-  } finally {
-    closeSync(descriptor);
-  }
 }
 
 export interface AppleFfiCacheOptions {
@@ -352,26 +281,26 @@ export function prepareAppleFfiWithCache(
     runBuild(profile, targets);
     writeFileSync(marker, `${key}\n`);
 
-    const stageDir = join(
-      cacheRoot,
-      `.tmp-${entryName}-${process.pid}-${Date.now()}`,
-    );
-    try {
-      mkdirSync(stageDir, { recursive: true });
-      cpSync(frameworkDir, join(stageDir, "CubbyFFI.xcframework"), {
-        recursive: true,
-        force: true,
-      });
-      cpSync(shimPath, join(stageDir, "cubby_ffi.swift"), { force: true });
-      if (isValidFfiCacheEntry(stageDir, key, targets)) {
-        rmSync(entryDir, { recursive: true, force: true });
-        renameSync(stageDir, entryDir);
-        pruneAppleFfiCache(cacheRoot, entryName, options.maxEntries);
-      }
-    } catch (error) {
-      console.warn(`apple-ffi: could not populate ${entryDir}`, error);
-    } finally {
-      rmSync(stageDir, { recursive: true, force: true });
+    const published = stageCacheEntry(cacheRoot, entryName, {
+      stage: (stageDir) => {
+        cpSync(frameworkDir, join(stageDir, "CubbyFFI.xcframework"), {
+          recursive: true,
+          force: true,
+        });
+        cpSync(shimPath, join(stageDir, "cubby_ffi.swift"), { force: true });
+        return isValidFfiCacheEntry(stageDir, key, targets);
+      },
+      onError: (error, targetDir) => {
+        console.warn(`apple-ffi: could not populate ${targetDir}`, error);
+      },
+    });
+    if (published) {
+      pruneCacheEntries(
+        cacheRoot,
+        entryName,
+        /^[a-f0-9]{32}$/,
+        options.maxEntries ?? MAX_APPLE_FFI_CACHE_ENTRIES,
+      );
     }
     return "built";
   };
@@ -383,10 +312,7 @@ export function prepareAppleFfiWithCache(
     !env.CUBBY_APPLE_FFI_LOCKED &&
     !options.build
   ) {
-    return withDarwinFfiLock(
-      join(cacheRoot, `${entryName}.lock`),
-      buildOrRestore,
-    );
+    return withFileLock(join(cacheRoot, `${entryName}.lock`), buildOrRestore);
   }
 
   return buildOrRestore();

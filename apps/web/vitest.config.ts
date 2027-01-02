@@ -125,7 +125,7 @@ const integrationProject = {
   // files carry 76 real contract files with an isolated fork each.
   // `isolate: false` shares one fork's module graph across a whole
   // worker's share of those 76 files instead: `db.ts`'s
-  // `moduleRuntime` pool, `cf-env.ts`, `clients/ai.ts`,
+  // `moduleRuntime` pool, `cf-env.ts`,
   // `ai/models.ts`, and `semantic/embeddings.ts` are the per-worker module
   // singletons this exposes — none bind to a per-file database, so a
   // test asserting a cold cache/pool would be the first casualty.

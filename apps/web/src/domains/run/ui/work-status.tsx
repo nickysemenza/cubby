@@ -3,14 +3,13 @@ import { WaitingIcon } from "~/ui/icons/waiting.gen";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 
 /** A run condition's color, for `EnumPill` with `optionRole="status"`. */
-export const STATUS_TONE_COLOR = {
+const STATUS_TONE_COLOR = {
   info: "var(--info)",
   positive: "var(--positive)",
   warning: "var(--warning)",
   destructive: "var(--destructive)",
   neutral: "var(--neutral-status)",
 } as const;
-export type StatusTone = keyof typeof STATUS_TONE_COLOR;
 
 /** Why work is not moving: a tone pill, its window, and the raw stored detail. */
 export function WaitNotice({ wait }: { wait: StepWait }) {

@@ -7,8 +7,8 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
-import { isInventoryCatalogGroup } from "~/domains/inventory/catalog-grouping";
 import { entityMetadata } from "~/entity/metadata";
+import { isInventoryCatalogGroup } from "~/lib/catalog-grouping";
 
 import type { ListSearch } from "./list-slot-types";
 import { PIVOT_SHARES } from "./pivot/pivot-model";

@@ -11,29 +11,12 @@ pub struct RecipePortionBounds {
 
 #[uniffi::export]
 pub fn recipe_portion_factor(
-    mut amount: Amount,
+    amount: Amount,
     yield_grams: Option<RecipePortionBounds>,
     yields: Vec<Amount>,
     servings: Option<RecipePortionBounds>,
     scale: f64,
 ) -> Option<RecipePortionBounds> {
-    if !amount.value.is_finite()
-        || amount.value <= 0.0
-        || amount
-            .upper_value
-            .is_some_and(|upper| !upper.is_finite() || upper < amount.value)
-    {
-        return None;
-    }
-    let unit = amount.unit.trim();
-    // Native diary records also use "portion" as a serving alias.
-    if servings.is_some()
-        && (unit.eq_ignore_ascii_case("portion") || unit.eq_ignore_ascii_case("portions"))
-    {
-        amount.unit = "serving".into();
-    } else if unit != amount.unit {
-        amount.unit = unit.to_owned();
-    }
     let yield_basis = WFoodYieldBasis {
         kind: if yield_grams.is_some() {
             WFoodYieldBasisKind::Recipe

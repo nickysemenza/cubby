@@ -19,7 +19,7 @@ import {
   printedPaymentConflict,
   printedTenderLabel,
 } from "~/domains/retailer-capture/server/policy/printed-order";
-import { carrierFromNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+import { carrierFromNumber } from "~/domains/shipment/server/policy/carrier-recognition";
 import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { printedOrderDate } from "~/lib/printed-date";
 import { htmlWasm } from "~/server/wasm-html";

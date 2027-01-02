@@ -122,3 +122,29 @@ An empirical audit of Cubby's cross-tier seams found four recurring leaks:
 - Every improvement ships incrementally in standalone PRs with no big-bang rewrite.
 - Net reduction of ~15,000–25,000 LOC across Swift, Web, schemas, and config, plus major
   duplication & locality wins inside `server-repo`.
+
+## Amendment (January 2, 2027 — Seam Architecture Follow-Up)
+
+A follow-up repository-wide seam audit locked the next layer of boundary and ownership
+decisions:
+
+- **Entity kernel composition and ports:** `server/entity-kernel/plugins.ts` stays as the
+  lazy entity runtime and shared write-guard composition root (e.g.,
+  `loadShipmentIdentityGuard`). Domain-owned modules (`pi-write-scope`, `run-detail`) evict
+  out of `server/generic/` into their owning domains; `data-quality` moves behind lazy
+  `() => import()` entity ports; `problems` moves to its domain owners; and
+  `field-explanation` unifies onto one `provenance` port.
+- **Server layering and Fallow guardrails:** `d-service` remains optional (reserved for
+  external I/O, AI calls, and multi-entry orchestration). `internal` splits into `db-tx`
+  (transaction, savepoint, lock, and after-commit helpers) and `db-tables` (Drizzle schema,
+  table, and query-builder helpers). `d-operations` permits `db-tx` and ratchets out
+  `db-tables`, `generated-db`, and `drizzle-orm` value imports so no new SQL enters
+  operations. `d-policy` enforces pure domain policies free of DB/repo value imports, and
+  cross-domain repo-to-repo coupling begins enforcing one-way rules around `purchase-money`.
+- **Cross-client and client seams:** Keep `manifest-wire.ts` (preserving the Release Swift
+  WMO workaround) while adding `FieldDisplay.cell` to Swift; move `read-presentation.ts` to
+  `@cubby/schemas`; keep `MCP_ACTION_OVERRIDES` in MCP-only bindings (preserving ADR 0047);
+  define web `ui/` as pure presentational (`deny` / `typeOnly` against `entity`, `feature`,
+  `domain-shared`, and `domain-contracts`); keep `list-columns.tsx` separate from
+  `plugin.tsx` (`entryClosureGuard`); and split `AppModel` while preserving fine-grained
+  `CubbyFeatures` targets.

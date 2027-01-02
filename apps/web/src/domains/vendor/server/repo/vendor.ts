@@ -95,13 +95,13 @@ import { lockShipmentWrites } from "~/domains/shipment/server/repo/shipment-iden
 import { assertAssignableSpendingCategory } from "~/domains/spending-category/server/repo/assignable";
 import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
 import { foldVendorAccountsInto } from "~/domains/vendor-account/server/repo/vendor-account";
-import { vendorPurchaseFolds } from "~/domains/vendor/server/policy/purchase-folds";
 import {
   compactVendorNameCollisions,
   preferredVendor,
   vendorNameResolution,
 } from "~/domains/vendor/server/policy/vendor-identity";
 import { vendorStatementLabels } from "~/domains/vendor/server/repo/merchant-vendor-inference";
+import { vendorPurchaseFolds } from "~/domains/vendor/server/repo/purchase-folds";
 import { vendorSnapshotOrLiveSql } from "~/domains/vendor/server/repo/read-snapshot";
 import { vendorSearch } from "~/domains/vendor/server/repo/search-read-vendor";
 import {

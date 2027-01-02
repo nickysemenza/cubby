@@ -4,7 +4,7 @@ import { memberHoldsProductLink } from "~/domains/expense/server/repo/product-li
 import {
   compareNetQuantities,
   extractNetQuantities,
-} from "~/domains/product/server/repo/product-identity-variant-guards";
+} from "~/domains/product/server/policy/product-identity-variant-guards";
 import { expenseCatalogPolicySql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { expense } from "~/server/db/schema";
 import { liveWaiver } from "~/server/generic/data-quality/repo/sql";

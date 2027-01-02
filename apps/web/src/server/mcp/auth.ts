@@ -1,4 +1,3 @@
-import { userId } from "@cubby/schemas/identifiers";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
@@ -6,12 +5,7 @@ import { db } from "~/server/db";
 import { AppError } from "~/server/errors/app-error";
 import { getAuth } from "~/server/http/auth";
 import { hasConnectedAppGrant } from "~/server/http/oauth/oauth-consent";
-import {
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-  isPurchaseAgentDelegationToken,
-  verifyPurchaseAgentDelegation,
-} from "~/server/lib/agent-delegation-token";
-import { getAuthSecret } from "~/server/lib/auth-configuration";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/agent-delegation-token";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -67,34 +61,11 @@ const verifyStandardMcpToken = createMcpTokenVerifier({
   reportRejection: (message, detail) => log.error(message, { detail }),
 });
 
-/** Verify either a normal OAuth access token or a private, run-bound delegation. */
+/** Verify an OAuth access token and its standing member-to-client grant. */
 export const verifyMcpToken = async (request: Request) => {
-  const authorization = request.headers.get("authorization");
-  if (authorization?.startsWith("Bearer ")) {
-    const token = authorization.slice("Bearer ".length).trim();
-    if (token && isPurchaseAgentDelegationToken(token)) {
-      const delegation = await verifyPurchaseAgentDelegation(
-        token,
-        getAuthSecret(),
-      );
-      if (delegation) {
-        return {
-          userId: userId.parse(delegation.sub),
-          sessionId: null,
-          clientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
-          purchaseAgentRunId: delegation.run_id,
-          purchaseAgentGrantId: delegation.grant_id,
-          purchaseAgentGeneration: delegation.generation,
-          purchaseAgentPassToken: delegation.pass_token,
-          purchaseAgentModel: delegation.model,
-        };
-      }
-      return null;
-    }
-  }
   const member = await verifyStandardMcpToken(request);
-  // The purchase agent acts only under a Run's delegation. Its plain sign-in
-  // token would otherwise read as the member.
+  // The purchase agent acts only through an in-process Run delegation. Its
+  // plain sign-in token would otherwise read as the member.
   if (!member?.clientId || member.clientId === PURCHASE_AGENT_OAUTH_CLIENT_ID)
     return null;
   try {

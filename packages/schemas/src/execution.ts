@@ -262,6 +262,8 @@ const PACED: ReadonlySet<RunWaitReason> = new Set([
 ]);
 
 export const TARGETED_MAIL_SEARCH_WAIT_KIND = "targeted mail searches";
+export const SHOP_RATE_LIMIT_WAIT = "shop_rate_limited";
+export const SHOP_RATE_LIMIT_LABEL = "Waiting for Shop";
 
 /** When `position` claims drain at `perMinute`; null without a pace. */
 function queueEtaAt(

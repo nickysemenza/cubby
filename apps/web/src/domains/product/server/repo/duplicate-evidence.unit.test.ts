@@ -5,7 +5,7 @@ import {
   evaluateProductDuplicateEvidence,
   type ProductDuplicateCandidate,
   type ProductDuplicateRecord,
-} from "~/domains/product/server/policy/duplicates";
+} from "~/domains/product/server/repo/duplicate-evidence";
 import { rankEvidence } from "~/server/generic/duplicates/core";
 import { formatDuplicateEvidence } from "~/server/generic/duplicates/wording";
 
