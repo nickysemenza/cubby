@@ -504,7 +504,7 @@ public enum PhotoEvidenceScorer {
         func days(_ field: String) -> Int? {
             guard let raw = row.raw.pathText(field), let day = PhotoCalendarDay(raw, calendar: calendar)
             else { return nil }
-            return day.days(until: captureDay, calendar: calendar)
+            return day.days(until: captureDay)
         }
         func decay(_ delta: Int, over window: Int) -> Double {
             max(0, 1 - Double(abs(delta)) / Double(window))
@@ -793,7 +793,7 @@ public struct PhotoCalendarDay: Sendable, Hashable, Comparable {
     public var rawValue: String { String(format: "%04d-%02d-%02d", year, month, day) }
 
     /// Signed whole days from `self` to `other` (positive when `other` is later).
-    public func days(until other: Self, calendar: Calendar) -> Int {
+    public func days(until other: Self) -> Int {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(secondsFromGMT: 0)!
         guard let start = utc.date(from: DateComponents(year: year, month: month, day: day)),

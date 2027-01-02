@@ -104,7 +104,7 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
 /// Uniform reads over the `NeedsYouQuestion` discriminated union (ADR 0036).
 extension NeedsYouQuestionWire {
     private static func action(
-        id: String, kind: String, label: String, standing: Bool
+        _ id: String, _ kind: String, _ label: String, _ standing: Bool
     ) -> NeedsYouAction {
         NeedsYouAction(id: id, kind: .init(wire: kind), label: label, standing: standing)
     }
@@ -113,58 +113,28 @@ extension NeedsYouQuestionWire {
         switch self {
         case .unmappedAccount(let q):
             Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount, primaryRef: q.primaryRef,
-                aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
-                anomaly: q.anomaly,
-                actions: q.actions.map {
-                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
-                })
+                q.id, q.prompt, q.reason, q.clusterKey, q.clusterCount,
+                q.primaryRef, q.aiSuggestion, q.urgency, q.missingFact, q.anomaly)
         case .duplicateOrConflict(let q):
             Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount, primaryRef: q.primaryRef,
-                aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
-                anomaly: q.anomaly,
-                actions: q.actions.map {
-                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
-                })
+                q.id, q.prompt, q.reason, q.clusterKey, q.clusterCount,
+                q.primaryRef, q.aiSuggestion, q.urgency, q.missingFact, q.anomaly)
         case .ambiguousPurchaser(let q):
             Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount, primaryRef: q.primaryRef,
-                aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
-                anomaly: q.anomaly,
-                actions: q.actions.map {
-                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
-                })
+                q.id, q.prompt, q.reason, q.clusterKey, q.clusterCount,
+                q.primaryRef, q.aiSuggestion, q.urgency, q.missingFact, q.anomaly)
         case .triageDecision(let q):
             Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount, primaryRef: q.primaryRef,
-                aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
-                anomaly: q.anomaly,
-                actions: q.actions.map {
-                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
-                })
+                q.id, q.prompt, q.reason, q.clusterKey, q.clusterCount,
+                q.primaryRef, q.aiSuggestion, q.urgency, q.missingFact, q.anomaly)
         case .worldAnomaly(let q):
             Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount, primaryRef: q.primaryRef,
-                aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
-                anomaly: q.anomaly,
-                actions: q.actions.map {
-                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
-                })
+                q.id, q.prompt, q.reason, q.clusterKey, q.clusterCount,
+                q.primaryRef, q.aiSuggestion, q.urgency, q.missingFact, q.anomaly)
         case .vendorSender(let q):
             Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount, primaryRef: q.primaryRef,
-                aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
-                anomaly: q.anomaly,
-                actions: q.actions.map {
-                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
-                })
+                q.id, q.prompt, q.reason, q.clusterKey, q.clusterCount,
+                q.primaryRef, q.aiSuggestion, q.urgency, q.missingFact, q.anomaly)
         case .unrecognized: nil
         }
     }
@@ -180,7 +150,24 @@ extension NeedsYouQuestionWire {
         let urgency: NeedsYouUrgency
         let missingFact: NeedsYouMissingFact?
         let anomaly: NeedsYouAnomaly?
-        let actions: [NeedsYouAction]
+
+        init(
+            _ id: String, _ prompt: String, _ reason: String?, _ clusterKey: String,
+            _ clusterCount: Int, _ primaryRef: NeedsYouEntityRef,
+            _ aiSuggestion: NeedsYouAiSuggestion?, _ urgency: NeedsYouUrgency,
+            _ missingFact: NeedsYouMissingFact?, _ anomaly: NeedsYouAnomaly?
+        ) {
+            self.id = id
+            self.prompt = prompt
+            self.reason = reason
+            self.clusterKey = clusterKey
+            self.clusterCount = clusterCount
+            self.primaryRef = primaryRef
+            self.aiSuggestion = aiSuggestion
+            self.urgency = urgency
+            self.missingFact = missingFact
+            self.anomaly = anomaly
+        }
     }
 
     /// The question id; nil only for a kind this build does not know.
@@ -222,7 +209,23 @@ extension NeedsYouQuestionWire {
 
     public var aiSuggestion: NeedsYouAiSuggestion? { common?.aiSuggestion }
 
-    public var actions: [NeedsYouAction] { common?.actions ?? [] }
+    public var actions: [NeedsYouAction] {
+        switch self {
+        case .unmappedAccount(let q):
+            q.actions.map { Self.action($0.id, $0.kind.rawValue, $0.label, $0.standing) }
+        case .duplicateOrConflict(let q):
+            q.actions.map { Self.action($0.id, $0.kind.rawValue, $0.label, $0.standing) }
+        case .ambiguousPurchaser(let q):
+            q.actions.map { Self.action($0.id, $0.kind.rawValue, $0.label, $0.standing) }
+        case .triageDecision(let q):
+            q.actions.map { Self.action($0.id, $0.kind.rawValue, $0.label, $0.standing) }
+        case .worldAnomaly(let q):
+            q.actions.map { Self.action($0.id, $0.kind.rawValue, $0.label, $0.standing) }
+        case .vendorSender(let q):
+            q.actions.map { Self.action($0.id, $0.kind.rawValue, $0.label, $0.standing) }
+        case .unrecognized: []
+        }
+    }
 
     /// The question's band: an `alert` is a real-world anomaly that earns a badge; a
     /// `missing_fact` is a quiet, optional ask. Nil only for a kind this build does not know.

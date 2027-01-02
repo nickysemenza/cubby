@@ -143,7 +143,7 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
                 let point = Point(latitude: home.lat, longitude: home.lng)
                 let radius =
                     home.radiusMeters > 0 ? home.radiusMeters : SharedConstants.mealHomeFallbackRadiusMeters
-                return points.allSatisfy { Self.distance($0, point) <= radius }
+                return points.allSatisfy { PhotoMealPlanner.distance($0, point) <= radius }
             } ?? false
         var pairs: [Pair] = []
         var needMaps: [Charge] = []
@@ -180,7 +180,7 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
                     guard Self.supports(venue, points: points) else { continue }
                     let placeID = savedPlace.flatMap { place in
                         Self.agrees(venue.name, place.name)
-                            && Self.distance(venue.point, place.point) <= radius
+                            && PhotoMealPlanner.distance(venue.point, place.point) <= radius
                             ? place.id : nil
                     }
                     if savedPlaceID != nil && savedPlaceID != placeID { continue }

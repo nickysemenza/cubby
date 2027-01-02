@@ -277,8 +277,20 @@ extension HealthLiveSyncProgress {
     }
 }
 
-private extension HealthLiveTypeState {
-    init(_ state: HealthTypeSyncState) {
+private nonisolated protocol HealthTypeStateTarget {
+    static var idle: Self { get }
+    static var syncing: Self { get }
+    static var upToDate: Self { get }
+    static var possiblyStale: Self { get }
+    static var waitingForUnlock: Self { get }
+    static var needsAuthorization: Self { get }
+    static var pausedForConsent: Self { get }
+    static var unavailable: Self { get }
+    static var failed: Self { get }
+}
+
+private extension HealthTypeStateTarget {
+    nonisolated init(_ state: HealthTypeSyncState) {
         switch state {
         case .idle: self = .idle
         case .syncing: self = .syncing
@@ -293,21 +305,8 @@ private extension HealthLiveTypeState {
     }
 }
 
-private extension HealthProgressChecksItemState {
-    init(_ state: HealthTypeSyncState) {
-        switch state {
-        case .idle: self = .idle
-        case .syncing: self = .syncing
-        case .upToDate: self = .upToDate
-        case .possiblyStale: self = .possiblyStale
-        case .waitingForUnlock: self = .waitingForUnlock
-        case .needsAuthorization: self = .needsAuthorization
-        case .pausedForConsent: self = .pausedForConsent
-        case .unavailable: self = .unavailable
-        case .failed: self = .failed
-        }
-    }
-}
+extension HealthLiveTypeState: HealthTypeStateTarget {}
+extension HealthProgressChecksItemState: HealthTypeStateTarget {}
 
 private extension HealthRunPhase {
     init(_ phase: HealthSyncRunPhase) {

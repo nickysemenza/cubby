@@ -8,6 +8,56 @@ import SwiftUI
 /// current location; rows with ambiguous quantity move a single unit.
 struct StraysView: View {
     let session: ScanSession
+
+    var body: some View {
+        StrayResolutionSheet(
+            navigationTitle: "Found elsewhere",
+            emptyTitle: "Nothing found elsewhere",
+            emptyDescription: "Scans that turn up stocked in another location queue here.",
+            isEmpty: session.strays.isEmpty,
+            moveTitle: "Move here",
+            showsMoveAction: true,
+            moveDisabled: session.strays.isEmpty,
+            errorContext: "capture.resolveStrays",
+            onResolve: { try await session.resolveStrays() }
+        ) {
+            if !session.strays.isEmpty {
+                Section {
+                    ForEach(session.strays) { stray in
+                        StrayProductRow(
+                            stray: stray,
+                            locationPrefix: "",
+                            ambiguousLabel: "More than one unit",
+                            dismissLabel: "Skip",
+                            dismissIcon: .excluded
+                        ) {
+                            session.dismissStray(stray.productID)
+                        }
+                    }
+                } header: {
+                    Text("\(ValueFormat.count(session.strays.count)) stocked elsewhere")
+                } footer: {
+                    Text("Swipe a row to skip it.")
+                }
+            }
+        }
+    }
+}
+
+/// Shared sheet chrome and move-resolution state for sweep (`StraysView`) and recount
+/// (`BinStraysSheet`).
+struct StrayResolutionSheet<Content: View>: View {
+    let navigationTitle: String
+    let emptyTitle: String
+    let emptyDescription: String
+    let isEmpty: Bool
+    let moveTitle: String
+    let showsMoveAction: Bool
+    let moveDisabled: Bool
+    let errorContext: String
+    let onResolve: @MainActor () async throws -> ResolveScanStraysOut?
+    @ViewBuilder let content: () -> Content
+
     @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var model
     @State private var resolving = false
@@ -17,26 +67,9 @@ struct StraysView: View {
     var body: some View {
         NavigationStack {
             List {
-                if !session.strays.isEmpty {
-                    Section {
-                        ForEach(session.strays) { stray in
-                            StrayProductRow(
-                                stray: stray,
-                                locationPrefix: "",
-                                ambiguousLabel: "More than one unit",
-                                dismissLabel: "Skip",
-                                dismissIcon: .excluded
-                            ) {
-                                session.dismissStray(stray.productID)
-                            }
-                        }
-                    } header: {
-                        Text("\(ValueFormat.count(session.strays.count)) stocked elsewhere")
-                    } footer: {
-                        Text("Swipe a row to skip it.")
-                    }
-                }
+                content()
                 if let failure {
+                    // The Move action stays in the toolbar, so the notice offers no second retry.
                     ActionFailureNotice(title: "Couldn't move", diagnostic: failure)
                         .listRowBackground(CubbyTokens.canvas)
                         .listRowSeparator(.hidden)
@@ -52,22 +85,25 @@ struct StraysView: View {
             .listStyle(.plain)
             .cubbyScreen()
             .overlay {
-                if session.strays.isEmpty && summary == nil && failure == nil {
+                if isEmpty && summary == nil && failure == nil {
                     ContentUnavailableView(
-                        "Nothing found elsewhere",
+                        emptyTitle,
                         systemImage: CubbyIcon.unsorted.systemName,
-                        description: Text("Scans that turn up stocked in another location queue here.")
+                        description: Text(emptyDescription)
                     )
                 }
             }
-            .navigationTitle("Found elsewhere")
+            .navigationTitle(navigationTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(resolving)
+                    Button("Close") { dismiss() }
+                        .disabled(resolving)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(resolving ? "Moving…" : "Move here") { Task { await resolve() } }
-                        .disabled(resolving || session.strays.isEmpty)
+                if showsMoveAction || resolving {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(resolving ? "Moving…" : moveTitle) { Task { await resolve() } }
+                            .disabled(resolving || moveDisabled)
+                    }
                 }
             }
         }
@@ -76,16 +112,16 @@ struct StraysView: View {
     }
 
     private func resolve() async {
-        guard !resolving else { return }
+        guard !resolving, !moveDisabled else { return }
         resolving = true
         defer { resolving = false }
         failure = nil
         do {
-            if let result = try await session.resolveStrays() {
+            if let result = try await onResolve() {
                 summary = StrayResolutionSummary.text(for: result)
             }
         } catch {
-            failure = model.handleInlineError(error, context: "capture.resolveStrays")
+            failure = model.handleInlineError(error, context: errorContext)
         }
     }
 }

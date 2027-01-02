@@ -340,7 +340,11 @@ const mac = async (options: Options) => {
   runSyncChecked("codesign", ["--verify", "--deep", "--strict", app], ROOT);
   const version = captureSyncChecked(
     "/usr/libexec/PlistBuddy",
-    ["-c", "Print :CFBundleShortVersionString", join(app, "Contents/Info.plist")],
+    [
+      "-c",
+      "Print :CFBundleShortVersionString",
+      join(app, "Contents/Info.plist"),
+    ],
     ROOT,
   ).trim();
   if (version !== APPLE_MARKETING_VERSION)
@@ -445,15 +449,7 @@ const ios = (options: Options) => {
   // The phone has to be unlocked for both steps.
   runSyncChecked(
     "xcrun",
-    [
-      "devicectl",
-      "device",
-      "install",
-      "app",
-      "--device",
-      device.id,
-      app,
-    ],
+    ["devicectl", "device", "install", "app", "--device", device.id, app],
     ROOT,
   );
   runSyncChecked(
