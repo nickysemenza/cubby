@@ -4541,6 +4541,30 @@ test("Product research reports only the HTTPS origin of an unfamiliar redirect a
     expect(JSON.stringify(activity[0])).not.toContain("private-path");
     expect(JSON.stringify(activity[0])).not.toContain("session=synthetic");
 
+    // Wait for RUN-SYN25's terminal status write (`markActiveRunTerminal`) to
+    // settle in session storage before appending a synthetic Run, so a
+    // concurrent read-modify-write from popup polling cannot overwrite it.
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(async (shortcode) => {
+          const stored = await chrome.storage.session.get("activeRuns");
+          const runs = Array.isArray(stored["activeRuns"])
+            ? (stored["activeRuns"] as {
+                runShortcode?: string;
+                terminal?: boolean;
+                terminalStatus?: string;
+              }[])
+            : [];
+          return runs.some(
+            (run) =>
+              run.runShortcode === shortcode &&
+              run.terminal === true &&
+              run.terminalStatus === "failed",
+          );
+        }, runShortcode),
+      )
+      .toBe(true);
+
     // A terminal Run with missing status (404) never renders as "Finished" in the popup.
     await harness.worker.evaluate(async () => {
       const stored = await chrome.storage.session.get("activeRuns");

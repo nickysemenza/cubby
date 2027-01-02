@@ -286,8 +286,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Clone checks compare with the common ancestor of the PR and main.
+          # Do not use `filter: blob:none` — `fallow audit --changed-since` reads
+          # base blobs and fails when git refuses partial-clone lazy prefetch.
           fetch-depth: 0
-          filter: blob:none
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
       - name: Validate workspace
@@ -373,7 +374,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: ${{ startsWith(matrix.shard, 'changed-') && '0' || '1' }}
-          filter: ${{ startsWith(matrix.shard, 'changed-') && 'blob:none' || '' }}
       - uses: ./.github/actions/setup-node-with-deps
         with:
           # Only `node` / `changed-node` run repo-wide `scripts` tests that touch other workspaces.
