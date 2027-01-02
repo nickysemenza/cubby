@@ -359,6 +359,86 @@ const cookbookJsonFile = z.union([
   })),
 ]);
 
+function resolveBookExtractionTarget(
+  source: string,
+  currentBook: Book | undefined,
+  openedOverride?: OpenedBookInfo,
+) {
+  return {
+    sha256: openedOverride?.sha256 ?? currentBook?.sourceSha256,
+    title:
+      openedOverride?.outline.source.title.trim() ||
+      currentBook?.outline?.title ||
+      currentBook?.name ||
+      deriveBookName(source),
+    sectionCount:
+      openedOverride?.outline.source.spine_docs ??
+      currentBook?.outline?.spineDocs ??
+      0,
+    estimatedChunks: currentBook?.estimate?.chunks ?? null,
+  };
+}
+
+function clearPreparingPhotosForSource(
+  preparingPhotos: Set<string>,
+  source: string,
+): void {
+  for (const key of preparingPhotos) {
+    if (key.startsWith(`${source}\0`)) {
+      preparingPhotos.delete(key);
+    }
+  }
+}
+
+function createThrottledRunProgressReporter(input: {
+  runId: RunShortcode;
+  isActive: () => boolean;
+  report: (args: {
+    runId: RunShortcode;
+    phase: RunProgressPayload["phase"];
+    label: string;
+    unit: string;
+    processed: RunProgressPayload["processed"];
+    total: RunProgressPayload["total"];
+    failures: number;
+    detail?: string;
+    finished: boolean;
+  }) => Promise<unknown>;
+}) {
+  let lastReportedPhase: string | null = null;
+  let lastReportedAt = 0;
+  return (payload: RunProgressPayload, force = false) => {
+    if (!input.isActive()) return;
+    const now = Date.now();
+    const phaseChanged = payload.phase !== lastReportedPhase;
+    if (
+      !force &&
+      !phaseChanged &&
+      !payload.finished &&
+      now - lastReportedAt < 4_000
+    ) {
+      return;
+    }
+    lastReportedPhase = payload.phase;
+    lastReportedAt = now;
+    void input
+      .report({
+        runId: input.runId,
+        phase: payload.phase,
+        label: payload.label,
+        unit: payload.unit,
+        processed: payload.processed,
+        total: payload.total,
+        failures: payload.failures ?? 0,
+        ...(payload.detail ? { detail: payload.detail } : {}),
+        finished: payload.finished ?? false,
+      })
+      .catch(() => {
+        // SILENT: Run progress reporting must never interrupt extraction.
+      });
+  };
+}
+
 export function CookbookImport({
   loadCookbookId,
   createExtractionWorker = createDefaultExtractionWorker,
@@ -926,12 +1006,8 @@ export function CookbookImport({
     async (source: string, openedOverride?: OpenedBookInfo) => {
       const worker = extractionWorkersRef.current.get(source);
       const currentBook = booksRef.current.find((b) => b.source === source);
-      const sha256 = openedOverride?.sha256 ?? currentBook?.sourceSha256;
-      const title =
-        openedOverride?.outline.source.title.trim() ||
-        currentBook?.outline?.title ||
-        currentBook?.name ||
-        deriveBookName(source);
+      const { sha256, title, sectionCount, estimatedChunks } =
+        resolveBookExtractionTarget(source, currentBook, openedOverride);
       if (!worker || !sha256) {
         toast.error("Open the .epub or .pdf again to extract it.");
         return;
@@ -943,10 +1019,6 @@ export function CookbookImport({
         activeExtractions.current.get(source) === token &&
         extractionWorkersRef.current.get(source) === worker;
       let live = true;
-      const sectionCount =
-        openedOverride?.outline.source.spine_docs ??
-        currentBook?.outline?.spineDocs ??
-        0;
       const liveState = createInitialExtractLiveState(sectionCount);
       const syncLive = () => {
         if (!live || !ownsExtraction()) return;
@@ -990,43 +1062,16 @@ export function CookbookImport({
         return;
       }
 
-      let lastReportedPhase: string | null = null;
-      let lastReportedAt = 0;
-      const reportProgress = (payload: RunProgressPayload, force = false) => {
-        if (!live || !ownsExtraction()) return;
-        const now = Date.now();
-        const phaseChanged = payload.phase !== lastReportedPhase;
-        if (
-          !force &&
-          !phaseChanged &&
-          !payload.finished &&
-          now - lastReportedAt < 4_000
-        ) {
-          return;
-        }
-        lastReportedPhase = payload.phase;
-        lastReportedAt = now;
-        void reportCookbookRunProgress
-          .mutateAsync({
-            runId,
-            phase: payload.phase,
-            label: payload.label,
-            unit: payload.unit,
-            processed: payload.processed,
-            total: payload.total,
-            failures: payload.failures ?? 0,
-            ...(payload.detail ? { detail: payload.detail } : {}),
-            finished: payload.finished ?? false,
-          })
-          .catch(() => {
-            // SILENT: Run progress reporting must never interrupt extraction.
-          });
-      };
+      const reportProgress = createThrottledRunProgressReporter({
+        runId,
+        isActive: () => live && ownsExtraction(),
+        report: (args) => reportCookbookRunProgress.mutateAsync(args),
+      });
 
       const callbacks = createExtractCallbacks({
         runId,
         sectionCount,
-        estimatedChunks: currentBook?.estimate?.chunks ?? null,
+        estimatedChunks,
         liveState,
         syncLive,
         reportProgress,
@@ -1056,11 +1101,7 @@ export function CookbookImport({
           source,
           URL.revokeObjectURL,
         );
-        for (const key of preparingPhotosRef.current) {
-          if (key.startsWith(`${source}\0`)) {
-            preparingPhotosRef.current.delete(key);
-          }
-        }
+        clearPreparingPhotosForSource(preparingPhotosRef.current, source);
         const finalLive = snapshotExtractLiveState(liveState);
         updateBook(source, (b) => ({
           ...b,

@@ -18007,6 +18007,51 @@ async function handleExistingOrderPurchase(
   return linkConflictingOrderSource(tx, input);
 }
 
+async function linkCreatedOrderPurchase(
+  tx: Database,
+  input: {
+    purchaseId: PurchaseId;
+    observation: typeof sourceOrderObservation.$inferSelect;
+    effectiveVendorId: VendorId;
+    eventKey: string;
+    canonOrderId: string | null;
+    orderAliases?: ExtractedOrderCandidate["orderAliases"];
+    reimport?: { priorPurchaseId: PurchaseId };
+    actor: ActorContext;
+  },
+): Promise<void> {
+  if (input.orderAliases?.length) {
+    await retainOrderAliases(tx, input.purchaseId, input.orderAliases);
+  }
+  if (input.reimport) {
+    await repositoryQueries(tx)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${input.eventKey}`,
+        slot: `reimport-purchase:${input.reimport.priorPurchaseId}`,
+        field: "reimport-purchase",
+        value: {
+          purchaseId: input.purchaseId,
+          observationId: input.observation.id,
+          priorPurchaseId: input.reimport.priorPurchaseId,
+        },
+        ...decisionActor(input.actor),
+      });
+  } else {
+    await linkObservationToPurchase(
+      tx,
+      input.observation,
+      input.purchaseId,
+      input.effectiveVendorId,
+    );
+  }
+  if (input.canonOrderId) {
+    await writeExactOrderEmailLinks(tx, input.purchaseId);
+  }
+}
+
 async function createNewPurchaseFromOrder(
   tx: Database,
   input: {
@@ -18083,31 +18128,29 @@ async function createNewPurchaseFromOrder(
     });
   // Check for existing unlinked (orphan) itemized spending matching any principal line's
   // resolved Product, date, and exact positive cost before creating duplicate Expenses.
-  if (!reimport && !incomplete && !booking.policy.unpriced && orderDate) {
-    if (
-      await hasUnlinkedOrderSpending(
-        tx,
-        booking,
-        scopeDecisions,
-        orderDate,
-        receiptProducts,
-      )
-    ) {
-      if (candidate.orderAliases?.length) {
-        await retainOrderAliases(
-          tx,
-          createdPurchase.id,
-          candidate.orderAliases,
-        );
-      }
-      await linkObservationToPurchase(
-        tx,
-        observation,
-        createdPurchase.id,
-        effectiveVendorId,
-      );
-      return unlinkedSpendingConflict(createdPurchase, observation);
+  if (
+    !reimport &&
+    !incomplete &&
+    !booking.policy.unpriced &&
+    orderDate &&
+    (await hasUnlinkedOrderSpending(
+      tx,
+      booking,
+      scopeDecisions,
+      orderDate,
+      receiptProducts,
+    ))
+  ) {
+    if (candidate.orderAliases?.length) {
+      await retainOrderAliases(tx, createdPurchase.id, candidate.orderAliases);
     }
+    await linkObservationToPurchase(
+      tx,
+      observation,
+      createdPurchase.id,
+      effectiveVendorId,
+    );
+    return unlinkedSpendingConflict(createdPurchase, observation);
   }
 
   const createdExpenseIds: ExpenseId[] = [];
@@ -18139,36 +18182,16 @@ async function createNewPurchaseFromOrder(
     );
   }
 
-  if (candidate.orderAliases?.length) {
-    await retainOrderAliases(tx, createdPurchase.id, candidate.orderAliases);
-  }
-  if (reimport) {
-    await repositoryQueries(tx)
-      .insert(decision)
-      .values({
-        channel: "assignment",
-        kind: "set",
-        subject: `purchaseEvent:${eventKey}`,
-        slot: `reimport-purchase:${reimport.priorPurchaseId}`,
-        field: "reimport-purchase",
-        value: {
-          purchaseId: createdPurchase.id,
-          observationId: observation.id,
-          priorPurchaseId: reimport.priorPurchaseId,
-        },
-        ...decisionActor(actor),
-      });
-  } else {
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      createdPurchase.id,
-      effectiveVendorId,
-    );
-  }
-  if (canonOrderId) {
-    await writeExactOrderEmailLinks(tx, createdPurchase.id);
-  }
+  await linkCreatedOrderPurchase(tx, {
+    purchaseId: createdPurchase.id,
+    observation,
+    effectiveVendorId,
+    eventKey,
+    canonOrderId,
+    orderAliases: candidate.orderAliases,
+    reimport,
+    actor,
+  });
 
   const paymentAttach = !incomplete
     ? await tryAttachUnallocatedTransactionsForOrder(tx, {
