@@ -14,7 +14,7 @@ import {
   DashboardSectionLoading,
   DetailSpecPlateLoading,
 } from "~/ui/primitives/loading-skeletons";
-import { PageWrapper } from "~/ui/surfaces/page-header";
+import { PageBand, PageWrapper } from "~/ui/surfaces/page-header";
 import { Panel } from "~/ui/surfaces/panel";
 
 /** Router-wide default pending component (see `defaultPendingComponent`).
@@ -31,20 +31,23 @@ export function RoutePending() {
   const label = `Loading ${destination.toLocaleLowerCase()}…`;
 
   return (
-    <PageWrapper>
+    <>
       {/* The shell's hub row, where it shows, names the page meanwhile. */}
       {hubRow !== "always" && (
-        <header
+        <PageBand
           className={cn(
-            "border-b bg-card px-4 py-4",
-            hubRow === "unlabelled" && "hidden sidebar-labelled:block",
+            hubRow === "unlabelled" && "hidden md:hidden sidebar-labelled:flex",
           )}
         >
-          <h1 className="font-heading text-2xl font-semibold">{destination}</h1>
-        </header>
+          <header>
+            <h1 className="heading-page">{destination}</h1>
+          </header>
+        </PageBand>
       )}
-      <DashboardSectionLoading label={label} />
-    </PageWrapper>
+      <PageWrapper className="md:pt-0">
+        <DashboardSectionLoading label={label} />
+      </PageWrapper>
+    </>
   );
 }
 

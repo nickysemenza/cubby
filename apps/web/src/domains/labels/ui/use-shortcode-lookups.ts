@@ -29,6 +29,7 @@ export function useShortcodeLookups(shortcodes: string[]) {
   const {
     data: locationData = NO_ROWS,
     isLoading: locationsLoading,
+    isFetching: locationsFetching,
     error: locationsError,
     refetch: refetchLocations,
   } = useQuery({
@@ -41,6 +42,7 @@ export function useShortcodeLookups(shortcodes: string[]) {
   const {
     data: productData = NO_ROWS,
     isLoading: productsLoading,
+    isFetching: productsFetching,
     error: productsError,
     refetch: refetchProducts,
   } = useQuery({
@@ -66,6 +68,7 @@ export function useShortcodeLookups(shortcodes: string[]) {
   }, [locationData, productData]);
 
   const isLoading = locationsLoading || productsLoading;
+  const isFetching = locationsFetching || productsFetching;
   const error = locationsError ?? productsError;
   const refetch = async () => {
     const retries: Promise<unknown>[] = [];
@@ -76,5 +79,5 @@ export function useShortcodeLookups(shortcodes: string[]) {
     await Promise.all(retries);
   };
 
-  return { items, isLoading, error, refetch };
+  return { items, isLoading, isFetching, error, refetch };
 }

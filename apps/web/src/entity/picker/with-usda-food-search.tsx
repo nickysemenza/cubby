@@ -210,7 +210,7 @@ export function UsdaFoodSearchField({
         }}
       />
       <Row align="center" gap="sm">
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           <Picker
             label="USDA food"
             items={items}
@@ -270,7 +270,7 @@ export function UsdaFoodSearchField({
           }}
           onDismiss={() => setSuggestion(null)}
         >
-          <div className="border border-border bg-background p-2">
+          <div className="rounded-well bg-well p-2">
             <UsdaFoodResultRow food={suggestion.food} />
           </div>
         </AiProposalCard>

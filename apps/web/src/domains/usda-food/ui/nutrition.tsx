@@ -8,12 +8,14 @@ import {
   createCubbyColumnHelper,
   useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+
+const columnHelper = createCubbyColumnHelper<NutrientSummary>();
 
 export const NutritionInfoTable: React.FC<{
   n: NutritionInfo;
 }> = ({ n }) => {
   const { nutrientSummary } = n;
-  const columnHelper = createCubbyColumnHelper<NutrientSummary>();
 
   const columns = useMemo(
     () =>
@@ -25,7 +27,18 @@ export const NutritionInfoTable: React.FC<{
             size: 200,
             minSize: 100,
             maxSize: 300,
-            meta: { className: "min-w-[100px] max-w-[200px] truncate" },
+            meta: { className: "min-w-24 max-w-52 truncate" },
+            cell: (info) => {
+              const name = info.getValue();
+              return (
+                <LazyTooltip
+                  content={name}
+                  when={(el) => el.scrollWidth > el.clientWidth}
+                >
+                  <span className="block truncate">{name}</span>
+                </LazyTooltip>
+              );
+            },
           }),
         );
         add(
@@ -34,7 +47,10 @@ export const NutritionInfoTable: React.FC<{
             enableSorting: false,
             size: 96,
             minSize: 60,
-            meta: { className: "min-w-[60px] text-right" },
+            meta: { numeric: true, className: "min-w-16" },
+            cell: (info) => (
+              <span className="font-mono tabular-nums">{info.getValue()}</span>
+            ),
           }),
         );
         add(
@@ -43,11 +59,11 @@ export const NutritionInfoTable: React.FC<{
             enableSorting: false,
             size: 64,
             minSize: 40,
-            meta: { className: "min-w-[40px]" },
+            meta: { className: "min-w-10" },
           }),
         );
       }),
-    [columnHelper],
+    [],
   );
 
   const { columns: tableColumns, defaultLayout } = useTableColumnLayout({

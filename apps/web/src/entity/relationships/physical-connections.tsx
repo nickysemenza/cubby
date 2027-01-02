@@ -6,6 +6,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { RecordGroup, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 /**
@@ -24,11 +25,7 @@ export function PhysicalConnectionsPanel({
   const connectionsOp = operations?.connections ?? entityGraph.connections;
   const query = useQuery(connectionsOp.queryOptions({ id: subject.entityId }));
   if (query.isPending)
-    return (
-      <output className="text-xs text-muted-foreground">
-        Loading physical connections…
-      </output>
-    );
+    return <LoadingLine label="Loading physical connections…" />;
   if (query.isError)
     return <QueryError query={query} title="physical connections" />;
   const groups = query.data.groups;

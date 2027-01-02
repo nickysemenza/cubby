@@ -967,7 +967,7 @@ export function FloatingInspectorLayout({
                   title="Show panel (M)"
                   aria-keyshortcuts="M"
                   onClick={minimize}
-                  className="floating-inspector fixed end-4 bottom-4 z-40 inline-flex h-9 max-w-80 items-center gap-2 rounded-full border border-hairline-strong bg-sheet ps-3 pe-2 text-sm text-foreground shadow-overlay outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring print:hidden"
+                  className="floating-inspector fixed end-4 bottom-4 z-40 inline-flex h-9 max-w-80 items-center gap-2 rounded-full border border-hairline-strong bg-sheet ps-3 pe-2 text-sm text-foreground shadow-overlay outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring print:hidden pointer-coarse:min-h-11"
                 >
                   <SidebarIcon aria-hidden className="size-4 shrink-0" />
                   <span className="min-w-0 truncate">{label}</span>

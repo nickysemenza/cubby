@@ -696,6 +696,7 @@ test("a disabled browser opens no address", async () => {
   try {
     const popup = await connect(harness);
     await popup.getByRole("button", { name: "Disable this browser" }).click();
+    await popup.getByRole("button", { name: "Yes, disable" }).click();
     await expect(popup.locator("#answer-title")).toHaveText(
       "Cubby is off in this browser",
     );

@@ -54,7 +54,7 @@ export const formatRichText = (
           <Fragment key={index}>{renderIngredient(t.value, index)}</Fragment>
         ) : (
           <span
-            className="border-b-2 box-decoration-clone pb-px font-medium"
+            className="border-b-2 border-solid box-decoration-clone pb-px font-medium"
             style={{ borderBottomColor: INGREDIENT_PART_COLOR.name }}
             // oxlint-disable-next-line react/no-array-index-key -- Rich-text tokens are positional, can repeat identical content, and carry no stable id.
             key={index}
@@ -73,7 +73,7 @@ export const formatRichText = (
         const val = last.unit === "whole" ? { ...last, unit: "" } : last;
         return (
           <span
-            className="border-b-2 box-decoration-clone pb-px font-medium"
+            className="border-b-2 border-dashed box-decoration-clone pb-px font-medium"
             style={{ borderBottomColor: INGREDIENT_PART_COLOR.amount }}
             // oxlint-disable-next-line react/no-array-index-key -- Rich-text tokens are positional, can repeat identical content, and carry no stable id.
             key={index}

@@ -40,7 +40,7 @@ export function SortGlyph({ direction }: { direction: "asc" | "desc" | null }) {
       aria-hidden
       className={cn(
         "size-3 shrink-0",
-        direction ? "text-foreground" : "text-muted-foreground/40",
+        direction ? "text-foreground" : "text-muted-foreground",
       )}
     />
   );
@@ -63,7 +63,7 @@ export function sortableColumn<Key extends string>({
         {...buttonProps}
         onClick={() => onSort(column)}
         className={cn(
-          "inline-flex items-center gap-1 rounded-chip outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          "relative inline-flex items-center gap-1 rounded-chip outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2",
           direction && "text-foreground",
           align === "end" && "flex-row-reverse",
         )}

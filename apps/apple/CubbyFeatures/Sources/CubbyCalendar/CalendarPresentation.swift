@@ -344,6 +344,36 @@ struct CalendarPeople: View {
     }
 }
 
+/// Interactive day cell button shared by the calendar grid views: trailing hairline separator,
+/// full-cell hit target, plain button chrome, selection trait and spoken day summary.
+struct CalendarDayCellButton<Label: View>: View {
+    let day: EpochDay
+    let summary: CalendarDay
+    let visibleCount: Int
+    let today: EpochDay
+    let isSelected: Bool
+    var accessibilitySuffix: String = ""
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .overlay(alignment: .trailing) {
+                    Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            CalendarStyle.accessibilityLabel(
+                day: day, summary: summary, visibleCount: visibleCount, today: today
+            ) + accessibilitySuffix
+        )
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
 /// A destination in the day card or sheet.
 enum CalendarDetailDestination: Hashable {
     case record(Route)

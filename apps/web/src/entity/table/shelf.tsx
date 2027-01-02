@@ -153,7 +153,7 @@ export function ShelfCard({
         flush
         data-entity-card
         className={cn(
-          "group/shelf-card relative flex min-w-0 items-center gap-3 overflow-hidden rounded-sheet border border-border px-3 py-2.5 transition-[border-color,box-shadow] duration-150 [contain-intrinsic-size:auto_76px] [content-visibility:auto] hover:border-hairline-strong hover:shadow-sheet",
+          "group/shelf-card relative flex min-w-0 items-center gap-3 overflow-hidden rounded-sheet border border-border px-3 py-2.5 transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy [contain-intrinsic-size:auto_76px] [content-visibility:auto] hover:border-hairline-strong hover:shadow-sheet",
           selected && "border-primary ring-1 ring-primary",
         )}
         onMouseEnter={onRowHover}
@@ -230,7 +230,7 @@ export function ShelfCard({
             params={params}
             aria-label={`Open detail page for ${title}`}
             title={`Open ${title}`}
-            className="relative z-20 flex size-9 shrink-0 items-center justify-center rounded-control border border-border/80 bg-card/90 text-muted-foreground transition-[opacity,color,transform] duration-150 group-hover/shelf-card:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-95 md:size-6 md:opacity-0 pointer-coarse:opacity-100"
+            className="relative z-20 flex size-9 shrink-0 items-center justify-center rounded-control border border-border bg-sheet text-muted-foreground transition-[opacity,color,transform] duration-(--brand-motion-fast) ease-cozy group-hover/shelf-card:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-95 motion-reduce:active:scale-100 md:size-6 md:opacity-0 pointer-coarse:opacity-100"
           >
             <OpenIcon className="size-3.5" />
           </Link>
@@ -245,7 +245,7 @@ export function ShelfCard({
       flush
       data-entity-card
       className={cn(
-        "group/shelf-card relative flex min-w-0 flex-col overflow-hidden rounded-sheet border border-border transition-[border-color,box-shadow] duration-150 [content-visibility:auto] hover:border-hairline-strong hover:shadow-sheet",
+        "group/shelf-card relative flex min-w-0 flex-col overflow-hidden rounded-sheet border border-border transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy [content-visibility:auto] hover:border-hairline-strong hover:shadow-sheet",
         compact
           ? "[contain-intrinsic-size:auto_168px]"
           : "[contain-intrinsic-size:auto_320px]",
@@ -384,7 +384,7 @@ export function ShelfCard({
           params={params}
           aria-label={`Open detail page for ${title}`}
           title={`Open ${title}`}
-          className="absolute top-2 right-2 z-20 flex size-9 items-center justify-center rounded-control border border-border/80 bg-card/90 text-muted-foreground backdrop-blur-[2px] transition-[opacity,color,transform] duration-150 group-hover/shelf-card:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-95 md:size-6 md:opacity-0 pointer-coarse:opacity-100"
+          className="absolute top-2 right-2 z-20 flex size-9 items-center justify-center rounded-control border border-border bg-sheet text-muted-foreground transition-[opacity,color,transform] duration-(--brand-motion-fast) ease-cozy group-hover/shelf-card:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-95 motion-reduce:active:scale-100 md:size-6 md:opacity-0 pointer-coarse:opacity-100"
         >
           <OpenIcon className="size-3.5" />
         </Link>

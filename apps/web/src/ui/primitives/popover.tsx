@@ -24,7 +24,7 @@ function PopoverTrigger<Payload = unknown>({
 }
 
 const POPUP_DIRECTIONAL_MOTION =
-  "transition-[opacity,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-starting-style:opacity-0 data-ending-style:opacity-0 motion-safe:data-starting-style:scale-[0.98] motion-safe:data-ending-style:scale-[0.98] motion-safe:data-[side=bottom]:data-starting-style:-translate-y-1 motion-safe:data-[side=bottom]:data-ending-style:-translate-y-1 motion-safe:data-[side=top]:data-starting-style:translate-y-1 motion-safe:data-[side=top]:data-ending-style:translate-y-1 motion-safe:data-[side=left]:data-starting-style:translate-x-1 motion-safe:data-[side=left]:data-ending-style:translate-x-1 motion-safe:data-[side=right]:data-starting-style:-translate-x-1 motion-safe:data-[side=right]:data-ending-style:-translate-x-1 motion-reduce:transition-opacity motion-reduce:duration-(--brand-motion-fast) motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-x-0 motion-reduce:data-ending-style:translate-y-0";
+  "transition-[opacity,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-starting-style:opacity-0 data-ending-style:opacity-0 motion-safe:data-starting-style:scale-[0.98] motion-safe:data-ending-style:scale-[0.98] motion-safe:data-[side=bottom]:data-starting-style:-translate-y-1 motion-safe:data-[side=bottom]:data-ending-style:-translate-y-1 motion-safe:data-[side=top]:data-starting-style:translate-y-1 motion-safe:data-[side=top]:data-ending-style:translate-y-1 motion-safe:data-[side=left]:data-starting-style:translate-x-1 motion-safe:data-[side=left]:data-ending-style:translate-x-1 motion-safe:data-[side=right]:data-starting-style:-translate-x-1 motion-safe:data-[side=right]:data-ending-style:-translate-x-1 motion-safe:data-[side=inline-start]:data-starting-style:translate-x-1 motion-safe:data-[side=inline-start]:data-ending-style:translate-x-1 motion-safe:data-[side=inline-end]:data-starting-style:-translate-x-1 motion-safe:data-[side=inline-end]:data-ending-style:-translate-x-1 motion-reduce:transition-opacity motion-reduce:duration-(--brand-motion-fast) motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-x-0 motion-reduce:data-ending-style:translate-y-0";
 
 function PopoverContent({
   className,
@@ -203,6 +203,7 @@ export {
   HoverCard,
   HoverCardContent,
   LazyPopover,
+  POPUP_DIRECTIONAL_MOTION,
   Popover,
   PopoverContent,
   PopoverHeader,

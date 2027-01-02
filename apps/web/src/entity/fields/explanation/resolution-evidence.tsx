@@ -1081,7 +1081,7 @@ function LedgerWhyCell({
           <span className="text-2xs font-medium text-muted-foreground">
             {row.detail.label}
           </span>
-          <pre className="overflow-x-auto rounded-sm bg-muted/40 p-1.5 font-mono text-2xs break-words whitespace-pre-wrap">
+          <pre className="overflow-x-auto rounded-well bg-well p-1.5 font-mono text-2xs break-words whitespace-pre-wrap">
             {row.detail.text}
           </pre>
         </div>

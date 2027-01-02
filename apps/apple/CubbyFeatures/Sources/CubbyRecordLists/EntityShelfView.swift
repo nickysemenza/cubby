@@ -27,6 +27,8 @@ package struct EntityShelfView: View {
     private let sectionIcon: ((EntityListSection) -> CubbyIcon?)?
     /// A section header's disclosure, "Filter to this" and "Hide"; none when absent.
     package var sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil
+    /// Optional row context menu (e.g. `EntityRowContextMenu` for declared list actions).
+    package var rowContextMenu: ((EntityRow) -> AnyView)? = nil
 
     @Environment(AppModel.self) private var appModel
     @State private var openedRecord: RecordSelection?
@@ -39,7 +41,8 @@ package struct EntityShelfView: View {
         usesColumn: Bool = true,
         sections: [EntityListSection]? = nil,
         sectionIcon: ((EntityListSection) -> CubbyIcon?)? = nil,
-        sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil
+        sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil,
+        rowContextMenu: ((EntityRow) -> AnyView)? = nil
     ) {
         self.descriptor = descriptor
         self.rows = rows
@@ -49,6 +52,7 @@ package struct EntityShelfView: View {
         self.sections = sections
         self.sectionIcon = sectionIcon
         self.sectionActions = sectionActions
+        self.rowContextMenu = rowContextMenu
     }
 
     private var columns: [GridItem] {
@@ -107,14 +111,19 @@ package struct EntityShelfView: View {
         ForEach(rows) { row in
             destination(for: row)
                 .contextMenu {
-                    Button("Copy link", systemImage: CubbyIcon.link.systemName) {
-                        Clipboard.copy(
-                            appModel.webHandoff.url(.record(key: descriptor.key, id: row.id)).absoluteString)
+                    if let rowContextMenu {
+                        rowContextMenu(row)
+                    } else {
+                        Button("Copy link", systemImage: CubbyIcon.link.systemName) {
+                            Clipboard.copy(
+                                appModel.webHandoff.url(.record(key: descriptor.key, id: row.id))
+                                    .absoluteString)
+                        }
+                        Button("Copy shortcode", systemImage: CubbyIcon.copy.systemName) {
+                            Clipboard.copy(row.id)
+                        }
+                        ShareLink(item: appModel.webHandoff.url(.record(key: descriptor.key, id: row.id)))
                     }
-                    Button("Copy shortcode", systemImage: CubbyIcon.copy.systemName) {
-                        Clipboard.copy(row.id)
-                    }
-                    ShareLink(item: appModel.webHandoff.url(.record(key: descriptor.key, id: row.id)))
                 }
                 .accessibilityIdentifier(accessibilityIdentifier(for: row))
         }
@@ -251,9 +260,11 @@ struct ShelfCard: View {
     private var accessibilityLabel: String {
         let spokenSubtitle =
             subtitlePieces?.map { piece in
-                piece.label.map { "\($0): \(piece.value)" } ?? piece.value
+                let value = piece.dateValue.flatMap { DatePresentation.value($0)?.text } ?? piece.value
+                return piece.label.map { "\($0): \(value)" } ?? value
             }.joined(separator: ", ") ?? subtitle
-        return [title, spokenSubtitle, identifier]
+        let primaryTitle = title.isEmpty ? identifier : title
+        return [primaryTitle, spokenSubtitle]
             .compactMap { value in
                 guard let value, !value.isEmpty else { return nil }
                 return value

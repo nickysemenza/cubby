@@ -54,8 +54,14 @@ export function RecipeSourceLink({
     .with({ type: "book" }, (s) => {
       const body = (
         <>
-          <CookbookIcon size={iconSize} className="shrink-0" />
-          <span className="truncate">{s.book}</span>
+          <CookbookIcon
+            size={iconSize}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          <span className="truncate" title={s.book}>
+            {s.book}
+          </span>
         </>
       );
       return s.cookbookId ? (
@@ -72,19 +78,27 @@ export function RecipeSourceLink({
         <span className={rowCn}>{body}</span>
       );
     })
-    .with({ type: "website" }, (s) => (
-      <a
-        href={s.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className={cn(rowCn, "hover:underline")}
-        onClick={onClick}
-      >
-        <ExternalLinkIcon size={iconSize} className="shrink-0" />
-        <span className="truncate">
-          {text === "url" ? s.url : sourceHost(s.url)}
-        </span>
-      </a>
-    ))
+    .with({ type: "website" }, (s) => {
+      const hostOrUrl = text === "url" ? s.url : sourceHost(s.url);
+      return (
+        <a
+          href={s.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(rowCn, "hover:underline")}
+          onClick={onClick}
+        >
+          <ExternalLinkIcon
+            size={iconSize}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          <span className="truncate" title={hostOrUrl}>
+            {hostOrUrl}
+          </span>
+          <span className="sr-only"> (opens in new tab)</span>
+        </a>
+      );
+    })
     .otherwise(() => null);
 }

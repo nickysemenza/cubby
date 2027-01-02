@@ -212,7 +212,7 @@ describe("PendingImageUpload", () => {
     );
 
     fireEvent.change(
-      screen.getByPlaceholderText("Paste a URL — or ⌘V an image"),
+      screen.getByPlaceholderText("https://example.com/photo.jpg"),
       { target: { value: "https://example.com/garden.jpg" } },
     );
     fireEvent.click(screen.getByRole("button", { name: "Import" }));

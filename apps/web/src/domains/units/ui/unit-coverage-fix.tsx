@@ -101,9 +101,13 @@ function TitleSizeFix({
   close: () => void;
 }) {
   const [value, setValue] = useState(String(proposed.value));
-  const { data: product } = useQuery(
-    entityDetailFor("product").queryOptions(id),
-  );
+  const {
+    data: product,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery(entityDetailFor("product").queryOptions(id));
   const update = useActionMutation({
     mutationFn: updateProduct,
     success: "Size saved",
@@ -136,9 +140,10 @@ function TitleSizeFix({
         Read “{token}” from the product name. Check it describes one unit of
         this product, not a multi-pack.
       </p>
-      <Row align="center" gap="sm" className="text-sm">
+      <Row align="center" gap="sm" wrap className="text-sm">
         <span>1 each =</span>
         <NumberInput
+          aria-label={`${proposed.unit} per each`}
           min={0}
           step={0.01}
           value={draftNumber(value)}
@@ -146,10 +151,21 @@ function TitleSizeFix({
           className="w-24"
         />
         <span className="font-mono">{proposed.unit}</span>
-        <Button size="sm" onClick={save} disabled={update.isPending}>
-          Save size
+        <Button
+          size="sm"
+          onClick={save}
+          disabled={update.isPending || isLoading || !product}
+        >
+          {isLoading ? "Loading…" : "Save size"}
         </Button>
       </Row>
+      {isError && (
+        <InlineLoadFailure
+          error={error}
+          title="this product's current conversions"
+          onRetry={() => void refetch()}
+        />
+      )}
     </Stack>
   );
 }
@@ -267,13 +283,14 @@ function DisconnectedFix({
           key={`${b.from}-${b.to}`}
           align="center"
           gap="sm"
+          wrap
           className="text-sm"
         >
           <span>1 {b.from} =</span>
           <NumberInput
+            aria-label={`${b.to} per ${b.from}`}
             min={0}
             step="any"
-            placeholder="?"
             value={draftNumber(values[i] ?? "")}
             onValueChange={(next) =>
               setValues((v) =>

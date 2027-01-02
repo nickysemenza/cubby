@@ -8,8 +8,11 @@ package struct AllocationBar: View {
     private let marker: Double?
     @Binding private var selection: MarkSelection
     @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 10
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
     private static let gap: CGFloat = 1
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     package init(
         segments: [SummarySplitSegment], label: String, marker: Double? = nil,
@@ -113,7 +116,10 @@ package struct RankedBarRow: View {
     private let domain: ClosedRange<Double>
     private let linked: Bool
     @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 6
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     package init(bar: RankedBar, domain: ClosedRange<Double>, linked: Bool = false) {
         self.bar = bar

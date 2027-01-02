@@ -42,10 +42,16 @@ struct NotificationSettingsSection: View {
             .accessibilityIdentifier("settings.backgroundResults")
             if requestingPermission { LoadingIndicator(label: "Updating notifications") }
             if let registrationError = PhotoImportNotificationCoordinator.shared.registrationError {
-                Text(registrationError).foregroundStyle(CubbyTokens.destructive)
+                ActionFailureNotice(
+                    title: "Notification registration failed",
+                    message: registrationError
+                )
             }
             if let permissionError {
-                Text(permissionError).foregroundStyle(CubbyTokens.destructive)
+                ActionFailureNotice(
+                    title: "Notification permission needed",
+                    message: permissionError
+                )
             }
             #if os(iOS)
                 LabeledContent(
@@ -60,15 +66,17 @@ struct NotificationSettingsSection: View {
         } header: {
             SettingsSectionHeader(sectionTitle)
         } footer: {
-            Text(
-                "Import notifications alert you when an import is ready or needs attention. This is the default for new imports; each import can override it."
-            )
-            Text(
-                "Background results include purchase and task details and available images. Related additions arrive together on this device."
-            )
-            #if os(iOS)
-                Text("Live Activities show ongoing progress and are controlled in system settings.")
-            #endif
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(
+                    "Import notifications alert you when an import is ready or needs attention. This is the default for new imports; each import can override it."
+                )
+                Text(
+                    "Background results include purchase and task details and available images. Related additions arrive together on this device."
+                )
+                #if os(iOS)
+                    Text("Live Activities show ongoing progress and are controlled in system settings.")
+                #endif
+            }
         }
         .onAppActivation { await refreshPermissions() }
     }
@@ -102,7 +110,11 @@ struct NotificationSettingsSection: View {
     }
 
     private func refreshPermissions() async {
-        permission = await NotificationSystemPermission.status()
+        let status = await NotificationSystemPermission.status()
+        permission = status
+        if status == .authorized || status == .provisional {
+            permissionError = nil
+        }
         await PhotoImportNotificationCoordinator.shared.refreshRegistration()
         #if os(iOS)
             systemActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled

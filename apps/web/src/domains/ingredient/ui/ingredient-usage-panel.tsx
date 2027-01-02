@@ -24,7 +24,7 @@ import {
   useBoundedListWorkbench,
 } from "~/entity/table/list-workbench";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -143,14 +143,17 @@ function UsageRead({
 /** The chart's box, then the top-ingredient links. */
 function UsagePlaceholder() {
   return (
-    <Stack gap="sm" aria-busy="true">
-      <Skeleton className="h-[300px] w-full" />
-      <div className="flex gap-1 border border-[var(--border)] p-1">
-        {["w-24", "w-20", "w-28"].map((width) => (
-          <Skeleton key={width} className={`h-5 ${width}`} />
-        ))}
-      </div>
-    </Stack>
+    <output aria-busy="true" className="block">
+      <Stack gap="sm">
+        <span className="sr-only">Loading ingredient usage…</span>
+        <Skeleton className="h-[300px] w-full" />
+        <div className="flex gap-1 border border-border p-1">
+          {["w-24", "w-20", "w-28"].map((width) => (
+            <Skeleton key={width} className={`h-5 ${width}`} />
+          ))}
+        </div>
+      </Stack>
+    </output>
   );
 }
 
@@ -170,7 +173,7 @@ function UsageContent({
       <IngredientUsageChart rows={rows} maxBars={limit} />
       <nav
         aria-label="Top recipe ingredients"
-        className="flex flex-wrap gap-1 border border-[var(--border)] p-1"
+        className="flex flex-wrap gap-1 border border-border p-1"
       >
         {topIngredients.map((row) => (
           <EntityRefLink
@@ -185,9 +188,10 @@ function UsageContent({
       {rows.length > limit && (
         <Link
           to="/ingredients"
-          className="inline-flex min-h-11 items-center text-xs text-primary hover:underline sm:min-h-0"
+          className="inline-flex items-center gap-1 text-xs text-link hover:underline pointer-coarse:min-h-11"
         >
-          View all {formatCount(rows.length)} ingredients →
+          View all {formatCount(rows.length)} ingredients{" "}
+          <span aria-hidden>→</span>
         </Link>
       )}
     </Stack>
@@ -269,7 +273,7 @@ function UsageTable({
             meta: { numeric: true },
             cell: ({ getValue }) => (
               <span className="font-mono text-muted-foreground tabular-nums">
-                {getValue()}%
+                {formatPercent(getValue() / 100, { maximumFractionDigits: 1 })}
               </span>
             ),
           }),

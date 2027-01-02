@@ -308,8 +308,7 @@ export function RankingArena({
     { ownerRef },
   );
 
-  const columns =
-    input.scope === "products" ? "grid-cols-2" : "grid-cols-1 md:grid-cols-2";
+  const columns = "grid-cols-1 sm:grid-cols-2";
   const browse = RANKING_BROWSE[input.scope];
   const continueButton = (
     <Button size="sm" disabled={busy} onClick={keepComparing}>
@@ -405,11 +404,7 @@ export function RankingArena({
       ) : (
         <Stack gap="sm">
           <div
-            className={cn(
-              "grid gap-3 transition-opacity",
-              columns,
-              !canJudge && "opacity-60",
-            )}
+            className={cn("grid gap-3", columns)}
             aria-busy={busy || undefined}
           >
             <MatchCard
@@ -450,19 +445,9 @@ export function RankingArena({
             </Button>
             <Button
               size="lg"
-              variant="outline"
-              disabled={!canJudge}
-              onClick={() => judge("b")}
-              className="sm:order-3"
-            >
-              Pick B <Kbd className="max-md:hidden">2</Kbd>
-            </Button>
-            <Button
-              size="lg"
               variant="secondary"
               disabled={!canJudge}
               onClick={() => judge("draw")}
-              className="sm:order-2"
             >
               Draw <Kbd className="max-md:hidden">D</Kbd>
             </Button>
@@ -470,8 +455,15 @@ export function RankingArena({
               size="lg"
               variant="outline"
               disabled={!canJudge}
+              onClick={() => judge("b")}
+            >
+              Pick B <Kbd className="max-md:hidden">2</Kbd>
+            </Button>
+            <Button
+              size="lg"
+              variant="outline"
+              disabled={!canJudge}
               onClick={() => judge("skip")}
-              className="sm:order-4"
             >
               Skip <Kbd className="max-md:hidden">S</Kbd>
             </Button>
@@ -480,7 +472,7 @@ export function RankingArena({
               variant="ghost"
               disabled={busy || !canUndo}
               onClick={undoLatest}
-              className="max-sm:col-span-2 sm:order-5"
+              className="max-sm:col-span-2"
             >
               <UndoIcon aria-hidden />
               Undo <Kbd className="max-md:hidden">Z</Kbd>

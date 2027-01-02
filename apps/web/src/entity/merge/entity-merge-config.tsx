@@ -81,7 +81,7 @@ const bespokeMergeConfigs: Partial<
   spendingCategory: defineMergeableConfig({
     keeperMode: "ranked",
     isRow: isNamedMergeRow,
-    rowLabel: (row) => <span className="truncate">{row.name}</span>,
+    rowLabel: (row) => <span className="wrap-anywhere">{row.name}</span>,
     copy: {
       title: "Merge spending categories?",
       description:
@@ -91,7 +91,7 @@ const bespokeMergeConfigs: Partial<
   ingredient: defineMergeableConfig({
     keeperMode: "ranked",
     isRow: isNamedMergeRow,
-    rowLabel: (row) => <span className="truncate">{row.name}</span>,
+    rowLabel: (row) => <span className="wrap-anywhere">{row.name}</span>,
     copy: {
       title: "Merge ingredients?",
     },
@@ -99,7 +99,7 @@ const bespokeMergeConfigs: Partial<
   product: defineMergeableConfig({
     keeperMode: "ranked",
     isRow: isProductMergeRow,
-    rowLabel: (row) => <span className="truncate">{row.name}</span>,
+    rowLabel: (row) => <span className="wrap-anywhere">{row.name}</span>,
     rowStat: (row) => {
       const primaryGtin = row.fields?.primaryGtin
         ? fieldValueOf(row.fields.primaryGtin)
@@ -183,7 +183,7 @@ export const mergeConfigFor = (
   return defineMergeableConfig({
     keeperMode: "ranked",
     isRow: isNamedMergeRow,
-    rowLabel: (row) => <span className="truncate">{row.name}</span>,
+    rowLabel: (row) => <span className="wrap-anywhere">{row.name}</span>,
     copy: {
       title: `Merge ${entityRoster[entity].plural.toLowerCase()}?`,
     },

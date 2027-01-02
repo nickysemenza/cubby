@@ -118,7 +118,7 @@ function visibleOptions(field: FilterBarField, filter: Filter | undefined) {
 }
 
 const CHIP_REMOVE_BUTTON_CLASS =
-  "flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-9";
+  "flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-11";
 
 /**
  * An active filter's value text; empty while inactive, so a row or chip
@@ -1413,7 +1413,7 @@ function FilterChip({
   return (
     <span
       className={cn(
-        "inline-flex min-h-6 max-w-80 min-w-0 shrink-0 items-stretch overflow-hidden rounded-chip border border-border bg-sheet text-xs max-sm:min-h-8 pointer-coarse:min-h-11",
+        "inline-flex min-h-6 max-w-[min(20rem,100%)] min-w-0 shrink-0 items-stretch overflow-hidden rounded-chip border border-border bg-sheet text-xs max-sm:min-h-8 pointer-coarse:min-h-11",
         armed && "ring-2 ring-ring",
       )}
     >
@@ -1781,7 +1781,11 @@ function FilterBarSearchInput({
   onCloseShelf: () => void;
 }) {
   return (
-    <div className="flex min-w-28 flex-1 items-center gap-1">
+    <div className="flex min-w-28 flex-1 items-center gap-1.5">
+      <SearchIcon
+        aria-hidden
+        className="size-3.5 shrink-0 text-muted-foreground"
+      />
       <input
         ref={inputRef}
         type="text"
@@ -2304,12 +2308,8 @@ export function FilterBar({
             role={searchRoleLabel ? "search" : undefined}
             aria-label={searchRoleLabel}
             data-composite-input=""
-            className="flex min-h-(--input-height) min-w-0 flex-1 flex-wrap items-center gap-1 rounded-control border border-input-border bg-well px-2 py-0.5 transition-[background-color,border-color] duration-(--brand-motion-fast) ease-cozy focus-within:border-input-border-hover focus-within:bg-sheet focus-within:shadow-[var(--brand-focus-ring)]"
+            className="flex min-h-(--input-height) min-w-0 flex-1 basis-full flex-wrap items-center gap-1 rounded-control border border-input-border bg-well px-2 py-0.5 transition-[background-color,border-color] duration-(--brand-motion-fast) ease-cozy focus-within:border-input-border-hover focus-within:bg-sheet focus-within:shadow-[var(--brand-focus-ring)] sm:basis-52"
           >
-            <SearchIcon
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
             {scopeTokens}
             {inlineChips}
             <FilterBarSearchInput

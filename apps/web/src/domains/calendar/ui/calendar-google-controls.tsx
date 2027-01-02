@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
@@ -9,8 +9,11 @@ import {
   matchesTags,
 } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
+import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { QueryError } from "~/ui/primitives/error-display";
 import {
   Popover,
   PopoverContent,
@@ -24,6 +27,166 @@ import {
 } from "./google-calendar-picker";
 
 const SYNC_AGE_MS = 5 * 60_000;
+
+type RefreshFailure = {
+  failedCount: number | null;
+  failedNames: string[];
+};
+
+function summarizeRefreshFailure(
+  results: readonly { sourceId: string; status: string }[],
+  sources: readonly { id: string; name: string }[],
+): RefreshFailure | null {
+  const failed = results.filter(({ status }) => status !== "ok");
+  if (failed.length === 0) return null;
+  const namesById = new Map(sources.map((source) => [source.id, source.name]));
+  const failedNames = failed
+    .map(({ sourceId }) => namesById.get(sourceId))
+    .filter((name): name is string => Boolean(name));
+  return { failedCount: failed.length, failedNames };
+}
+
+function refreshFailureMessage({ failedCount, failedNames }: RefreshFailure) {
+  if (failedCount === null) return "Calendars could not refresh.";
+  const noun = failedCount === 1 ? "calendar" : "calendars";
+  const countText = `${formatCount(failedCount)} ${noun}`;
+  if (failedNames.length > 0 && failedNames.length <= 2) {
+    return `${failedNames.join(" and ")} (${countText}) could not refresh.`;
+  }
+  return `${countText} could not refresh.`;
+}
+
+function RefreshFailureNotice({
+  failure,
+  onManage,
+}: {
+  failure: RefreshFailure;
+  onManage: () => void;
+}) {
+  return (
+    <output className="flex flex-col items-start gap-1 text-xs text-warning-ink">
+      <span>{refreshFailureMessage(failure)}</span>
+      <Button
+        type="button"
+        variant="link"
+        size="xs"
+        mobileSize="touch"
+        className="h-auto px-0 text-xs"
+        onClick={onManage}
+      >
+        Manage calendars…
+      </Button>
+    </output>
+  );
+}
+
+function CalendarEventFilterFieldsets({
+  options,
+  sources,
+  members,
+}: {
+  options: CalendarGoogleOptions;
+  sources: readonly {
+    id: string;
+    name: string;
+    color: string;
+    memberId: string | null;
+  }[];
+  members: readonly { shortcode: string; label: string }[];
+}) {
+  const idPrefix = useId();
+  const timedId = useId();
+  const recurringId = useId();
+
+  return (
+    <>
+      {sources.length > 0 && (
+        <fieldset className="max-h-52 overflow-y-auto">
+          <legend className="mb-1 text-xs font-semibold">
+            Visible calendars
+          </legend>
+          {(options.includes || options.excludes.length > 0) && (
+            <Button
+              size="xs"
+              variant="ghost"
+              mobileSize="touch"
+              onClick={options.onShowCalendars}
+            >
+              Show all calendars
+            </Button>
+          )}
+          {sources.map((source) => {
+            const sourceId = `${idPrefix}-${source.id}`;
+            return (
+              <label
+                key={source.id}
+                htmlFor={sourceId}
+                className="flex min-h-8 cursor-pointer items-center gap-2 py-1 text-xs pointer-coarse:min-h-11"
+              >
+                <Checkbox
+                  id={sourceId}
+                  checked={
+                    (!options.includes ||
+                      options.includes.includes(source.id)) &&
+                    !options.excludes.includes(source.id)
+                  }
+                  onCheckedChange={(checked) =>
+                    options.onExclusionChange(source.id, !checked)
+                  }
+                />
+                <CalendarSwatch color={source.color} />
+                <span className="min-w-0 flex-1 break-words">
+                  {source.name}
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {source.memberId
+                    ? (members.find(
+                        ({ shortcode }) => shortcode === source.memberId,
+                      )?.label ?? "Member")
+                    : "Shared"}
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+      <fieldset className="flex flex-col gap-1 border-t pt-2 text-xs">
+        <label
+          htmlFor={timedId}
+          className="flex cursor-pointer items-center gap-2 py-0.5 pointer-coarse:min-h-11"
+        >
+          <Checkbox
+            id={timedId}
+            checked={options.timed}
+            onCheckedChange={(checked) => options.onTimedChange(checked)}
+          />
+          Include timed events
+        </label>
+        {options.onResetTimed && (
+          <Button
+            size="xs"
+            variant="ghost"
+            mobileSize="touch"
+            onClick={options.onResetTimed}
+          >
+            Use view default
+          </Button>
+        )}
+        <label
+          htmlFor={recurringId}
+          className="flex cursor-pointer items-center gap-2 py-0.5 pointer-coarse:min-h-11"
+        >
+          <Checkbox
+            id={recurringId}
+            checked={options.hideRecurring}
+            onCheckedChange={(checked) => options.onRecurringChange(checked)}
+          />
+          Hide recurring events
+        </label>
+      </fieldset>
+    </>
+  );
+}
 
 export type CalendarGoogleOptions = {
   includes?: readonly string[];
@@ -61,7 +224,9 @@ export function CalendarGoogleControls({
       },
     }),
   );
-  const [manualError, setManualError] = useState(false);
+  const [refreshFailure, setRefreshFailure] = useState<RefreshFailure | null>(
+    null,
+  );
   const [open, setOpen] = useState(false);
   const mountSync = useRef(new Set<string>());
   // Grant status and syncing follow the viewer's own connections only.
@@ -156,6 +321,7 @@ export function CalendarGoogleControls({
           <Button
             variant="outline"
             size="xs"
+            mobileSize="touch"
             className="h-auto min-h-6 max-w-full whitespace-normal"
           >
             Calendars
@@ -175,122 +341,45 @@ export function CalendarGoogleControls({
               Loading calendars…
             </output>
           )}
-          {query.isError && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void query.refetch()}
-            >
-              Retry loading calendars
-            </Button>
-          )}
+          {query.isError && <QueryError query={query} title="calendars" />}
           {query.isSuccess && !connected && (
             <Button
               size="sm"
+              mobileSize="touch"
               disabled={grant.isPending}
               onClick={() => grant.mutate()}
             >
               {grant.isPending ? "Opening Google…" : "Connect Google Calendar"}
             </Button>
           )}
-          {options.showEventFilters && sources.length > 0 && (
-            <fieldset className="max-h-52 overflow-y-auto">
-              <legend className="mb-1 text-xs font-semibold">
-                Visible calendars
-              </legend>
-              {(options.includes || options.excludes.length > 0) && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={options.onShowCalendars}
-                >
-                  Show all calendars
-                </Button>
-              )}
-              {sources.map((source) => (
-                <label
-                  key={source.id}
-                  className="flex min-h-8 items-center gap-2 py-1 text-xs"
-                >
-                  <input
-                    type="checkbox"
-                    checked={
-                      (!options.includes ||
-                        options.includes.includes(source.id)) &&
-                      !options.excludes.includes(source.id)
-                    }
-                    onChange={(event) =>
-                      options.onExclusionChange(
-                        source.id,
-                        !event.target.checked,
-                      )
-                    }
-                  />
-                  <CalendarSwatch color={source.color} />
-                  <span className="min-w-0 flex-1 break-words">
-                    {source.name}
-                  </span>
-                  <span className="shrink-0 text-muted-foreground">
-                    {source.memberId
-                      ? (members.find(
-                          ({ shortcode }) => shortcode === source.memberId,
-                        )?.label ?? "Member")
-                      : "Shared"}
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-          )}
           {options.showEventFilters && (
-            <fieldset className="flex flex-col gap-2 border-t pt-2 text-xs">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={options.timed}
-                  onChange={(event) =>
-                    options.onTimedChange(event.target.checked)
-                  }
-                />
-                Include timed events
-              </label>
-              {options.onResetTimed && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={options.onResetTimed}
-                >
-                  Use view default
-                </Button>
-              )}
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={options.hideRecurring}
-                  onChange={(event) =>
-                    options.onRecurringChange(event.target.checked)
-                  }
-                />
-                Hide recurring events
-              </label>
-            </fieldset>
+            <CalendarEventFilterFieldsets
+              options={options}
+              sources={sources}
+              members={members}
+            />
           )}
           <div className="flex flex-wrap gap-1.5 border-t pt-2">
             {ownSources.length > 0 && (
               <Button
                 variant="outline"
                 size="sm"
+                mobileSize="touch"
                 disabled={refreshing}
                 onClick={() => {
-                  setManualError(false);
+                  setRefreshFailure(null);
                   sync(
                     {},
                     {
                       onSuccess: ({ results }) =>
-                        setManualError(
-                          results.some(({ status }) => status !== "ok"),
+                        setRefreshFailure(
+                          summarizeRefreshFailure(results, ownSources),
                         ),
                       onError: (error) => {
-                        setManualError(true);
+                        setRefreshFailure({
+                          failedCount: null,
+                          failedNames: [],
+                        });
                         showErrorToast(error, "Calendar refresh failed");
                       },
                     },
@@ -303,6 +392,7 @@ export function CalendarGoogleControls({
             <Button
               variant="ghost"
               size="sm"
+              mobileSize="touch"
               onClick={() => {
                 setOpen(false);
                 options.onManage();
@@ -311,10 +401,14 @@ export function CalendarGoogleControls({
               Manage calendars…
             </Button>
           </div>
-          {manualError && (
-            <output className="text-xs text-warning-ink">
-              Some calendars could not refresh.
-            </output>
+          {refreshFailure && (
+            <RefreshFailureNotice
+              failure={refreshFailure}
+              onManage={() => {
+                setOpen(false);
+                options.onManage();
+              }}
+            />
           )}
           {lastSuccess && (
             <p className="text-xs text-muted-foreground">

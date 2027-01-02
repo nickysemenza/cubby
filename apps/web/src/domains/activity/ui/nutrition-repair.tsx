@@ -15,17 +15,21 @@ import { toast } from "sonner";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatServingSize } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Stack } from "~/ui/surfaces/stack";
@@ -238,12 +242,14 @@ function ProposedChangeCell({ row }: { row: ProductRowModel }) {
                 USDA link
               </span>
               <a
-                className="font-mono text-link underline"
+                className="inline-flex items-center gap-1 font-mono text-link underline"
                 href={`https://fdc.nal.usda.gov/food-details/${change.fdcId}/nutrients`}
                 target="_blank"
                 rel="noreferrer"
               >
                 FDC {change.fdcId}
+                <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
+                <span className="sr-only"> (opens in new tab)</span>
               </a>
               {usdaLabel ? (
                 <span className="text-muted-foreground">· {usdaLabel}</span>
@@ -501,7 +507,7 @@ export function NutritionRepair({
       : `Approve selected (${chosen.length})`;
 
   const footer = answered ? null : (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
+    <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3 pointer-coarse:gap-3">
       <Button
         size="sm"
         variant="default"
@@ -510,7 +516,7 @@ export function NutritionRepair({
         onClick={submitApprove}
       >
         {hotkeyActive ? (
-          <Kbd className="bg-primary-foreground/20 text-primary-foreground">
+          <Kbd className="border-primary-foreground/35 bg-primary-hover text-primary-foreground">
             A
           </Kbd>
         ) : null}
@@ -523,22 +529,13 @@ export function NutritionRepair({
   if (read.isError) {
     return (
       <Stack gap="sm" className="text-sm">
-        <div
-          role="alert"
-          className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive-surface px-3 py-2 text-xs text-destructive"
-        >
-          <span>
-            This proposal could not be verified. Check the ingredient before
-            applying any changes.
-          </span>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => void read.refetch()}
-          >
-            Retry
-          </Button>
-        </div>
+        <InlineLoadFailure
+          title="nutrition repair proposal"
+          error={read.error}
+          isRetrying={read.isFetching}
+          onRetry={() => void read.refetch()}
+          live="alert"
+        />
         {footer}
       </Stack>
     );
@@ -547,9 +544,7 @@ export function NutritionRepair({
   if (!data) {
     return (
       <Stack gap="sm" className="text-sm">
-        <p className="text-xs text-muted-foreground">
-          Checking package details…
-        </p>
+        <LoadingLine label="Checking package details…" />
         {footer}
       </Stack>
     );
@@ -602,19 +597,21 @@ export function NutritionRepair({
       {sharedUsdaGroups.map((group) => (
         <div
           key={group.fdcId}
-          className="flex flex-col gap-1.5 rounded-md border border-hairline-soft bg-well/50 px-3 py-2 text-xs"
+          className="flex flex-col gap-1.5 rounded-well border border-hairline-soft bg-well/50 px-3 py-2 text-xs"
         >
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <Badge variant="info" size="sm">
               Shared USDA link
             </Badge>
             <a
-              className="font-mono font-medium text-link underline"
+              className="inline-flex items-center gap-1 font-mono font-medium text-link underline"
               href={`https://fdc.nal.usda.gov/food-details/${group.fdcId}/nutrients`}
               target="_blank"
               rel="noreferrer"
             >
               FDC {group.fdcId}
+              <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
+              <span className="sr-only"> (opens in new tab)</span>
             </a>
             {group.description ? (
               <span className="font-medium text-foreground-strong">
@@ -709,7 +706,7 @@ export function NutritionRepair({
           rowKey={(row) => row.product.id}
           headClassName="bg-well/45 px-2.5 py-2 text-xs font-medium text-muted-foreground"
           cellClassName="px-2.5 py-2"
-          rowClassName={(row) => cn(!row.selected && "opacity-60")}
+          rowClassName={(row) => cn(!row.selected && "bg-well/40")}
         />
       </Panel>
 
@@ -724,13 +721,20 @@ export function NutritionRepair({
             key={row.product.id}
             className={cn(
               "flex items-start gap-2.5 px-3 py-2.5",
-              !row.selected && "opacity-60",
+              !row.selected && "bg-well/40",
             )}
           >
             {renderInclusion(row)}
             <div className="flex min-w-0 flex-1 flex-col gap-2">
-              <ProductSourceCell row={row} />
-              <div className="rounded bg-well/60 px-2.5 py-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <ProductSourceCell row={row} />
+                {!row.selected ? (
+                  <Badge variant="outline" size="xs">
+                    Excluded
+                  </Badge>
+                ) : null}
+              </div>
+              <div className="rounded-well bg-well/60 px-2.5 py-1.5">
                 <ProposedChangeCell row={row} />
               </div>
               {showImpactColumn ? (
@@ -759,7 +763,8 @@ export function NutritionRepair({
           ))}
           {data.portions.map((r) => (
             <div key={r.id}>
-              {r.date} <EntityRefLink entity="meal" id={r.mealId} /> · {r.name}
+              {formatCalendarDay(r.date, "dateShort")}{" "}
+              <EntityRefLink entity="meal" id={r.mealId} /> · {r.name}
             </div>
           ))}
         </Disclosure>

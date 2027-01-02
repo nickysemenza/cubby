@@ -169,16 +169,16 @@ export function ChartRows({
   const zero = mixed ? (mostNegative / (mostNegative + mostPositive)) * 100 : 0;
   const span = mixed ? mostNegative + mostPositive : maximum;
   const grid =
-    "grid min-h-9 grid-cols-[minmax(0,1.6fr)_minmax(3rem,1fr)_6.5rem] items-center gap-x-3 px-2.5";
+    "grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-3 @min-[20rem]/rows:grid-cols-[minmax(0,1.6fr)_minmax(3rem,1fr)_6.5rem]";
   if (rows.length === 0) {
     return (
-      <p className="px-2.5 py-6 text-center text-sm text-muted-foreground">
+      <p className="px-3 py-6 text-center text-sm text-muted-foreground">
         Nothing to break down.
       </p>
     );
   }
   return (
-    <div className="min-w-0">
+    <div className="@container/rows min-w-0">
       <ul aria-label={label} className="min-w-0">
         {rows.map((row) => {
           const val = row.value;
@@ -216,7 +216,7 @@ export function ChartRows({
               {mixed ? (
                 <span
                   aria-hidden="true"
-                  className="relative block h-2 min-w-0 overflow-hidden rounded-full bg-well"
+                  className="relative hidden h-2 min-w-0 overflow-hidden rounded-full bg-well @min-[20rem]/rows:block"
                 >
                   <span
                     className="absolute inset-y-0 block"
@@ -238,7 +238,7 @@ export function ChartRows({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "flex h-2 min-w-0 overflow-hidden rounded-full bg-well",
+                    "hidden h-2 min-w-0 overflow-hidden rounded-full bg-well @min-[20rem]/rows:flex",
                     negative && "justify-end",
                   )}
                 >
@@ -251,7 +251,7 @@ export function ChartRows({
               <span
                 className={cn(
                   "text-right font-mono text-sm whitespace-nowrap tabular-nums",
-                  isNull
+                  isNull || val === 0
                     ? "text-muted-foreground"
                     : negative
                       ? polarity === "cashflow"
@@ -295,7 +295,7 @@ export function ChartRows({
           )}
         >
           <span>{totalLabel}</span>
-          <span aria-hidden="true" />
+          <span aria-hidden="true" className="hidden @min-[20rem]/rows:block" />
           <span className="text-right font-mono font-normal tabular-nums">
             {formatValue(total)}
           </span>
@@ -419,7 +419,7 @@ export function ChartCard({
                 variant="outline"
                 aria-controls={panelId}
                 onClick={() => setView(view === "chart" ? "rows" : "chart")}
-                className="rounded-full px-2.5 font-sans"
+                className="rounded-full px-3 font-sans"
                 title={
                   view === "chart"
                     ? "Show the exact rows behind this chart"
@@ -457,7 +457,7 @@ export function ChartCard({
       <div
         data-slot="chart-card"
         data-view={view}
-        className={cn("flex min-w-0 flex-col gap-2.5", className)}
+        className={cn("flex min-w-0 flex-col gap-3", className)}
       >
         {content}
       </div>
@@ -469,7 +469,7 @@ export function ChartCard({
       flush
       data-slot="chart-card"
       data-view={view}
-      className={cn("flex min-w-0 flex-col gap-2.5 p-3.5", className)}
+      className={cn("flex min-w-0 flex-col gap-3 p-4", className)}
     >
       {content}
     </Panel>

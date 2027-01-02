@@ -83,13 +83,16 @@ function MealPhotoGrid({
                 className="h-full w-full"
               />
               {remainder ? (
-                <span className="absolute inset-0 flex items-center justify-center bg-foreground/45 font-mono text-sm text-background tabular-nums">
+                <span className="absolute inset-0 flex items-center justify-center bg-foreground/75 font-mono text-sm text-background tabular-nums">
                   +{formatCount(hidden)}
                 </span>
               ) : null}
             </span>
             {image.caption ? (
-              <span className="mt-1 block truncate text-2xs text-muted-foreground">
+              <span
+                title={image.caption}
+                className="mt-1 block truncate text-2xs text-muted-foreground"
+              >
                 {image.caption}
               </span>
             ) : null}

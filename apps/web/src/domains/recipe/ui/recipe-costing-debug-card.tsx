@@ -12,6 +12,7 @@ import {
 } from "~/ui/data-ink/table/static-table";
 import { Badge } from "~/ui/primitives/badge";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -181,7 +182,13 @@ export const RecipeCostingDebugCard: React.FC<{
       </Section>
     );
   }
-  if (!data) return null;
+  if (!data) {
+    return (
+      <Section headingAs="h2" title="Costing debug">
+        <LoadingLine />
+      </Section>
+    );
+  }
 
   const { persisted, computed, drift } = data;
   // When the live compute is known-degraded (USDA misses), drift against it is
@@ -203,12 +210,10 @@ export const RecipeCostingDebugCard: React.FC<{
       }
     >
       <Row wrap align="center" gap="sm" className="text-xs">
-        <Badge variant={persisted.stale ? "destructive" : "secondary"}>
+        <Badge variant={persisted.stale ? "warning" : "secondary"}>
           {persisted.stale ? "stale" : "fresh"}
         </Badge>
-        {!computed.complete && (
-          <Badge variant="destructive">USDA incomplete</Badge>
-        )}
+        {!computed.complete && <Badge variant="warning">USDA incomplete</Badge>}
         <span className="text-muted-foreground">
           persisted{" "}
           {persisted.totals
@@ -221,7 +226,7 @@ export const RecipeCostingDebugCard: React.FC<{
           live {formatEstimate(computed.totals.cost, "cost")} ·{" "}
           {formatEstimate(computed.totals.nutrition.kcal, "kcal", "kcal")}
           {showDrift && (
-            <Badge className="ml-1" variant="destructive">
+            <Badge className="ml-1" variant="warning">
               drift
             </Badge>
           )}

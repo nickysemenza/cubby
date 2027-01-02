@@ -29,6 +29,7 @@ import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 type SweepFieldTarget = z.infer<typeof sweepFieldTargets>[number];
@@ -208,32 +209,46 @@ function SweepEstimateBody({
   fieldEnabled,
   fieldsReady,
   metadataError,
+  onRetryMetadata,
 }: {
   estimate: ReturnType<typeof useSweepEstimateQuery>;
   fieldEnabled: boolean;
   fieldsReady: boolean;
   metadataError: Error | null;
+  onRetryMetadata: () => void;
 }) {
   if (estimate.error) {
-    return <InlineLoadFailure error={estimate.error} title="Sweep estimate" />;
+    return (
+      <InlineLoadFailure
+        error={estimate.error}
+        title="Sweep estimate"
+        isRetrying={estimate.isFetching}
+        onRetry={() => void estimate.refetch()}
+      />
+    );
   }
   if (!fieldEnabled) {
     return <p className="text-muted-foreground">Choose at least one family.</p>;
   }
   if (!fieldsReady) {
-    return (
-      <p className="text-muted-foreground">
-        {metadataError
-          ? "Decision fields unavailable."
-          : "Loading decision fields…"}
-      </p>
+    return metadataError ? (
+      <InlineLoadFailure
+        error={metadataError}
+        title="decision fields"
+        onRetry={onRetryMetadata}
+      />
+    ) : (
+      <LoadingLine label="Loading decision fields…" />
     );
   }
   if (!estimate.data) {
-    return <p className="text-muted-foreground">Estimating…</p>;
+    return <LoadingLine label="Estimating…" />;
   }
   return (
-    <ul aria-label="Sweep estimate" className="grid grid-cols-3 gap-2">
+    <ul
+      aria-label="Sweep estimate"
+      className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2"
+    >
       {estimate.data.families.map((row) => (
         <li key={row.family} className="tabular-nums">
           <span className="block font-medium">
@@ -375,7 +390,7 @@ export function FindSuggestionsDialog({
           ) : null}
         </FamilyRow>
       </div>
-      <div className="mt-3 rounded-md bg-muted px-3 py-2 text-xs">
+      <div className="mt-3 rounded-well bg-well px-3 py-2 text-xs">
         <p className="mb-1 font-medium">
           Estimate
           <span className="font-normal text-muted-foreground">
@@ -388,6 +403,7 @@ export function FindSuggestionsDialog({
           fieldEnabled={fieldEnabled}
           fieldsReady={fieldsReady}
           metadataError={metadata.error}
+          onRetryMetadata={() => void metadata.refetch()}
         />
         <Description className="mt-1.5">
           Each field can ask a separate question. Cubby reuses current answers

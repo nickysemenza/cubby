@@ -1,15 +1,8 @@
 import { getFeatureColor } from "~/entity/presentation/category-theme";
 import { getLocationTypeColor } from "~/entity/presentation/location-type-theme";
+import { Skeleton } from "~/ui/primitives/skeleton";
 
 import type { LabelItem, SHEET_LAYOUTS, SheetFormat } from "./sheet-layouts";
-
-interface InteractiveLabelCellProps {
-  onClick?: () => void;
-  onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
-  role?: "button";
-  tabIndex?: number;
-  "aria-label"?: string;
-}
 
 function getLabelColor(item: LabelItem): string {
   if (item.entityKind === "location" && item.locationType) {
@@ -18,7 +11,7 @@ function getLabelColor(item: LabelItem): string {
   if (item.entityKind === "product") {
     return getFeatureColor(item.productFeature);
   }
-  return "hsl(0, 0%, 65%)";
+  return "var(--muted-foreground)";
 }
 
 function LabelCell({
@@ -35,43 +28,27 @@ function LabelCell({
   onToggle?: (shortcode: string) => void;
 }) {
   const color = getLabelColor(item);
-  const interactionProps: InteractiveLabelCellProps = {};
-  if (interactive && onToggle) {
-    interactionProps.onClick = () => onToggle(item.shortcode);
-    interactionProps.role = "button";
-    interactionProps.tabIndex = 0;
-    interactionProps["aria-label"] = `Hide all copies of ${item.name}`;
-    interactionProps.onKeyDown = (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        onToggle(item.shortcode);
-      }
-    };
-  }
-
-  return (
-    <div
-      className={[
-        "flex break-inside-avoid items-center overflow-hidden",
-        interactive &&
-          "cursor-pointer transition-opacity hover:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-        preview && "rounded-md border border-border/60",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-      style={{
-        height: layout.labelHeight,
-        width: layout.labelWidth,
-        gap: layout.contentGap,
-        paddingTop: layout.verticalPadding,
-        paddingBottom: layout.verticalPadding,
-        paddingRight: layout.borderWidth,
-        borderLeftWidth: layout.borderWidth,
-        borderLeftColor: color,
-        borderLeftStyle: "solid",
-      }}
-      {...interactionProps}
-    >
+  const className = [
+    "flex break-inside-avoid items-center overflow-hidden text-start",
+    interactive &&
+      "group relative cursor-pointer transition-opacity duration-(--brand-motion-fast) ease-cozy hover:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+    preview && "rounded-md border border-border/60",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const style = {
+    height: layout.labelHeight,
+    width: layout.labelWidth,
+    gap: layout.contentGap,
+    paddingTop: layout.verticalPadding,
+    paddingBottom: layout.verticalPadding,
+    paddingRight: layout.borderWidth,
+    borderLeftWidth: layout.borderWidth,
+    borderLeftColor: color,
+    borderLeftStyle: "solid" as const,
+  };
+  const body = (
+    <>
       <div className="flex shrink-0 flex-col items-center">
         {item.qrUrl ? (
           <img
@@ -79,11 +56,16 @@ function LabelCell({
             alt={`QR ${item.shortcode}`}
             style={{ height: layout.qrSize, width: layout.qrSize }}
           />
+        ) : preview ? (
+          <Skeleton
+            className="rounded-chip"
+            style={{ height: layout.qrSize, width: layout.qrSize }}
+          />
         ) : (
           <div style={{ height: layout.qrSize, width: layout.qrSize }} />
         )}
         <div
-          className="font-mono tracking-[0.5px]"
+          className="font-mono tracking-wide"
           style={{ fontSize: layout.shortcodeSize }}
         >
           {/* oxlint-disable-next-line cubby/no-raw-entity-shortcode -- a printed label shows the shortcode as text. */}
@@ -106,6 +88,34 @@ function LabelCell({
           </div>
         )}
       </div>
+      {interactive ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1 right-1 rounded-chip bg-sheet/95 px-1 text-2xs font-medium text-muted-foreground opacity-0 transition-opacity duration-(--brand-motion-fast) ease-cozy group-hover:opacity-100 group-focus-visible:opacity-100 print:hidden"
+        >
+          Hide
+        </span>
+      ) : null}
+    </>
+  );
+
+  if (interactive && onToggle) {
+    return (
+      <button
+        type="button"
+        className={className}
+        style={style}
+        aria-label={`Hide all copies of ${item.name}`}
+        onClick={() => onToggle(item.shortcode)}
+      >
+        {body}
+      </button>
+    );
+  }
+
+  return (
+    <div className={className} style={style}>
+      {body}
     </div>
   );
 }

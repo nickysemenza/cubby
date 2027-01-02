@@ -8,7 +8,7 @@ const searchSchema = z.object({
   // `?from=<cookbookId>` re-opens that cookbook's stored extraction for
   // selective re-import (the "Add from source" path); absent for the normal
   // drag-EPUB flow.
-  from: z.string().optional(),
+  from: z.string().optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/_authenticated/recipes/import")({

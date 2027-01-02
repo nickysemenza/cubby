@@ -175,6 +175,12 @@ function AffectedPurchasesList({
                 onHoverEntityIds(new Set([purchase.shortcode]))
               }
               onMouseLeave={() => onHoverEntityIds(new Set())}
+              onFocus={() => onHoverEntityIds(new Set([purchase.shortcode]))}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) {
+                  onHoverEntityIds(new Set());
+                }
+              }}
             >
               <RecordRow
                 className={highlighted ? "bg-row-selected/60" : undefined}

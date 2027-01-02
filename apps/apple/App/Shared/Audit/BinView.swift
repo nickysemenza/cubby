@@ -126,20 +126,29 @@ struct BinView: View {
     private var stalePanelRow: some View {
         switch session.stale {
         case .refetched:
-            Text(
-                "This bin changed since you loaded it. Your decisions were kept — check the rows and press Done again."
+            Label(
+                "This bin changed since you loaded it. Your decisions were kept — check the rows and press Done again.",
+                icon: .warning
             )
             .font(.cubbyBody)
-            .foregroundStyle(CubbyTokens.warning)
+            .foregroundStyle(CubbyTokens.warningInk)
+            .fixedSize(horizontal: false, vertical: true)
             .listRowBackground(CubbyTokens.canvas)
             .listRowSeparator(.hidden)
         case .needsReload:
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                Text("This bin changed twice in a row. Reload to try again.")
+                Label("This bin changed twice in a row. Reload to try again.", icon: .error)
                     .font(.cubbyBody)
                     .foregroundStyle(CubbyTokens.destructive)
-                Button("Reload") { Task { await session.reload() } }
-                    .buttonStyle(.bordered)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Task { await session.reload() }
+                } label: {
+                    Text("Reload")
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
             }
             .listRowBackground(CubbyTokens.canvas)
             .listRowSeparator(.hidden)
@@ -151,9 +160,7 @@ struct BinView: View {
     @ViewBuilder
     private var errorRow: some View {
         if let lastError = session.lastError {
-            Text(lastError)
-                .font(.cubbyLabel)
-                .foregroundStyle(CubbyTokens.destructive)
+            ActionFailureNotice(title: "Couldn’t update bin", message: lastError)
                 .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
         }
@@ -171,11 +178,14 @@ struct BinView: View {
         Button {
             Task { await session.commitBin() }
         } label: {
-            Text(commitTitle).frame(maxWidth: .infinity)
+            Text(commitTitle)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderedProminent)
         .tint(CubbyTokens.interaction)
-        .frame(height: CubbyTokens.touchTarget)
         .disabled(session.busy || session.stale == .needsReload)
         .listRowBackground(CubbyTokens.canvas)
         .listRowSeparator(.hidden)
@@ -183,11 +193,14 @@ struct BinView: View {
         Button {
             Task { await session.skipBin() }
         } label: {
-            Text("Skip bin").frame(maxWidth: .infinity)
+            Text("Skip bin")
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.bordered)
         .accessibilityHint("Leaves this bin unchanged and discards its pending decisions")
-        .frame(height: CubbyTokens.touchTarget)
         .disabled(session.busy)
         .listRowBackground(CubbyTokens.canvas)
         .listRowSeparator(.hidden)
@@ -238,12 +251,14 @@ private struct BinPassHeader: View {
             Text(progress.binName)
                 .font(.cubbyHeadline)
                 .foregroundStyle(CubbyTokens.foreground)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             if !breadcrumb.isEmpty {
                 Text(breadcrumb)
                     .font(.cubbyLabel)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ProgressMeter(fraction: fraction)
         }

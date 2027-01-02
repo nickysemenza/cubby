@@ -58,7 +58,7 @@ export function UsdaFoodActions({
 
   return (
     <>
-      <Row gap="sm">
+      <Row gap="sm" wrap>
         <Button
           variant="outline"
           size="sm"

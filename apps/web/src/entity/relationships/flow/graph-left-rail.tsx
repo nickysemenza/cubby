@@ -134,13 +134,12 @@ function SpotlightSearchSection({
           }}
           placeholder="Spotlight in map…"
           aria-label="Spotlight records in map"
-          className="h-8 pr-8 pl-8 text-xs"
+          className="h-8 pr-8 pl-8 text-xs max-sm:text-base"
         />
         {hasQuery ? (
           <Button
             variant="ghost"
             size="icon-xs"
-            mobileSize="compact"
             aria-label="Clear search"
             onClick={() => onSearchQueryChange("")}
             className="absolute right-1.5"
@@ -159,7 +158,6 @@ function SpotlightSearchSection({
             <Button
               variant="ghost"
               size="icon-xs"
-              mobileSize="compact"
               aria-label="Previous match"
               disabled={searchMatchCount === 0}
               onClick={onPrevMatch}
@@ -169,7 +167,6 @@ function SpotlightSearchSection({
             <Button
               variant="ghost"
               size="icon-xs"
-              mobileSize="compact"
               aria-label="Next match"
               disabled={searchMatchCount === 0}
               onClick={onNextMatch}
@@ -199,14 +196,13 @@ function MultiRootPinboardSection({
   return (
     <section aria-label="Pinned map roots" className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+        <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <PinIcon className="size-3" aria-hidden />
           <span>Map pinboard</span>
         </span>
         <Button
           variant="ghost"
           size="xs"
-          mobileSize="compact"
           aria-expanded={pickerOpen}
           onClick={() => setPickerOpen((prev) => !prev)}
           className="text-2xs"
@@ -217,7 +213,7 @@ function MultiRootPinboardSection({
       </div>
 
       {pickerOpen ? (
-        <div className="rounded-md border border-border bg-muted/30 p-2">
+        <div className="rounded-well bg-well p-2">
           <EntityGraphPicker
             label="Add record to map"
             placeholder="Drop a record onto this map…"
@@ -239,20 +235,22 @@ function MultiRootPinboardSection({
             <button
               type="button"
               onClick={() => onSelectRoot(item)}
-              className="max-w-36 truncate text-left font-medium text-foreground hover:text-primary focus-visible:underline focus-visible:outline-none"
+              className="max-w-36 truncate rounded-chip text-left font-medium text-foreground outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
               title={item.label}
             >
               {item.label}
             </button>
             {!item.isPrimary ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-xs"
                 aria-label={`Remove ${item.label} from map`}
                 onClick={() => onRemoveRoot(item)}
-                className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="ml-0.5 shrink-0 text-muted-foreground"
               >
-                <CloseIcon className="size-2.5" aria-hidden />
-              </button>
+                <CloseIcon className="size-3" aria-hidden />
+              </Button>
             ) : null}
           </div>
         ))}
@@ -275,10 +273,8 @@ function DepthAndViewSection({
   return (
     <section aria-label="Depth and view mode" className="space-y-2.5">
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-2xs">
-          <span className="font-medium tracking-wide text-muted-foreground uppercase">
-            Depth
-          </span>
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-medium text-muted-foreground">Depth</span>
           <span className="text-muted-foreground tabular-nums">
             {countLabel(depth, "link")}
           </span>
@@ -345,16 +341,15 @@ function EntityTypesFilterSection({
   return (
     <section aria-label="Filter by entity type" className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+        <span className="text-xs font-medium text-muted-foreground">
           Entity types
         </span>
         {hasHidden ? (
           <Button
             variant="ghost"
             size="xs"
-            mobileSize="compact"
             onClick={onResetEntityKinds}
-            className="h-5 px-1.5 text-2xs text-primary"
+            className="h-5 px-1.5 text-2xs text-link"
           >
             All
           </Button>
@@ -392,6 +387,7 @@ function EntityTypesFilterSection({
                     "min-w-0 flex-1 truncate",
                     !visible && "line-through",
                   )}
+                  title={label}
                 >
                   {label}
                 </span>
@@ -404,7 +400,7 @@ function EntityTypesFilterSection({
                   type="button"
                   aria-label={`Isolate ${label}`}
                   onClick={() => onIsolateEntityKind(entityKind)}
-                  className="rounded-sm px-1 py-0.5 text-2xs font-medium text-muted-foreground opacity-0 transition-opacity group-hover/filter-row:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="relative min-h-6 min-w-6 rounded-chip px-1.5 text-2xs font-medium text-muted-foreground opacity-0 transition-opacity duration-(--brand-motion-fast) ease-cozy group-hover/filter-row:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:opacity-100 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:size-11 [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
                 >
                   Only
                 </button>
@@ -433,16 +429,15 @@ function RelationshipTypesFilterSection({
   return (
     <section aria-label="Filter by relationship type" className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+        <span className="text-xs font-medium text-muted-foreground">
           Relationships
         </span>
         {hasHidden ? (
           <Button
             variant="ghost"
             size="xs"
-            mobileSize="compact"
             onClick={onResetRelationshipTypes}
-            className="h-5 px-1.5 text-2xs text-primary"
+            className="h-5 px-1.5 text-2xs text-link"
           >
             All
           </Button>
@@ -464,7 +459,9 @@ function RelationshipTypesFilterSection({
                   : "border-transparent bg-muted/40 text-muted-foreground line-through opacity-60 hover:opacity-90",
               )}
             >
-              <span className="truncate">{rel.label}</span>
+              <span className="truncate" title={rel.label}>
+                {rel.label}
+              </span>
               <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                 {formatCount(rel.count)}
               </span>
@@ -565,7 +562,7 @@ export function GraphLeftRail({
         aria-hidden={!open}
         inert={!open ? true : undefined}
         className={cn(
-          "flex h-full flex-col overflow-hidden bg-card/95 backdrop-blur-sm transition-[width] duration-200 ease-linear motion-reduce:transition-none",
+          "flex h-full flex-col overflow-hidden bg-sheet",
           open ? "w-64 border-r border-border" : "w-0",
         )}
       >
@@ -580,7 +577,7 @@ export function GraphLeftRail({
             searchInputRef={searchInputRef}
           />
 
-          <div className="flex-1 space-y-4 overflow-y-auto px-3 py-3">
+          <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-3 py-3">
             <MultiRootPinboardSection
               pinnedRoots={pinnedRoots}
               onAddRoot={onAddRoot}
@@ -639,7 +636,7 @@ export function GraphLeftRail({
           onClick={onToggleOpen}
           aria-expanded={open}
           aria-label={open ? "Collapse map sidebar" : "Expand map sidebar"}
-          className="absolute top-1/2 -right-3.5 z-20 flex h-12 w-3.5 -translate-y-1/2 items-center justify-center rounded-r-md border border-l-0 border-border bg-card text-muted-foreground shadow-xs transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="absolute top-1/2 -right-6 z-20 flex h-12 w-6 -translate-y-1/2 items-center justify-center rounded-r-md border border-l-0 border-border bg-sheet text-muted-foreground shadow-xs transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:size-11 [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
         >
           {open ? (
             <ChevronLeftIcon className="size-3" aria-hidden />

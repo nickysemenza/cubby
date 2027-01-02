@@ -21,6 +21,7 @@ import {
 } from "react";
 
 import { useChartTokens } from "~/lib/chart-theme";
+import { formatInstant } from "~/lib/date-format";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { useDocumentHidden } from "~/lib/hooks/use-document-hidden";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
@@ -101,11 +102,7 @@ function defaultFormatValue(value: number): string {
 }
 
 function defaultFormatTime(time: number): string {
-  const d = new Date(time * 1_000);
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
+  return formatInstant(new Date(time * 1_000), "clock");
 }
 
 /** Find the point index nearest to a horizontal fraction `[0..1]` along the series. */
@@ -438,7 +435,7 @@ function LivelineHeader({
               <button
                 type="button"
                 onClick={onClearLock}
-                className="inline-flex items-center rounded-chip bg-info-surface px-1 py-0.5 font-mono text-2xs leading-none text-info hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="relative inline-flex items-center rounded-chip bg-info-surface px-1 py-0.5 font-mono text-2xs leading-none text-info hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
               >
                 Locked · Esc
               </button>
@@ -475,7 +472,7 @@ function LivelineHeader({
             type="button"
             onClick={onTogglePause}
             aria-pressed={effectivelyPaused}
-            className="rounded-chip bg-well px-2 py-0.5 text-2xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="relative rounded-chip bg-well px-2 py-0.5 text-2xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
           >
             {effectivelyPaused ? "Resume" : "Pause"}
           </button>
@@ -891,7 +888,7 @@ export function LivelineCard({
           type="button"
           onClick={handleTogglePause}
           aria-pressed={effectivelyPaused}
-          className="absolute top-1 left-1.5 z-10 rounded bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="absolute top-1 left-1.5 z-10 rounded bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
         >
           {effectivelyPaused ? "Resume" : "Pause"}
         </button>

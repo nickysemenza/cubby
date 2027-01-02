@@ -439,14 +439,17 @@ export function HealthSleepTrends({
           </p>
         ))}
 
-        <KeyNumbers
-          layout="strip"
-          label="Health summary"
-          loadingCount={
-            lanesQuery.isLoading && !lanesQuery.data ? 4 : undefined
-          }
-          items={kpiItems}
-        />
+        {(() => {
+          const loadingKpis = lanesQuery.isLoading && !lanesQuery.data;
+          return (
+            <KeyNumbers
+              layout="strip"
+              label="Health summary"
+              loadingCount={loadingKpis ? 4 : undefined}
+              items={loadingKpis ? [] : kpiItems}
+            />
+          );
+        })()}
 
         {/* Sleep duration & stages: asleep stages above 0, Awake below 0 */}
         {lanesQuery.error ? (

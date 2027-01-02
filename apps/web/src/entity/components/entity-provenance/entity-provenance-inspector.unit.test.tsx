@@ -589,9 +589,10 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
         ?.hasAttribute("data-highlighted"),
     ).toBe(true);
     expect(
-      document.querySelector('[data-contribution-row="location-stock"]')
-        ?.className,
-    ).toContain("opacity-45");
+      document
+        .querySelector('[data-contribution-row="location-stock"]')
+        ?.hasAttribute("data-dimmed"),
+    ).toBe(true);
 
     fireEvent.click(sourceButton("Bank Charge"));
     expect(
@@ -700,7 +701,7 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
 
     fireEvent.click(screen.getByText("Load more facts (1/2)"));
     expect(
-      await screen.findByText("Unable to load additional provenance facts."),
+      await screen.findByText("Couldn't load additional provenance facts."),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByText("Retry"));

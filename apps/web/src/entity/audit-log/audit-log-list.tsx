@@ -1,6 +1,5 @@
 import type { AuditEntityKind, AuditLogListOut } from "@cubby/schemas/audit";
 import type { AuditChannel } from "@cubby/schemas/context";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { OrderScope } from "@cubby/schemas/values/filter";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
@@ -22,10 +21,15 @@ import {
   RecordRow,
 } from "~/ui/domain/record-list";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
-import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import {
+  InlineLoadFailure,
+  LoadFailureView,
+} from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -115,9 +119,20 @@ function CubbyChanges({
           <button
             type="button"
             aria-expanded={expanded}
-            className="inline-flex items-center gap-1 text-left text-muted-foreground hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-chip text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
             onClick={() => setExpanded((current) => !current)}
           >
+            {expanded ? (
+              <ChevronDownIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0"
+              />
+            ) : (
+              <ChevronRightIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0"
+              />
+            )}
             <span>
               Cubby made {formatCount(entries.length)}{" "}
               {entries.length === 1 ? "change" : "changes"}
@@ -300,6 +315,7 @@ export function AuditLogList({
     isFetchNextPageError,
     isFetchingNextPage,
     isLoading,
+    isRefetching,
     refetch,
   } = useInfiniteQuery({
     ...cursorQueryOptions(operations.list, {
@@ -379,35 +395,18 @@ export function AuditLogList({
   // while the session is still resolving for a signed-in user.
   if (isLoading || (hydrated && session.isPending)) {
     return (
-      <Row align="center" justify="center" className="py-6">
-        <Spinner size="md" className="text-muted-foreground" />
-      </Row>
+      <LoadingLine align="center" label="Loading activity…" className="py-6" />
     );
   }
 
   if (isError && entries.length === 0) {
     return (
-      <EmptyState
-        size="page"
-        icon={ErrorIcon}
-        description={
-          getErrorMessage(error) || "Try again to load recent activity."
-        }
-        action={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 sm:h-7"
-              onClick={() => refetch()}
-            >
-              Retry
-            </Button>
-          </>
-        }
-      >
-        Couldn&apos;t load activity
-      </EmptyState>
+      <LoadFailureView
+        title="activity"
+        error={error}
+        isRetrying={isRefetching}
+        onRetry={() => void refetch()}
+      />
     );
   }
 
@@ -417,9 +416,11 @@ export function AuditLogList({
   if (days.length === 0 && !narrowed) {
     if (extraPending)
       return (
-        <Row align="center" justify="center" className="py-6">
-          <Spinner size="md" className="text-muted-foreground" />
-        </Row>
+        <LoadingLine
+          align="center"
+          label="Loading activity…"
+          className="py-6"
+        />
       );
     return (
       <EmptyState
@@ -453,7 +454,7 @@ export function AuditLogList({
         {isFetchingNextPage ? (
           <>
             <Spinner className="mr-2" aria-hidden="true" />
-            Loading...
+            Loading…
           </>
         ) : (
           "Load more"
@@ -518,13 +519,41 @@ export function AuditLogList({
         />
       )}
       {days.length === 0 ? (
-        <>
-          <p className="text-xs/5 text-muted-foreground">No changes match.</p>
-          {loadMore}
-        </>
+        <AuditEmptyFilterState
+          canReset={filtered || record}
+          onReset={() => {
+            if (record) setShow(new Set(["people", "agents", "records"]));
+            else setFilter({ actions: new Set(), writers: new Set() });
+          }}
+          loadMore={loadMore}
+        />
       ) : (
         list
       )}
     </Stack>
+  );
+}
+
+function AuditEmptyFilterState({
+  canReset,
+  onReset,
+  loadMore,
+}: {
+  canReset: boolean;
+  onReset: () => void;
+  loadMore: ReactNode;
+}) {
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-xs/5 text-muted-foreground">No changes match.</p>
+        {canReset ? (
+          <Button type="button" variant="link" size="xs" onClick={onReset}>
+            Reset filters
+          </Button>
+        ) : null}
+      </div>
+      {loadMore}
+    </>
   );
 }

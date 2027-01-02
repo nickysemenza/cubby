@@ -28,7 +28,7 @@
 
 @media (width < 48rem) {
   .wardrobe-results {
-    padding: 0.5rem 0.1875rem;
+    padding: 0.5rem 0.75rem;
   }
 
   .wardrobe-grid {

@@ -157,7 +157,7 @@ export function CostStatement({
       {comparison ? (
         <p className="max-w-[64ch] text-xs text-pretty text-muted-foreground">
           Stronger shading means a larger amount. Hired out is an estimate. A
-          green difference is what doing it yourself likely saved.
+          positive difference is what doing it yourself likely saved.
           {unpriced !== null ? (
             <>
               {" "}

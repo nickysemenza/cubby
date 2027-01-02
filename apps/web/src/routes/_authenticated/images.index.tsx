@@ -12,7 +12,7 @@ import { pageTitle } from "~/lib/page-title";
 
 const validateImagesRouteSearch = lazySearchSchema(() =>
   imageSearch.schema.extend({
-    upload: z.boolean().optional(),
+    upload: z.boolean().optional().catch(undefined),
   }),
 );
 

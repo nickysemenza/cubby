@@ -4,6 +4,7 @@
     import SwiftUI
 
     struct InventoryShelfTile<Action: View>: View {
+        @ScaledMetric(relativeTo: .body) private var rowPhotoSize: CGFloat = 48
         let item: InventoryShelfItem
         let layout: InventoryShelfLayout
         let fields: [String]
@@ -28,7 +29,7 @@
                     } else {
                         HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
                             InventoryShelfPhoto(item: item)
-                                .frame(width: 48, height: 48)
+                                .frame(width: rowPhotoSize, height: rowPhotoSize)
                                 .clipShape(.rect(cornerRadius: CubbyTokens.Radius.control))
                             recognition
                             Image(.chevronRight)

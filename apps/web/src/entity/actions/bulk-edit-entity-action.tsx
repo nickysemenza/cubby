@@ -223,6 +223,11 @@ function BulkEditFields({
                     aria-pressed={mode === "clear"}
                     disabled={!clearing.clearable}
                     title={clearing.clearDisabledReason}
+                    aria-describedby={
+                      clearing.clearDisabledReason
+                        ? `bulk-clear-reason-${key}`
+                        : undefined
+                    }
                     onClick={() => onModeChange(field, "clear")}
                   >
                     {clearing.clearLabel}
@@ -231,7 +236,10 @@ function BulkEditFields({
               </Row>
             </fieldset>
             {clearing.clearDisabledReason ? (
-              <p className="text-xs text-muted-foreground">
+              <p
+                id={`bulk-clear-reason-${key}`}
+                className="text-xs text-muted-foreground"
+              >
                 {clearing.clearDisabledReason}
               </p>
             ) : null}
@@ -583,7 +591,7 @@ export function BulkEditDialogBody({
         action="Bulk edit"
         outcome="change"
         actionLabel="Update"
-        pendingLabel="Updating..."
+        pendingLabel="Updating…"
         itemNoun={itemNoun}
         description={
           description ??

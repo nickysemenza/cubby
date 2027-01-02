@@ -249,6 +249,7 @@ export function ActionFailureNotice({
                 size="sm"
                 onClick={onRetry}
               >
+                <RefreshIcon aria-hidden />
                 {SHARED_COPY.failure.retry}
               </Button>
             ) : null}

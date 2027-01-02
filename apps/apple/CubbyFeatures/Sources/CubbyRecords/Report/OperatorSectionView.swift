@@ -30,7 +30,11 @@ package struct OperatorSectionView: View {
     private var slot: ReportSlot { ReportSlot(rawValue: "\(entity.rawValue).operator") }
 
     package var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text("Operator")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.foreground)
+                .accessibilityAddTraits(.isHeader)
             if let model, let presentation = model.presentation {
                 DisclosureGroup(isExpanded: $expanded) {
                     ReportBlocksView(
@@ -51,8 +55,6 @@ package struct OperatorSectionView: View {
             } else if model?.presentation == nil {
                 LoadingIndicator(label: "Loading operator")
             }
-        } header: {
-            Text("Operator").detailContentsHeader()
         }
         .task(id: "\(slot.rawValue)|\(row.id)") {
             if let model, model.slot == slot, model.id == row.id {

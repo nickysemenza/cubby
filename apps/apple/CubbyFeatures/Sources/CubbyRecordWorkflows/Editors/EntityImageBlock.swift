@@ -12,6 +12,8 @@ struct EntityImageBlock: View {
     @Bindable var model: GenericEntityEditModel
     @Binding var selections: [PhotoSelectionItem]
     let uploadStatus: String?
+    let uploadError: String?
+    let onRetryUpload: (() -> Void)?
     let disabled: Bool
     @State private var picking: PhotoPickerRequest?
 
@@ -49,7 +51,7 @@ struct EntityImageBlock: View {
                     Spacer()
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
-                .swipeActions(edge: .trailing) {
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if model.canRemoveImages {
                         Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
                             remove(id)
@@ -82,7 +84,7 @@ struct EntityImageBlock: View {
             .disabled(disabled)
             ForEach(selections) { item in
                 HStack(spacing: CubbyTokens.Space.md) {
-                    Image(item.preview, scale: 1, label: Text("New photo"))
+                    Image(decorative: item.preview, scale: 1)
                         .resizable()
                         .scaledToFill()
                         .frame(width: 48, height: 48)
@@ -96,14 +98,10 @@ struct EntityImageBlock: View {
                         }
                     }
                     Spacer()
-                    Button("Remove", systemImage: CubbyIcon.clear.systemName) {
+                    EditorRemoveIconButton(accessibilityLabel: "Remove new photo") {
                         selections.removeAll { $0.id == item.id }
                     }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.borderless)
                     .disabled(disabled)
-                    .accessibilityLabel("Remove new photo")
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
             }
@@ -127,7 +125,15 @@ struct EntityImageBlock: View {
                     target: .record(key: model.descriptor.key, id: id),
                     label: "Manage existing photos on web")
             }
-            if let uploadStatus { Text(uploadStatus).font(.cubbyLabel) }
+            if let uploadError {
+                ActionFailureNotice(
+                    title: "Couldn’t upload photos",
+                    message: uploadError,
+                    canRetry: !disabled,
+                    retry: onRetryUpload)
+            } else if let uploadStatus {
+                LoadingIndicator(label: uploadStatus)
+            }
         } header: {
             HStack {
                 Text("Photos")

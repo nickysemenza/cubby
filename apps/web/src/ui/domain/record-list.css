@@ -90,7 +90,8 @@
   border-top: 0;
 }
 
-.ledger[data-record-list] > .ledger-row[data-record-more] {
+.ledger[data-record-list] > .ledger-row[data-record-more],
+.ledger[data-record-list] > .ledger-row[data-record-detail] {
   min-height: 1.5rem;
   border-top: 0;
 }
@@ -213,8 +214,7 @@
   }
 }
 
-/* Running: one ring grows out of the mark and fades; transform and opacity
-   only. Reduced motion keeps a still halo so the state still reads. */
+/* Running: static concentric halo around the mark (no infinite animation). */
 [data-record-dot="running"] > [data-record-mark] {
   position: relative;
 }
@@ -224,24 +224,8 @@
   inset: 0;
   border-radius: inherit;
   background: inherit;
-  animation: record-running 1.6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
-}
-@keyframes record-running {
-  from {
-    transform: scale(1);
-    opacity: 0.5;
-  }
-  to {
-    transform: scale(2.4);
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-record-dot="running"] > [data-record-mark]::after {
-    animation: none;
-    transform: scale(1.9);
-    opacity: 0.2;
-  }
+  transform: scale(1.9);
+  opacity: 0.2;
 }
 
 /* Row commands sit inside the row's line height instead of growing it. */

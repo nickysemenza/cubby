@@ -59,6 +59,8 @@ type KeyNumbersProps = {
   label: string;
   /** Strip only: a trailing chart cell (the detail monthly spend). */
   chart?: ReactNode;
+  /** Strip only: render placeholder cells instead of items while loading. */
+  loading?: boolean;
   /** Strip only: placeholder cells while the figures load. */
   loadingCount?: number;
   /**
@@ -71,6 +73,16 @@ type KeyNumbersProps = {
   "data-testid"?: string;
 };
 
+function resolveStripPlaceholders(
+  loading: boolean | undefined,
+  loadingCount: number | undefined,
+  itemCount: number,
+): number {
+  if (loading === true) return loadingCount ?? Math.max(itemCount, 1);
+  if (loading === false) return 0;
+  return itemCount === 0 ? (loadingCount ?? 0) : 0;
+}
+
 /**
  * The one key-number component: a `section` named by `label`. The strip is a
  * `dl` (label above figure); inline and tallies read value-first, so they are
@@ -81,6 +93,7 @@ export function KeyNumbers({
   layout,
   label,
   chart,
+  loading,
   loadingCount,
   glance = false,
   className,
@@ -145,14 +158,20 @@ export function KeyNumbers({
       </section>
     );
   }
-  const placeholders = items.length === 0 ? (loadingCount ?? 0) : 0;
-  if (items.length === 0 && placeholders === 0 && chart == null) return null;
+  const placeholders = resolveStripPlaceholders(
+    loading,
+    loadingCount,
+    items.length,
+  );
+  const visibleItems = placeholders > 0 ? [] : items;
+  if (visibleItems.length === 0 && placeholders === 0 && chart == null)
+    return null;
   // SAFETY: React CSSProperties has no index signature for custom
   // properties; the glance grid class reads this one as its track list.
   const glanceColumns = {
-    "--glance-columns": `repeat(${Math.max(items.length, 1)}, minmax(0, 1fr))`,
+    "--glance-columns": `repeat(${Math.max(visibleItems.length, placeholders, 1)}, minmax(0, 1fr))`,
   } as CSSProperties;
-  const hasMoney = items.some((item) => item.money);
+  const hasMoney = visibleItems.some((item) => item.money);
   return (
     <section
       aria-label={label}
@@ -177,11 +196,12 @@ export function KeyNumbers({
         )}
         style={glance ? glanceColumns : undefined}
       >
-        {items.map((item) => (
+        {visibleItems.map((item) => (
           <StripNumber
             key={item.id ?? item.label}
             item={item}
             glance={glance}
+            hasMoney={hasMoney}
           />
         ))}
         {Array.from({ length: placeholders }, (_, index) => (
@@ -219,7 +239,15 @@ const GLANCE_CELL_CLASS =
 
 /** One-line labels keep values aligned across a row; values and context wrap
  * so no figure or qualifier is hidden. */
-function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
+function StripNumber({
+  item,
+  glance,
+  hasMoney,
+}: {
+  item: KeyNumber;
+  glance: boolean;
+  hasMoney: boolean;
+}) {
   const labelId = useId();
   return (
     <div
@@ -251,10 +279,10 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
           "min-w-0 font-mono font-normal tracking-[-0.02em] text-foreground-strong tabular-nums [&_*]:text-inherit",
           item.money ? "whitespace-nowrap" : "wrap-anywhere",
           glance
-            ? item.money
+            ? item.money || hasMoney
               ? "text-[clamp(0.9375rem,9.5cqi,1.125rem)]/6"
               : "text-base/5.5"
-            : item.money
+            : item.money || hasMoney
               ? "text-[clamp(1rem,9.5cqi,1.375rem)]/7"
               : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
           item.tone && TONE_TEXT[item.tone],
@@ -399,9 +427,9 @@ function InlineNumber({
           ·
         </span>
       ) : null}
-      {item.icon ? (
+      {item.icon && item.icon !== "money" ? (
         // Value-first figures lead with the icon, centred on the line while
-        // the value and label keep sharing a baseline.
+        // the value and label keep sharing a baseline. Money already leads with $.
         <span className="flex self-center">
           <LeadingIcon icon={item.icon} />
         </span>
@@ -451,7 +479,7 @@ function Value({ item, labelId }: { item: KeyNumber; labelId: string }) {
         onClick={item.onSelect}
         aria-pressed={item.active}
         aria-labelledby={`${labelId} ${valueId}`}
-        className="absolute inset-0 rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="absolute inset-0 rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
       />
     </>
   );

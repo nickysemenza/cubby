@@ -111,7 +111,7 @@ async function uploadPhotos(attempt: Upload): Promise<RunShortcode> {
   return runId;
 }
 
-export function WardrobePhotoUpload() {
+export function useWardrobePhotoUpload() {
   const input = useRef<HTMLInputElement>(null);
   const attempt = useRef<Upload | null>(null);
   const sending = useRef(false);
@@ -136,47 +136,77 @@ export function WardrobePhotoUpload() {
     }
   }
 
+  const openPicker = () => input.current?.click();
+  const retry = () => {
+    if (attempt.current) void submit(attempt.current);
+  };
+
+  const fileInput = (
+    <input
+      ref={input}
+      type="file"
+      multiple
+      accept={ALLOWED_IMAGE_TYPES.join(",")}
+      aria-label="Choose wardrobe photos"
+      hidden
+      onChange={(event) => {
+        const files = Array.from(event.currentTarget.files ?? []);
+        event.currentTarget.value = "";
+        if (!files.length) return;
+        attempt.current = { id: crypto.randomUUID(), files, position: 0 };
+        void submit(attempt.current);
+      }}
+    />
+  );
+
+  return { loading, error, run, openPicker, retry, fileInput };
+}
+
+export function WardrobePhotoUploadButton({
+  loading,
+  onClick,
+}: {
+  loading: boolean;
+  onClick: () => void;
+}) {
   return (
-    <>
-      <input
-        ref={input}
-        type="file"
-        multiple
-        accept={ALLOWED_IMAGE_TYPES.join(",")}
-        hidden
-        onChange={(event) => {
-          const files = Array.from(event.currentTarget.files ?? []);
-          event.currentTarget.value = "";
-          if (!files.length) return;
-          attempt.current = { id: crypto.randomUUID(), files, position: 0 };
-          void submit(attempt.current);
-        }}
-      />
-      <Button
-        disabled={loading}
-        onClick={() => input.current?.click()}
-        className="max-md:min-h-11"
-      >
-        <CameraIcon aria-hidden />
-        {loading ? "Adding photos…" : "Add photos"}
-      </Button>
+    <Button disabled={loading} onClick={onClick} className="max-md:min-h-11">
+      <CameraIcon aria-hidden />
+      {loading ? "Adding photos…" : "Add photos"}
+    </Button>
+  );
+}
+
+export function WardrobePhotoUploadFeedback({
+  error,
+  loading,
+  run,
+  onRetry,
+}: {
+  error: unknown;
+  loading: boolean;
+  run: RunShortcode | undefined;
+  onRetry: () => void;
+}) {
+  if (error == null && !run) return null;
+  return (
+    <div className="border-t border-border px-3 py-2 md:px-5">
       {error != null && (
         <InlineLoadFailure
-          className="mt-2 max-w-72"
+          title="photo upload"
           error={error}
-          onRetry={() => {
-            if (attempt.current) void submit(attempt.current);
-          }}
+          isRetrying={loading}
+          onRetry={onRetry}
         />
       )}
       {run && (
         <Link
           {...browserEntityDetailLink("run", run)}
-          className="mt-2 block text-sm text-link underline"
+          className="inline-block text-sm text-link underline"
         >
           Review photo import
         </Link>
       )}
-    </>
+    </div>
   );
 }

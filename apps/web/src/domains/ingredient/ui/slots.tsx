@@ -1,6 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { TIER1_NUTRIENTS, type NutrientKey } from "@cubby/schemas/usda-food";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { EvidenceNotes } from "~/domains/nutrition/ui/evidence-notes";
@@ -38,6 +39,17 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { NestedSheet } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
+
+function IngredientNutritionEmpty() {
+  return (
+    <EmptyState
+      size="inline"
+      action={<Link to="/usda">Browse USDA foods</Link>}
+    >
+      Link a product with a package label or USDA food to calculate nutrition.
+    </EmptyState>
+  );
+}
 
 function ratioText(
   values: number[],
@@ -196,11 +208,11 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         title={meta.displayName}
         onClose={() => setSelected(null)}
       >
-        <div className="space-y-3 p-5">
+        <div className="space-y-3 p-4">
           <h3 className="pr-10 text-lg font-semibold">
             {meta.displayName} · {amount.value} {unit}
           </h3>
-          <p className="text-2xl font-semibold tabular-nums">
+          <p className="font-mono text-2xl font-normal tabular-nums">
             {formatEstimate(
               estimate,
               key === "kcal" ? "kcal" : "macro",
@@ -280,7 +292,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                     </span>
                   </div>
                   {included ? (
-                    <Description>
+                    <Description as="div">
                       {value.upper != null ? "Low · " : ""}
                       {source} ·{" "}
                       {printed != null && labelNutrition && unit === "g"
@@ -312,19 +324,21 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                         : `${group.packages.length} packages`
                     }
                   >
-                    {group.supplies.map(
-                      ({ product: p, lowerFor, upperFor }) => (
-                        <div key={p.id}>
-                          <EntityRefLink entity="product" data={p} />
-                          {known &&
-                            estimate.upper != null &&
-                            lowerFor.includes(key) &&
-                            " · Low"}
-                          {upperFor.includes(key) && " · High"}
-                          {p.stocked && " · In stock"}
-                        </div>
-                      ),
-                    )}
+                    <Stack gap="xs">
+                      {group.supplies.map(
+                        ({ product: p, lowerFor, upperFor }) => (
+                          <div key={p.id}>
+                            <EntityRefLink entity="product" data={p} />
+                            {known &&
+                              estimate.upper != null &&
+                              lowerFor.includes(key) &&
+                              " · Low"}
+                            {upperFor.includes(key) && " · High"}
+                            {p.stocked && " · In stock"}
+                          </div>
+                        ),
+                      )}
+                    </Stack>
                   </Disclosure>
                 </div>
               );
@@ -354,10 +368,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         />
       ) : null}
       {products.length === 0 ? (
-        <EmptyState size="inline">
-          Link a product with a package label or USDA food to calculate
-          nutrition.
-        </EmptyState>
+        <IngredientNutritionEmpty />
       ) : (
         <>
           <NutritionLabel

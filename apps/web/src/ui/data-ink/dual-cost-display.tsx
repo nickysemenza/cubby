@@ -1,6 +1,6 @@
 import { cn } from "cn";
 
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, MINUS } from "~/lib/number-format";
 import type { DualCostSummary } from "~/lib/quantity-presentation";
 import { isMeaningfulCostDelta } from "~/lib/quantity-presentation-core";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
@@ -10,7 +10,7 @@ import { LazyTooltip } from "~/ui/primitives/tooltip";
  * can come from this package's price as well as from leftovers.
  */
 const signedDifference = (delta: number) =>
-  `${delta < 0 ? "-" : "+"}${formatCurrency(Math.abs(delta))}`;
+  `${delta < 0 ? MINUS : "+"}${formatCurrency(Math.abs(delta))}`;
 
 /**
  * Shared dual-cost readout used across Shopping List, Meal detail, and Recipe

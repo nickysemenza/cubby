@@ -101,11 +101,66 @@ function dayCompleteness(day: DiaryWeekDay): DayCompleteness {
   return { label: "Calories known", short: "Known", rank: 1 };
 }
 
+function computeDayBarSegments(day: DiaryWeekDay) {
+  const target = day.targets?.kcal ?? 0;
+  const actual = bounds(day.nutrition.kcal);
+  const projected = bounds(day.projectedNutrition.kcal);
+  const hasTarget = target > 0 && (actual != null || projected != null);
+  const eaten = hasTarget ? Math.min(target, actual?.lower ?? 0) : day.eaten;
+  const spread =
+    hasTarget && actual
+      ? Math.max(0, Math.min(target, actual.upper) - eaten)
+      : 0;
+  const planned = !day.planned
+    ? 0
+    : hasTarget
+      ? Math.max(0, Math.min(target, projected?.upper ?? 0) - (eaten + spread))
+      : day.planned;
+  const remaining = hasTarget
+    ? Math.max(0, target - eaten - spread - planned)
+    : 0;
+  return { eaten, spread, planned, remaining, hasTarget };
+}
+
+function DayProgressBar({
+  day,
+  loggedFallback,
+}: {
+  day: DiaryWeekDay | undefined;
+  loggedFallback: boolean;
+}) {
+  if (!day) {
+    return (
+      <span className="flex h-1 overflow-hidden rounded-full bg-border/55">
+        {loggedFallback ? <span className="w-1/3 bg-primary/70" /> : null}
+      </span>
+    );
+  }
+  const { eaten, spread, planned, remaining, hasTarget } =
+    computeDayBarSegments(day);
+  const showLoggedFallback = eaten + spread + planned === 0 && day.eaten > 0;
+  return (
+    <span className="flex h-1 overflow-hidden rounded-full bg-border/55">
+      <span className="bg-primary" style={{ flexGrow: eaten }} />
+      {spread > 0 ? (
+        <span className="bg-primary/60" style={{ flexGrow: spread }} />
+      ) : null}
+      <span className="bg-primary/35" style={{ flexGrow: planned }} />
+      {hasTarget ? <span style={{ flexGrow: remaining }} /> : null}
+      {eaten + planned === 0 && day.review ? (
+        <span className="w-full bg-border" />
+      ) : null}
+      {showLoggedFallback ? <span className="w-1/3 bg-primary/70" /> : null}
+    </span>
+  );
+}
+
 export function DiaryWeekStrip({
   date,
   today,
   members,
   weeks,
+  loggedSelectedDate = false,
   from,
   onSelect,
 }: {
@@ -113,6 +168,7 @@ export function DiaryWeekStrip({
   today: string;
   members: readonly { id: LedgerPartyShortcode; name: string }[];
   weeks: readonly { data?: DiaryWeekOut; isError: boolean }[];
+  loggedSelectedDate?: boolean;
   from: string;
   onSelect: (date: string) => void;
 }) {
@@ -188,67 +244,13 @@ export function DiaryWeekStrip({
                 aria-hidden="true"
                 className="mt-1 grid w-full max-w-16 gap-0.5"
               >
-                {details.map(({ id, day }) => {
-                  const target = day?.targets?.kcal ?? 0;
-                  const actual = bounds(day?.nutrition.kcal);
-                  const projected = bounds(day?.projectedNutrition.kcal);
-                  const hasTarget =
-                    target > 0 && (actual != null || projected != null);
-                  const eaten = hasTarget
-                    ? Math.min(target, actual?.lower ?? 0)
-                    : (day?.eaten ?? 0);
-                  const spread =
-                    hasTarget && actual
-                      ? Math.max(0, Math.min(target, actual.upper) - eaten)
-                      : 0;
-                  const planned = !day?.planned
-                    ? 0
-                    : hasTarget
-                      ? Math.max(
-                          0,
-                          Math.min(target, projected?.upper ?? 0) -
-                            (eaten + spread),
-                        )
-                      : day.planned;
-                  return (
-                    <span
-                      key={id}
-                      className="flex h-1 overflow-hidden rounded-full bg-border/55"
-                    >
-                      {day ? (
-                        <>
-                          <span
-                            className="bg-primary"
-                            style={{ flexGrow: eaten }}
-                          />
-                          {spread > 0 ? (
-                            <span
-                              className="bg-primary/60"
-                              style={{ flexGrow: spread }}
-                            />
-                          ) : null}
-                          <span
-                            className="bg-primary/35"
-                            style={{ flexGrow: planned }}
-                          />
-                          {hasTarget ? (
-                            <span
-                              style={{
-                                flexGrow: Math.max(
-                                  0,
-                                  target - eaten - spread - planned,
-                                ),
-                              }}
-                            />
-                          ) : null}
-                          {eaten + planned === 0 && day.review ? (
-                            <span className="w-full bg-border" />
-                          ) : null}
-                        </>
-                      ) : null}
-                    </span>
-                  );
-                })}
+                {details.map(({ id, day }) => (
+                  <DayProgressBar
+                    key={id}
+                    day={day}
+                    loggedFallback={selected && loggedSelectedDate}
+                  />
+                ))}
               </span>
             ) : null}
             {completeness ? (
@@ -261,6 +263,14 @@ export function DiaryWeekStrip({
               >
                 <span className="sm:hidden">{completeness.short}</span>
                 <span className="hidden sm:inline">{completeness.label}</span>
+              </span>
+            ) : selected && loggedSelectedDate ? (
+              <span
+                aria-hidden="true"
+                className="min-h-4 max-w-full truncate text-2xs"
+              >
+                <span className="sm:hidden">Logged</span>
+                <span className="hidden sm:inline">Food logged</span>
               </span>
             ) : null}
           </button>

@@ -242,8 +242,10 @@ struct RecipeWorkflowView: View {
         return SheetCard {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Last time · \(latest.date.rawValue)")
-                        .cubbyEyebrow()
+                    Text(
+                        "Last time · \(DatePresentation.format(day: latest.date.rawValue, as: .weekdayMonthDay) ?? latest.date.rawValue)"
+                    )
+                    .cubbyEyebrow()
                     Spacer(minLength: CubbyTokens.Space.sm)
                     Text(summaryParts.joined(separator: " · "))
                         .font(.cubbyData)
@@ -282,7 +284,7 @@ struct RecipeWorkflowView: View {
                         .onSubmit(applyCustom)
                         .accessibilityIdentifier("recipe.workflow.custom")
                     Button("Apply", action: applyCustom)
-                        .disabled(Double(customText) == nil)
+                        .disabled(CoachingFormat.parseDecimal(customText) == nil)
                     Button("Cancel") {
                         customOpen = false
                         customText = ""
@@ -292,12 +294,24 @@ struct RecipeWorkflowView: View {
             // The other two ways to scale stay one tap away instead of permanently open.
             HStack(spacing: CubbyTokens.Space.md) {
                 if !customOpen {
-                    Button("Custom scale…") { customOpen = true }
-                        .accessibilityIdentifier("recipe.workflow.customOpen")
+                    Button {
+                        customOpen = true
+                    } label: {
+                        Text("Custom scale…")
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("recipe.workflow.customOpen")
                 }
                 if !weightOpen {
-                    Button("Scale to a total weight…") { weightOpen = true }
-                        .accessibilityIdentifier("recipe.workflow.weightOpen")
+                    Button {
+                        weightOpen = true
+                    } label: {
+                        Text("Scale to a total weight…")
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("recipe.workflow.weightOpen")
                 }
             }
             .buttonStyle(.borderless)
@@ -321,7 +335,7 @@ struct RecipeWorkflowView: View {
                 .onSubmit(applyWeight)
                 .accessibilityIdentifier("recipe.workflow.weight")
                 Button("Apply", action: applyWeight)
-                    .disabled(Double(weightText) == nil)
+                    .disabled(CoachingFormat.parseDecimal(weightText) == nil)
             }
         } else if coverageLoaded {
             Text("No weight conversion yet — add a unit mapping to scale by weight.")
@@ -332,7 +346,7 @@ struct RecipeWorkflowView: View {
     }
 
     private func applyWeight() {
-        guard let target = Double(weightText), let baseWeight else { return }
+        guard let target = CoachingFormat.parseDecimal(weightText), let baseWeight else { return }
         factor = RecipeScaling.factor(
             forTotalWeight: target, scaledWeight: baseWeight * factor, currentFactor: factor)
         weightText = ""
@@ -347,7 +361,7 @@ struct RecipeWorkflowView: View {
     }
 
     private func applyCustom() {
-        guard let value = Double(customText) else { return }
+        guard let value = CoachingFormat.parseDecimal(customText) else { return }
         // The clamp (finite, positive, floored) is Rust's, not a Swift rule.
         factor = RecipeScaling.clamp(value)
         customText = ""
@@ -378,7 +392,9 @@ struct RecipeCoverageSection: View {
                 ReportBlocksView(report: presentation, host: nil, model: model)
                     .transformPreference(DetailSectionEmpty.self) { $0 = false }
             } else if let failure = model?.failure {
-                Text(failure).foregroundStyle(.secondary)
+                InlineLoadFailure(message: failure) {
+                    await model?.refresh()
+                }
             } else {
                 LoadingIndicator(label: "Loading")
             }

@@ -140,9 +140,14 @@ export function CalendarRangeBar({
           {calendarRangeSummary(range, summaries, today)}
         </span>
       </output>
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-1 pointer-coarse:gap-2">
         {onPlanMeals ? (
-          <Button type="button" size="xs" onClick={onPlanMeals}>
+          <Button
+            type="button"
+            size="xs"
+            mobileSize="touch"
+            onClick={onPlanMeals}
+          >
             Plan meals…
           </Button>
         ) : null}
@@ -151,6 +156,7 @@ export function CalendarRangeBar({
             type="button"
             size="xs"
             variant="outline"
+            mobileSize="touch"
             onClick={onNewProject}
           >
             New project…
@@ -161,6 +167,7 @@ export function CalendarRangeBar({
             type="button"
             size="xs"
             variant="outline"
+            mobileSize="touch"
             onClick={onOpenAsList}
           >
             {openLabel}
@@ -170,6 +177,7 @@ export function CalendarRangeBar({
           type="button"
           size="icon-xs"
           variant="ghost"
+          mobileSize="touch"
           aria-label="Clear selected days"
           aria-keyshortcuts="Escape"
           title="Clear selection (Esc)"

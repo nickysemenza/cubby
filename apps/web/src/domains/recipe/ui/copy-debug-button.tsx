@@ -32,6 +32,7 @@ export function CopyDebugButton({
       size="xs"
       className="px-1 text-xs text-muted-foreground hover:text-foreground"
       title={title}
+      aria-label={label ? undefined : copied ? toastLabel : title}
       onClick={async (e) => {
         e.stopPropagation();
         if (!(await copyTextWithToast(getText(), toastLabel))) return;
@@ -39,9 +40,9 @@ export function CopyDebugButton({
       }}
     >
       {copied ? (
-        <CheckIcon className="size-3" />
+        <CheckIcon className="size-3" aria-hidden />
       ) : (
-        <CopyIcon className="size-3" />
+        <CopyIcon className="size-3" aria-hidden />
       )}
       {label}
     </Button>

@@ -156,7 +156,7 @@ function CatalogItemButton({
       title={item.title ?? item.label}
       onClick={item.onSelect}
       className={cn(
-        "flex w-full items-center justify-between gap-1.5 rounded-control px-2 py-1 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11",
+        "flex w-full items-center justify-between gap-1.5 rounded-control px-2 py-1 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 pointer-coarse:min-h-11",
         active
           ? "bg-well font-medium text-foreground-strong"
           : "text-foreground hover:bg-fill-1 active:bg-fill-2",

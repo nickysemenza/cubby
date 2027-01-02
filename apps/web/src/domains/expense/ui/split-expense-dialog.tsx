@@ -595,7 +595,7 @@ function SplitTotals({
       : null;
   const resolvedBasis = result?.lineBasis ?? lineBasis;
   return (
-    <Stack gap="tight" className="border-t border-[var(--border)] pt-2">
+    <Stack gap="tight" className="border-t border-border pt-2">
       <Row align="center" justify="between" gap="sm">
         <span className="text-sm text-muted-foreground">Parts total</span>
         <span className="font-mono text-sm tabular-nums">
@@ -739,10 +739,9 @@ function ExpenseSplitReview({
       size="xl"
       title={start.data?.title ?? `Split "${expense.name}"`}
       description={start.data?.description ?? "Loading…"}
-      error={start.isError ? String(start.error) : undefined}
       primary={{
         label: `Split into ${parts.length}`,
-        pendingLabel: "Splitting...",
+        pendingLabel: "Splitting…",
         pending: splitMutation.isPending,
         disabled: blocked || start.data === undefined,
         onClick: async () => {
@@ -764,6 +763,9 @@ function ExpenseSplitReview({
         },
       }}
     >
+      {start.isError ? (
+        <QueryError query={start} title="expense split" />
+      ) : null}
       {check.isError && !hasAmountError && !check.isFetching ? (
         <QueryError query={check} title="split check" />
       ) : null}

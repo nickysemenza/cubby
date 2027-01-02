@@ -55,14 +55,14 @@ function TabsList({
         <TabsPrimitive.Indicator
           aria-hidden="true"
           className={cn(
-            "pointer-events-none absolute top-0 left-0 z-0 h-(--active-tab-height) w-(--active-tab-width) translate-x-(--active-tab-left) translate-y-(--active-tab-top) bg-sheet shadow-sheet transition-[translate,width,height] duration-(--brand-motion-standard) ease-cozy group-data-vertical/tabs:hidden",
+            "pointer-events-none absolute top-0 left-0 z-0 h-(--active-tab-height) w-(--active-tab-width) translate-x-(--active-tab-left) translate-y-(--active-tab-top) bg-sheet shadow-sheet group-data-vertical/tabs:hidden",
             variant === "pill" ? "rounded-full" : "rounded-inner-control",
           )}
         />
       )}
       {children}
       {variant === "line" && (
-        <TabsPrimitive.Indicator className="absolute bottom-0 left-0 h-0.5 w-(--active-tab-width) translate-x-(--active-tab-left) rounded-full bg-primary transition-[translate,width] duration-(--brand-motion-standard) ease-move group-data-vertical/tabs:hidden" />
+        <TabsPrimitive.Indicator className="absolute bottom-0 left-0 h-0.5 w-(--active-tab-width) translate-x-(--active-tab-left) rounded-full bg-primary group-data-vertical/tabs:hidden" />
       )}
     </TabsPrimitive.List>
   );
@@ -102,8 +102,8 @@ function TabsTrigger({
         <span
           data-slot="tabs-count"
           className={cn(
-            "font-mono text-xs font-normal tabular-nums text-muted-foreground",
-            count === 0 && "opacity-55"
+            "font-mono text-xs font-normal tabular-nums",
+            count === 0 ? "text-muted-foreground" : "text-foreground-secondary",
           )}
         >
           {formatCount(count)}

@@ -26,9 +26,11 @@ package struct SpendingImpactReview: View {
     @State private var reviewRevision = 0
     @State private var review: Review?
     @State private var inverse: SpendingClassificationReviewApplyInputRequest?
-    @State private var busy = false
+    @State private var busyLabel: String?
     @State private var failure: String?
     @State private var saved: String?
+
+    private var busy: Bool { busyLabel != nil }
 
     package init(expense: EntityRow, inspection: FieldInspection? = nil) {
         self.expense = expense
@@ -69,20 +71,20 @@ package struct SpendingImpactReview: View {
                             Text("Explicit line categories stay in place.").font(.caption)
                         }
                     }
-                    Button(category?.title ?? "Choose category") { picker = true }
+                    CubbyButton(category?.title ?? "Choose category", role: .secondary) { picker = true }
                     if canReset {
-                        Button("Preview reset to defaults") {
+                        CubbyButton("Preview reset to defaults", role: .secondary) {
                             category = nil
                             resetReview()
                             Task { await preview() }
                         }
                     }
                     if category != nil {
-                        Button("Preview impact") { Task { await preview() } }
+                        CubbyButton("Preview impact", role: .secondary) { Task { await preview() } }
                     }
                     if let review {
                         impact(review.result)
-                        Button("Save reviewed change") {
+                        CubbyButton("Save reviewed change", role: .primary) {
                             Task {
                                 guard review.revision == reviewRevision else { return }
                                 await apply(review.input, undo: false)
@@ -90,16 +92,19 @@ package struct SpendingImpactReview: View {
                         }
                     }
                     if category != nil || review != nil {
-                        Button("Cancel review") {
-                            category = nil; resetReview()
+                        CubbyButton("Cancel review", role: .quiet) {
+                            category = nil
+                            resetReview()
                         }
                     }
                     if let saved { Text(saved).font(.caption) }
                     if let inverse, review == nil {
-                        Button("Undo last change") { Task { await apply(inverse, undo: true) } }
+                        CubbyButton("Undo last change", role: .secondary) {
+                            Task { await apply(inverse, undo: true) }
+                        }
                     }
-                    if busy { LoadingIndicator.spinner(label: "Updating spending category") }
-                    if let failure { Text(failure).foregroundStyle(CubbyTokens.destructive) }
+                    if let busyLabel { LoadingIndicator.spinner(label: busyLabel) }
+                    if let failure { ActionFailureNotice(message: failure) }
                 }
                 .disabled(busy)
                 .sheet(isPresented: $picker) {
@@ -108,6 +113,10 @@ package struct SpendingImpactReview: View {
                         resetReview()
                     }
                 }
+            }
+            .onChange(of: saved) { _, next in
+                guard let next else { return }
+                AccessibilityNotification.Announcement(next).post()
             }
             .onChange(of: busy || category != nil || review != nil, initial: true) { _, dirty in
                 inspection?.categoryDraft = dirty
@@ -168,8 +177,8 @@ package struct SpendingImpactReview: View {
 
     private func preview() async {
         guard !busy, category != nil || canReset else { return }
-        busy = true
-        defer { busy = false }
+        busyLabel = "Previewing impact…"
+        defer { busyLabel = nil }
         resetReview()
         let submitted = request
         let revision = reviewRevision
@@ -187,8 +196,8 @@ package struct SpendingImpactReview: View {
 
     private func apply(_ input: SpendingClassificationReviewApplyInputRequest, undo: Bool) async {
         guard !busy else { return }
-        busy = true
-        defer { busy = false }
+        busyLabel = undo ? "Undoing change…" : "Saving change…"
+        defer { busyLabel = nil }
         failure = nil
         do {
             let result = try await appModel.client.applySpendingClassification(input)
@@ -224,7 +233,12 @@ package struct SpendingImpactReview: View {
     @ViewBuilder private func impact(_ result: SpendingClassificationReviewPreview) -> some View {
         let records = result.records ?? []
         let overrides = records.filter { $0.outcome == .preserved }
-        Text("\(result.changedExpenseCount) of \(result.expenseCount) expenses change").monospacedDigit()
+        Text(
+            result.expenseCount == 1
+                ? "\(result.changedExpenseCount) of 1 expense changes"
+                : "\(result.changedExpenseCount) of \(result.expenseCount) expenses change"
+        )
+        .monospacedDigit()
         if category == nil { Text("Clear the assignment and use eligible defaults.").font(.caption) }
         if result.unpricedExpenseCount > 0 { Text("\(result.unpricedExpenseCount) unpriced").font(.caption) }
         if let counts = result.recordCounts, max(counts.changed, counts.preserved, counts.assignment) > 100 {

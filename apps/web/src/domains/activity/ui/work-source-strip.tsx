@@ -2,6 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { formatCount } from "~/lib/number-format";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -104,48 +106,57 @@ export function WorkSourceStrip({
   const selected = sources.filter((source) => source.resource === resource);
   return (
     <div className="grid min-w-0 gap-2">
-      <fieldset
-        aria-label="Sources"
-        className="m-0 flex min-w-0 gap-2 overflow-x-auto border-0 border-b border-hairline-soft p-0 pb-1"
-      >
-        {[...names].map((name) => {
-          const current = sources
-            .filter((source) => source.resource === name)
-            .sort((a, b) => sourceSeverity(a) - sourceSeverity(b));
-          const status = current[0];
-          const warning = isSourceWarning(status);
-          const count = counts.get(name);
-          const subtitle = sourceChipSubtitle(status, count, coverage);
-          return (
-            <button
-              key={name}
-              type="button"
-              aria-pressed={resource === name}
-              onClick={() => onFilter(resource === name ? undefined : name)}
-              className="flex min-h-11 shrink-0 flex-col items-start justify-center rounded-chip px-3 py-2 text-left hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-fill-2"
-            >
-              <span className="text-xs font-semibold text-foreground-strong">
-                {name}
-                {count !== undefined && (
-                  <span className="ml-2 font-mono text-muted-foreground">
-                    {count}
-                  </span>
-                )}
-              </span>
-              <small
-                className={cn(
-                  "text-xs",
-                  warning
-                    ? "font-medium text-warning-ink"
-                    : "text-muted-foreground",
-                )}
+      <div className="relative min-w-0">
+        <fieldset
+          aria-label="Sources"
+          className="m-0 flex min-w-0 gap-2 overflow-x-auto border-0 border-b border-hairline-soft p-0 pr-6 pb-1"
+        >
+          {[...names].map((name) => {
+            const current = sources
+              .filter((source) => source.resource === name)
+              .sort((a, b) => sourceSeverity(a) - sourceSeverity(b));
+            const status = current[0];
+            const warning = isSourceWarning(status);
+            const count = counts.get(name);
+            const subtitle = sourceChipSubtitle(status, count, coverage);
+            return (
+              <button
+                key={name}
+                type="button"
+                aria-pressed={resource === name}
+                onClick={() => onFilter(resource === name ? undefined : name)}
+                className="flex min-h-11 shrink-0 flex-col items-start justify-center rounded-control px-3 py-2 text-left outline-none hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-pressed:bg-fill-2"
               >
-                {subtitle}
-              </small>
-            </button>
-          );
-        })}
-      </fieldset>
+                <span className="text-xs font-semibold text-foreground-strong">
+                  {name}
+                  {count !== undefined && (
+                    <span className="ml-2 font-mono text-muted-foreground tabular-nums">
+                      {formatCount(count)}
+                    </span>
+                  )}
+                </span>
+                <small
+                  className={cn(
+                    "inline-flex items-center gap-1 text-xs",
+                    warning
+                      ? "font-medium text-warning-ink"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {warning ? (
+                    <WarningIcon aria-hidden className="size-3 shrink-0" />
+                  ) : null}
+                  {subtitle}
+                </small>
+              </button>
+            );
+          })}
+        </fieldset>
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-canvas to-transparent"
+        />
+      </div>
       {resource && (
         <div className="grid gap-2 rounded-sheet border border-hairline-soft px-3 py-2 text-sm">
           {selected.map((source) => (

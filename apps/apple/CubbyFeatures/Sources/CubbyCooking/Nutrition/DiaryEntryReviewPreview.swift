@@ -43,9 +43,16 @@ struct DiaryEntryReviewPreview: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(row.before.name)
                 .font(.headline)
-            Text(DiaryEntryReviewFormat.context(row.eater.name, row.date.rawValue, actionLabel(row.action)))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Text(
+                DiaryEntryReviewFormat.context(
+                    row.eater.name,
+                    DatePresentation.format(day: row.date.rawValue, as: .weekdayMonthDay)
+                        ?? row.date.rawValue,
+                    actionLabel(row.action)
+                )
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
             if let after = row.after, row.action == .relink {
                 if row.before.name != after.name {
                     DiaryEntryReviewComparison(label: "Food", before: row.before.name, after: after.name)
@@ -80,9 +87,14 @@ struct DiaryEntryReviewPreview: View {
 
     private func dayReview(_ day: DiaryEntryDayImpact) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            Text(DiaryEntryReviewFormat.context(day.eater.name, day.date.rawValue))
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
+            Text(
+                DiaryEntryReviewFormat.context(
+                    day.eater.name,
+                    DatePresentation.format(day: day.date.rawValue, as: .weekdayMonthDay) ?? day.date.rawValue
+                )
+            )
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
 
             if day.actual == day.projected {
                 totalsReview("Eaten and projected", change: day.actual)
@@ -283,15 +295,11 @@ enum DiaryEntryReviewFormat {
     }
 
     static func number(from input: String) -> Double? {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let separator = Locale.current.decimalSeparator ?? "."
-        let normalized = text.replacingOccurrences(of: separator, with: ".")
-        guard let value = Double(normalized), value.isFinite else { return nil }
-        return value
+        CoachingFormat.parseDecimal(input)
     }
 
     static func decimal(_ value: Double) -> String {
-        value.formatted(.number.precision(.significantDigits(1...12)))
+        ValueFormat.count(value, maxFractionDigits: 2)
     }
 
     static func nutrient(_ value: Double?, item: NutrientCatalogItem) -> String {

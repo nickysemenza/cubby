@@ -59,9 +59,14 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
 import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
 import { Button } from "~/ui/primitives/button";
+import { Input } from "~/ui/primitives/input";
 import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 import type { EntityGraphLens } from "./entity-reference-graph";
 
@@ -189,18 +194,16 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
   return (
     <div
       className={cn(
-        "relative flex h-full w-full flex-col overflow-hidden rounded-xl border bg-card text-foreground shadow-xs transition-[opacity,border-color,box-shadow] duration-150",
+        "relative flex h-full w-full flex-col overflow-hidden rounded-sheet border bg-sheet text-foreground transition-opacity duration-(--brand-motion-fast) ease-cozy",
         data.isSelectable && "cursor-pointer",
         isUnhealthy &&
           (isSelected
-            ? "border-destructive shadow-sm ring-2 ring-destructive/55"
+            ? "border-destructive ring-2 ring-destructive/55"
             : "border-destructive ring-2 ring-destructive/30"),
-        !isUnhealthy &&
-          isSelected &&
-          "border-primary shadow-sm ring-2 ring-primary/35",
+        !isUnhealthy && isSelected && "border-primary ring-2 ring-primary/35",
         !isUnhealthy &&
           !isSelected &&
-          (isHovered ? "border-primary/60 shadow-sm" : "border-border"),
+          (isHovered ? "border-primary/60" : "border-border"),
         isSpotlightDimmed
           ? "opacity-25"
           : isHealthDimmed
@@ -209,11 +212,13 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
       )}
       onMouseEnter={() => actions.onHoverNode(id)}
       onMouseLeave={() => actions.onHoverNode(undefined)}
+      onFocus={() => actions.onHoverNode(id)}
+      onBlur={() => actions.onHoverNode(undefined)}
     >
       <HiddenNodeHandles />
 
       <div
-        className="h-0.75 w-full shrink-0"
+        className="h-1 w-full shrink-0"
         style={{ backgroundColor: accentColor }}
         aria-hidden
       />
@@ -224,7 +229,7 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
             className={cn(
               "flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/50",
               isUnhealthy
-                ? "bg-destructive/12 text-destructive"
+                ? "bg-destructive-surface text-destructive"
                 : cn(color.bg, color.text),
             )}
           >
@@ -247,7 +252,7 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
               </span>
               {isUnhealthy ? (
                 <span
-                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-full bg-destructive/15 px-1.5 py-0.5 text-2xs font-semibold text-destructive"
+                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-full bg-destructive-surface px-1.5 py-0.5 text-2xs font-semibold text-destructive"
                   title="Referential-integrity findings"
                 >
                   <WarningIcon
@@ -361,7 +366,7 @@ const SchemaRelationEdge = memo(function SchemaRelationEdge({
     strokeWidth: isActive ? 2 : isHealthWarning ? 1.75 : 1.35,
     opacity: isDimmed ? 0.12 : isActive ? 0.95 : isHealthWarning ? 0.65 : 0.42,
     transition:
-      "opacity 150ms ease, stroke 150ms ease, stroke-width 150ms ease",
+      "opacity var(--brand-motion-fast) var(--brand-ease-cozy), stroke var(--brand-motion-fast) var(--brand-ease-cozy)",
   };
 
   const showLabel =
@@ -404,10 +409,10 @@ const SchemaRelationEdge = memo(function SchemaRelationEdge({
               className={cn(
                 "inline-flex max-w-48 items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium shadow-xs",
                 isHealthWarning
-                  ? "border-destructive/60 bg-card/95 text-destructive"
+                  ? "border-destructive bg-destructive-surface text-destructive"
                   : isEdgeHovered
                     ? "border-primary bg-primary text-primary-foreground shadow-sm"
-                    : "border-primary/50 bg-card/95 text-foreground",
+                    : "border-primary/50 bg-sheet text-foreground",
               )}
             >
               <span className="truncate font-mono">{data.relationKey}</span>
@@ -471,7 +476,7 @@ function SchemaCanvasDock({
       <div
         role="toolbar"
         aria-label="Schema graph controls"
-        className="flex flex-wrap items-center gap-1 rounded-xl bg-card/95 p-1 text-card-foreground shadow-sm ring-1 ring-border backdrop-blur-sm"
+        className="flex flex-wrap items-center gap-1 rounded-sheet bg-sheet p-1 text-card-foreground shadow-overlay ring-1 ring-border"
       >
         <fieldset
           className="m-0 flex items-center gap-0.5 border-0 p-0"
@@ -482,7 +487,6 @@ function SchemaCanvasDock({
               key={option.value}
               variant={layoutMode === option.value ? "secondary" : "ghost"}
               size="sm"
-              mobileSize="compact"
               aria-label={option.label}
               aria-pressed={layoutMode === option.value}
               onClick={() => onLayoutModeChange(option.value)}
@@ -511,7 +515,6 @@ function SchemaCanvasDock({
             <Button
               variant="ghost"
               size="sm"
-              mobileSize="compact"
               aria-label="Fit all entities"
               onClick={onFitAll}
               className="gap-1 px-2 text-2xs"
@@ -529,7 +532,7 @@ function SchemaCanvasDock({
             className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
             aria-hidden
           />
-          <input
+          <Input
             type="search"
             value={filterQuery}
             onChange={(event) => onFilterQueryChange(event.target.value)}
@@ -544,17 +547,19 @@ function SchemaCanvasDock({
             }}
             placeholder="Spotlight entity…"
             aria-label="Spotlight entity on schema graph"
-            className="h-7 w-32 rounded-lg border border-border/80 bg-background/80 pr-7 pl-7 text-2xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:ring-1 focus:ring-primary/40 focus:outline-none @min-[560px]:w-40"
+            className="h-7 w-32 rounded-control pr-7 pl-7 text-2xs max-sm:text-base @min-[560px]:w-40"
           />
           {hasFilter ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-xs"
               aria-label="Clear spotlight filter"
               onClick={() => onFilterQueryChange("")}
-              className="absolute right-1.5 inline-flex size-4 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="absolute right-0.5 text-muted-foreground"
             >
               <CloseIcon className="size-3" aria-hidden />
-            </button>
+            </Button>
           ) : null}
         </div>
 
@@ -854,7 +859,7 @@ export function EntityReferenceFlowCanvas({
       padding: "6.14%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.25,
-      duration,
+      duration: prefersReducedMotion() ? 0 : duration,
     });
   }, []);
 
@@ -880,7 +885,7 @@ export function EntityReferenceFlowCanvas({
       padding: "10%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.2,
-      duration: 240,
+      duration: prefersReducedMotion() ? 0 : 240,
     });
   }, [filterMatches, flowNodes]);
 
@@ -924,7 +929,7 @@ export function EntityReferenceFlowCanvas({
       <SchemaFlowActionsContext.Provider value={actions}>
         <SchemaFlowInteractionContext.Provider value={interaction}>
           <ReactFlow<SchemaEntityFlowNode, SchemaRelationFlowEdge>
-            className="opacity-0 transition-opacity duration-200 ease-out data-[ready=true]:opacity-100 motion-reduce:transition-none"
+            className="opacity-0 transition-opacity duration-(--brand-motion-standard) ease-cozy data-[ready=true]:opacity-100 motion-reduce:transition-none"
             data-ready={ready}
             forceColorMode={colorScheme}
             nodes={flowNodes}
@@ -942,6 +947,21 @@ export function EntityReferenceFlowCanvas({
             onNodeClick={(_, node) => {
               onSelect?.(node.data.entity);
             }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              const nodeEl =
+                event.target instanceof Element
+                  ? event.target.closest<HTMLElement>(
+                      ".react-flow__node[data-id]",
+                    )
+                  : null;
+              const nodeId = nodeEl?.dataset.id;
+              const matched = nodeId ? entityById.get(nodeId) : undefined;
+              if (matched) {
+                event.preventDefault();
+                onSelect?.(matched);
+              }
+            }}
             onEdgeMouseEnter={(_, edge) => setHoveredEdgeId(edge.id)}
             onEdgeMouseLeave={() => setHoveredEdgeId(undefined)}
             nodesConnectable={false}
@@ -957,10 +977,20 @@ export function EntityReferenceFlowCanvas({
             <SchemaCanvasDock
               layoutMode={layoutMode}
               onLayoutModeChange={handleLayoutModeChange}
-              onZoomIn={() => void flowRef.current?.zoomIn({ duration: 160 })}
-              onZoomOut={() => void flowRef.current?.zoomOut({ duration: 160 })}
+              onZoomIn={() =>
+                void flowRef.current?.zoomIn({
+                  duration: prefersReducedMotion() ? 0 : 160,
+                })
+              }
+              onZoomOut={() =>
+                void flowRef.current?.zoomOut({
+                  duration: prefersReducedMotion() ? 0 : 160,
+                })
+              }
               onZoomReset={() =>
-                void flowRef.current?.zoomTo(1, { duration: 180 })
+                void flowRef.current?.zoomTo(1, {
+                  duration: prefersReducedMotion() ? 0 : 180,
+                })
               }
               onFitAll={() => fitAll(240)}
               filterQuery={filterQuery}

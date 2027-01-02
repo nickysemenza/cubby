@@ -116,7 +116,7 @@ private struct PhotoMealShelfCard: View {
                         actions?.onAddCard(card, card)
                     }
                 } label: {
-                    Text(isAdding ? "Adding…" : actionTitle).lineLimit(1)
+                    Text(isAdding ? "Adding…" : actionTitle)
                 }
                 .buttonStyle(.cubby(card.isNew ? .quiet : .primary, fullWidth: true))
                 .disabled(isAdding)
@@ -125,7 +125,7 @@ private struct PhotoMealShelfCard: View {
             }
             .padding(CubbyTokens.Space.sm)
         }
-        .frame(width: width)
+        .frame(width: min(width, 320))
         .clipShape(.rect(cornerRadius: CubbyTokens.Radius.sheet))
         .sunroomSurface(.sheet)
         .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }

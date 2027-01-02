@@ -54,7 +54,10 @@ function ProgressCell({
         className="shrink-0"
       />
       {note ? (
-        <span className="min-w-0 truncate text-sm text-muted-foreground">
+        <span
+          className="min-w-0 truncate text-sm text-muted-foreground"
+          title={note}
+        >
           · {note}
         </span>
       ) : null}

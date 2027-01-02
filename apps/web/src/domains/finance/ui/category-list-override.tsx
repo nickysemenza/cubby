@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
+import { unpricedExpensesText } from "~/domains/expense/ui/expense-summary-metrics";
 import { SuggestedSpendNote } from "~/domains/expense/ui/suggested-spend";
 import { CategorySpendingRemainders } from "~/domains/finance/ui/category-spending-remainders";
 import { CategoryWorkspaceArrangement } from "~/domains/finance/ui/category-workspace-arrangement";
@@ -17,7 +18,7 @@ import {
   type EntityListOverrideResult,
 } from "~/entity/list-columns/types";
 import type { EntityListParamsByEntity } from "~/entity/model/list-contracts";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -103,14 +104,31 @@ export function defineCategoryListOverride<E extends CategoryEntity>({
                     const suggested = spending.totals?.suggestedCents.get(
                       row.original.id,
                     );
+                    const unpricedCount =
+                      spending.totals?.unpricedCounts.get(row.original.id) ?? 0;
+                    const unpricedSummary =
+                      unpricedCount > 0
+                        ? unpricedExpensesText({
+                            actual: 0,
+                            committed: 0,
+                            credits: 0,
+                            net: value,
+                            unpricedCount,
+                          })
+                        : null;
                     return (
                       <>
                         {formatCurrency(value, 2, {
                           fixedCents: true,
                         })}
-                        {spending.totals?.incomplete.has(row.original.id)
-                          ? " + unknown"
-                          : ""}
+                        {unpricedCount > 0 && (
+                          <span
+                            title={unpricedSummary ?? undefined}
+                            className="ml-1.5 text-2xs text-warning-ink"
+                          >
+                            +{formatCount(unpricedCount)} unpriced
+                          </span>
+                        )}
                         <SuggestedSpendNote
                           amount={
                             suggested === undefined ? null : suggested / 100

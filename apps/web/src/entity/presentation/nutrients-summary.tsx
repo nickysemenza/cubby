@@ -58,7 +58,9 @@ export function NutrientsSummary({
             <span className="font-medium text-slate">
               {label.toUpperCase()}
             </span>
-            <span className="text-highlight">{trimAmount(value)}</span>
+            <span className="text-highlight tabular-nums">
+              {trimAmount(value)}
+            </span>
             <span className="text-muted-foreground">{unit}</span>
           </span>
         );

@@ -40,8 +40,10 @@ struct EntityTableTitleCell: View {
     var shortcode: String? = nil
     var domain: AppDomain? = nil
     var people: [PersonIdentity] = []
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let lineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 1
         HStack(spacing: CubbyTokens.Space.sm) {
             if !people.isEmpty, emoji?.isEmpty ?? true {
                 PeopleMark(people: people, size: EntityTableLayout.thumbnailSize)
@@ -54,21 +56,34 @@ struct EntityTableTitleCell: View {
                 Text(title)
                     .font(.body.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(lineLimit)
+                    .truncationMode(.tail)
                 if shortcode != nil || subtitle != nil {
-                    HStack(spacing: CubbyTokens.Space.xs) {
-                        if let shortcode {
-                            Text(shortcode).font(.caption.monospaced())
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            metadataLabels
                         }
-                        if let subtitle {
-                            Text(subtitle).font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    } else {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            metadataLabels
                         }
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     }
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
             }
             .layoutPriority(1)
         }
-        .lineLimit(1)
-        .truncationMode(.tail)
+    }
+
+    @ViewBuilder private var metadataLabels: some View {
+        if let shortcode {
+            Text(shortcode).font(.caption.monospaced())
+        }
+        if let subtitle {
+            Text(subtitle).font(.caption)
+        }
     }
 }

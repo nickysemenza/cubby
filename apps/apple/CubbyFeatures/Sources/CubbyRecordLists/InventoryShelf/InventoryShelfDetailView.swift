@@ -8,6 +8,7 @@
 
     struct InventoryShelfDetailView: View {
         @Environment(AppModel.self) private var appModel
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         @Environment(\.dismiss) private var dismiss
 
         let writes: InventoryShelfWriteModel
@@ -104,7 +105,11 @@
                     }
                     linkedRecords
                 }
-                .padding(CubbyTokens.Space.xl)
+                .padding(
+                    .horizontal,
+                    horizontalSizeClass == .compact ? CubbyTokens.Space.md : CubbyTokens.Space.xl
+                )
+                .padding(.vertical, CubbyTokens.Space.lg)
                 .frame(maxWidth: 530)
                 .frame(maxWidth: .infinity)
             }
@@ -506,7 +511,9 @@
                         .multilineTextAlignment(.trailing)
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                 } else if section != .tags && (section != .identity || item.isApparel) {
-                    Text("—").foregroundStyle(CubbyTokens.foregroundSecondary)
+                    Text("—")
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .accessibilityLabel("Not set")
                 }
                 if editable {
                     Image(.edit)
@@ -526,7 +533,7 @@
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(editLabel ?? "Edit \(title.lowercased())")
-                .accessibilityValue(display ?? "")
+                .accessibilityValue(display ?? "Not set")
             } else {
                 label.accessibilityElement(children: .combine)
             }

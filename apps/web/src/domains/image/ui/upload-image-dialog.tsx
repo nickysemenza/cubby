@@ -70,6 +70,7 @@ export function UploadImageDialog({
   const [url, setUrl] = useState("");
   const { uploadFile, isUploading } = useImageUpload(operations);
   const [drafts, setDrafts] = useState<UploadDraft[]>([]);
+  const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const [viewingDraftIndex, setViewingDraftIndex] = useState<number | null>(
     null,
   );
@@ -110,6 +111,7 @@ export function UploadImageDialog({
       const result = await uploadFile(draft.file, draft.uploadedImage);
       if (result.state === "complete") {
         clearDraft(draft.id);
+        setStatusAnnouncement(`${result.image.filename} uploaded.`);
         void invalidateOperationTags(queryClient, ripple.image);
         toast.success(`${result.image.filename} uploaded.`);
         return;
@@ -118,6 +120,7 @@ export function UploadImageDialog({
         clearDraft(draft.id);
         return;
       }
+      setStatusAnnouncement(`${draft.filename} upload failed.`);
       setDrafts((items) =>
         items.map((item) =>
           item.id === draft.id
@@ -195,8 +198,11 @@ export function UploadImageDialog({
         }}
       >
         <Stack gap="md">
-          <Stack gap="xs">
-            <Label>From your device</Label>
+          <output className="sr-only">{statusAnnouncement}</output>
+          <fieldset className="space-y-1.5">
+            <legend className="text-sm leading-none font-medium">
+              From your device
+            </legend>
             <FileDropField
               accept="image/*"
               label="Choose images"
@@ -213,34 +219,35 @@ export function UploadImageDialog({
                 className="mt-2"
                 onSelect={(_draft, index) => setViewingDraftIndex(index)}
                 renderOverlay={(draft) => (
-                  <div className="absolute inset-x-1 bottom-1 z-20 flex items-center justify-between gap-1 rounded bg-background/90 p-1 text-xs">
-                    <span>
-                      {draft.state === "uploading"
-                        ? "Uploading…"
-                        : "Upload failed"}
-                    </span>
-                    <div className="flex gap-1">
+                  <>
+                    <RemoveButton
+                      type="button"
+                      size="icon-sm"
+                      aria-label={`Remove ${draft.filename}`}
+                      onClick={() => removeDraft(draft.id)}
+                      disabled={draft.state === "uploading"}
+                      className="absolute top-1 right-1 z-20 bg-sheet/95"
+                    />
+                    <div className="absolute inset-x-1 bottom-1 z-20 flex items-center justify-between gap-1 rounded-chip border border-border bg-sheet/95 p-1 text-xs">
+                      <span className="truncate">
+                        {draft.state === "uploading"
+                          ? "Uploading…"
+                          : "Upload failed"}
+                      </span>
                       {draft.state === "failed" ? (
                         <Button
                           type="button"
                           size="sm"
                           variant="secondary"
+                          aria-label={`Retry uploading ${draft.filename}`}
                           onClick={() => void uploadDraft(draft)}
                           disabled={busy}
                         >
                           Retry
                         </Button>
                       ) : null}
-                      <RemoveButton
-                        type="button"
-                        size="icon"
-                        className="size-6"
-                        aria-label={`Remove ${draft.filename}`}
-                        onClick={() => removeDraft(draft.id)}
-                        disabled={draft.state === "uploading"}
-                      />
                     </div>
-                  </div>
+                  </>
                 )}
               />
             ) : null}
@@ -253,7 +260,7 @@ export function UploadImageDialog({
               }}
               onIndexChange={setViewingDraftIndex}
             />
-          </Stack>
+          </fieldset>
           <Stack gap="xs">
             <Label htmlFor={urlInputId}>From a URL</Label>
             <Row gap="sm">

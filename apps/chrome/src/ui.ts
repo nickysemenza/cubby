@@ -65,7 +65,9 @@ export function shortDate(value: string | null) {
 }
 
 export function showError(message: string | null) {
+  const banner = byId("connect-error-banner");
   const error = byId("connect-error");
+  banner.hidden = message === null;
   error.hidden = message === null;
   error.textContent = message ?? "";
 }

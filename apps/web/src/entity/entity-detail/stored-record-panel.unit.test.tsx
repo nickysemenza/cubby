@@ -18,7 +18,7 @@ it("shows omitted JSON beside a keyboard-focusable record", () => {
   expect(screen.getByText(/Raw JSON omitted for/u).textContent).toContain(
     "rawPayload",
   );
-  const record = screen.getByLabelText("Stored record");
+  const record = screen.getByRole("region", { name: "Stored record JSON" });
   expect(record.querySelector("pre")).toBeTruthy();
   expect(record.tabIndex).toBe(0);
   record.focus();

@@ -131,7 +131,7 @@ it("appends a document to the latest draft after another document was removed", 
     choose("second.pdf");
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(onPendingChange).toHaveBeenLastCalledWith(true);
-    fireEvent.click(screen.getByRole("button", { name: "Remove document" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove first.pdf" }));
     await act(async () =>
       response.resolve(new Response(null, { status: 200 })),
     );

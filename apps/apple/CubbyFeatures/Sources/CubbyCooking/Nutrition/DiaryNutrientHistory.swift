@@ -29,7 +29,7 @@ struct DiaryNutrientHistory: View {
                         LabeledContent {
                             Text(MeasuredText.value(value, style: .mass(item.unit))).monospacedDigit()
                         } label: {
-                            Text(day.date)
+                            Text(DatePresentation.format(day: day.date, as: .weekdayMonthDay) ?? day.date)
                         }
                     }
                 }

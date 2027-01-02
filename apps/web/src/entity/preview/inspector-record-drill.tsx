@@ -1,6 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { type MouseEvent as ReactMouseEvent, Suspense, useMemo } from "react";
 
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { useFloatingInspectorDrill } from "~/ui/surfaces/floating-inspector";
 
 import { LinkedRecordLead, useLinkedRecord } from "./linked-record-context";
@@ -40,11 +41,7 @@ export function useInspectorRecordClick():
         title: name ?? id,
         content: (
           <Suspense
-            fallback={
-              <output className="block p-4 text-sm text-muted-foreground">
-                Loading record…
-              </output>
-            }
+            fallback={<LoadingLine label="Loading record…" className="p-4" />}
           >
             {renderWorkbenchInspector({
               entity,

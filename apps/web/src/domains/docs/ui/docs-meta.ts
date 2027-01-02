@@ -48,7 +48,7 @@ const markdownSectionMeta: DocSectionMeta[] = markdownPaths
     return {
       slug: docSlug(sourcePath),
       title: sectionTitle(parts.at(-1)!),
-      group: parts.length > 1 ? parts[0]! : "Guide",
+      group: parts.length > 1 ? sectionTitle(parts[0]!) : "Guide",
       sourcePath,
     };
   });

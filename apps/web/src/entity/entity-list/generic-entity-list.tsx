@@ -497,7 +497,7 @@ export function GenericEntityList({
     if (!isListEntity(entity))
       throw new Error(`${entity} has no board list read`);
     return (
-      <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+      <Suspense fallback={<Skeleton className="h-96 w-full" />}>
         <EntityBoard
           entity={entity}
           view={view}
@@ -510,7 +510,7 @@ export function GenericEntityList({
   if (isSlotListView(view)) {
     const Slot = listSlotFor(entity, view.id);
     return Slot ? (
-      <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+      <Suspense fallback={<Skeleton className="h-96 w-full" />}>
         {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
         <Slot search={search} navigate={navigate} />
       </Suspense>
@@ -946,7 +946,7 @@ function ServerListBody({
             </FieldInspectorProvider>
           )}
           {view === PIVOT_VIEW_ID && (
-            <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+            <Suspense fallback={<Skeleton className="h-96 w-full" />}>
               <EntityPivot
                 metricDefinitions={[
                   ...entityMetadata(queryClient, entity)
@@ -1234,7 +1234,7 @@ function ListTimeline({
     .catch({})
     .parse(search);
   return (
-    <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+    <Suspense fallback={<Skeleton className="h-96 w-full" />}>
       <EntityTimeline
         entity={entity}
         filters={filters}

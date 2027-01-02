@@ -21,8 +21,10 @@ import {
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
 import type { Icon } from "~/ui/icon";
 import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { PendingIcon } from "~/ui/icons/pending.gen";
 import { ProviderAnthropicIcon } from "~/ui/icons/provider-anthropic.gen";
 import { ProviderCloudflareIcon } from "~/ui/icons/provider-cloudflare.gen";
@@ -39,6 +41,7 @@ import {
 } from "~/ui/primitives/code-block";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { SidePanel } from "~/ui/surfaces/side-panel";
@@ -215,6 +218,8 @@ export function RungRefusalAction({
         render={
           <a href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
             {compact ? "Usage" : "Manage usage"}
+            <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+            <span className="sr-only"> (opens in new tab)</span>
           </a>
         }
       />
@@ -393,6 +398,17 @@ function RateCardSection({
   );
 }
 
+function LatestCallStatusBadge({ status }: { status: string }) {
+  return status === "failed" ? (
+    <StateBadge option={{ label: "Failed", stage: "stuck" }} phase="needs" />
+  ) : (
+    <StateBadge
+      option={{ label: "Succeeded", stage: "done" }}
+      phase="finished"
+    />
+  );
+}
+
 export function AiRungInspector({
   leaf,
   overview,
@@ -479,7 +495,7 @@ export function AiRungInspector({
       title={leaf.label}
       code={leaf.primaryModel}
       headerRow={
-        <Row gap="xs" align="center" wrap className="pt-1">
+        <Row gap="xs" align="center" wrap className="pt-1 pointer-coarse:gap-3">
           {statusPillForRung(leaf)}
           {leaf.includedCap ? (
             <Badge
@@ -581,7 +597,7 @@ export function AiRungInspector({
                 label="Provider response"
                 value={liveStatus.reason}
               />
-              <CodeBlockContent className="max-h-36 overflow-y-auto text-xs break-words whitespace-pre-wrap">
+              <CodeBlockContent className="max-h-36 overflow-y-auto overscroll-contain text-xs break-words whitespace-pre-wrap">
                 {liveStatus.reason}
               </CodeBlockContent>
             </CodeBlock>
@@ -594,7 +610,9 @@ export function AiRungInspector({
           </h3>
           {recentQuery.error ? (
             <InlineLoadFailure
+              title="recent call latency"
               error={recentQuery.error}
+              isRetrying={recentQuery.isFetching}
               onRetry={async () => {
                 await recentQuery.refetch();
               }}
@@ -648,11 +666,13 @@ export function AiRungInspector({
               Latest calls ({formatCount(recentCalls.length)})
             </h3>
             {recentCalls.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {recentQuery.isLoading
-                  ? "Loading recent calls…"
-                  : "No recent calls recorded for this rung."}
-              </p>
+              recentQuery.isLoading ? (
+                <LoadingLine label="Loading recent calls…" />
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No recent calls recorded for this rung.
+                </p>
+              )
             ) : (
               <StaticTable
                 rows={recentCalls.slice(0, 12)}
@@ -663,15 +683,7 @@ export function AiRungInspector({
                     truncate: true,
                   }),
                   col.text("Status", (entry) => (
-                    <span
-                      className={
-                        entry.status === "failed"
-                          ? "text-destructive-ink"
-                          : "text-muted-foreground"
-                      }
-                    >
-                      {entry.status}
-                    </span>
+                    <LatestCallStatusBadge status={entry.status} />
                   )),
                   col.text("Dur", (entry) => formatDuration(entry.durationMs), {
                     numeric: true,

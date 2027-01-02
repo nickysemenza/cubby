@@ -30,11 +30,25 @@ export function KindIcon({
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<span className={cn("inline-flex shrink-0", className)} />}
+        render={
+          <span
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip trigger must take keyboard focus; the sr-only label names it.
+            tabIndex={0}
+            className={cn(
+              "relative inline-flex shrink-0 items-center justify-center rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              !lit &&
+                "after:pointer-events-none after:absolute after:inset-x-0 after:top-1/2 after:h-px after:-rotate-45 after:bg-muted-foreground",
+              className,
+            )}
+          />
+        }
       >
         <span className="sr-only">{`${label}: ${state}`}</span>
         <Icon
-          className={`size-3.5 ${lit ? "text-foreground" : "text-muted-foreground/40"}`}
+          className={cn(
+            "size-3.5",
+            lit ? "text-foreground" : "text-muted-foreground",
+          )}
           aria-hidden
         />
       </TooltipTrigger>

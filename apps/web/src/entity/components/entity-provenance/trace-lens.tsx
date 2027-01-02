@@ -105,7 +105,10 @@ export function TraceRecordLink({
   const entity = entitySchema.safeParse(record.entity).data;
   if (!entity) {
     return (
-      <span className={cn("min-w-0 truncate text-muted-foreground", className)}>
+      <span
+        className={cn("min-w-0 truncate text-muted-foreground", className)}
+        title={record.label}
+      >
         {record.label}
       </span>
     );

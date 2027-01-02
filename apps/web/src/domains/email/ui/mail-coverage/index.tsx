@@ -22,7 +22,6 @@ import { useMemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { shiftPlainDate } from "~/lib/household-date";
-import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
@@ -104,16 +103,11 @@ function MailCoverageContent({
   return (
     <div className="min-w-0 space-y-3">
       {query.error ? (
-        <div className="space-y-2">
-          <InlineLoadFailure error={query.error} />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void query.refetch()}
-          >
-            Retry coverage
-          </Button>
-        </div>
+        <InlineLoadFailure
+          title="mail coverage"
+          error={query.error}
+          onRetry={() => void query.refetch()}
+        />
       ) : null}
       <MailCoverageWorkspace
         coverage={query.data}

@@ -24,15 +24,25 @@ function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
 function DialogOverlay({
   className,
   instant = false,
+  keepMounted = false,
   ...props
-}: DialogPrimitive.Backdrop.Props & { instant?: boolean }) {
+}: DialogPrimitive.Backdrop.Props & {
+  instant?: boolean;
+  keepMounted?: boolean;
+}) {
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
         "bg-foreground/20 fixed inset-0 isolate z-50 backdrop-blur-[2px]",
         !instant &&
-          "transition-opacity duration-(--brand-motion-fast) ease-cozy data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit)",
+          "transition-opacity duration-(--brand-motion-fast) ease-cozy data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit) motion-reduce:transition-opacity",
+        keepMounted &&
+          cn(
+            "data-closed:invisible data-closed:pointer-events-none",
+            !instant &&
+              "transition-[opacity,visibility] transition-discrete motion-reduce:transition-[opacity,visibility]",
+          ),
         className,
       )}
       {...props}
@@ -77,13 +87,19 @@ function DialogContent({
     <CellSurfaceProvider value="inline">
     <Unfolded value={false}>
     <DialogPortal keepMounted={keepMounted}>
-      <DialogOverlay instant={instant} />
+      <DialogOverlay instant={instant} keepMounted={keepMounted} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
           popoverElevationClassName,
           !instant &&
-            "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:duration-(--brand-motion-exit)",
+            "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:duration-(--brand-motion-exit) motion-reduce:transition-opacity motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
+          keepMounted &&
+            cn(
+              "data-closed:invisible data-closed:pointer-events-none",
+              !instant &&
+                "transition-[opacity,transform,scale,visibility] transition-discrete motion-reduce:transition-[opacity,visibility]",
+            ),
           "bg-sheet text-foreground border-border fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90dvh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-sheet border p-4 text-sm/relaxed outline-none",
           dialogSizes[size],
           className,
@@ -98,7 +114,7 @@ function DialogContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-2.5 right-2.5 max-md:min-h-11 max-md:min-w-11"
+                className="absolute top-2.5 right-2.5"
                 size="icon-sm"
               />
             }
@@ -129,7 +145,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        "font-heading text-lg/6 font-[650] tracking-[-0.02em] text-foreground-strong",
+        "font-heading text-lg/6 font-semibold tracking-[-0.02em] text-foreground-strong",
         className,
       )}
       {...props}

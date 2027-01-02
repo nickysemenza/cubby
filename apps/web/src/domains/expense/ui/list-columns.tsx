@@ -36,6 +36,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
@@ -187,11 +188,18 @@ export function ExpenseLedgerSummary({
       ? "allocation"
       : "ledger",
   );
+  if (summaryQuery.isError) {
+    return (
+      <InlineLoadFailure
+        title="spend summary"
+        error={summaryQuery.error}
+        onRetry={() => void summaryQuery.refetch()}
+      />
+    );
+  }
   const money = (value: number | undefined) =>
     value !== undefined ? (
       formatCurrency(value, 2, { fixedCents: true })
-    ) : summaryQuery.isError ? (
-      "Unavailable"
     ) : summaryQuery.isPending || summaryQuery.isPlaceholderData ? (
       <Skeleton className="inline-block h-3.5 w-14 align-middle" />
     ) : (

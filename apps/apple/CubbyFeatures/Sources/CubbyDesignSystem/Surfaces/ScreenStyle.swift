@@ -136,7 +136,7 @@ package struct InlineLoadFailure: View {
                 Image(.warning)
             }
             .font(.callout)
-            .foregroundStyle(CubbyTokens.warning)
+            .foregroundStyle(CubbyTokens.warningInk)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: CubbyTokens.Space.sm) {
@@ -220,8 +220,8 @@ package struct ActionFailureNotice: View {
                 Button(action: retry) {
                     Text(SharedCopy.Failure.retry)
                         .frame(
-                            minWidth: CubbyTokens.touchTarget,
-                            minHeight: CubbyTokens.touchTarget, alignment: .leading
+                            minWidth: CubbyTokens.hitTarget,
+                            minHeight: CubbyTokens.hitTarget, alignment: .leading
                         )
                         .contentShape(Rectangle())
                 }
@@ -288,11 +288,28 @@ package struct DiagnosticMessage: View {
 
     @ViewBuilder private var actions: some View {
         if diagnostic.hasTechnicalDetails {
-            Button(SharedCopy.Diagnostics.details) { showingDetails = true }
+            Button {
+                showingDetails = true
+            } label: {
+                Text(SharedCopy.Diagnostics.details)
+                    .frame(
+                        minWidth: CubbyTokens.hitTarget,
+                        minHeight: CubbyTokens.hitTarget, alignment: .leading
+                    )
+                    .contentShape(Rectangle())
+            }
         }
-        DiagnosticCopyButton(title: SharedCopy.Diagnostics.copy, text: diagnostic.copyableReport)
+        DiagnosticCopyButton(
+            title: SharedCopy.Diagnostics.copy, text: diagnostic.copyableReport, expandHitTarget: true)
         if let url = diagnostic.serverSentryURL ?? diagnostic.clientSentryURL {
-            Link(destination: url) { Label(SharedCopy.Diagnostics.sentry, icon: .externalLink) }
+            Link(destination: url) {
+                Label(SharedCopy.Diagnostics.sentry, icon: .externalLink)
+                    .frame(
+                        minWidth: CubbyTokens.hitTarget,
+                        minHeight: CubbyTokens.hitTarget, alignment: .leading
+                    )
+                    .contentShape(Rectangle())
+            }
         }
     }
 }

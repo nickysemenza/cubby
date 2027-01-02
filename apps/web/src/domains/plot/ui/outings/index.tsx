@@ -8,6 +8,7 @@ import {
 import { formatCalendarDay } from "~/lib/date-format";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 
 import {
@@ -270,8 +271,8 @@ export function OutingReport({
 
 function ReportPendingPanel({ title }: { title: string }) {
   return (
-    <Panel tone="muted" flush className="p-6 text-center">
-      <p className="text-sm text-muted-foreground">Loading {title}…</p>
+    <Panel tone="muted" flush className="p-6">
+      <LoadingLine align="center" label={`Loading ${title}…`} />
     </Panel>
   );
 }

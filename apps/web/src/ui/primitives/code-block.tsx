@@ -16,7 +16,7 @@ function CodeBlock({ className, ...props }: ComponentProps<"div">) {
     <div
       data-slot="code-block"
       className={cn(
-        "group/code-block relative flex w-full min-w-0 flex-col overflow-hidden rounded-sm border border-border bg-background text-xs text-foreground",
+        "group/code-block relative flex w-full min-w-0 flex-col overflow-hidden rounded-well border border-border bg-well text-xs text-foreground",
         className,
       )}
       {...props}

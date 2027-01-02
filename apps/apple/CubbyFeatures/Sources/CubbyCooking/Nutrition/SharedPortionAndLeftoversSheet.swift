@@ -180,10 +180,7 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     private func portionValue(_ text: String) -> Double? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard let value = Double(trimmed) ?? (try? Double(trimmed, format: .number)),
-            value.isFinite, value >= 0
-        else { return nil }
+        guard let value = CoachingFormat.parseDecimal(text), value >= 0 else { return nil }
         return value
     }
 
@@ -242,9 +239,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 if errorMessage != nil || needsReload {
                     Section {
                         if let errorMessage {
-                            Text(errorMessage)
-                                .font(.callout)
-                                .foregroundStyle(CubbyTokens.destructive)
+                            ActionFailureNotice(message: errorMessage)
                         }
                         if needsReload {
                             Button(
@@ -313,24 +308,15 @@ struct SharedPortionAndLeftoversSheet: View {
                 }
             }
             .disabled(isSaving)
-            .interactiveDismissDisabled(isSaving)
-            .navigationTitle("Shared portions & leftovers")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save portions") {
-                        Task { await savePortions() }
-                    }
-                    .disabled(
-                        selectedPrep == nil || details?.mealRecipeId != selectedPrep?.id
-                            || batchInputError != nil || needsReload || isSaving)
-                }
+            .nutritionSheetChrome(
+                title: "Shared portions & leftovers",
+                confirmTitle: "Save portions",
+                isSaving: isSaving,
+                canConfirm: selectedPrep != nil && details?.mealRecipeId == selectedPrep?.id
+                    && batchInputError == nil && !needsReload,
+                onCancel: { dismiss() }
+            ) {
+                await savePortions()
             }
             .task(id: batchLoad) {
                 let request = batchLoad

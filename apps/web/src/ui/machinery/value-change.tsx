@@ -89,7 +89,7 @@ export function TrackedValue({
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const animation = flash.current?.animate?.(
       [{ opacity: 1 }, { opacity: 0 }],
-      { duration: 600, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
+      { duration: 600, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
     );
     if (animation) return () => animation.cancel();
   }, [identity, value]);

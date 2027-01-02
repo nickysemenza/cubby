@@ -523,14 +523,14 @@ export function ActivityCalendarCard({
                   state === "projected";
                 const stateAttributes = { "data-state": state };
                 return cloneElement(block, {
-                  role: onSelectDay ? "button" : "gridcell",
+                  role: onSelectDay ? "button" : undefined,
                   tabIndex: activity.date === activeFocusDate ? 0 : -1,
                   "aria-label": label,
                   ...stateAttributes,
                   ...(isMissing
                     ? {
                         fill: "transparent",
-                        stroke: "var(--border)",
+                        stroke: "var(--input-border)",
                         strokeWidth: 1,
                         strokeDasharray: "2 1.5",
                       }
@@ -581,11 +581,11 @@ export function ActivityCalendarCard({
             ) : missingCount > 0 ? (
               <div
                 data-slot="activity-calendar-missing-legend"
-                className="mt-1.5 flex items-center gap-1.5 text-2xs text-muted-foreground"
+                className="mt-2 flex items-center gap-1.5 text-2xs text-muted-foreground"
               >
                 <span
                   aria-hidden="true"
-                  className="inline-block size-2.5 rounded-[2px] border border-dashed border-border bg-transparent"
+                  className="inline-block size-2.5 rounded-[2px] border border-dashed border-input-border bg-transparent"
                 />
                 <span>{missingLabel}</span>
               </div>

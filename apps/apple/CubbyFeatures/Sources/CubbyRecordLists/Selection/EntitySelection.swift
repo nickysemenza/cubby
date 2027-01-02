@@ -193,6 +193,7 @@ struct BulkActionBar: View {
     var isDisabled = false
 
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let actionableRows = isDisabled ? [] : rows
@@ -216,19 +217,50 @@ struct BulkActionBar: View {
             .background(.bar)
             .overlay(alignment: .top) { Divider() }
         #else
+            let visibleActions =
+                dynamicTypeSize.isAccessibilitySize && actions.count > 3
+                ? Array(actions.prefix(2)) : actions
+            let overflowActions =
+                dynamicTypeSize.isAccessibilitySize && actions.count > 3
+                ? Array(actions.dropFirst(2)) : []
             VStack(spacing: CubbyTokens.Space.xs) {
                 count(rows: actionableRows)
-                HStack(spacing: 0) {
-                    ForEach(actions) { action in
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    ForEach(visibleActions) { action in
                         actionButton(action, rows: actionableRows) {
                             VStack(spacing: CubbyTokens.Space.xs) {
                                 Image(action.symbol).font(.body)
-                                Text(action.label).font(.caption2)
+                                Text(action.label)
+                                    .font(.caption2)
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.8)
+                                    .multilineTextAlignment(.center)
                             }
                             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
+                    }
+                    if !overflowActions.isEmpty {
+                        Menu {
+                            ForEach(overflowActions) { action in
+                                actionButton(action, rows: actionableRows) {
+                                    Label(action.label, icon: action.symbol)
+                                }
+                            }
+                        } label: {
+                            VStack(spacing: CubbyTokens.Space.xs) {
+                                Image(.more).font(.body)
+                                Text("More")
+                                    .font(.caption2)
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("More actions")
                     }
                 }
             }
@@ -289,6 +321,7 @@ private struct EntitySelectionHost: ViewModifier {
     @Bindable var controller: EntitySelectionController
     let descriptor: EntityDescriptor
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func body(content: Content) -> some View {
         content

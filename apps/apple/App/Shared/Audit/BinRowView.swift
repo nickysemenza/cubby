@@ -26,9 +26,14 @@ struct BinRowView: View {
         .buttonStyle(.plain)
         .recordListRowInsets()
         .accessibilityHint("Shows every count decision for this item")
-        .accessibilityAction(named: "Adjust count") { showingAdjust = true }
-        .accessibilityAction(named: "Move to…") { showingMoveTo = true }
-        .accessibilityAction(named: "Move to Unknown") { Task { await session.relocateToUnknown(row.id) } }
+        .accessibilityActions {
+            Button("Adjust count") { showingAdjust = true }
+            Button("Move to…") { showingMoveTo = true }
+            Button("Move to Unknown") { Task { await session.relocateToUnknown(row.id) } }
+            if resolution != nil {
+                Button("Clear decision") { session.clearResolution(for: row.id) }
+            }
+        }
         .swipeActions(edge: .leading) {
             Button("Verify", systemImage: CubbyIcon.check.systemName) { session.stage(.verify, for: row.id) }
                 .tint(CubbyTokens.positive)
@@ -159,7 +164,7 @@ private struct BinMoveToSheet: View {
                             Text(path)
                         }
                     }
-                    .padding(.leading, CGFloat(entry.depth) * 14)
+                    .padding(.leading, CGFloat(min(entry.depth, 6)) * 14)
                 }
                 .buttonStyle(.plain)
                 .recordListRowInsets()

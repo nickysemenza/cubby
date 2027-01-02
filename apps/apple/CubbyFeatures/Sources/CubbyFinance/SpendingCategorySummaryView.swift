@@ -28,17 +28,25 @@ package extension SpendingCategorySummaryView {
                 .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(summary.categories, id: \.id) { category in
-                LabeledContent {
-                    if !contextOnly, let amount = category.amount {
-                        Text(amount.usdColumn).monospacedDigit()
+                NavigationLink(value: Route.entityDetail(.spendingCategory, id: category.id)) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            Text(category.name)
+                            if category.suggested == true {
+                                Text(SpendingCategorySummary.suggestedLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        if !contextOnly, let amount = category.amount {
+                            Text(amount.usdColumn)
+                                .monospacedDigit()
+                                .foregroundStyle(CubbyTokens.foreground)
+                        }
                     }
-                } label: {
-                    NavigationLink(value: Route.entityDetail(.spendingCategory, id: category.id)) {
-                        Text(category.name)
-                    }
-                    if category.suggested == true {
-                        Text(SpendingCategorySummary.suggestedLabel)
-                    }
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
                 }
             }
             if !summary.categories.isEmpty {

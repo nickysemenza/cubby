@@ -693,6 +693,38 @@
     box-shadow: var(--shadow-overlay) !important;
   }
 
+  .cn-toast-close {
+    border-color: var(--border) !important;
+    background: var(--card) !important;
+    color: var(--foreground-secondary) !important;
+    transition:
+      color var(--brand-motion-fast) var(--brand-ease-cozy),
+      border-color var(--brand-motion-fast) var(--brand-ease-cozy),
+      background-color var(--brand-motion-fast) var(--brand-ease-cozy);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .cn-toast-close:hover {
+      border-color: var(--hairline-strong) !important;
+      background: var(--brand-fill-1) !important;
+      color: var(--foreground) !important;
+    }
+  }
+  .cn-toast-close:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  @media (pointer: coarse) {
+    .cn-toast-close::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 2.75rem);
+      height: max(100%, 2.75rem);
+      transform: translate(-50%, -50%);
+    }
+  }
+
   /* Floating inspector (ui/surfaces/floating-inspector.tsx). Opens from the
      opener's side (transform-origin is set inline), closes faster, and edge
      jumps on translate. Retargets and J/K change content in place: no motion. */
@@ -842,6 +874,14 @@
     }
   }
 
+  @media (forced-colors: active) {
+    .thinking-shimmer {
+      animation: none;
+      background-image: none;
+      color: CanvasText;
+    }
+  }
+
   /* Table row surfaces */
   .table-row-hover {
     transition: background-color var(--brand-motion-fast) var(--brand-ease-cozy);
@@ -909,7 +949,7 @@
   .thumbnail-ring::after {
     content: "";
     box-shadow: inset 0 0 0 1px var(--thumbnail-ring-color);
-    @apply pointer-events-none absolute inset-0 transition-shadow;
+    @apply pointer-events-none absolute inset-0;
   }
   @media (hover: hover) and (pointer: fine) {
     .thumbnail-ring:hover::after {

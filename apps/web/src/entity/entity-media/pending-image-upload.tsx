@@ -36,7 +36,9 @@ import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
+import { PhotoCornerPill } from "./entity-media-section";
 import { PhotoGrid } from "./photo-grid";
 import { PhotoViewer } from "./photo-viewer";
 
@@ -257,7 +259,7 @@ export function PendingImageUpload({
       if (!trimmed) return;
 
       if (!URL.canParse(trimmed)) {
-        if (!silent) toast.error("Please enter a valid URL");
+        if (!silent) toast.error("Enter a valid URL");
         return;
       }
 
@@ -433,7 +435,7 @@ export function PendingImageUpload({
     async (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
       if (!file) {
-        toast.error("Please select a file to upload");
+        toast.error("Select a file to upload");
         return;
       }
 
@@ -542,13 +544,13 @@ export function PendingImageUpload({
           onClick={() => cameraInputRef.current?.click()}
           disabled={uploading || importing}
         >
-          <CameraIcon className="mr-2 size-4" />
+          <CameraIcon aria-hidden="true" className="mr-2 size-4" />
           Camera
         </Button>
         <Input
           type="url"
           aria-label="Photo URL"
-          placeholder="Paste a URL — or ⌘V an image"
+          placeholder="https://example.com/photo.jpg"
           value={imageUrl}
           onChange={(e) => setImageUrl(e.target.value)}
           onKeyDown={(e) => {
@@ -565,7 +567,7 @@ export function PendingImageUpload({
           onClick={handleImportFromUrl}
           disabled={importing || uploading || !imageUrl.trim()}
         >
-          <LinkIcon className="mr-2 size-4" />
+          <LinkIcon aria-hidden="true" className="mr-2 size-4" />
           Import
         </Button>
         <Picker
@@ -595,17 +597,11 @@ export function PendingImageUpload({
       </div>
 
       {(uploading || importing) && (
-        <div className="py-2 text-center">
-          <div className="mb-2">
-            {importing ? "Importing..." : "Uploading..."}
-          </div>
-          <div className="mx-auto h-1 w-full max-w-md rounded-full bg-muted">
-            <div
-              className="h-1 animate-pulse rounded-full bg-primary"
-              style={{ width: "100%" }}
-            ></div>
-          </div>
-        </div>
+        <LoadingLine
+          align="center"
+          label={importing ? "Importing…" : "Uploading…"}
+          className="py-2"
+        />
       )}
 
       {uploadDrafts.length > 0 && (
@@ -616,23 +612,30 @@ export function PendingImageUpload({
             images={uploadDrafts}
             onSelect={(image) => setViewing({ group: "draft", id: image.id })}
             renderOverlay={(draft) => (
-              <div className="absolute inset-x-1 bottom-1 z-20 flex items-center justify-between gap-1 rounded bg-background/90 p-1 text-xs">
+              <div
+                className={cn(
+                  "absolute inset-x-1 bottom-1 z-20 flex gap-1 rounded-chip bg-sheet/95 p-1 text-xs shadow-xs",
+                  draft.state === "failed"
+                    ? "flex-col items-stretch"
+                    : "items-center justify-between",
+                )}
+              >
                 {draft.state === "uploading" ? (
                   <span>Uploading…</span>
                 ) : (
                   <span
-                    className="truncate text-destructive"
+                    className="line-clamp-2 text-2xs leading-tight text-destructive"
                     title={draft.error}
                   >
                     Upload failed
                   </span>
                 )}
-                <div className="flex shrink-0 gap-1">
+                <div className="flex shrink-0 items-center justify-between gap-1">
                   {draft.state === "failed" ? (
                     <Button
                       type="button"
                       variant="secondary"
-                      size="sm"
+                      size="xs"
                       onClick={() => void runUpload(draft.id, draft.file)}
                     >
                       Retry
@@ -691,9 +694,7 @@ export function PendingImageUpload({
                   }}
                 />
                 {onExistingImagesReorder && index === 0 && (
-                  <span className="absolute top-1 left-1 z-20 rounded-sm bg-background/80 px-1 text-xs font-medium text-foreground">
-                    Cover
-                  </span>
+                  <PhotoCornerPill isCover />
                 )}
                 {entityKind === "PRODUCT" && (
                   <Picker
@@ -711,47 +712,64 @@ export function PendingImageUpload({
                     }
                   />
                 )}
-                {onExistingImagesReorder && index > 0 && (
-                  <div
-                    className={cn(
-                      "absolute left-1 z-20 flex gap-1",
-                      entityKind === "PRODUCT" ? "bottom-8" : "bottom-1",
-                    )}
-                  >
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="icon"
-                      className="size-6 rounded-full p-1"
-                      title="Make cover"
-                      onClick={() => moveExistingImage(image.id, "front")}
+                {onExistingImagesReorder &&
+                  currentExistingImages.length > 1 && (
+                    <div
+                      className={cn(
+                        "absolute left-1 z-20 flex gap-1 pointer-coarse:gap-2",
+                        entityKind === "PRODUCT" ? "bottom-8" : "bottom-1",
+                      )}
                     >
-                      <PrimaryIcon className="size-4" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="icon"
-                      className="size-6 rounded-full p-1"
-                      title="Move earlier"
-                      onClick={() => moveExistingImage(image.id, "left")}
-                    >
-                      <ChevronLeftIcon className="size-4" />
-                    </Button>
-                    {index < currentExistingImages.length - 1 && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="icon"
-                        className="size-6 rounded-full p-1"
-                        title="Move later"
-                        onClick={() => moveExistingImage(image.id, "right")}
-                      >
-                        <ChevronRightIcon className="size-4" />
-                      </Button>
-                    )}
-                  </div>
-                )}
+                      {index > 0 ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="icon"
+                            className="size-6 rounded-full p-1"
+                            aria-label={`Make ${image.filename} cover`}
+                            title="Make cover"
+                            onClick={() => moveExistingImage(image.id, "front")}
+                          >
+                            <PrimaryIcon
+                              aria-hidden="true"
+                              className="size-4"
+                            />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="icon"
+                            className="size-6 rounded-full p-1"
+                            aria-label={`Move ${image.filename} earlier`}
+                            title="Move earlier"
+                            onClick={() => moveExistingImage(image.id, "left")}
+                          >
+                            <ChevronLeftIcon
+                              aria-hidden="true"
+                              className="size-4"
+                            />
+                          </Button>
+                        </>
+                      ) : null}
+                      {index < currentExistingImages.length - 1 && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="icon"
+                          className="size-6 rounded-full p-1"
+                          aria-label={`Move ${image.filename} later`}
+                          title="Move later"
+                          onClick={() => moveExistingImage(image.id, "right")}
+                        >
+                          <ChevronRightIcon
+                            aria-hidden="true"
+                            className="size-4"
+                          />
+                        </Button>
+                      )}
+                    </div>
+                  )}
               </>
             )}
           />

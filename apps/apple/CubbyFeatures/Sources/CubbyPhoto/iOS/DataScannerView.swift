@@ -359,7 +359,8 @@
                 RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                     .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             )
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)
+            .darkChromeOverMedia()
         }
     }
 #endif

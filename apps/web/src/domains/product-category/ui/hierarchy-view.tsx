@@ -106,7 +106,8 @@ function HierarchyLinks({
         <span>{data.name}</span>
       )}
       {": "}
-      {data.total} {UNIT[entity]}
+      <span className="tabular-nums">{formatCount(data.total)}</span>{" "}
+      {UNIT[entity]}
       {data.children?.length ? (
         <ul className="pl-3">
           {data.children.map((child) => (
@@ -235,7 +236,7 @@ function HierarchyCard({
           summary="Counts and record links"
           className="border-t border-border py-2"
         >
-          <ul className="max-h-64 overflow-auto py-2 text-xs">
+          <ul className="max-h-64 overflow-auto overscroll-contain py-2 text-xs">
             <HierarchyLinks data={data} entity={entity} />
           </ul>
         </Disclosure>
@@ -320,6 +321,8 @@ function TidyTree({ data }: { data: RollupNode }) {
             verticalAlign: "middle",
             align: "left",
             distance: 8,
+            width: 160,
+            overflow: "truncate",
             color: tokens.foreground,
             fontFamily: tokens.fontSans,
             fontSize: 12,
@@ -337,7 +340,12 @@ function TidyTree({ data }: { data: RollupNode }) {
       title="Tree"
       meta={`Each count includes the ${unit} in every node below it; hollow dots have none. Scroll to explore.`}
     >
-      <div className="max-h-[600px] overflow-auto">
+      <section
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The scrollable tree canvas has no focusable children and must be reachable by keyboard.
+        tabIndex={0}
+        aria-label="Location hierarchy tree"
+        className="max-h-[600px] overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-ring"
+      >
         <div
           style={{
             height: Math.max(360, countNodes(data) * 28),
@@ -358,7 +366,7 @@ function TidyTree({ data }: { data: RollupNode }) {
             }}
           />
         </div>
-      </div>
+      </section>
     </HierarchyCard>
   );
 }

@@ -31,7 +31,6 @@ struct BackgroundActivityBar: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityLabel(primary, count: count, progress: progress))
             .accessibilityHint("Opens Activity")
-            .accessibilityAddTraits(.updatesFrequently)
         }
     }
 
@@ -60,7 +59,7 @@ struct BackgroundActivityBar: View {
             Spacer(minLength: 0)
             Image(.chevronRight)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, CubbyTokens.Space.xs)
@@ -79,7 +78,7 @@ struct BackgroundActivityBar: View {
 
     private func accessibilityLabel(_ primary: BackgroundActivity, count: Int, progress: Double?) -> String {
         var parts = [count == 1 ? "1 background task" : "\(count) background tasks"]
-        parts.append(primary.title.lowercased())
+        parts.append(primary.title)
         if let progress {
             parts.append("\(Int((progress * 100).rounded())) percent")
         }

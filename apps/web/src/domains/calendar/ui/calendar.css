@@ -7,7 +7,7 @@
 [data-calendar-surface] [data-slot="calendar-grid-frame"],
 [data-calendar-surface] [data-slot="calendar-long-period"] {
   border-color: var(--border);
-  border-radius: 6px;
+  border-radius: var(--brand-radius-well);
   background-color: var(--card);
 }
 
@@ -33,8 +33,8 @@
   [data-slot="event-calendar-month-header"]
   > [role="columnheader"] {
   padding-block: 5px 4px;
-  font-size: 10px;
-  line-height: 12px;
+  font-size: var(--text-2xs);
+  line-height: 1rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;

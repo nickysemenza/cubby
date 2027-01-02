@@ -5,6 +5,7 @@ import {
   type ProblemsCount,
   problemsCountSchema,
 } from "@cubby/schemas/problems";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -27,8 +28,9 @@ import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { QueryError } from "~/ui/primitives/error-display";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -418,12 +420,17 @@ function ReferentialLivenessActions({
     },
   });
 
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
   if (count === null || (count === 0 && !applied)) {
     return <span className="text-xs text-muted-foreground">—</span>;
   }
 
   const busy = previewMutation.isPending || applyMutation.isPending;
   const mutationError = applyMutation.error ?? previewMutation.error;
+  const repairLabel = preview
+    ? `Repair ${countLabel(preview.repairable, "violation", { formatted: true })}`
+    : "Repair current backlog";
 
   return (
     <Stack gap="xs" className="items-end">
@@ -460,17 +467,35 @@ function ReferentialLivenessActions({
             {previewMutation.isPending ? "Checking…" : "Preview repair"}
           </Button>
           {preview && preview.repairable > 0 ? (
-            <Button
-              type="button"
-              variant="destructive"
-              size="xs"
-              disabled={busy}
-              onClick={() => applyMutation.mutate({ dryRun: false })}
-            >
-              {applyMutation.isPending
-                ? "Repairing…"
-                : "Repair current backlog"}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="destructive"
+                size="xs"
+                disabled={busy}
+                onClick={() => setConfirmOpen(true)}
+              >
+                {applyMutation.isPending
+                  ? "Repairing…"
+                  : "Repair current backlog"}
+              </Button>
+              <ConfirmDialog
+                open={confirmOpen}
+                onOpenChange={setConfirmOpen}
+                title={`${repairLabel}?`}
+                description={`This repairs ${countLabel(preview.repairable, "referential-liveness violation", { formatted: true })} in place (${formatCount(preview.manualRequired)} still require manual review). This cannot be undone automatically.`}
+                action={repairLabel}
+                pending={applyMutation.isPending}
+                irreversible
+                onConfirm={async () => {
+                  try {
+                    await applyMutation.mutateAsync({ dryRun: false });
+                  } finally {
+                    setConfirmOpen(false);
+                  }
+                }}
+              />
+            </>
           ) : null}
         </Row>
       ) : null}
@@ -481,11 +506,7 @@ function ReferentialLivenessActions({
         </span>
       ) : null}
       {mutationError ? (
-        <span className="text-2xs text-destructive">
-          {mutationError instanceof Error
-            ? mutationError.message
-            : "Repair failed"}
-        </span>
+        <ActionFailureNotice title="Repair failed" error={mutationError} />
       ) : null}
     </Stack>
   );

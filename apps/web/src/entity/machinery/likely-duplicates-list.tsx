@@ -344,9 +344,8 @@ function DuplicateSectionTable({
                     <div
                       className={cn(
                         "min-w-0",
-                        nested &&
-                          "ml-2 border-l-2 border-hairline-strong pl-2 sm:ml-3 sm:pl-2.5",
-                        depth > 1 && "ml-4 sm:ml-6",
+                        nested && "ms-2 sm:ms-3",
+                        depth > 1 && "ms-4 sm:ms-6",
                       )}
                     >
                       {nested && displayRow.parentLabel ? (
@@ -357,7 +356,7 @@ function DuplicateSectionTable({
                       <ul
                         className={cn(
                           "flex min-w-0 flex-col items-start gap-1",
-                          merged && "opacity-75",
+                          merged && "text-muted-foreground",
                         )}
                       >
                         {members.map((member, index) => {
@@ -371,18 +370,28 @@ function DuplicateSectionTable({
                               )}
                             >
                               {showKeepPicker ? (
-                                <input
-                                  type="radio"
-                                  name={`keep-${row.id}`}
-                                  checked={isKept}
-                                  disabled={busy}
-                                  aria-label={`Keep ${member.label?.trim() || member.id}`}
-                                  title="Keep this record"
-                                  onChange={() =>
-                                    onChooseKeep(row.id, member.id)
-                                  }
-                                  className="size-3.5 shrink-0 accent-primary"
-                                />
+                                <label className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1.5 pointer-coarse:min-h-11">
+                                  <input
+                                    type="radio"
+                                    name={`keep-${row.id}`}
+                                    checked={isKept}
+                                    disabled={busy}
+                                    aria-label={`Keep ${member.label?.trim() || member.id}`}
+                                    title="Keep this record"
+                                    onChange={() =>
+                                      onChooseKeep(row.id, member.id)
+                                    }
+                                    className="size-4 shrink-0 accent-primary"
+                                  />
+                                  <span
+                                    className={cn(
+                                      "shrink-0 text-2xs text-muted-foreground",
+                                      !isKept && "sr-only",
+                                    )}
+                                  >
+                                    Keep
+                                  </span>
+                                </label>
                               ) : (
                                 <span className="sr-only">
                                   {index === 0
@@ -396,11 +405,6 @@ function DuplicateSectionTable({
                                 name={member.label ?? undefined}
                                 className="max-w-full"
                               />
-                              {showKeepPicker && isKept ? (
-                                <span className="shrink-0 text-2xs text-muted-foreground">
-                                  Keep
-                                </span>
-                              ) : null}
                             </li>
                           );
                         })}

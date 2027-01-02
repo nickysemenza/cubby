@@ -614,7 +614,7 @@ function CalendarDayEntry({
         <ChevronDownIcon
           aria-hidden
           className={cn(
-            "mt-0.5 size-3 shrink-0 text-muted-foreground opacity-0 transition-[rotate,opacity] duration-(--brand-motion-standard) group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100 pointer-coarse:opacity-100",
+            "mt-0.5 size-3 shrink-0 text-muted-foreground opacity-0 transition-[rotate,opacity] duration-(--brand-motion-standard) ease-cozy group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100 motion-reduce:transition-none pointer-coarse:opacity-100",
             expanded && "rotate-180 opacity-100",
           )}
         />
@@ -719,7 +719,7 @@ export function CalendarDayEntryList({
         item.kind === "event" ? (
           <li
             key={calendarItemKey(item)}
-            className="px-[var(--calendar-entry-inset,0.75rem)] py-1"
+            className="px-[var(--calendar-entry-inset,1rem)] py-1"
           >
             {onOpen ? (
               <button

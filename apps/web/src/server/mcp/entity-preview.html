@@ -37,6 +37,18 @@
         gap: 10px;
       }
 
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
       .status-shell {
         padding: var(--brand-space-3) 14px;
         font-size: var(--orchard-text-meta);
@@ -46,41 +58,15 @@
         gap: var(--brand-space-2);
       }
 
-      .pulse {
+      .status-dot {
         width: 7px;
         height: 7px;
         border-radius: 50%;
         background: var(--brand-interaction);
-        animation: pulse 1.2s ease-in-out infinite;
-      }
-
-      @keyframes pulse {
-        0%,
-        100% {
-          opacity: 0.35;
-        }
-        50% {
-          opacity: 1;
-        }
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        .pulse {
-          animation: none;
-          opacity: 0.8;
-        }
+        flex-shrink: 0;
       }
 
       /* Single Orchard Index Card */
-      .single {
-        display: grid;
-        grid-template-columns: 3px minmax(0, 1fr);
-      }
-
-      .rail {
-        background: var(--orchard-domain, var(--brand-interaction));
-      }
-
       .body {
         padding: 14px var(--brand-space-4);
         display: flex;
@@ -138,9 +124,11 @@
           color var(--brand-motion-fast) var(--brand-ease-cozy);
       }
 
-      .code-btn:hover {
-        border-color: var(--brand-hairline-strong);
-        color: var(--brand-foreground);
+      @media (hover: hover) {
+        .code-btn:hover {
+          border-color: var(--brand-hairline-strong);
+          color: var(--brand-foreground);
+        }
       }
 
       .code-btn[data-copied="true"] {
@@ -191,7 +179,7 @@
 
       .fact-v.mono {
         font-family: var(--brand-font-mono);
-        font-size: 12.5px;
+        font-size: var(--orchard-text-meta);
         font-variant-numeric: tabular-nums;
       }
 
@@ -218,7 +206,7 @@
 
       .link-pill code {
         font-family: var(--brand-font-mono);
-        font-size: 10.5px;
+        font-size: var(--orchard-text-floor);
         color: var(--brand-graphite-secondary);
       }
 
@@ -245,9 +233,7 @@
         grid-template-columns: 38px minmax(0, 1fr) auto;
         align-items: center;
         gap: 10px;
-        padding: 10px 14px 10px 11px;
-        border-left: 3px solid
-          var(--orchard-domain, var(--brand-hairline-strong));
+        padding: 10px 14px;
         border-top: 1px solid var(--brand-hairline);
         transition: background var(--brand-motion-fast) var(--brand-ease-cozy);
       }
@@ -256,8 +242,10 @@
         border-top: 0;
       }
 
-      .row:hover {
-        background: var(--brand-inset);
+      @media (hover: hover) {
+        .row:hover {
+          background: var(--brand-inset);
+        }
       }
 
       .row-media {
@@ -279,7 +267,7 @@
       }
 
       .row-name {
-        font-size: 13.5px;
+        font-size: var(--orchard-text-body);
         font-weight: 600;
         color: var(--brand-foreground);
         line-height: 1.3;
@@ -304,7 +292,7 @@
 
       .row-metric {
         font-family: var(--brand-font-mono);
-        font-size: 12.5px;
+        font-size: var(--orchard-text-meta);
         font-weight: 500;
         font-variant-numeric: tabular-nums;
         color: var(--brand-foreground);
@@ -312,6 +300,7 @@
       }
 
       .row-open {
+        position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -320,15 +309,25 @@
         border-radius: var(--brand-radius-control);
         background: var(--brand-link-surface);
         color: var(--brand-link);
-        font-size: 12.5px;
+        font-size: var(--orchard-text-meta);
         font-weight: 600;
         text-decoration: none;
         transition: background var(--brand-motion-fast) var(--brand-ease-cozy);
       }
 
-      .row-open:hover {
-        background: var(--brand-interaction);
-        color: var(--brand-on-accent);
+      @media (hover: hover) {
+        .row-open:hover {
+          background: var(--brand-interaction);
+          color: var(--brand-on-accent);
+        }
+      }
+
+      @media (pointer: coarse) {
+        .row-open::after {
+          content: "";
+          position: absolute;
+          inset: -9px;
+        }
       }
 
       .row-unavailable {
@@ -336,8 +335,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 9px 14px 9px 11px;
-        border-left: 3px dashed var(--brand-hairline-strong);
+        padding: 9px 14px;
         border-top: 1px solid var(--brand-hairline);
         background: var(--brand-inset);
         color: var(--brand-graphite-secondary);
@@ -367,7 +365,7 @@
           font-size: 21px;
         }
         .title {
-          font-size: 16.5px;
+          font-size: 16px;
         }
         .facts {
           grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -375,7 +373,7 @@
         }
         .row {
           grid-template-columns: 34px minmax(0, 1fr) auto;
-          padding: 9px 10px 9px 9px;
+          padding: 9px 10px;
         }
         .row-media {
           width: 34px;
@@ -386,14 +384,21 @@
     </style>
   </head>
   <body>
-    <main id="root" aria-live="polite">
+    <main id="root">
       <div class="orchard-card status-shell">
-        <span class="pulse" aria-hidden="true"></span>
+        <span class="status-dot" aria-hidden="true"></span>
         <span>Loading Cubby preview…</span>
       </div>
     </main>
+    <div id="live-status" class="sr-only" aria-live="polite">
+      Loading Cubby preview…
+    </div>
     <script>
       const root = document.getElementById("root");
+      const liveStatus = document.getElementById("live-status");
+      const announceStatus = (text) => {
+        if (liveStatus) liveStatus.textContent = text;
+      };
       const VALID_DOMAINS = new Set(/* __CUBBY_WAYFINDING_DOMAINS__ */);
 
       const safeDomain = (domain) =>
@@ -567,8 +572,6 @@
       function renderSingle(item) {
         const card = el("article", "orchard-card");
         card.dataset.orchardDomain = safeDomain(item.domain);
-        const wrap = el("div", "single");
-        const rail = el("div", "rail");
         const body = el("div", "body");
 
         const top = el("div", "top");
@@ -639,8 +642,7 @@
           body.append(bar);
         }
 
-        wrap.append(rail, body);
-        card.append(wrap);
+        card.append(body);
         return card;
       }
 
@@ -743,6 +745,7 @@
           root.append(
             el("div", "orchard-card status-shell", "Cubby preview schema."),
           );
+          announceStatus("Cubby preview schema.");
           reportSize();
           return;
         }
@@ -755,6 +758,7 @@
               "Preview unavailable: invalid response.",
             ),
           );
+          announceStatus("Preview unavailable: invalid response.");
           reportSize();
           return;
         }
@@ -762,6 +766,7 @@
           root.append(
             el("div", "orchard-card status-shell", "No records to preview."),
           );
+          announceStatus("No records to preview.");
           reportSize();
           return;
         }
@@ -772,8 +777,14 @@
               ? renderSingle(only)
               : renderUnavailableRow(only, true),
           );
+          announceStatus(
+            only?.status === "available"
+              ? "Loaded preview for " + (only.name || only.shortcode)
+              : "Record preview unavailable.",
+          );
         } else {
           root.append(renderBatch(items));
+          announceStatus("Loaded " + items.length + " record previews.");
         }
         reportSize();
       };
@@ -826,6 +837,7 @@
           root.append(
             el("div", "orchard-card status-shell", "Preview cancelled."),
           );
+          announceStatus("Preview cancelled.");
           reportSize();
         } else if (
           msg.method === "ui/resource-teardown" &&

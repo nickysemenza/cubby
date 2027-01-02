@@ -177,7 +177,7 @@ describe("AuditLogList", () => {
   it("distinguishes a failed activity load and offers retry", async () => {
     renderActivityLog();
 
-    expect(await screen.findByText("Couldn't load activity")).toBeVisible();
+    expect(await screen.findByText("Couldn't load activity.")).toBeVisible();
     expect(screen.getByText("Activity service unavailable")).toBeVisible();
     expect(requestCount).toBe(1);
 
@@ -478,25 +478,41 @@ describe("AuditLogList", () => {
       const firstRow = screen.getByText(firstField!.label).closest("div")!;
       const secondRow = screen.getByText(secondField!.label).closest("div")!;
 
-      fireEvent.click(within(firstRow).getByRole("button", { name: "Keep" }));
+      fireEvent.click(
+        within(firstRow).getByRole("button", {
+          name: `Keep ${firstField!.label}`,
+        }),
+      );
 
       expect(
         await within(firstRow).findByText(`${firstField!.label}: Value kept.`),
       ).toBeVisible();
       expect(
-        within(firstRow).getByRole("button", { name: "Keep" }),
+        within(firstRow).getByRole("button", {
+          name: `Keep ${firstField!.label}`,
+        }),
       ).toBeDisabled();
       expect(
-        within(firstRow).getByRole("button", { name: "Undo" }),
+        within(firstRow).getByRole("button", {
+          name: `Undo ${firstField!.label}`,
+        }),
       ).toBeDisabled();
       expect(
-        within(secondRow).getByRole("button", { name: "Keep" }),
+        within(secondRow).getByRole("button", {
+          name: `Keep ${secondField!.label}`,
+        }),
       ).toBeEnabled();
       expect(
-        within(secondRow).getByRole("button", { name: "Undo" }),
+        within(secondRow).getByRole("button", {
+          name: `Undo ${secondField!.label}`,
+        }),
       ).toBeEnabled();
 
-      fireEvent.click(within(secondRow).getByRole("button", { name: "Undo" }));
+      fireEvent.click(
+        within(secondRow).getByRole("button", {
+          name: `Undo ${secondField!.label}`,
+        }),
+      );
       expect(
         await within(secondRow).findByText(
           `${secondField!.label}: Change undone.`,

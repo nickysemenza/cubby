@@ -379,7 +379,7 @@
   visibility: hidden;
   opacity: 0;
   transition:
-    opacity var(--brand-motion-fast) ease-out,
+    opacity var(--brand-motion-fast) var(--brand-ease-cozy),
     visibility var(--brand-motion-fast);
 }
 .record-sticky[data-stuck] .record-sticky-line {

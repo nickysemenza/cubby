@@ -27,7 +27,6 @@ export function PrevNextButtons({
       type="button"
       variant="outline"
       size={compact ? "icon-xs" : "icon-sm"}
-      mobileSize={compact ? "compact" : "touch"}
       aria-label={step.label}
       aria-keyshortcuts={step.shortcut}
       title={step.shortcut ? `${step.label} (${step.shortcut})` : undefined}

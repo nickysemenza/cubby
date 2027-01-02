@@ -58,7 +58,10 @@ export function UsdaFoodResultRow({ food }: { food: UsdaFoodListRow }) {
 
   return (
     <div className="flex w-full flex-col gap-1">
-      <span className="line-clamp-2 text-sm leading-snug font-medium">
+      <span
+        className="line-clamp-2 text-sm leading-snug font-medium"
+        title={foodInfo.description}
+      >
         {foodInfo.description}
       </span>
 
@@ -78,8 +81,8 @@ export function UsdaFoodResultRow({ food }: { food: UsdaFoodListRow }) {
         {legacyFoodInfo && <MetaChip>NDB {legacyFoodInfo.ndb_number}</MetaChip>}
         {linkedCount > 0 && (
           <MetaChip>
-            <LinkIcon className="size-3" />
-            {linkedCount} linked
+            <LinkIcon aria-hidden="true" className="size-3" />
+            <span className="tabular-nums">{linkedCount} linked</span>
           </MetaChip>
         )}
       </Row>
@@ -92,7 +95,7 @@ export function UsdaFoodResultRow({ food }: { food: UsdaFoodListRow }) {
           className="text-xs text-muted-foreground"
         >
           <CoreNutrientCoverage nutrients={nutritionInfo.nutrientsPer100} />
-          <span>{totalNutrients} nutrients</span>
+          <span className="tabular-nums">{totalNutrients} nutrients</span>
         </Row>
       )}
 

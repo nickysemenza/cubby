@@ -80,7 +80,7 @@ export function CreateProjectFromTasksDialog({
     <Overlay
       open={open}
       onOpenChange={onOpenChange}
-      title="New Project From Tasks"
+      title="New project from tasks"
       description={`Create a project and move ${countLabel(count, "selected task")} onto it.`}
       bodyMode="form"
       pending={submitting || mutation.isPending}

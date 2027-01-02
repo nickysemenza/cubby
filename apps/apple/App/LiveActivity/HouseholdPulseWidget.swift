@@ -14,7 +14,7 @@ struct HouseholdPulseWidget: Widget {
         ) {
             entry in
             HouseholdPulseWidgetView(entry: entry)
-                .containerBackground(for: .widget) { Color(uiColor: .systemBackground) }
+                .containerBackground(for: .widget) { Color("Surface") }
         }
         .configurationDisplayName("Household Pulse")
         .description("What needs you, your packages arriving, and whether the household is caught up.")

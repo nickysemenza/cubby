@@ -7,6 +7,7 @@ import {
 } from "~/lib/conversion-coverage";
 import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
 import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-ink/table/table-features";
+import { Skeleton } from "~/ui/primitives/skeleton";
 const UnitMappingDisplay = lazy(() =>
   import("./unit-mapping-display").then((m) => ({
     default: m.UnitMappingDisplay,
@@ -58,7 +59,7 @@ export function createUnitMappingsColumn<
       const products = Array.isArray(entry) ? undefined : entry?.products;
       return (
         <div className="w-full">
-          <Suspense fallback={null}>
+          <Suspense fallback={<Skeleton className="h-5 w-20" />}>
             <UnitMappingDisplay
               mappings={mappings}
               coverage={coverage}

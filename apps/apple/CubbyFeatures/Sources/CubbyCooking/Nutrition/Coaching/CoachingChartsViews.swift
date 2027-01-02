@@ -24,7 +24,7 @@ struct WeightTrendChart: View {
     var hasHistoricalData: Bool = false
 
     @State private var showImportedBenchmark = true
-    @State private var selectedDate: Date?
+    @State private var reading = MarkSelection()
 
     private struct Point: Identifiable {
         let id: String
@@ -123,10 +123,8 @@ struct WeightTrendChart: View {
     }
 
     private var selectedPoint: Point? {
-        guard let selectedDate else { return nil }
-        return plottedDays.min {
-            abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
-        }
+        guard let activeID = reading.active else { return nil }
+        return plottedDays.first { $0.id == activeID }
     }
 
     private var targetDisplay: Double? {
@@ -262,12 +260,7 @@ struct WeightTrendChart: View {
                     }
             }
 
-            if let selected {
-                RuleMark(x: .value("Selected date", selected.date))
-                    .foregroundStyle(CubbyTokens.hairlineStrong)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .accessibilityHidden(true)
-            }
+            selectedDateRuleMark(selected?.date)
 
             if showImportedBenchmark {
                 importedBenchmarkMarks(
@@ -343,20 +336,42 @@ struct WeightTrendChart: View {
             }
         }
         .chartYScale(domain: yDomain)
-        .chartXSelection(value: $selectedDate)
         .dateXAxis()
         .valueYAxis { CoachingFormat.decimal($0, fractionDigits: 1) }
         .frame(height: 184)
-        .accessibilityRepresentation {
-            VStack {
-                Text("Weight trend chart")
-                    .accessibilityValue(accessibilitySummary)
-                let carried = carriedDates
-                ForEach(plottedDays) { point in
-                    selectionReadout(point, isCarried: carried.contains(point.id))
-                }
-            }
+        .datedChartMarkReadingOverlay(
+            $reading,
+            points: plottedDays,
+            date: \.date,
+            label: "Weight trend chart",
+            summary: accessibilitySummary
+        ) { point in
+            spokenReadout(point, isCarried: carriedDates.contains(point.id))
         }
+    }
+
+    private func spokenReadout(_ point: Point, isCarried: Bool) -> String {
+        var parts = [CoachingFormat.weekdayDay(point.plainDate)]
+        if let projection = point.projection {
+            parts.append(
+                "Goal pace projected \(CoachingFormat.decimal(projection, fractionDigits: 1)) \(BodyWeight.label)"
+            )
+        } else if let trend = point.trendWeight {
+            parts.append("Trend \(CoachingFormat.decimal(trend, fractionDigits: 1)) \(BodyWeight.label)")
+        }
+        if let scale = point.scaleWeight {
+            parts.append("Measured \(CoachingFormat.decimal(scale, fractionDigits: 1)) \(BodyWeight.label)")
+        } else if point.projection == nil {
+            parts.append(isCarried ? "Carried trend, no weigh-in" : "No weigh-in")
+        }
+        if showImportedBenchmark, let benchmark = point.benchmarkTrend {
+            parts.append(
+                "Imported \(CoachingFormat.decimal(benchmark, fractionDigits: 1)) \(BodyWeight.label)")
+        }
+        if let velocity = point.velocity {
+            parts.append(CoachingFormat.velocity(velocity))
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func projectedLine(date: Date, weight: Double) -> some ChartContent {
@@ -432,7 +447,7 @@ struct ExpenditureIntakeChart: View {
     var activeTargetKcal: Int? = nil
 
     @State private var showImportedBenchmark = true
-    @State private var selectedDate: Date?
+    @State private var reading = MarkSelection()
 
     private struct DayPoint: Identifiable {
         let id: String
@@ -533,10 +548,8 @@ struct ExpenditureIntakeChart: View {
     }
 
     private var selectedPoint: DayPoint? {
-        guard let selectedDate else { return nil }
-        return points.min {
-            abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
-        }
+        guard let activeID = reading.active else { return nil }
+        return points.first { $0.id == activeID }
     }
 
     private var hasExpenditure: Bool {
@@ -708,12 +721,7 @@ struct ExpenditureIntakeChart: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
             }
 
-            if let selected {
-                RuleMark(x: .value("Selected date", selected.date))
-                    .foregroundStyle(CubbyTokens.hairlineStrong)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .accessibilityHidden(true)
-            }
+            selectedDateRuleMark(selected?.date)
 
             ForEach(expenditureRuns) { run in
                 if run.status == .active {
@@ -817,19 +825,36 @@ struct ExpenditureIntakeChart: View {
             }
         }
         .chartYScale(domain: yDomain)
-        .chartXSelection(value: $selectedDate)
         .dateXAxis()
         .valueYAxis { ValueFormat.count($0.rounded(), maxFractionDigits: 0) }
         .frame(height: 184)
-        .accessibilityRepresentation {
-            VStack {
-                Text("Adaptive expenditure and daily intake chart")
-                    .accessibilityValue(accessibilitySummary)
-                ForEach(points) { point in
-                    selectionReadout(point)
-                }
-            }
+        .datedChartMarkReadingOverlay(
+            $reading,
+            points: points,
+            date: \.date,
+            label: "Adaptive expenditure and daily intake chart",
+            summary: accessibilitySummary
+        ) { point in
+            spokenReadout(point)
         }
+    }
+
+    private func spokenReadout(_ point: DayPoint) -> String {
+        var parts = [CoachingFormat.weekdayDay(point.plainDate)]
+        if let exp = point.expenditure {
+            parts.append("\(expenditureLabel(point.status)) \(CoachingFormat.kcal(exp))")
+        }
+        if showImportedBenchmark, let imported = point.benchmarkExpenditure {
+            parts.append("Imported \(CoachingFormat.kcal(imported))")
+        }
+        if point.completeness == .fasting {
+            parts.append("Fasting, 0 kcal")
+        } else if let intake = point.intake {
+            parts.append("Intake \(CoachingFormat.kcal(intake))")
+        } else {
+            parts.append("\(CoachingFormat.completenessLabel(point.completeness)), no calories recorded")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private var legend: some View {
@@ -900,6 +925,73 @@ struct ExpenditureIntakeChart: View {
 }
 
 // MARK: - Shared chart chrome
+
+@ChartContentBuilder
+func selectedDateRuleMark(_ date: Date?) -> some ChartContent {
+    if let date {
+        RuleMark(x: .value("Selected date", date))
+            .foregroundStyle(CubbyTokens.hairlineStrong)
+            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Attaches a `markReading` hit overlay aligned to the chart's plot frame.
+    func chartMarkReadingOverlay(
+        _ selection: Binding<MarkSelection>,
+        ids: [String],
+        label: String,
+        spoken: @escaping (String?) -> String,
+        locate: @escaping (ChartProxy, CGPoint, CGSize) -> String?
+    ) -> some View {
+        chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let frame = proxy.plotFrame {
+                    let rect = geometry[frame]
+                    Color.clear.frame(width: rect.width, height: rect.height)
+                        .markReading(
+                            selection,
+                            ids: ids,
+                            label: label,
+                            spoken: spoken,
+                            locate: { point, size in locate(proxy, point, size) }
+                        )
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
+    }
+
+    /// Plot-frame `markReading` overlay that resolves x-positions to the nearest dated point.
+    func datedChartMarkReadingOverlay<Point: Identifiable>(
+        _ selection: Binding<MarkSelection>,
+        points: [Point],
+        date: KeyPath<Point, Date>,
+        label: String,
+        summary: String,
+        spoken: @escaping (Point) -> String
+    ) -> some View where Point.ID == String {
+        chartMarkReadingOverlay(
+            selection,
+            ids: points.map(\.id),
+            label: label,
+            spoken: { id in
+                guard let id, let point = points.first(where: { $0.id == id }) else {
+                    return summary
+                }
+                return spoken(point)
+            },
+            locate: { proxy, point, _ in
+                guard let target = proxy.value(atX: point.x, as: Date.self) else { return nil }
+                return points.min {
+                    abs($0[keyPath: date].timeIntervalSince(target))
+                        < abs($1[keyPath: date].timeIntervalSince(target))
+                }?.id
+            }
+        )
+    }
+}
 
 private func chartHeader<Title: View>(
     alignment: VerticalAlignment,

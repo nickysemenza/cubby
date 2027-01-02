@@ -17,6 +17,7 @@ import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-displa
 import type { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { householdLocalDate } from "~/lib/household-date";
+import { formatCount } from "~/lib/number-format";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import { Picker } from "~/ui/forms/picker";
 import { InProgressIcon } from "~/ui/icons/in-progress.gen";
@@ -92,7 +93,7 @@ function calendarScheduleRows(
             name,
             depth: 0,
             group: true,
-            meta: String(rows.length),
+            meta: formatCount(rows.length),
             segments: [],
           },
           ...rows,
@@ -273,8 +274,8 @@ export function calendarSchedulePackedRows(
           group.id,
           group.name,
           [
-            `${group.done} of ${group.rows.length} done`,
-            group.late ? `${group.late} overdue` : null,
+            `${formatCount(group.done)} of ${formatCount(group.rows.length)} done`,
+            group.late ? `${formatCount(group.late)} overdue` : null,
           ]
             .filter(Boolean)
             .join(" · "),

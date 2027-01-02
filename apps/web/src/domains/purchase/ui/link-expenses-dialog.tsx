@@ -37,6 +37,7 @@ import {
   useBoundedListWorkbench,
 } from "~/entity/table/list-workbench";
 import { purchase as purchaseOperations } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
+import { formatCount } from "~/lib/number-format";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
@@ -44,12 +45,12 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { Picker } from "~/ui/forms/picker";
+import { SearchField } from "~/ui/forms/search-field";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { ActionGlyph } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
-import { Input } from "~/ui/primitives/input";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -76,7 +77,9 @@ function AttachSummary({
     <Stack gap="tight" className="mr-auto text-left">
       <span className="flex items-center gap-1 font-mono text-xs tabular-nums">
         {count > 0 && <ActionGlyph outcome="link" />}
-        {count === 0 ? "0 selected" : (note ?? `${count} selected`)}
+        {count === 0
+          ? "0 selected"
+          : (note ?? `${formatCount(count)} selected`)}
       </span>
       {confirmation ? (
         <StatusText tone="warning" className="text-xs">
@@ -355,9 +358,9 @@ export function LinkExpensesDialog({
       onCancel={() => resetAndClose(false)}
       primary={{
         label: confirmation
-          ? `Confirm: attach ${selected.length}`
-          : `Attach ${selected.length}`,
-        pendingLabel: "Attaching...",
+          ? `Confirm: attach ${formatCount(selected.length)}`
+          : `Attach ${formatCount(selected.length)}`,
+        pendingLabel: "Attaching…",
         pending: linkMutation.isPending,
         disabled:
           selected.length === 0 ||
@@ -372,9 +375,10 @@ export function LinkExpensesDialog({
       ) : null}
       <div className="space-y-3" inert={attaching}>
         <Row align="center" gap="sm">
-          <Input
+          <SearchField
+            label="Search expenses"
             value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
+            onChange={setSearchInput}
             placeholder="Search expense names…"
             className="flex-1"
           />

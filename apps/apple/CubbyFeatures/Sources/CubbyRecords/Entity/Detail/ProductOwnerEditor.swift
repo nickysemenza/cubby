@@ -18,11 +18,16 @@ struct ProductOwnerEditor: View {
     @State private var busy = false
     @State private var receipt: ProductOwnerUndo?
     @State private var message: String?
+    @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Button("Set owner") {
+            Button {
                 Task { await loadPlan() }
+            } label: {
+                Text("Set owner")
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .sheet(isPresented: $picking, onDismiss: { reviewing = person != nil }) {
                 EntityPickerSheet(target: .ledgerParty, scope: .individualOwners) { person = $0.first }
@@ -78,11 +83,23 @@ struct ProductOwnerEditor: View {
                     }
                 }
             }
+            if let errorMessage {
+                ActionFailureNotice(title: "Couldn’t update owner", message: errorMessage)
+            }
             if let message {
-                Text(message).font(.caption).fixedSize(horizontal: false, vertical: true)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let receipt {
-                Button("Undo") { Task { await undo(receipt) } }
+                Button {
+                    Task { await undo(receipt) }
+                } label: {
+                    Text("Undo")
+                        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
             }
         }
         .buttonStyle(.borderless)
@@ -103,6 +120,7 @@ struct ProductOwnerEditor: View {
 
     private func loadPlan() async {
         busy = true
+        errorMessage = nil
         defer { busy = false }
         do {
             let current = try await appModel.client.productOwnerPlan(.init(productId: productID))
@@ -118,7 +136,7 @@ struct ProductOwnerEditor: View {
             person = nil
             picking = true
         } catch {
-            message = error.userMessage
+            errorMessage = error.userMessage
         }
     }
 
@@ -126,6 +144,7 @@ struct ProductOwnerEditor: View {
         _ plan: ProductOwnerPlanOut, _ person: EntityPick, to target: SetProductOwnerInputWriteTo
     ) async {
         busy = true
+        errorMessage = nil
         defer { busy = false }
         do {
             let result = try await appModel.client.setProductOwner(
@@ -138,12 +157,13 @@ struct ProductOwnerEditor: View {
             message = result.message
             appModel.recordEntityMutation(keys: [.product, .inventory, .purchase, .expense])
         } catch {
-            message = error.userMessage
+            errorMessage = error.userMessage
         }
     }
 
     private func undo(_ prior: ProductOwnerUndo) async {
         busy = true
+        errorMessage = nil
         defer { busy = false }
         do {
             let result = try await appModel.client.undoProductOwner(prior)
@@ -151,7 +171,7 @@ struct ProductOwnerEditor: View {
             receipt = nil
             appModel.recordEntityMutation(keys: [.product, .inventory, .purchase, .expense])
         } catch {
-            message = error.userMessage
+            errorMessage = error.userMessage
         }
     }
 }

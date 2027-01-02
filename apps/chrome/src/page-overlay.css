@@ -20,8 +20,19 @@
   box-sizing: border-box;
   border: 2.5px solid var(--cubby-tone);
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--cubby-tone) 22%, transparent),
-    inset 0 0 24px color-mix(in srgb, var(--cubby-tone) 20%, transparent);
+    inset 0 0 0 1px color-mix(in srgb, var(--cubby-tone) 18%, transparent),
+    inset 0 0 18px color-mix(in srgb, var(--cubby-tone) 15%, transparent);
+}
+
+.frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--cubby-tone) 34%, transparent),
+    inset 0 0 28px color-mix(in srgb, var(--cubby-tone) 28%, transparent);
 }
 
 .frame[data-tone="waiting"] {
@@ -36,24 +47,29 @@
   box-shadow: none;
 }
 
+.frame[data-tone="done"]::before {
+  display: none;
+}
+
 .pill {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--brand-space-2);
   box-sizing: border-box;
-  max-width: calc(100% - 24px);
-  padding: 5px 7px 6px 14px;
+  max-width: calc(100% - var(--brand-space-6));
+  padding: var(--brand-space-1) var(--brand-space-2) var(--brand-space-1)
+    var(--brand-space-3);
   border-radius: 0 0 var(--brand-radius-panel) var(--brand-radius-panel);
   background: var(--cubby-tone);
   color: var(--cubby-tone-ink);
   box-shadow: var(--brand-elevation-popover);
-  font: 600 13.5px/1.3 var(--brand-font-sans);
+  font: 600 var(--orchard-text-body) / 1.3 var(--brand-font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
 .frame[data-tone="done"] .pill {
-  margin-top: 10px;
-  padding: 6px 14px;
+  margin-top: var(--brand-space-2);
+  padding: var(--brand-space-1) var(--brand-space-3);
   border-radius: var(--brand-radius-pill);
 }
 
@@ -88,7 +104,7 @@ button {
   position: relative;
   flex: none;
   margin: 0;
-  padding: 5px 10px;
+  padding: var(--brand-space-1) var(--brand-space-2);
   border: 1px solid transparent;
   border-radius: var(--brand-radius-control);
   background: var(--brand-surface);
@@ -97,6 +113,9 @@ button {
   cursor: pointer;
   pointer-events: auto;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background var(--brand-motion-fast) var(--brand-ease-cozy),
+    transform var(--brand-motion-fast) var(--brand-ease-cozy);
 }
 
 /* Fills the pill's height, so the target is larger than the button looks. */
@@ -118,12 +137,16 @@ button:focus-visible {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  button:active {
+    transform: scale(0.98);
+  }
+
   .pill {
     animation: arrive var(--brand-motion-standard) var(--brand-ease-cozy);
   }
 
-  .frame[data-tone="reading"],
-  .frame[data-tone="waiting"] {
+  .frame[data-tone="reading"]::before,
+  .frame[data-tone="waiting"]::before {
     animation: breathe 2.4s ease-in-out infinite;
   }
 
@@ -142,14 +165,10 @@ button:focus-visible {
 @keyframes breathe {
   0%,
   100% {
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--cubby-tone) 18%, transparent),
-      inset 0 0 18px color-mix(in srgb, var(--cubby-tone) 15%, transparent);
+    opacity: 0;
   }
   50% {
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--cubby-tone) 34%, transparent),
-      inset 0 0 28px color-mix(in srgb, var(--cubby-tone) 28%, transparent);
+    opacity: 1;
   }
 }
 
@@ -174,16 +193,16 @@ button:focus-visible {
 .purpose {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 12px;
+  gap: 2px var(--brand-space-3);
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--orchard-text-meta);
   font-weight: 500;
 }
 
 .purpose a {
   pointer-events: auto;
   color: inherit;
-  font-weight: 650;
+  font-weight: 600;
   text-underline-offset: 2px;
   white-space: nowrap;
 }

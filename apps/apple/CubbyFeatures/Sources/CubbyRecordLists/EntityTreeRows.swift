@@ -11,7 +11,7 @@ struct TreeDisclosure: View {
     let title: String
     let toggle: () -> Void
     static let indentStep: CGFloat = 16
-    static let lane: CGFloat = 24
+    static var lane: CGFloat { CubbyTokens.hitTarget }
     @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = TreeDisclosure.indentStep
 
     var body: some View {
@@ -51,15 +51,29 @@ struct BatchRow: View {
     var expanded = false
     let toggle: () -> Void
 
+    @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = TreeDisclosure.indentStep
+
     var body: some View {
         let title = batch.summary?.title ?? ""
         let progress = descriptor.progress(of: batch)
+        let lead = descriptor.leadState(of: batch)
         let kind = descriptor.presentation.listTree?.batchBy.flatMap(descriptor.field)?.optionRoster?
             .first { $0.value == batch.value }
-        HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
-            TreeDisclosure(
-                depth: depth, expandable: true, expanded: expanded, title: title, toggle: toggle)
-            Button(action: toggle) {
+        let leadText = lead.map {
+            ([$0.label] + [$0.trailing].compactMap { $0 }).joined(separator: ", ")
+        }
+        let latestText = batch.latestActivity.map { DatePresentation.timestamp($0).text }
+        Button(action: toggle) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: CGFloat(depth) * step, height: 1)
+                    Image(.chevronRight)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .frame(width: TreeDisclosure.lane, height: TreeDisclosure.lane)
+                }
+                .accessibilityHidden(true)
                 CompactEntityRow(
                     title: title, symbol: kind?.glyph ?? .stack,
                     showsFallbackImage: true
@@ -69,19 +83,19 @@ struct BatchRow: View {
                     if let latest = batch.latestActivity { DateDisplay(date: latest) }
                 } supplement: {
                     WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                        if let lead = descriptor.leadState(of: batch) {
+                        if let lead {
                             StatusPill(state: lead, trailing: .some(nil))
                         }
                         ProgressMeter(value: progress, variant: .row)
                     }
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            [batch.summary?.title, batch.summary?.states, progress.label]
+            [batch.summary?.title, leadText, batch.summary?.states, progress.label, latestText]
                 .compactMap { $0 }
                 .joined(separator: ", ")
         )
@@ -104,8 +118,14 @@ struct TreeStatusRow: View {
             case .failed(let parentID, let message):
                 InlineLoadFailure(message: message) { await model.loadMoreChildren(of: parentID) }
             case .more(let parentID):
-                Button("Show more") { Task { await model.loadMoreChildren(of: parentID) } }
-                    .buttonStyle(.borderless)
+                Button {
+                    Task { await model.loadMoreChildren(of: parentID) }
+                } label: {
+                    Text("Show more")
+                        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             case .record, .batch: EmptyView()
             }
             Spacer(minLength: 0)

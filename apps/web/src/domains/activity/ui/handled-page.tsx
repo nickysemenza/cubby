@@ -378,14 +378,14 @@ function RecordChip({
   onClear: () => void;
 }) {
   return (
-    <span className="inline-flex w-fit items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 text-xs">
+    <span className="inline-flex w-fit items-center gap-1 rounded-chip border bg-card px-1.5 py-0.5 text-xs">
       <span className="text-muted-foreground">Record</span>
       <EntityRefLink entity={entity} id={code} />
       <RemoveButton
         type="button"
         aria-label="Clear record scope"
         onClick={onClear}
-        className="rounded-sm text-muted-foreground"
+        className="rounded-chip text-muted-foreground"
       />
     </span>
   );
@@ -394,7 +394,7 @@ function RecordChip({
 /** Today's "View all" names where its receipts count from. */
 function SinceChip({ since, onClear }: { since: string; onClear: () => void }) {
   return (
-    <span className="inline-flex w-fit items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 text-xs">
+    <span className="inline-flex w-fit items-center gap-1 rounded-chip border bg-card px-1.5 py-0.5 text-xs">
       <span className="text-muted-foreground">Since</span>
       <time
         dateTime={since}
@@ -407,7 +407,7 @@ function SinceChip({ since, onClear }: { since: string; onClear: () => void }) {
         type="button"
         aria-label="Clear since filter"
         onClick={onClear}
-        className="rounded-sm text-muted-foreground"
+        className="rounded-chip text-muted-foreground"
       />
     </span>
   );

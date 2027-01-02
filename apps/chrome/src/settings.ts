@@ -425,6 +425,10 @@ export function renderConnectionSettings(state: ExtensionState) {
   shownGrantId = usable ? (config?.grant.id ?? null) : null;
   byId("pause-row").hidden = !usable;
   byId("disconnect-row").hidden = !usable;
+  if (!usable) {
+    byId("disconnect").hidden = false;
+    byId("disconnect-confirm").hidden = true;
+  }
   const pause = byId<HTMLInputElement>("pause");
   if (!pause.disabled) pause.checked = state.paused;
   byId("dev-origin-row").hidden = !ALLOW_LOCAL_ORIGINS;
@@ -511,6 +515,28 @@ export function initSettings(settingsHost: SettingsHost) {
       useServer(byId<HTMLInputElement>("dev-origin-input").value.trim()),
     );
   });
+  byId("connect-error-dismiss").addEventListener("click", () =>
+    showError(null),
+  );
   const disable = byId<HTMLButtonElement>("disconnect");
-  disable.addEventListener("click", () => once(disable, disconnect));
+  const confirmBox = byId("disconnect-confirm");
+  const confirmYes = byId<HTMLButtonElement>("disconnect-confirm-yes");
+  const confirmCancel = byId<HTMLButtonElement>("disconnect-confirm-cancel");
+  disable.addEventListener("click", () => {
+    disable.hidden = true;
+    confirmBox.hidden = false;
+    confirmYes.focus();
+  });
+  confirmCancel.addEventListener("click", () => {
+    confirmBox.hidden = true;
+    disable.hidden = false;
+    disable.focus();
+  });
+  confirmYes.addEventListener("click", () =>
+    once(confirmYes, async () => {
+      await disconnect();
+      confirmBox.hidden = true;
+      disable.hidden = false;
+    }),
+  );
 }

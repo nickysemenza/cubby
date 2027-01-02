@@ -83,6 +83,11 @@ function formatExactCents(cents: number): string {
   return formatCurrency(cents / 100, 2, { fixedCents: true });
 }
 
+/** Unitless fixed-cents money for interior table cells (boundary declares `$`). */
+function formatUnitlessCents(cents: number): string {
+  return formatExactCents(cents).replace("$", "");
+}
+
 function isExpenseRow(
   row: HouseholdContributionTermEvidenceOut["rows"][number],
 ): row is HouseholdContributionExpenseEvidenceRowOut {
@@ -179,6 +184,7 @@ export function ContributionTermEvidenceTable({
       {
         id: "fullExpense",
         header: "Full expense",
+        unit: "$",
         headClassName: "w-32",
         numeric: true,
         cellClassName: "text-xs",
@@ -190,7 +196,7 @@ export function ContributionTermEvidenceTable({
               </Badge>
             ) : null}
             <span className={cn(!row.isSplit && "text-muted-foreground")}>
-              {formatExactCents(row.expenseTotalCents)}
+              {formatUnitlessCents(row.expenseTotalCents)}
             </span>
           </span>
         ),
@@ -198,6 +204,7 @@ export function ContributionTermEvidenceTable({
       {
         id: "share",
         header: evidence.term === "funded" ? "Funded share" : "Consumed share",
+        unit: "$",
         headClassName: "w-32",
         numeric: true,
         cellProps: (row) => ({
@@ -206,9 +213,9 @@ export function ContributionTermEvidenceTable({
             row.allocatedCents < 0 && "text-positive",
           ),
         }),
-        cell: (row) => formatExactCents(row.allocatedCents),
+        cell: (row) => formatUnitlessCents(row.allocatedCents),
         footerClassName: "text-xs font-semibold",
-        footer: formatExactCents(evidence.totalCents),
+        footer: formatUnitlessCents(evidence.totalCents),
       },
     ];
 
@@ -258,12 +265,13 @@ export function ContributionTermEvidenceTable({
       {
         id: "amount",
         header: "Amount",
+        unit: "$",
         headClassName: "w-28",
         numeric: true,
         cellClassName: "text-xs font-medium",
-        cell: (row) => formatExactCents(row.amountCents),
+        cell: (row) => formatUnitlessCents(row.amountCents),
         footerClassName: "text-xs font-semibold",
-        footer: formatExactCents(evidence.totalCents),
+        footer: formatUnitlessCents(evidence.totalCents),
       },
     ];
 

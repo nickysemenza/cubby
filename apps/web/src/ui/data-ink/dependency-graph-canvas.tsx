@@ -33,6 +33,7 @@ import {
 } from "react";
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { Image } from "~/ui/domain/image";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
@@ -412,7 +413,7 @@ const DependencyRecordNode = memo(function DependencyRecordNode({
                 >
                   <span className="line-clamp-2">{node.name}</span>
                   <ExternalLinkIcon
-                    className="mt-0.5 size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-70"
+                    className="mt-0.5 size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-70 group-focus-visible:opacity-70 pointer-coarse:opacity-70"
                     aria-hidden
                   />
                 </a>
@@ -478,7 +479,7 @@ const DependencyGroupNode = memo(function DependencyGroupNode({
               event.stopPropagation();
               ctx.onToggleGroupCollapse(data.groupId);
             }}
-            className="nodrag nopan inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="nodrag nopan relative inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
           >
             {data.collapsed ? (
               <ChevronRightIcon className="size-3.5" aria-hidden />
@@ -567,8 +568,7 @@ const DependencyEdgeComponent = memo(function DependencyEdgeComponent({
           ? 0.75
           : 0.6,
     strokeDasharray: isCycle ? undefined : isHierarchy ? "4 4" : undefined,
-    transition:
-      "opacity 150ms ease, stroke 150ms ease, stroke-width 150ms ease",
+    transition: "opacity 150ms ease, stroke 150ms ease",
   };
 
   const labelText = isHierarchy
@@ -721,7 +721,6 @@ function DependencyGraphDock({
               key={mode}
               variant={layoutMode === mode ? "secondary" : "ghost"}
               size="sm"
-              mobileSize="compact"
               aria-pressed={layoutMode === mode}
               aria-label={label}
               className="gap-1 px-2 text-xs"
@@ -750,7 +749,6 @@ function DependencyGraphDock({
             <Button
               variant="ghost"
               size="sm"
-              mobileSize="compact"
               aria-label="Fit all"
               className="gap-1 px-2 text-xs"
               onClick={onFitAll}
@@ -819,6 +817,10 @@ export function DependencyGraphCanvas({
   focus,
 }: DependencyGraphCanvasProps) {
   const colorScheme = useColorScheme();
+  const reducedMotion = useMediaQuery(
+    "(prefers-reduced-motion: reduce)",
+    false,
+  );
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("layered");
   const [toolMode, setToolMode] = useState<ToolMode>("pan");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
@@ -1126,9 +1128,9 @@ export function DependencyGraphCanvas({
       padding: "6.14%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.1,
-      duration: 240,
+      duration: reducedMotion ? 0 : 240,
     });
-  }, []);
+  }, [reducedMotion]);
 
   const handleLayoutModeChange = useCallback(
     (nextMode: LayoutMode) => {
@@ -1187,11 +1189,14 @@ export function DependencyGraphCanvas({
       void flowRef.current?.setCenter(
         rect.x + rect.width / 2,
         rect.y + rect.height / 2,
-        { zoom: Math.max(0.85, flowRef.current.getZoom()), duration: 240 },
+        {
+          zoom: Math.max(0.85, flowRef.current.getZoom()),
+          duration: reducedMotion ? 0 : 240,
+        },
       );
     });
     return () => cancelAnimationFrame(frame);
-  }, [focus, baseLayout.positions]);
+  }, [focus, baseLayout.positions, reducedMotion]);
 
   return (
     <section
@@ -1261,10 +1266,20 @@ export function DependencyGraphCanvas({
             onToggleMiniMap={() => setShowMiniMap((value) => !value)}
             hasOverrides={Object.keys(activeOverrides).length > 0}
             onReorganize={handleReorganize}
-            onZoomIn={() => void flowRef.current?.zoomIn({ duration: 160 })}
-            onZoomOut={() => void flowRef.current?.zoomOut({ duration: 160 })}
+            onZoomIn={() =>
+              void flowRef.current?.zoomIn({
+                duration: reducedMotion ? 0 : 160,
+              })
+            }
+            onZoomOut={() =>
+              void flowRef.current?.zoomOut({
+                duration: reducedMotion ? 0 : 160,
+              })
+            }
             onResetZoom={() =>
-              void flowRef.current?.zoomTo(1, { duration: 180 })
+              void flowRef.current?.zoomTo(1, {
+                duration: reducedMotion ? 0 : 180,
+              })
             }
             onFitAll={fitAll}
           />

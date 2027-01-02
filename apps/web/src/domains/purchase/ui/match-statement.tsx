@@ -1,5 +1,6 @@
 import {
   financialTransactionShortcode,
+  purchaseShortcode,
   shortcode,
 } from "@cubby/schemas/identifiers";
 import {
@@ -18,6 +19,7 @@ import { useMemo, useState } from "react";
 import { z } from "zod";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { financialTransaction as financeOperations } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
 import { purchase as purchaseOperations } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { formatCurrency } from "~/lib/number-format";
@@ -25,7 +27,8 @@ import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
-import { Input } from "~/ui/primitives/input";
+import { Label } from "~/ui/primitives/label";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
@@ -201,11 +204,13 @@ function MatchStatementReview({
       }}
     >
       {candidatesQuery.isPending || candidatesQuery.fetchStatus !== "idle" ? (
-        <Description>
-          {candidatesQuery.fetchStatus === "paused"
-            ? "Waiting for a connection to check statement activity…"
-            : "Checking statement activity…"}
-        </Description>
+        <LoadingLine
+          label={
+            candidatesQuery.fetchStatus === "paused"
+              ? "Waiting for a connection to check statement activity…"
+              : "Checking statement activity…"
+          }
+        />
       ) : null}
       {candidatesQuery.isError ? (
         <QueryError query={candidatesQuery} title="statement activity" />
@@ -243,58 +248,72 @@ function MatchStatementReview({
                   Remove rows to use at most {MAX_ALLOCATION_ROWS} allocations.
                 </Description>
               ) : null}
-              {rows.map((row, index) => (
-                <div
-                  key={row.key}
-                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,8rem)_auto] items-end gap-2"
-                >
-                  <label
-                    htmlFor={`purchase-${row.key}`}
-                    className="space-y-1 text-xs text-muted-foreground"
+              {rows.map((row, index) => {
+                const parsedPurchase = purchaseShortcode.safeParse(
+                  row.purchaseId.trim(),
+                );
+                const purchaseValue = parsedPurchase.success
+                  ? { id: parsedPurchase.data, name: parsedPurchase.data }
+                  : null;
+                return (
+                  <div
+                    key={row.key}
+                    className="grid grid-cols-[minmax(0,1fr)_minmax(0,8rem)_auto] items-end gap-2"
                   >
-                    Purchase code
-                    <Input
-                      id={`purchase-${row.key}`}
-                      aria-label={`Purchase code ${index + 1}`}
-                      value={row.purchaseId}
-                      onChange={(event) =>
-                        edit(index, { purchaseId: event.target.value })
+                    <div className="space-y-1">
+                      <Label
+                        htmlFor={`purchase-${row.key}`}
+                        className="text-xs text-muted-foreground"
+                      >
+                        Purchase {index + 1}
+                      </Label>
+                      <EntityReferencePicker
+                        entity="purchase"
+                        inputId={`purchase-${row.key}`}
+                        label={`Purchase ${index + 1}`}
+                        placeholder="Search or enter code…"
+                        clearable
+                        value={purchaseValue}
+                        setValue={(item) =>
+                          edit(index, { purchaseId: item?.id ?? "" })
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label
+                        htmlFor={`amount-${row.key}`}
+                        className="text-xs text-muted-foreground"
+                      >
+                        Amount {index + 1}
+                      </Label>
+                      <NumberInput
+                        id={`amount-${row.key}`}
+                        step={0.01}
+                        format={{
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        }}
+                        value={draftNumber(row.amount)}
+                        onValueChange={(value) =>
+                          edit(index, { amount: numberDraft(value) })
+                        }
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Remove allocation ${index + 1}`}
+                      onClick={() =>
+                        setRows((current) =>
+                          current.filter(({ key }) => key !== row.key),
+                        )
                       }
-                    />
-                  </label>
-                  <label
-                    htmlFor={`amount-${row.key}`}
-                    className="space-y-1 text-xs text-muted-foreground"
-                  >
-                    Amount
-                    <NumberInput
-                      id={`amount-${row.key}`}
-                      aria-label={`Amount ${index + 1}`}
-                      step={0.01}
-                      format={{
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      }}
-                      value={draftNumber(row.amount)}
-                      onValueChange={(value) =>
-                        edit(index, { amount: numberDraft(value) })
-                      }
-                    />
-                  </label>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    aria-label={`Remove allocation ${index + 1}`}
-                    onClick={() =>
-                      setRows((current) =>
-                        current.filter(({ key }) => key !== row.key),
-                      )
-                    }
-                  >
-                    Remove
-                  </Button>
-                </div>
-              ))}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                );
+              })}
               <Button
                 size="sm"
                 variant="outline"

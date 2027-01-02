@@ -13,6 +13,13 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { Button } from "~/ui/primitives/button";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -59,25 +66,60 @@ export function SyncRetryState({ at }: { at: string | null }) {
 }
 
 function ReceiptStatus({ row }: { row: Receipt }) {
-  if (row.error)
-    return (
-      <StatusText tone="destructive" title={row.error}>
-        Error
-      </StatusText>
-    );
-  if (row.capWarning)
-    return (
-      <StatusText tone="warning" title="Parcel is nearly full">
-        Nearly full
-      </StatusText>
-    );
-  if (row.warning)
-    return (
-      <StatusText tone="warning" title={row.warning}>
-        Check
-      </StatusText>
-    );
-  return <StatusText tone="positive">OK</StatusText>;
+  const detail = row.error
+    ? { title: "Sync error", message: row.error, tone: "text-destructive" }
+    : row.capWarning
+      ? {
+          title: "Parcel limit",
+          message: "Parcel is nearly full.",
+          tone: "text-warning-ink",
+        }
+      : row.warning
+        ? {
+            title: "Sync warning",
+            message: row.warning,
+            tone: "text-warning-ink",
+          }
+        : null;
+  const badge = row.error ? (
+    <StateBadge option={{ label: "Error", stage: "stuck" }} phase="needs" />
+  ) : row.capWarning ? (
+    <StateBadge
+      option={{ label: "Nearly full", stage: "needs_you" }}
+      phase="needs"
+    />
+  ) : row.warning ? (
+    <StateBadge option={{ label: "Check", stage: "waiting" }} phase="active" />
+  ) : (
+    <StateBadge option={{ label: "OK", stage: "done" }} phase="finished" />
+  );
+  if (!detail) return badge;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {badge}
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className={detail.tone}
+              aria-label={`View ${detail.title.toLowerCase()}`}
+            />
+          }
+        >
+          Details
+        </PopoverTrigger>
+        <PopoverContent className="w-80 text-xs">
+          <p className={`font-medium ${detail.tone}`}>{detail.title}</p>
+          <p className="break-words whitespace-pre-wrap text-foreground">
+            {detail.message}
+          </p>
+        </PopoverContent>
+      </Popover>
+    </span>
+  );
 }
 
 const helper = createCubbyColumnHelper<Receipt>();
@@ -229,7 +271,11 @@ export function ParcelSyncPanel({
               {account.capReachedAt
                 ? `'s Parcel store is full; automatic adds are paused. `
                 : `'s Parcel holds ${formatCount(account.recentDeliveryCount ?? 0)} of ${PARCEL_STORED_DELIVERY_CAP} deliveries. `}
-              Clear completed deliveries in Parcel (web.parcelapp.net).
+              Clear completed deliveries in Parcel (
+              <ExternalLinkText href="https://web.parcelapp.net">
+                web.parcelapp.net
+              </ExternalLinkText>
+              ).
             </StatusText>
           ))}
         <PagedTable

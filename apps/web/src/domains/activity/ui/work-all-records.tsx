@@ -236,7 +236,7 @@ function PaginationBar({
         work.
       </p>
       {(pageIndex > 0 || hasNextPage) && (
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 pointer-coarse:gap-3">
           <Button
             type="button"
             variant="outline"
@@ -693,7 +693,7 @@ function RecordPeekPanel({
         <h2
           ref={headingRef}
           tabIndex={-1}
-          className="text-base font-semibold text-foreground-strong outline-none"
+          className="rounded-chip text-base font-semibold text-foreground-strong outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {displayName}
         </h2>
@@ -976,7 +976,7 @@ function UsdaCatalogPanel({
                           })
                         }
                         className={cn(
-                          "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm transition-colors max-sm:min-h-11",
+                          "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:min-h-11",
                           selected ? "bg-fill-2" : "hover:bg-fill-1",
                         )}
                       >
@@ -1328,7 +1328,7 @@ function WorkAllRecordsTable({
                         : formatPeekRecord(item.entity, item.id),
                     });
                   }}
-                  className="flex w-full min-w-0 items-center gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
+                  className="flex w-full min-w-0 items-center gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:min-h-11"
                 >
                   <WorkRecordMark item={item} />
                   <span className="min-w-0 flex-1">
@@ -1484,7 +1484,7 @@ export function WorkAllRecords({
               label: workRecordTypeLabel(entity),
               group: { id: group.id, label: group.label, order: groupIndex },
               groupLeading: group.domain ? (
-                <DomainDot domain={group.domain} className="size-[6px]" />
+                <DomainDot domain={group.domain} className="size-1.5" />
               ) : undefined,
               icon: (
                 <EntityIcon
@@ -1696,14 +1696,17 @@ export function WorkAllRecords({
       )}
 
       {partialWarnings.length > 0 && (
-        <output className="flex items-start gap-2 rounded-well border border-warning/30 bg-warning-surface px-3 py-2 text-xs text-warning-ink">
+        <div
+          role="note"
+          className="flex items-start gap-2 rounded-well border border-warning/30 bg-warning-surface px-3 py-2 text-xs text-warning-ink"
+        >
           <WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
           <div className="grid gap-0.5">
             {partialWarnings.map((warning) => (
               <p key={warning}>{warning}</p>
             ))}
           </div>
-        </output>
+        </div>
       )}
 
       {selectedType && checklistOpen && (

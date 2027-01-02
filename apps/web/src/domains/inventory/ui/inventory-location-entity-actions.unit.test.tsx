@@ -112,7 +112,7 @@ describe("inventory and location action catalog", () => {
     expect(
       await screen.findByRole("heading", { name: "Move 1 Item?" }),
     ).toBeVisible();
-    expect(screen.getByText("Router gasket - 2 each")).toBeVisible();
+    expect(screen.getByText("Router gasket · 2 each")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(resolved).toEqual([false]));

@@ -78,7 +78,7 @@ export function CompareNotes({
   me: LedgerPartyShortcode;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-3 text-sm/4.5">
+    <div className="grid grid-cols-1 gap-3 text-sm/4.5 sm:grid-cols-2">
       {targets.map((target) => (
         <TargetNotes key={target.id} target={target} me={me} />
       ))}

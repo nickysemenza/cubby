@@ -3,7 +3,11 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMemo } from "react";
 
 import { formatMinutesSeconds } from "~/lib/format-duration";
-import { formatAiCostSubtotal, formatPercent } from "~/lib/number-format";
+import {
+  formatAiCostSubtotal,
+  formatCount,
+  formatPercent,
+} from "~/lib/number-format";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import type { Fact } from "~/ui/domain/facts";
@@ -303,7 +307,7 @@ export function RunReportPanel({ report }: { report: CookbookRunReport }) {
                     call.cached
                       ? "cached"
                       : call.latency_ms !== undefined
-                        ? `${Math.round(call.latency_ms)}ms`
+                        ? `${formatCount(Math.round(call.latency_ms))}ms`
                         : "",
                 },
                 col.text("Status", (call) => call.status ?? "", {

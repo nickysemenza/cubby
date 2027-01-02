@@ -62,7 +62,7 @@ import {
   plainDateDaysBetween,
   shiftPlainDate,
 } from "~/lib/household-date";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { formatPlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
@@ -72,6 +72,7 @@ import type { Icon } from "~/ui/icon";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { HideIcon } from "~/ui/icons/hide.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -426,9 +427,7 @@ function CalendarGridEvent({
           </span>
         )}
         {datum.recurring && (
-          <span className="shrink-0" aria-hidden>
-            ↻
-          </span>
+          <RefreshIcon className="size-3 shrink-0" aria-hidden />
         )}
         <span className="min-w-0 truncate py-0.5 text-xs">{datum.title}</span>
       </>
@@ -985,7 +984,12 @@ function useCalendarSummary(
     eventRead &&
     (!hydrated || !eventRead.data)
       ? eventRead.isError
-        ? { kind: "error" as const, onRetry: () => void eventRead.refetch() }
+        ? {
+            kind: "error" as const,
+            error: eventRead.error,
+            isRetrying: eventRead.isFetching,
+            onRetry: () => void eventRead.refetch(),
+          }
         : { kind: "loading" as const }
       : undefined;
   return {
@@ -1094,7 +1098,18 @@ function CalendarToolbar({
     : isMobile
       ? PERIOD_OPTIONS.filter((option) => !isLongCalendarPeriod(option.value))
       : PERIOD_OPTIONS;
-  const menu = menuItems?.(activePeriod) ?? [];
+  const menu = [
+    ...(menuItems?.(activePeriod) ?? []),
+    ...(googleOptions && !googleOptions.showEventFilters
+      ? [
+          {
+            key: "manage-calendars",
+            label: "Manage calendars…",
+            onSelect: googleOptions.onManage,
+          },
+        ]
+      : []),
+  ];
   const filterControls = filterBar?.({ kindCounts });
   // One entity's calendar has a lone Filter control; it needs no second row.
   const inlineFilters = lockedKinds !== undefined && !isMobile;
@@ -1159,7 +1174,7 @@ function CalendarToolbar({
               }}
             />
           </div>
-          {googleOptions && (
+          {googleOptions && googleOptions.showEventFilters && (
             <CalendarGoogleControls
               options={{
                 ...googleOptions,
@@ -1717,8 +1732,10 @@ function DetailedRead({
             onSelectDay(day);
           }}
         >
-          {lateShown ? `${lateShown} late` : null}
-          {!adaptive && lateOverflow ? ` +${lateOverflow} more late` : null}
+          {lateShown ? `${formatCount(lateShown)} late` : null}
+          {!adaptive && lateOverflow
+            ? ` +${formatCount(lateOverflow)} more late`
+            : null}
         </button>
       );
     },
@@ -2031,17 +2048,19 @@ function WeekGutter({
             />
             {total.unslottedMealCount > 0 && (
               <span className="text-end">
-                {total.unslottedMealCount} unslotted
+                {formatCount(total.unslottedMealCount)} unslotted
               </span>
             )}
           </div>
         )}
         {total.openTaskCount > 0 && (
-          <GutterFigure label="Open tasks">{total.openTaskCount}</GutterFigure>
+          <GutterFigure label="Open tasks">
+            {formatCount(total.openTaskCount)}
+          </GutterFigure>
         )}
       </dl>
       {hiddenSpans > 0 && (
-        <span className="font-medium">+{hiddenSpans} ongoing</span>
+        <span className="font-medium">+{formatCount(hiddenSpans)} ongoing</span>
       )}
     </div>
   );

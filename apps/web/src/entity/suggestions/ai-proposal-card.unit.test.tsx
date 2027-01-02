@@ -18,14 +18,26 @@ const base = {
 };
 
 describe("AiProposalCard keyboard handling", () => {
-  it("lands focus on Accept so Enter activates it natively", () => {
-    render(<AiProposalCard {...base} onAccept={vi.fn()} onDismiss={vi.fn()} />);
+  it("lands focus on Accept when focusActionOnMount is enabled so Enter activates it natively", () => {
+    render(
+      <AiProposalCard
+        {...base}
+        focusActionOnMount
+        onAccept={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
     expect(screen.getByRole("button", { name: "Accept" })).toHaveFocus();
   });
 
-  it("falls back to Reject when there is nothing to accept", () => {
-    render(<AiProposalCard {...base} onDismiss={vi.fn()} />);
+  it("falls back to Reject when focusActionOnMount is enabled and there is nothing to accept", () => {
+    render(<AiProposalCard {...base} focusActionOnMount onDismiss={vi.fn()} />);
     expect(screen.getByRole("button", { name: "Reject" })).toHaveFocus();
+  });
+
+  it("does not steal focus on mount by default", () => {
+    render(<AiProposalCard {...base} onAccept={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Accept" })).not.toHaveFocus();
   });
 
   /**

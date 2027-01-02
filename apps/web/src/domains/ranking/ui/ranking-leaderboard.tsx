@@ -19,7 +19,9 @@ import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
+import { Spinner } from "~/ui/primitives/spinner";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- interactive sortable leaderboard headers
   Table,
@@ -29,6 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "~/ui/primitives/table";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -84,17 +87,12 @@ function CoverageStats({
 
 function StarsCell({ entry }: { entry: RankingLeaderboardEntryOut }) {
   const shown = entry.displayStars ?? entry.stars;
-  if (shown === null) return <span className="text-muted-foreground">—</span>;
+  if (shown === null) return <NoneValue />;
   const displayed = formatStars(shown);
   const raw = entry.stars === null ? null : formatStars(entry.stars);
   const beforeRecency = raw !== displayed ? raw : null;
-  return (
-    <span
-      className="inline-flex flex-col items-end leading-tight"
-      title={
-        beforeRecency === null ? undefined : `${beforeRecency}★ before recency`
-      }
-    >
+  const content = (
+    <span className="inline-flex flex-col items-end leading-tight">
       <span className="font-medium text-foreground">{displayed}★</span>
       {beforeRecency !== null ? (
         <span className="text-2xs text-muted-foreground">
@@ -102,6 +100,17 @@ function StarsCell({ entry }: { entry: RankingLeaderboardEntryOut }) {
         </span>
       ) : null}
     </span>
+  );
+  if (beforeRecency === null) return content;
+  return (
+    <LazyTooltip content={`${beforeRecency}★ before recency`}>
+      <button
+        type="button"
+        className="inline-flex cursor-default rounded-chip text-right outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {content}
+      </button>
+    </LazyTooltip>
   );
 }
 
@@ -127,6 +136,7 @@ function LeaderboardTable({
             label="Rank"
             sort={sort}
             onSort={onSort}
+            className="sticky left-0 z-20 border-r border-hairline-soft bg-card"
           />
           <TableHead>Move</TableHead>
           <TableHead>{itemLabel ?? RANKING_ITEM_LABEL[data.scope]}</TableHead>
@@ -173,7 +183,7 @@ function LeaderboardTable({
       <TableBody>
         {rows.map((entry) => (
           <TableRow key={entry.target.id}>
-            <TableCell className="font-medium text-foreground">
+            <TableCell className="sticky left-0 z-10 border-r border-hairline-soft bg-card font-medium text-foreground">
               {formatCount(entry.rank)}
             </TableCell>
             <TableCell>
@@ -185,7 +195,11 @@ function LeaderboardTable({
             {shows ? (
               <>
                 <TableCell className="text-muted-foreground">
-                  {entry.target.date ? formatPlainDate(entry.target.date) : "—"}
+                  {entry.target.date ? (
+                    formatPlainDate(entry.target.date)
+                  ) : (
+                    <NoneValue />
+                  )}
                 </TableCell>
                 <TableCell className="text-right">
                   <StarsCell entry={entry} />
@@ -214,6 +228,9 @@ function RecentComparisons({
   canUndo: boolean;
 }) {
   const undo = useMutation(ranking.undoComparison.mutationOptions());
+  const pendingComparisonId = undo.isPending
+    ? undo.variables?.comparisonId
+    : undefined;
   if (comparisons.length === 0)
     return <EmptyState size="inline">No comparisons yet.</EmptyState>;
   return (
@@ -270,8 +287,17 @@ function RecentComparisons({
                 aria-label={`Undo ${comparison.targetALabel} vs ${comparison.targetBLabel}`}
                 onClick={() => undo.mutate({ comparisonId: comparison.id })}
               >
-                <UndoIcon aria-hidden />
-                Undo
+                {pendingComparisonId === comparison.id ? (
+                  <>
+                    <Spinner size="sm" />
+                    Undoing…
+                  </>
+                ) : (
+                  <>
+                    <UndoIcon aria-hidden />
+                    Undo
+                  </>
+                )}
               </Button>
             ) : null}
           </li>
@@ -323,7 +349,18 @@ export function RankingLeaderboard({
         {data.entries.length === 0 ? (
           <EmptyState
             size="inline"
-            action={emptyAction ?? <Link to={browse.to}>{browse.label}</Link>}
+            action={
+              emptyAction ?? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  nativeButton={false}
+                  render={<Link to={browse.to} />}
+                >
+                  {browse.label}
+                </Button>
+              )
+            }
           >
             Nothing is ranked yet.
           </EmptyState>

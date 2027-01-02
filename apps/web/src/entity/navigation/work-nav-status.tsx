@@ -247,23 +247,22 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
 }
 
 /**
- * The Work row's trailing signal: the Priority count as a citron badge with
- * its own ink. A count that may be out of date dims quietly instead of
- * growing a warning glyph; the row's tooltip says why.
+ * The Work row's trailing signal: the Priority count as a persimmon badge with
+ * its own ink. Keep full contrast even when a count may be out of date; the
+ * row's tooltip explains staleness without dropping badge legibility.
  */
 export function WorkBadgeLink(link: BadgeLinkProps) {
   const { alerts, behind } = useWorkNavStatus(true);
   const badge =
     alerts != null && alerts > 0 ? (
       <span
-        className={cn(
+        className={
           link.railLabel
             ? "absolute -top-1.5 -right-1.5 flex items-center"
-            : "ml-auto flex shrink-0 items-center pl-1",
-          behind && "opacity-60",
-        )}
+            : "ml-auto flex shrink-0 items-center pl-1"
+        }
       >
-        {/* Attention is citron: the live Priority count, never a domain hue. */}
+        {/* Attention is persimmon: the live Priority count, never a domain hue. */}
         <Badge
           variant="signal"
           size={link.railLabel ? "xs" : "sm"}

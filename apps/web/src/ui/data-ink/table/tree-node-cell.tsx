@@ -15,6 +15,8 @@ interface TreeNodeCellProps {
   isExpanded: boolean;
   /** Toggles expansion (`row.getToggleExpandedHandler()`). */
   onToggle: () => void;
+  /** Optional node name for the expand/collapse button's accessible label. */
+  label?: string;
   /** Optional count shown at the trailing edge (e.g. lazy server-tree children). */
   childCount?: number;
   /** Dim the node when excluded or already satisfied (e.g. "Already made"). */
@@ -39,6 +41,7 @@ export function TreeNodeCell({
   canExpand,
   isExpanded,
   onToggle,
+  label,
   childCount,
   dimmed = false,
   alignTopLevelLeaves = false,
@@ -79,7 +82,15 @@ export function TreeNodeCell({
           size="icon-sm"
           className="size-6 shrink-0"
           aria-expanded={isExpanded}
-          aria-label={isExpanded ? "Collapse" : "Expand"}
+          aria-label={
+            label
+              ? isExpanded
+                ? `Collapse ${label}`
+                : `Expand ${label}`
+              : isExpanded
+                ? "Collapse"
+                : "Expand"
+          }
           onClick={(event) => {
             event.stopPropagation();
             onToggle();

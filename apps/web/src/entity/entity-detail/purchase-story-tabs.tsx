@@ -14,8 +14,9 @@ import { readRecordField } from "~/entity/entity-references";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatAiCostSubtotal, formatCurrency } from "~/lib/number-format";
-import { hasNoPaymentFound, NO_PAYMENT_FOUND } from "~/lib/settlement-summary";
+import { hasNoPaymentFound } from "~/lib/settlement-summary";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { SectionFrame } from "~/ui/surfaces/section-frame";
 
 import { DetailActivity } from "./detail-activity";
@@ -143,7 +144,7 @@ export function PurchasePaymentFacts({ record }: { record: object }) {
   const noPayment = payment != null && hasNoPaymentFound(payment);
   const hasPosted =
     payment != null && !noPayment && payment.postedTransactionCount > 0;
-  if (order == null && !hasPosted && !noPayment) return null;
+  if (order == null && !hasPosted) return null;
   return (
     <dl className="flex flex-wrap gap-x-5 gap-y-1 px-4 pt-2 text-sm">
       {order != null ? <Amount label="Order total" value={order} /> : null}
@@ -152,11 +153,6 @@ export function PurchasePaymentFacts({ record }: { record: object }) {
           label="Matched bank payments"
           value={payment.postedTotal - (payment.unverifiedPostedTotal ?? 0)}
         />
-      ) : noPayment ? (
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          <dt className="text-muted-foreground">Payment</dt>
-          <dd className="text-muted-foreground">{NO_PAYMENT_FOUND}</dd>
-        </div>
       ) : null}
     </dl>
   );
@@ -166,9 +162,7 @@ function Amount({ label, value }: { label: string; value: number }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-2">
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="font-mono tabular-nums">
-        {formatCurrency(value, 2, { fixedCents: true })}
-      </dd>
+      <dd className="font-mono tabular-nums">{formatCurrency(value)}</dd>
     </div>
   );
 }
@@ -183,11 +177,7 @@ function PurchaseRunReceipts({ id }: { id: string }) {
   });
   if (!parsed.success) return null;
   if (query.isPending) {
-    return (
-      <output className="text-sm text-muted-foreground">
-        Reading run receipts…
-      </output>
-    );
+    return <LoadingLine label="Reading run receipts…" />;
   }
   if (query.isError) return <QueryError query={query} title="Run receipts" />;
   const runs = query.data.runs;

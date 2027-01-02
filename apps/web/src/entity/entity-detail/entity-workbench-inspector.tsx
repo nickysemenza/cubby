@@ -16,6 +16,7 @@ import {
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { isDetailEntity } from "~/entity/entity-query";
 import { setInspectedRecord } from "~/entity/preview/inspected-record";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { QuerySection } from "~/ui/primitives/query-section";
 
 import { EntityPreviewContent } from "../components/entity-preview-content";
@@ -57,7 +58,7 @@ export function EntityWorkbenchInspector({
     <QuerySection
       title="record inspector"
       resetKey={`${entity}:${id}`}
-      fallback={<output>Loading record…</output>}
+      fallback={<LoadingLine label="Loading record…" className="p-4" />}
     >
       <EntityWorkbenchInspectorContent
         key={`${entity}:${id}`}

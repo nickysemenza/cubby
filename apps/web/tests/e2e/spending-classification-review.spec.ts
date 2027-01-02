@@ -133,7 +133,7 @@ test("reviews historical item classification and preserves explicit purpose", as
     .fill("classification shoes");
   const parent = tree.getByRole("row").filter({
     has: page.getByRole("button", {
-      name: "Collapse",
+      name: `Collapse ${parentName}`,
       exact: true,
     }),
   });
@@ -158,9 +158,7 @@ test("reviews historical item classification and preserves explicit purpose", as
   await expect(
     parent.getByRole("checkbox", { name: /^Select row \d+/ }),
   ).toHaveCount(0);
-  await expect(
-    child.getByRole("button", { name: "Expand", exact: true }),
-  ).toHaveCount(0);
+  await expect(child.getByRole("button", { name: /^Expand\b/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Flat", exact: true }).click();
   await expect(tree.getByRole("row")).toHaveCount(2);
   await expect(page.getByRole("textbox", { name: /Search/ })).toHaveValue(

@@ -979,7 +979,7 @@ function PickerComparison({
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
-        className="cursor-pointer px-2.5 py-1.5 font-medium text-link"
+        className="cursor-pointer rounded-chip px-2.5 py-1.5 font-medium text-link outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         Compare records
       </button>
@@ -1029,7 +1029,7 @@ function PickerComparison({
             </span>
             <button
               type="button"
-              className="shrink-0 text-link"
+              className="shrink-0 rounded-chip text-link outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setPinned(pinned ? undefined : candidate)}
             >
               {pinned ? "Reset pair" : "Pin candidate"}
@@ -1170,7 +1170,7 @@ function SearchPickerPopup<TId extends string>({
             <button
               type="button"
               aria-label={clearLabel}
-              className="flex min-h-7.5 w-full shrink-0 items-center gap-2 border-b border-border px-2.5 text-start text-sm text-muted-foreground hover:bg-menu-focus hover:text-foreground max-sm:min-h-11"
+              className="flex min-h-7.5 w-full shrink-0 items-center gap-2 rounded-chip border-b border-border px-2.5 text-start text-sm text-muted-foreground outline-none hover:bg-menu-focus hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:min-h-11"
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1264,11 +1264,13 @@ function SelectionChip({ item }: { item: ComboboxItem }) {
   return (
     <ComboboxPrimitive.Chip className="inline-flex h-5 max-w-40 shrink-0 items-center gap-1 rounded-chip bg-well ps-1 pe-0.5 text-xs outline-none data-highlighted:bg-menu-focus">
       <PickerVisual item={item} size={16} />
-      <span className="min-w-0 truncate">{name}</span>
+      <span className="min-w-0 truncate" title={name}>
+        {name}
+      </span>
       <ComboboxPrimitive.ChipRemove
         aria-label={`Remove ${item.pending ? "selection" : item.name}`}
         // 16px glyph; a 24px desktop and 44px phone target around it.
-        className="relative flex size-4 items-center justify-center rounded-chip text-muted-foreground before:absolute before:-inset-1 before:content-[''] hover:bg-sheet hover:text-foreground max-sm:before:-inset-[14px]"
+        className="relative flex size-4 items-center justify-center rounded-chip text-muted-foreground outline-none before:absolute before:-inset-1 before:content-[''] hover:bg-sheet hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-sm:before:-inset-[14px]"
       >
         <CloseIcon aria-hidden className="size-3" />
       </ComboboxPrimitive.ChipRemove>
@@ -1563,7 +1565,7 @@ function SearchPicker<TId extends string>({
           aria-label={clearLabel}
           // 24px wide like the caret; shrinks away in a squeezed field, where
           // the popup keeps its Clear row.
-          className="flex h-full w-6 min-w-0 shrink items-center justify-center overflow-hidden text-muted-foreground transition-colors hover:text-foreground max-sm:min-h-11 max-sm:w-11"
+          className="flex h-full w-6 min-w-0 shrink items-center justify-center overflow-hidden rounded-chip text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:min-h-11 max-sm:w-11"
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -1576,7 +1578,7 @@ function SearchPicker<TId extends string>({
       ) : null}
       <ComboboxPrimitive.Trigger
         aria-label={`Show ${noun} options`}
-        className="flex h-full w-6 min-w-0 shrink items-center justify-center overflow-hidden max-sm:w-11"
+        className="flex h-full w-6 min-w-0 shrink items-center justify-center overflow-hidden rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:w-11"
       >
         <CaretGlyph open={open} />
       </ComboboxPrimitive.Trigger>
@@ -1952,7 +1954,7 @@ function ChoosePicker<TId extends string>({
               type="button"
               aria-label={clearLabel}
               disabled={disabled}
-              className="absolute inset-y-0 end-6 flex w-6 items-center justify-center text-muted-foreground transition-colors hover:text-foreground max-sm:end-11 max-sm:w-11"
+              className="absolute inset-y-0 end-6 flex w-6 items-center justify-center rounded-chip text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:end-11 max-sm:w-11"
               onClick={() => setValues([])}
             >
               <CloseIcon aria-hidden className="size-3.5" />

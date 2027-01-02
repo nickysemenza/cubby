@@ -12,7 +12,7 @@ import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
 
@@ -56,7 +56,6 @@ import { Picker } from "~/ui/forms/picker";
 import { ProjectIcon } from "~/ui/icons/project.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
-import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -377,7 +376,9 @@ function SectionHeading({
 }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2 border-b border-border pb-2">
-      <Eyebrow as="h3">{children}</Eyebrow>
+      <h3 className="text-base font-semibold text-foreground-strong">
+        {children}
+      </h3>
       {aside}
     </div>
   );
@@ -427,52 +428,58 @@ function BudgetBar({
   label: string;
 }) {
   const share = (value: number) => (scale > 0 ? (value / scale) * 100 : 0);
+  const markerPos =
+    marker != null && marker > 0 ? Math.min(100, share(marker)) : null;
   return (
-    <div className="relative pt-5">
+    <div className="flex flex-col gap-1">
       <span className="sr-only">{label}</span>
-      <AllocationBar
-        className="h-6"
-        scale={scale}
-        activeId={highlighted}
-        onActivate={onHighlight}
-        segments={segments.flatMap(({ id, value, committed, color }) => [
-          { id, value, color },
-          ...(includeCommitted
-            ? [{ id, value: committed, color, faded: true }]
-            : []),
-        ])}
-      />
-      {marker != null &&
-        marker > 0 &&
-        (() => {
-          const pos = Math.min(100, share(marker));
-          return (
-            <span
-              aria-hidden
-              className="pointer-events-none absolute top-0 bottom-0 w-0"
-              style={{ left: `${pos}%` }}
-            >
-              <span
-                className={cn(
-                  "absolute top-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums",
-                  pos > 85
-                    ? "right-0"
-                    : pos < 15
-                      ? "left-0"
-                      : "left-0 -translate-x-1/2",
-                )}
-              >
-                Estimate {formatCurrency(marker)}
-              </span>
-              <span
-                className={cn(
-                  "absolute top-4 bottom-0 w-px bg-foreground",
-                  pos >= 100 ? "-translate-x-full" : "-translate-x-1/2",
-                )}
-              />
-            </span>
-          );
-        })()}
+      {marker != null && markerPos !== null && (
+        <div
+          aria-hidden
+          className={cn(
+            "flex font-mono text-2xs text-muted-foreground tabular-nums",
+            markerPos > 65
+              ? "justify-end"
+              : markerPos > 35
+                ? "justify-center"
+                : "justify-start",
+          )}
+        >
+          <span>Estimate {formatCurrency(marker)}</span>
+        </div>
+      )}
+      <div className="relative">
+        <AllocationBar
+          className="h-6"
+          scale={scale}
+          activeId={highlighted}
+          onActivate={onHighlight}
+          segments={segments.flatMap(({ id, value, committed, color }) => [
+            { id, value, color },
+            ...(includeCommitted
+              ? [
+                  {
+                    id,
+                    value: committed,
+                    color,
+                    faded: true,
+                    pattern: "hatch" as const,
+                  },
+                ]
+              : []),
+          ])}
+        />
+        {markerPos !== null && (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute inset-y-0 w-px bg-foreground",
+              markerPos >= 100 ? "-translate-x-full" : "-translate-x-1/2",
+            )}
+            style={{ left: `${markerPos}%` }}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -604,14 +611,19 @@ function SubProjectRow({
     <DisclosureRoot
       state={{}}
       className={cn(
-        "border-b border-border py-2 transition-opacity duration-(--brand-motion-fast) ease-cozy last:border-b-0",
-        highlighted === false && "opacity-50",
+        "border-b border-border py-2 last:border-b-0",
+        highlighted === true && "-mx-1.5 rounded-control bg-fill-1 px-1.5",
       )}
     >
       <div
         className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3"
         onPointerEnter={() => onHighlight(sub.id)}
         onPointerLeave={() => onHighlight(null)}
+        onFocus={() => onHighlight(sub.id)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget))
+            onHighlight(null);
+        }}
       >
         <DisclosureTrigger className="text-sm font-medium">
           <span className="inline-flex items-center gap-2">
@@ -667,7 +679,7 @@ function SubProjectRow({
           {sub.tasksTotal > 0 && (
             <span className="flex min-w-40 items-center gap-2">
               <span className="font-mono tabular-nums">
-                {sub.tasksDone}/{sub.tasksTotal} tasks
+                {formatCount(sub.tasksDone)}/{formatCount(sub.tasksTotal)} tasks
               </span>
               <MeterBar value={sub.tasksDone} max={sub.tasksTotal} size="xs" />
             </span>
@@ -1069,8 +1081,11 @@ const TASK_ROWS = 16;
 const IMAGE_PROJECTS = 500;
 
 /** What the timeline shows before any phases are saved. */
-function recordedRows(model: ScheduleModel | null): TimelineRow[] {
-  if (!model) return [];
+function recordedRows(model: ScheduleModel | null): {
+  rows: TimelineRow[];
+  totalDatedTasks: number | null;
+} {
+  if (!model) return { rows: [], totalDatedTasks: null };
   const subProjects = model.subProjects.flatMap((sub) =>
     sub.start && sub.end
       ? [
@@ -1087,14 +1102,21 @@ function recordedRows(model: ScheduleModel | null): TimelineRow[] {
       : [],
   );
   if (subProjects.length > 0)
-    return subProjects.sort((a, b) => a.start.localeCompare(b.start));
-  return model.datedTasks.slice(0, TASK_ROWS).map((task) => ({
-    key: task.id,
-    name: <EntityRefLink entity="task" id={task.id} name={task.name} />,
-    start: task.start,
-    end: task.end,
-    point: task.start === task.end,
-  }));
+    return {
+      rows: subProjects.sort((a, b) => a.start.localeCompare(b.start)),
+      totalDatedTasks: null,
+    };
+  return {
+    rows: model.datedTasks.slice(0, TASK_ROWS).map((task) => ({
+      key: task.id,
+      name: <EntityRefLink entity="task" id={task.id} name={task.name} />,
+      start: task.start,
+      end: task.end,
+      point: task.start === task.end,
+    })),
+    totalDatedTasks:
+      model.datedTasks.length > TASK_ROWS ? model.datedTasks.length : null,
+  };
 }
 
 type RecordReport = ReturnType<typeof useRecordReport>;
@@ -1241,7 +1263,10 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
     placeholderData: keepPreviousData,
   });
   const photos = photoProjects.flatMap((id) => images.data?.[id] ?? []);
-  const timelineRows = useMemo(() => recordedRows(model), [model]);
+  const { rows: timelineRows, totalDatedTasks } = useMemo(
+    () => recordedRows(model),
+    [model],
+  );
 
   if (!hydrated || reports.isPending || report.isPending) {
     return (
@@ -1285,6 +1310,22 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
         budget={budget}
         budgetNotes={budgetNotes.length > 0 ? budgetNotes : null}
         recordedRows={timelineRows}
+        timelineFootnote={
+          totalDatedTasks !== null ? (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                Showing {formatCount(timelineRows.length)} of{" "}
+                {formatCount(totalDatedTasks)} dated tasks.
+              </span>
+              <Link
+                {...recordSectionLink("project", record.id, "schedule")}
+                className="text-link hover:underline"
+              >
+                Open schedule
+              </Link>
+            </p>
+          ) : null
+        }
         photos={photos}
         notes={notes}
         decisionDelta={(value) => <DecisionDelta value={value} />}

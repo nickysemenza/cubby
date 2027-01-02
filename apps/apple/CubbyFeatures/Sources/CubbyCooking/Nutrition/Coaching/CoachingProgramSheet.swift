@@ -119,6 +119,7 @@ package struct CoachingProgramEditorSheet: View {
                     }
                 }
             }
+            .interactiveDismissDisabled(isSaving)
             .task {
                 if !didSeed {
                     draft.seed(from: existingProgram)

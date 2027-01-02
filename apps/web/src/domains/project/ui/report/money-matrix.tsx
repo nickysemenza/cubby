@@ -14,6 +14,7 @@ import {
 } from "~/ui/data-ink/table/static-table";
 import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
   bucketSums,
@@ -103,6 +104,11 @@ export function MoneyMatrix({
         />
         <TradeInspector report={report} row={selected} photos={photos} />
       </div>
+      <output className="sr-only">
+        {picked
+          ? `Showing ${selected.label} breakdown: ${money(selected.net)} paid`
+          : ""}
+      </output>
     </div>
   );
 }
@@ -135,11 +141,7 @@ function matrixColumns(
         className: heatCellClass(value(row), max),
       }),
       cell: (row) =>
-        Math.round(value(row)) === 0 ? (
-          <span className="text-muted-foreground">·</span>
-        ) : (
-          money(value(row))
-        ),
+        Math.round(value(row)) === 0 ? <NoneValue /> : money(value(row)),
     }));
   };
   const paid: StaticTableColumn<ProjectReportTrade> = {
@@ -171,10 +173,10 @@ function matrixColumns(
         cell: (row) => {
           const compared = comparedRange(row, comparison);
           if (compared) return money(compared[id]);
-          return (
-            <span className="text-muted-foreground">
-              {id === "likely" ? "Not priced" : "–"}
-            </span>
+          return id === "likely" ? (
+            <span className="text-muted-foreground">Not priced</span>
+          ) : (
+            <NoneValue />
           );
         },
       }) satisfies StaticTableColumn<ProjectReportTrade>;
@@ -267,7 +269,7 @@ function TradeInspector({
       {photo ? (
         <Image
           src={publicImageUrl(photo)}
-          alt={photo.filename}
+          alt={`Photo from ${row.label} work`}
           displayWidth={480}
           preview={false}
           fit="cover"

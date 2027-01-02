@@ -63,23 +63,91 @@ function PhoneActionBar({
         type="button"
         onClick={cancel}
         disabled={busy}
-        className="min-h-11 max-w-[35%] min-w-11 text-sm break-words text-primary disabled:opacity-50"
+        className="min-h-11 max-w-[35%] min-w-11 rounded-chip text-sm break-words text-primary outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-50"
       >
         {cancelLabel ?? "Cancel"}
       </button>
-      <DialogTitle className="min-w-0 flex-1 truncate text-center text-base font-bold tracking-[-0.01em]">
+      <DialogTitle className="min-w-0 flex-1 truncate text-center text-base font-semibold tracking-[-0.01em]">
         {title}
       </DialogTitle>
       <button
         type={submitProps.form ? "submit" : "button"}
         {...submitProps}
         className={cn(
-          "min-h-11 max-w-[35%] min-w-11 text-sm font-semibold break-words disabled:opacity-50",
+          "inline-flex min-h-11 max-w-[35%] min-w-11 items-center justify-center gap-1 rounded-chip text-sm font-semibold break-words outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-50",
           destructive ? "text-destructive" : "text-primary",
         )}
       >
+        {busy && <Spinner size="sm" aria-hidden="true" />}
         {submitLabel}
       </button>
+    </div>
+  );
+}
+
+function overlayBodyClassName(
+  bodyMode: "scroll" | "form",
+  hasTrailingBar: boolean,
+) {
+  if (bodyMode === "form") return "min-h-0 min-w-0 flex-1 flex flex-col";
+  return cn(
+    "min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4",
+    !hasTrailingBar && "pb-[calc(1rem+env(safe-area-inset-bottom))]",
+  );
+}
+
+function OverlayActionsBar({
+  primary,
+  cancelLabel,
+  busy,
+  cancel,
+  submitProps,
+  submitLabel,
+  sheet,
+  hasFooter,
+}: {
+  primary?: OverlayAction;
+  cancelLabel?: string;
+  busy: boolean;
+  cancel: () => void;
+  submitProps: {
+    form: string | undefined;
+    onClick: (() => void) | undefined;
+    disabled: boolean | undefined;
+  };
+  submitLabel?: string;
+  sheet: boolean;
+  hasFooter: boolean;
+}) {
+  return (
+    <div
+      data-slot="overlay-actions"
+      className={cn(
+        "flex shrink-0 items-center justify-end gap-2 border-t border-hairline-soft px-4 py-2",
+        !hasFooter && "pb-[calc(0.5rem+env(safe-area-inset-bottom))]",
+        !sheet && !hasFooter && "rounded-b-sheet",
+      )}
+    >
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={cancel}
+        disabled={busy}
+      >
+        {cancelLabel ?? "Cancel"}
+      </Button>
+      {primary && (
+        <Button
+          type={primary.form ? "submit" : "button"}
+          {...submitProps}
+          variant={primary.variant}
+          size="sm"
+        >
+          {busy && <Spinner size="sm" aria-hidden="true" />}
+          {submitLabel}
+        </Button>
+      )}
     </div>
   );
 }
@@ -163,6 +231,10 @@ export function Overlay({
     }
   };
   const phoneActions = isMobile && primary != null;
+  const hasActionsBar = Boolean(
+    (primary && !phoneActions) || (!primary && cancelLabel),
+  );
+  const hasFooter = Boolean(footer);
   const sheet = size !== "viewport" && (isMobile || placement === "panel");
   const submitLabel = busy
     ? (primary?.pendingLabel ?? "Saving…")
@@ -227,12 +299,7 @@ export function Overlay({
           </header>
         )}
         <div
-          className={cn(
-            "min-h-0 min-w-0 flex-1",
-            bodyMode === "form"
-              ? "flex flex-col"
-              : "space-y-3 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]",
-          )}
+          className={overlayBodyClassName(bodyMode, hasActionsBar || hasFooter)}
         >
           {phoneActions && description && (
             <DialogDescription className="px-4 pt-3">
@@ -256,35 +323,17 @@ export function Overlay({
             </Alert>
           )}
         </div>
-        {((primary && !phoneActions) || (!primary && cancelLabel)) && (
-          <div
-            data-slot="overlay-actions"
-            className={cn(
-              "flex shrink-0 items-center justify-end gap-2 border-t border-hairline-soft px-4 py-2",
-              !sheet && !footer && "rounded-b-sheet",
-            )}
-          >
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={cancel}
-              disabled={busy}
-            >
-              {cancelLabel ?? "Cancel"}
-            </Button>
-            {primary && (
-              <Button
-                type={primary.form ? "submit" : "button"}
-                {...submitProps}
-                variant={primary.variant}
-                size="sm"
-              >
-                {busy && <Spinner size="sm" aria-hidden="true" />}
-                {submitLabel}
-              </Button>
-            )}
-          </div>
+        {hasActionsBar && (
+          <OverlayActionsBar
+            primary={primary}
+            cancelLabel={cancelLabel}
+            busy={busy}
+            cancel={cancel}
+            submitProps={submitProps}
+            submitLabel={submitLabel}
+            sheet={sheet}
+            hasFooter={hasFooter}
+          />
         )}
         {footer && (
           <div

@@ -185,7 +185,7 @@ function EditChangeSummary({
     <output
       data-slot="edit-change-review"
       aria-live="polite"
-      className="block space-y-1 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs"
+      className="block space-y-1 rounded-well bg-well px-2.5 py-2 text-xs"
     >
       <p className="font-medium text-foreground">
         {details.length > 1
@@ -817,6 +817,17 @@ function EntityEditFieldsBody<E extends EditableEntity>({
   );
 }
 
+function resolveSubmitLabels(
+  operation: "create" | "update",
+  customLabel: string | undefined,
+) {
+  return {
+    submitLabel:
+      customLabel ?? (operation === "create" ? "Create" : "Save changes"),
+    pendingLabel: operation === "create" ? "Creating…" : "Saving…",
+  };
+}
+
 export function EntityEditDialogContent<E extends EditableEntity>({
   open,
   onOpenChange,
@@ -985,8 +996,10 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       onSaveBlockedChange={setCustomSaveBlocked}
     />
   );
-  const submitLabel = presentation.submitLabel ?? "Create";
-  const pendingLabel = request.operation === "create" ? "Creating…" : "Saving…";
+  const { submitLabel, pendingLabel } = resolveSubmitLabels(
+    request.operation,
+    presentation.submitLabel,
+  );
   const form = (
     <FormWrapper
       form={session.form}

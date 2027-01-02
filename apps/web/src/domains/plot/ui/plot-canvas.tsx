@@ -362,15 +362,34 @@ function PlotOverflowMenu({
               title={scaleControls.logDisabledReason ?? undefined}
               onClick={() => scaleControls.onChange("log")}
             >
-              Scale: Log (positive only)
-              {scaleControls.mode === "log" ? " ✓" : ""}
+              <div className="flex flex-col">
+                <span>
+                  Scale: Log (positive only)
+                  {scaleControls.mode === "log" ? " ✓" : ""}
+                </span>
+                {scaleControls.logDisabledReason ? (
+                  <span className="text-2xs text-muted-foreground">
+                    {scaleControls.logDisabledReason}
+                  </span>
+                ) : null}
+              </div>
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={Boolean(scaleControls.focusDisabledReason)}
               title={scaleControls.focusDisabledReason ?? undefined}
               onClick={() => scaleControls.onChange("focus")}
             >
-              Scale: Focus range{scaleControls.mode === "focus" ? " ✓" : ""}
+              <div className="flex flex-col">
+                <span>
+                  Scale: Focus range
+                  {scaleControls.mode === "focus" ? " ✓" : ""}
+                </span>
+                {scaleControls.focusDisabledReason ? (
+                  <span className="text-2xs text-muted-foreground">
+                    {scaleControls.focusDisabledReason}
+                  </span>
+                ) : null}
+              </div>
             </DropdownMenuItem>
           </>
         ) : null}
@@ -1837,7 +1856,6 @@ function PlotCanvasBody({
       shareAllowed={shareAllowed}
       hideRemainder={hideRemainder}
       primaryUnit={primaryUnit}
-      singleUnit={singleUnit}
       total={total}
       rollingLabel={rollingLabel}
       trendlineControl={trendlineControl}
@@ -1916,7 +1934,6 @@ function PlotSingleCanvasCard({
   shareAllowed,
   hideRemainder,
   primaryUnit,
-  singleUnit,
   total,
   rollingLabel,
   trendlineControl,
@@ -1978,7 +1995,6 @@ function PlotSingleCanvasCard({
   shareAllowed: boolean;
   hideRemainder: boolean;
   primaryUnit: PlotSeriesOut["unit"];
-  singleUnit: boolean;
   total: number | null;
   rollingLabel: string;
   trendlineControl: ReactNode;
@@ -2088,16 +2104,9 @@ function PlotSingleCanvasCard({
       />
     );
 
-  const moneySeries =
-    singleUnit && (primaryUnit === "usd" || primaryUnit === "currency_cents");
   return (
     <ChartCard
       title={title}
-      className={
-        moneySeries
-          ? "rounded-none border-x-0 px-0 py-2 shadow-none"
-          : undefined
-      }
       meta={subtitle}
       controls={controls}
       rows={summaryRows}
@@ -2378,13 +2387,16 @@ function SideBreakdown({
           <ul className="flex max-h-[300px] flex-col overflow-auto border-t border-border">
             {rows.map(({ s, value }) => {
               const style = styles.get(s.id);
+              const displayName = seriesDisplayLabel(s);
               const label = (
                 <span className="flex min-w-0 items-center gap-1.5">
                   <ChartSwatch
-                    color={style?.color ?? "var(--muted-foreground)"}
+                    color={style?.color ?? "var(--chart-neutral)"}
                     pattern={style?.pattern ?? undefined}
                   />
-                  <span className="truncate">{seriesDisplayLabel(s)}</span>
+                  <span title={displayName} className="truncate">
+                    {displayName}
+                  </span>
                 </span>
               );
               const isHighlighted = highlightedSeriesIds.has(s.id);
@@ -2400,7 +2412,7 @@ function SideBreakdown({
                   {canSelect(s) && value != null ? (
                     <button
                       type="button"
-                      className="min-w-0 text-left text-link hover:underline"
+                      className="min-w-0 text-left text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       onClick={() => select(s, bucket ? index : null)}
                     >
                       {label}

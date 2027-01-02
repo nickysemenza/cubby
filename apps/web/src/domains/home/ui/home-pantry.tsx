@@ -109,6 +109,7 @@ function PantryLocations() {
               </span>
               <CurrencyValue
                 value={item.value}
+                fixedCents
                 tone={false}
                 className="min-w-16 shrink-0 text-right font-mono text-foreground"
               />
@@ -128,7 +129,7 @@ function PantryLocations() {
           ) : null}
         </span>
         <span className="shrink-0 font-mono text-sm font-normal text-foreground-strong tabular-nums">
-          {formatCurrency(total)}
+          {formatCurrency(total, 2, { fixedCents: true })}
         </span>
       </p>
     </div>

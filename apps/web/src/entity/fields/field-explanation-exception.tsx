@@ -11,6 +11,7 @@ import { useInspectorDraft } from "~/entity/fields/explanation/inspector-draft";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { dataQuality } from "~/integrations/tanstack-query/generated/domains/dataQuality.gen";
 import { formatInstant } from "~/lib/date-format";
+import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
@@ -162,18 +163,23 @@ export function ExceptionControls({
           }}
         />
       </div>
-      <div className="grid gap-1 text-xs">
-        <label htmlFor={`${fieldId}-note`}>
-          {SHARED_COPY.qualityException.note}
-        </label>
-        <Input
-          id={`${fieldId}-note`}
-          value={note}
-          required
-          placeholder={SHARED_COPY.qualityException.notePlaceholder}
-          onChange={(event) => setNote(event.target.value)}
-        />
-      </div>
+      <FormFieldGroup
+        label={SHARED_COPY.qualityException.note}
+        required
+        description="Required to accept this exception."
+      >
+        {({ controlId, describedBy }) => (
+          <Input
+            id={controlId}
+            aria-describedby={describedBy}
+            aria-required="true"
+            value={note}
+            required
+            placeholder={SHARED_COPY.qualityException.notePlaceholder}
+            onChange={(event) => setNote(event.target.value)}
+          />
+        )}
+      </FormFieldGroup>
       <div className="flex flex-wrap gap-2">
         <Button
           size="xs"

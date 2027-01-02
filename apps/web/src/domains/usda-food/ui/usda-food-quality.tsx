@@ -10,6 +10,7 @@ import {
   type DataQuality,
 } from "@cubby/schemas/data-quality";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 
 import { ChecklistTabShell } from "~/entity/entity-detail/record-checklist-tab";
@@ -18,7 +19,9 @@ import {
   RecordScoreHeaderButton,
 } from "~/entity/entity-detail/record-quality";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
 type BreakdownCheck = Breakdown["checks"][number];
@@ -119,7 +122,9 @@ export function UsdaFoodChecklistTab({
     }),
   );
 
-  if (query.isPending && !quality) return <output>Reading checklist…</output>;
+  if (query.isPending && !quality) {
+    return <LoadingLine label="Reading checklist…" />;
+  }
   if (query.isError && !quality) {
     return <QueryError query={query} title="Checklist" />;
   }
@@ -154,7 +159,9 @@ export function UsdaFoodChecklistTab({
       ? `${earned} of ${points} points${scoreHalved ? ", halved while an essential check is open" : ""}.`
       : effectiveScore === 100
         ? "100 of 100 · All applicable checks passed."
-        : `${blankReasonText}.`;
+        : blankReasonText
+          ? `${blankReasonText}.`
+          : "Score unavailable.";
 
   return (
     <ChecklistTabShell
@@ -173,20 +180,30 @@ export function UsdaFoodChecklistTab({
         const exempt = check.state === "excepted";
         return (
           <li key={check.check} className="grid min-w-0 gap-1 py-2">
-            <div className="flex flex-wrap items-baseline gap-x-2">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <strong className="font-medium text-foreground-strong">
                 {check.label}
               </strong>
               <span
                 className={
-                  missing ? "text-warning-ink" : "text-muted-foreground"
+                  missing
+                    ? "inline-flex items-center gap-1 text-warning-ink"
+                    : "text-muted-foreground"
                 }
               >
-                {missing ? "Missing" : exempt ? "Exempt" : "Passed"}
+                {missing ? (
+                  <>
+                    <WarningIcon className="size-3 shrink-0" aria-hidden />
+                    Missing
+                  </>
+                ) : exempt ? (
+                  "Exempt"
+                ) : (
+                  "Passed"
+                )}
               </span>
               <span className="text-muted-foreground tabular-nums">
-                {check.weightLabel} · {check.weight}{" "}
-                {check.weight === 1 ? "point" : "points"}
+                {check.weightLabel} · {countLabel(check.weight, "point")}
               </span>
             </div>
             {missing && check.description ? (

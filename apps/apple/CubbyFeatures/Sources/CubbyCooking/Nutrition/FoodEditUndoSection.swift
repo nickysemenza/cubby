@@ -103,7 +103,7 @@ package struct FoodEditUndoSection: View {
             }
             .padding(CubbyTokens.Space.sm)
             .background(
-                .quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
+                CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
         }
     }
 
@@ -111,7 +111,7 @@ package struct FoodEditUndoSection: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Label(reason, icon: .warning)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(CubbyTokens.warning)
+                .foregroundStyle(CubbyTokens.warningInk)
             ForEach(
                 conflicts.stableKeyed { conflict in
                     "\(conflict.kind.rawValue):\(conflict.entity?.rawValue ?? ""):\(conflict.id ?? ""):\(conflict.detail)"
@@ -142,7 +142,7 @@ package struct FoodEditUndoSection: View {
         }
         .padding(CubbyTokens.Space.sm)
         .background(
-            CubbyTokens.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
+            CubbyTokens.warningSurface, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
     }
 
     private func pendingRecalculationNotice(_ recalculation: FoodEditUndoRecalculation) -> some View {
@@ -152,7 +152,7 @@ package struct FoodEditUndoSection: View {
                     (recalculation.message.valueIfPresent ?? nil) ?? "Edit undone · Nutrition update pending"
                 )
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(CubbyTokens.warning)
+                .foregroundStyle(CubbyTokens.warningInk)
                 Spacer(minLength: CubbyTokens.Space.sm)
                 Button(isMutating ? "Retrying…" : "Retry update") {
                     Task { await runRetry() }
@@ -167,7 +167,7 @@ package struct FoodEditUndoSection: View {
         }
         .padding(CubbyTokens.Space.sm)
         .background(
-            CubbyTokens.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
+            CubbyTokens.warningSurface, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
     }
 
     private func entityKey(for entity: FoodEditUndoConflictEntity) -> EntityKey? {

@@ -1,4 +1,5 @@
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -8,7 +9,7 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
@@ -91,11 +92,15 @@ export function ExpenseLinkReview({
                   ·{" "}
                   {line.productQuantity == null
                     ? "Quantity unknown"
-                    : `${line.productQuantity} units`}{" "}
+                    : countLabel(line.productQuantity, "unit", {
+                        formatted: true,
+                      })}{" "}
                   · expected quantity{" "}
                   {line.expectedQuantityDelta == null
                     ? "remains uncertain"
-                    : `${line.expectedQuantityDelta > 0 ? "+" : ""}${line.expectedQuantityDelta}`}
+                    : line.expectedQuantityDelta < 0
+                      ? `−${formatCount(Math.abs(line.expectedQuantityDelta))}`
+                      : `${line.expectedQuantityDelta > 0 ? "+" : ""}${formatCount(line.expectedQuantityDelta)}`}
                   {line.purchaseId ? (
                     <>
                       {" "}

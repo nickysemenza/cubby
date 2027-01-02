@@ -93,18 +93,27 @@ struct InlineFieldEditor: View {
                     .accessibilityIdentifier("\(accessibilityID).error")
             }
             if model.loadError != nil {
-                Button("Retry loading") { Task { await model.load() } }
-                    .disabled(!canSendEdits || model.isLoading)
+                Button {
+                    Task { await model.load() }
+                } label: {
+                    Text("Retry loading")
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!canSendEdits || model.isLoading)
             }
             EditorConflictReview(model: model)
             if !inSheet {
                 HStack(spacing: CubbyTokens.Space.md) {
                     Spacer(minLength: 0)
-                    Button("Cancel", action: cancel)
-                        .buttonStyle(.borderless)
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(model.isSaving)
-                        .frame(minHeight: CubbyTokens.touchTarget)
+                    Button(action: cancel) {
+                        Text("Cancel")
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(model.isSaving)
                     saveButton.buttonStyle(.borderedProminent)
                 }
             }
@@ -129,7 +138,15 @@ struct InlineFieldEditor: View {
         Button {
             save()
         } label: {
-            if model.isSaving { ProgressView { Text("Saving…") } } else { Text("Save") }
+            Group {
+                if model.isSaving {
+                    LoadingIndicator(label: "Saving…")
+                } else {
+                    Text("Save")
+                }
+            }
+            .frame(minHeight: inSheet ? nil : CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
         }
         .keyboardShortcut(.defaultAction)
         .disabled(!model.canSave || !canSendEdits)

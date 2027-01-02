@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { createContext, type ReactNode, useContext, useId } from "react";
 import type { FieldError as RHFFieldError } from "react-hook-form";
 
@@ -87,7 +88,10 @@ export function FormFieldGroup({
         <FieldLabel
           // A static child carries its own id; only the render prop gets ours.
           htmlFor={typeof children === "function" ? controlId : htmlFor}
-          className={hideLabel ? "sr-only" : undefined}
+          className={cn(
+            hideLabel && "sr-only",
+            required && "after:text-muted-foreground after:content-['*']",
+          )}
         >
           {labelIcon ? (
             <span
@@ -99,14 +103,6 @@ export function FormFieldGroup({
             </span>
           ) : null}
           {label}
-          {required ? (
-            <>
-              <span aria-hidden className="text-muted-foreground">
-                *
-              </span>
-              <span className="sr-only">(required)</span>
-            </>
-          ) : null}
         </FieldLabel>
       )}
       <FormFieldLabelIcon value={null}>

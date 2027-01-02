@@ -345,6 +345,8 @@ export function RankingBumpChart({
                     )
                   }
                   onMouseEnter={() => setHoveredId(track.target.id)}
+                  onFocus={() => setHoveredId(track.target.id)}
+                  onBlur={() => setHoveredId(null)}
                   className={
                     activeId === null || activeId === track.target.id
                       ? "cursor-pointer text-left transition-opacity hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

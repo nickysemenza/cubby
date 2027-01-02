@@ -258,9 +258,12 @@ private struct CameraSurface: View {
                         }
                         Text(hint)
                             .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                            .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            // token-ok: dark contrast scrim over live camera video
+                            .background(Color.black.opacity(0.55), in: Capsule())
                         Spacer(minLength: 0)
                         if showsShutter { shutter }
                         panel
@@ -328,7 +331,7 @@ private struct CameraSurface: View {
                 Capsule()
                     .fill(.secondary)
                     .frame(width: 36, height: 5)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -393,8 +396,25 @@ private struct LocationPill: View {
 private struct CameraModeSwitcher: View {
     @Binding var mode: CameraMode
     let overCamera: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    buttons
+                }
+            } else {
+                buttons
+            }
+        }
+        .padding(CubbyTokens.Space.xs)
+        .modifier(SwitcherSurface(overCamera: overCamera))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Camera mode")
+    }
+
+    private var buttons: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
             ForEach(CameraMode.allCases) { candidate in
                 let selected = candidate == mode
@@ -404,11 +424,11 @@ private struct CameraModeSwitcher: View {
                     Text(candidate.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize, vertical: false)
                         .padding(.horizontal, CubbyTokens.Space.md)
                         .frame(
-                            maxWidth: overCamera ? nil : .infinity,
-                            minHeight: CubbyTokens.touchTarget - 6
+                            maxWidth: overCamera || dynamicTypeSize.isAccessibilitySize ? nil : .infinity,
+                            minHeight: CubbyTokens.touchTarget
                         )
                         .foregroundStyle(selected ? CubbyTokens.onInteraction : Color.primary)
                         .background(selected ? CubbyTokens.interaction : .clear, in: Capsule())
@@ -419,10 +439,6 @@ private struct CameraModeSwitcher: View {
                 .accessibilityIdentifier("camera.mode.\(candidate.rawValue)")
             }
         }
-        .padding(CubbyTokens.Space.xs)
-        .modifier(SwitcherSurface(overCamera: overCamera))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Camera mode")
     }
 }
 
@@ -464,26 +480,54 @@ struct CodeEntryField: View {
     let actionTitle: String
     var disabled = false
     let submit: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            TextField(prompt, text: $text)
-                .keyboardDismissBar()
-                .font(.cubbyCode)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                    .keyboardType(.asciiCapable)
-                    .textInputAutocapitalization(.characters)
-                #endif
-                .onSubmit { if !disabled { submit() } }
-                .cubbyField()
-            Button(actionTitle, action: submit)
-                .font(.cubbyTitle)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.Radius.control))
-                .tint(CubbyTokens.interaction)
-                .frame(minHeight: CubbyTokens.touchTarget)
-                .disabled(disabled || text.trimmingCharacters(in: .whitespaces).isEmpty)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    inputField
+                    submitButton(fullWidth: true)
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        inputField
+                        submitButton(fullWidth: false)
+                    }
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        inputField
+                        submitButton(fullWidth: true)
+                    }
+                }
+            }
         }
+    }
+
+    private var inputField: some View {
+        TextField(prompt, text: $text)
+            .keyboardDismissBar()
+            .font(.cubbyCode)
+            .autocorrectionDisabled()
+            #if os(iOS)
+                .keyboardType(.asciiCapable)
+                .textInputAutocapitalization(.characters)
+            #endif
+            .onSubmit { if !disabled { submit() } }
+            .cubbyField()
+    }
+
+    private func submitButton(fullWidth: Bool) -> some View {
+        Button(action: submit) {
+            Text(actionTitle)
+                .font(.cubbyTitle)
+                .fixedSize(horizontal: !fullWidth, vertical: false)
+                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.Radius.control))
+        .tint(CubbyTokens.interaction)
+        .disabled(disabled || text.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 }

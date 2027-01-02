@@ -65,16 +65,44 @@ package struct CubbyPhotoPicker: View {
                     !library.hasFullAccess || model.mode.commitsOnTap || model.selection.isEmpty
                         || cameraPreparation.pendingData != nil
                 {
-                    VStack(spacing: CubbyTokens.Space.sm) {
-                        Text(message)
-                            .font(.callout)
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+                            Image(.warning)
+                                .foregroundStyle(CubbyTokens.warningInk)
+                                .accessibilityHidden(true)
+                            Text(message)
+                                .font(.callout)
+                                .foregroundStyle(CubbyTokens.foreground)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                model.message = nil
+                                cameraPreparation.pendingData = nil
+                            } label: {
+                                Image(.close)
+                                    .frame(
+                                        minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Dismiss message")
+                        }
                         if let data = cameraPreparation.pendingData {
-                            Button("Retry camera photo") { receiveCamera(data) }
-                                .disabled(model.isPreparing)
+                            Button {
+                                receiveCamera(data)
+                            } label: {
+                                Text("Retry camera photo")
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(model.isPreparing)
                         }
                     }
                     .padding(CubbyTokens.Space.md)
-                    .background(.regularMaterial, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
+                    .sunroomSurface(.sheet, fill: CubbyTokens.warningSurface)
+                    .padding(.horizontal, CubbyTokens.Space.md)
+                    .padding(.top, CubbyTokens.Space.xs)
                 }
             }
             .navigationTitle(title)
@@ -294,8 +322,10 @@ package struct CubbyPhotoPicker: View {
         }
         if !library.availableAlbums.isEmpty {
             Menu("Albums", systemImage: CubbyIcon.stack.systemName) {
-                ForEach(library.availableAlbums) { album in
-                    Button(album.title) { Task { await library.setSource(album.source) } }
+                Picker("Albums", selection: selected) {
+                    ForEach(library.availableAlbums) { album in
+                        Text(album.title).tag(album.source)
+                    }
                 }
             }
         }
@@ -1009,6 +1039,7 @@ private struct PhotoSuggestedStrip: View {
     @ScaledMetric(relativeTo: .body) private var side = 92.0
 
     var body: some View {
+        let tileSide = min(side, 140)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text("Suggested for \(title)")
                 .font(.subheadline.weight(.semibold))
@@ -1018,19 +1049,19 @@ private struct PhotoSuggestedStrip: View {
                     ForEach(items) { item in
                         PhotoTile(
                             item: item, box: matches.cellStateBox(for: item.id), library: library,
-                            pixelSize: Int((side * displayScale).rounded(.up)),
+                            pixelSize: Int((tileSide * displayScale).rounded(.up)),
                             selection: selectionNumbers[item.id], dimsInCubby: dimsInCubby,
                             targetShortcode: targetShortcode, isUploading: uploading.contains(item.id),
                             developerOverlays: developerOverlays
                         )
                         .equatable()
-                        .frame(width: side, height: side)
+                        .frame(width: tileSide, height: tileSide)
                     }
                 }
                 .padding(.horizontal, CubbyTokens.Space.md)
             }
             .scrollIndicators(.hidden)
-            .frame(height: side)
+            .frame(height: tileSide)
         }
         .padding(.vertical, CubbyTokens.Space.sm)
         .accessibilityElement(children: .contain)
@@ -1088,8 +1119,12 @@ private struct PhotoIndexErrorStrip: View {
                 Text("Match badges may be incomplete. \(error)")
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Retry") {
+                Button {
                     Task { await appModel.photoMatches.refresh(client: appModel.client) }
+                } label: {
+                    Text("Retry")
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
             }

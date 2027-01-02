@@ -123,30 +123,19 @@ struct DeviceInstallsDetailSlot: View {
             if !installs.isEmpty {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if anyActive {
-                        Button("Pause all") {
-                            Task { await setAllPaused(true) }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(settingAllPaused || !busyIDs.isEmpty)
-                        .accessibilityIdentifier("device.installs.pauseAll")
+                        bulkPauseButton(
+                            title: "Pause all", pause: true, identifier: "device.installs.pauseAll")
                     }
                     if anyPaused {
-                        Button("Resume all") {
-                            Task { await setAllPaused(false) }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(settingAllPaused || !busyIDs.isEmpty)
-                        .accessibilityIdentifier("device.installs.resumeAll")
+                        bulkPauseButton(
+                            title: "Resume all", pause: false,
+                            identifier: "device.installs.resumeAll")
                     }
                 }
             }
 
             if let actionError {
-                Text(actionError)
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.destructive)
+                ActionFailureNotice(title: "Couldn’t update device installs", message: actionError)
             }
 
             if let loadError {
@@ -163,7 +152,7 @@ struct DeviceInstallsDetailSlot: View {
                     ForEach(installs, id: \.id) { install in
                         installRow(install)
                         if install.id != installs.last?.id {
-                            Divider()
+                            Separator()
                         }
                     }
                 }
@@ -173,6 +162,22 @@ struct DeviceInstallsDetailSlot: View {
         .reloadsForEntityChanges(of: [.device, .deviceInstall]) {
             await load()
         }
+    }
+
+    private func bulkPauseButton(title: String, pause: Bool, identifier: String) -> some View {
+        Button {
+            Task { await setAllPaused(pause) }
+        } label: {
+            Text(title)
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        #if os(macOS)
+            .controlSize(.small)
+        #endif
+        .disabled(settingAllPaused || !busyIDs.isEmpty)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder

@@ -1,5 +1,4 @@
 import type { ProjectReportOut } from "@cubby/schemas/project-report";
-import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import {
@@ -7,6 +6,7 @@ import {
   type AllocationSegment,
 } from "~/ui/data-ink/allocation-bar";
 import { ChartInlineLegend, ChartSwatch } from "~/ui/data-ink/chart-card";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 
 import { hireOutRows, uncoveredSpend } from "./report-figures";
 import {
@@ -47,17 +47,17 @@ function TotalRow({
   children: ReactNode;
 }) {
   return (
-    <li className="grid break-inside-avoid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 @2xl:grid-cols-[13rem_minmax(0,1fr)_7rem]">
+    <li className="grid break-inside-avoid grid-cols-1 items-center gap-x-4 gap-y-1.5 @2xl:grid-cols-[13rem_minmax(0,1fr)_7rem]">
       <span className="flex min-w-0 flex-col">
         <span className="text-sm font-medium">{label}</span>
         {detail ? (
           <span className="text-xs text-muted-foreground">{detail}</span>
         ) : null}
       </span>
-      <span className="text-right font-mono text-base font-medium tabular-nums @2xl:order-last">
+      <span className="min-w-0">{children}</span>
+      <span className="font-mono text-base font-medium tabular-nums @2xl:text-right">
         {value}
       </span>
-      <span className="col-span-2 @2xl:col-span-1">{children}</span>
     </li>
   );
 }
@@ -164,9 +164,6 @@ export function HireOutCost({
   );
 }
 
-const TRADE_GRID =
-  "grid grid-cols-[minmax(0,1fr)_repeat(3,4.75rem)] items-center gap-x-2 @2xl:grid-cols-[13rem_minmax(0,1fr)_repeat(3,5.5rem)] @2xl:gap-x-4";
-
 function TradeRows({
   rows,
   scale,
@@ -175,73 +172,76 @@ function TradeRows({
   scale: number;
 }) {
   return (
-    <div className="min-w-0 text-sm">
-      <div
-        aria-hidden
-        className={cn(TRADE_GRID, "pb-1 text-xs text-muted-foreground")}
-      >
-        <span className="@2xl:col-span-2">Trade</span>
-        <span className="text-right">You paid</span>
-        <span className="text-right">Hired out</span>
-        <span className="text-right">Difference</span>
-      </div>
-      <ol className="m-0 list-none p-0">
-        {rows.map((row) => {
-          const difference = row.hired - row.paid;
-          return (
-            <li
-              key={row.key}
-              className={cn(
-                TRADE_GRID,
-                "break-inside-avoid gap-y-1.5 border-t border-hairline-soft py-2",
-              )}
-            >
+    <StaticTable
+      aria-label="Cost by trade"
+      rows={rows}
+      rowKey={(row) => row.key}
+      stickyFirstColumn
+      className="text-sm"
+      columns={[
+        {
+          id: "trade",
+          header: "Trade",
+          rowHeader: true,
+          cellClassName: "min-w-32 whitespace-normal font-medium",
+          cell: (row) => (
+            <div className="flex flex-col gap-1">
               <span>{row.label}</span>
-              <span className="order-last col-span-4 @2xl:order-none @2xl:col-span-1">
-                <AllocationBar
-                  track={false}
-                  className="h-5"
-                  scale={scale}
-                  segments={[
-                    paidPart(row.paid),
-                    extraPart(row.hired - Math.max(0, row.paid)),
-                  ]}
-                  marker={row.paid > row.hired ? row.hired : undefined}
-                />
-              </span>
-              <Figure label="You paid">{money(row.paid)}</Figure>
-              <Figure label="Hired out">{money(row.hired)}</Figure>
-              <Figure label="Difference" className="font-medium">
-                {difference >= 0.5 ? "+" : ""}
-                {money(difference)}
-              </Figure>
-            </li>
-          );
-        })}
-      </ol>
-    </div>
-  );
-}
-
-function Figure({
-  label,
-  className,
-  children,
-}: {
-  label: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <span
-      className={cn(
-        "text-right font-mono text-xs tabular-nums @2xl:text-sm",
-        className,
-      )}
-    >
-      <span className="sr-only">{label} </span>
-      {children}
-    </span>
+              <AllocationBar
+                track={false}
+                className="h-4 @2xl:hidden"
+                scale={scale}
+                segments={[
+                  paidPart(row.paid),
+                  extraPart(row.hired - Math.max(0, row.paid)),
+                ]}
+                marker={row.paid > row.hired ? row.hired : undefined}
+              />
+            </div>
+          ),
+        },
+        {
+          id: "comparison",
+          header: <span className="sr-only">Comparison bar</span>,
+          headClassName: "hidden @2xl:table-cell w-full",
+          cellClassName: "hidden @2xl:table-cell w-full min-w-36",
+          cell: (row) => (
+            <AllocationBar
+              track={false}
+              className="h-5"
+              scale={scale}
+              segments={[
+                paidPart(row.paid),
+                extraPart(row.hired - Math.max(0, row.paid)),
+              ]}
+              marker={row.paid > row.hired ? row.hired : undefined}
+            />
+          ),
+        },
+        {
+          id: "paid",
+          header: "You paid",
+          numeric: true,
+          cell: (row) => money(row.paid),
+        },
+        {
+          id: "hired",
+          header: "Hired out",
+          numeric: true,
+          cell: (row) => money(row.hired),
+        },
+        {
+          id: "difference",
+          header: "Difference",
+          numeric: true,
+          cellClassName: "font-medium",
+          cell: (row) => {
+            const difference = row.hired - row.paid;
+            return `${difference >= 0.5 ? "+" : ""}${money(difference)}`;
+          },
+        },
+      ]}
+    />
   );
 }
 

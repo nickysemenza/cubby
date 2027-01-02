@@ -8,6 +8,7 @@ export const Route = createFileRoute("/docs/")({
     throw redirect({
       to: "/docs/$section",
       params: { section: DEFAULT_DOC_SLUG },
+      replace: true,
     });
   },
 });

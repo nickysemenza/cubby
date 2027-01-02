@@ -364,6 +364,13 @@ struct PhotoEntityChooser: View {
                 .overlay(alignment: .top) {
                     if isReplacing {
                         LoadingIndicator(label: "Searching \(descriptor.plural)")
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .background(CubbyTokens.surface, in: .capsule)
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                            )
                             .padding(.top, CubbyTokens.Space.xs)
                     }
                 }
@@ -426,7 +433,7 @@ struct PhotoEntityChooser: View {
                 .contentShape(.rect)
             }
             .disabled(!enabled)
-            .padding(.horizontal, CubbyTokens.Space.xl)
+            .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, CubbyTokens.Space.xs)
             .accessibilityIdentifier("photos.destination.new.\(key.rawValue)")
             Divider()

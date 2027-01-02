@@ -1,6 +1,8 @@
 import type { ProjectShortcode } from "@cubby/schemas/identifiers";
 import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
+import { unpricedExpensesText } from "~/domains/expense/ui/expense-summary-metrics";
 import { ExpenseTimeline } from "~/domains/expense/ui/expense-timeline";
 
 export function ProjectFinance({
@@ -12,17 +14,16 @@ export function ProjectFinance({
   id: ProjectShortcode;
   residence?: boolean;
 }) {
+  const unpricedNote = unpricedExpensesText(data.summary);
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <p className="my-0 text-xs text-muted-foreground">
-        {data.summary.count} allocated lines · Includes sub-projects · All dates
+        {countLabel(data.summary.count, "allocated line", { formatted: true })}{" "}
+        · Includes sub-projects · All dates
         {residence
           ? " · Net includes shared costs and credits and may differ from personal rent."
           : ""}
-        {data.summary.unpricedCount > 0 &&
-          " Unpriced expenses excluded from totals: " +
-            data.summary.unpricedCount +
-            "."}
+        {unpricedNote ? ` · ${unpricedNote}` : ""}
       </p>
       <ExpenseTimeline data={data} projectId={id} linked />
     </div>

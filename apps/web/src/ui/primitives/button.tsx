@@ -6,18 +6,18 @@ import { cva, type VariantProps } from "class-variance-authority";
 const ruled = "border-border active:opacity-90";
 
 const buttonVariants = cva(
-  "focus-visible:border-ring focus-visible:ring-ring/35 aria-invalid:ring-destructive/25 aria-invalid:border-destructive rounded-control border border-transparent bg-clip-padding text-sm font-medium focus-visible:ring-[2px] aria-invalid:ring-[2px] [&_svg:not([class*='size-'])]:size-4 inline-flex items-center justify-center whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none shrink-0 [&_svg]:shrink-0 outline-none group/button select-none",
+  "focus-visible:border-ring focus-visible:ring-ring aria-invalid:ring-destructive/25 aria-invalid:border-destructive rounded-control border border-transparent bg-clip-padding text-sm font-medium focus-visible:ring-[2px] aria-invalid:ring-[2px] [&_svg:not([class*='size-'])]:size-4 inline-flex items-center justify-center whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none shrink-0 [&_svg]:shrink-0 outline-none group/button select-none",
   {
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground hover:bg-primary-hover active:opacity-90",
-        outline: `bg-sheet hover:bg-fill-1 hover:border-hairline-strong hover:text-foreground aria-expanded:bg-fill-1 aria-expanded:text-foreground ${ruled}`,
+          "bg-primary text-primary-foreground hover:bg-primary-hover active:opacity-90 focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+        outline: `bg-sheet hover:bg-fill-1 hover:border-hairline-strong hover:text-foreground aria-expanded:bg-fill-1 aria-expanded:text-foreground aria-pressed:bg-fill-2 aria-pressed:border-hairline-strong aria-pressed:text-foreground-strong ${ruled}`,
         secondary:
           "bg-fill-2 text-foreground hover:bg-fill-3 aria-expanded:bg-fill-3 aria-expanded:text-foreground active:opacity-90",
         ghost:
-          "text-foreground-secondary hover:bg-fill-2 hover:text-foreground aria-expanded:bg-fill-2 aria-expanded:text-foreground active:bg-fill-3 active:opacity-90",
-        destructive: `${ruled} border-destructive/30 bg-destructive-surface text-destructive hover:border-destructive/50 hover:bg-destructive/15 focus-visible:ring-destructive/25`,
+          "text-foreground-secondary hover:bg-fill-2 hover:text-foreground aria-expanded:bg-fill-2 aria-expanded:text-foreground aria-pressed:bg-fill-2 aria-pressed:text-foreground active:bg-fill-3 active:opacity-90",
+        destructive: `${ruled} border-destructive/30 bg-destructive-surface text-destructive hover:border-destructive/60 focus-visible:ring-destructive`,
         link: "text-link underline-offset-4 hover:underline",
       },
       size: {
@@ -74,6 +74,7 @@ function Button({
   return (
     <ButtonPrimitive
       data-slot="button"
+      data-variant={variant}
       className={cn(buttonVariants({ variant, size, mobileSize }), className)}
       {...props}
     />

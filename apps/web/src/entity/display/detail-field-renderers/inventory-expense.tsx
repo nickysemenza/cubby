@@ -21,6 +21,7 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { ExpenseIcon } from "~/ui/icons/expense.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -97,7 +98,7 @@ function InventoryExpenseActionsForRecord({
       {owner && expenses.data?.items.length ? (
         <div className="flex flex-wrap items-center gap-2">
           <Picker
-            className="w-72"
+            className="w-full max-w-72"
             label="Existing expense to attribute"
             placeholder="Choose existing expense"
             options={expenseOptions}
@@ -154,9 +155,7 @@ function InventoryExpenseActionsForRecord({
         </div>
       ) : null}
       {owner && expenses.isPending ? (
-        <output className="text-xs text-muted-foreground">
-          Loading existing expenses…
-        </output>
+        <LoadingLine label="Loading existing expenses…" />
       ) : null}
       {expenses.error ? (
         <QueryError query={expenses} title="existing expenses" />
@@ -219,9 +218,7 @@ export function InventoryRecordExpenseAction({
               </Button>
             </Stack>
           ) : (
-            <output className="text-sm text-muted-foreground">
-              Loading ownership details…
-            </output>
+            <LoadingLine label="Loading ownership details…" />
           )}
         </Overlay>
       ) : null}

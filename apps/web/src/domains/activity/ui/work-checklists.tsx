@@ -19,8 +19,7 @@ import {
 import { DomainDot } from "~/ui/domain/icon-tile";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
-import { WarningIcon } from "~/ui/icons/warning.gen";
-import { QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 type ChecklistDisplayRow =
@@ -96,7 +95,15 @@ function buildCheckDetailColumns(
   ];
 }
 
-function TypeChecklistDetail({ item }: { item: WorkChecklistType }) {
+function TypeChecklistDetail({
+  item,
+  onRetry,
+  isRetrying,
+}: {
+  item: WorkChecklistType;
+  onRetry: () => void;
+  isRetrying: boolean;
+}) {
   const detailColumns = useMemo(
     () => buildCheckDetailColumns(item.countsIncomplete),
     [item.countsIncomplete],
@@ -113,10 +120,12 @@ function TypeChecklistDetail({ item }: { item: WorkChecklistType }) {
   return (
     <div className="grid gap-2 py-2">
       {!item.available && item.error ? (
-        <p className="inline-flex items-center gap-1.5 text-xs text-warning-ink">
-          <WarningIcon aria-hidden className="size-3.5 shrink-0" />
-          <span>{item.error}</span>
-        </p>
+        <InlineLoadFailure
+          title={`${item.label.toLowerCase()} checks`}
+          error={item.error}
+          onRetry={onRetry}
+          isRetrying={isRetrying}
+        />
       ) : updatingMessage ? (
         <p className="text-xs text-muted-foreground">{updatingMessage}</p>
       ) : null}
@@ -164,7 +173,7 @@ function buildChecklistColumns(
           return (
             <span className="inline-flex items-center gap-1.5">
               {row.group.domain ? (
-                <DomainDot domain={row.group.domain} className="size-[6px]" />
+                <DomainDot domain={row.group.domain} className="size-1.5" />
               ) : null}
               <span>{row.group.label}</span>
             </span>
@@ -176,7 +185,7 @@ function buildChecklistColumns(
             type="button"
             aria-expanded={isOpen}
             onClick={() => toggle(row.item.entity)}
-            className="flex min-h-8 w-full items-center gap-2 text-left text-sm font-medium text-foreground-strong outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-h-8 w-full items-center gap-2 rounded-chip text-left text-sm font-medium text-foreground-strong outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11"
           >
             {isOpen ? (
               <ChevronDownIcon
@@ -336,7 +345,11 @@ export function WorkChecklists() {
         }
         rowDetail={(row) =>
           row.kind === "type" && expanded[row.item.entity] ? (
-            <TypeChecklistDetail item={row.item} />
+            <TypeChecklistDetail
+              item={row.item}
+              onRetry={() => void query.refetch()}
+              isRetrying={query.isFetching}
+            />
           ) : null
         }
       />

@@ -91,7 +91,7 @@ describe("WardrobeOutfitsView", () => {
     expect(screen.getByText("White linen shirt")).toBeTruthy();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Exclude White linen shirt" }),
+      screen.getByRole("button", { name: "Skip White linen shirt" }),
     );
     expect(onExclude).toHaveBeenCalledWith(
       parseShortcodeFor("product", "PRD-2A3D"),

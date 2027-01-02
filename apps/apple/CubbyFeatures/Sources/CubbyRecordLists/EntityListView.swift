@@ -87,6 +87,8 @@ package struct EntityListView: View {
     package let key: EntityKey
     @Environment(AppModel.self) private var appModel
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Regular-width iPad table columns take their declared `display.width` bucket and grow with
     /// Dynamic Type; the header and every row read the same widths, keeping columns aligned.
     @ScaledMetric(relativeTo: .body) private var tableColumnScale: CGFloat = 1
@@ -1184,14 +1186,7 @@ package struct EntityListView: View {
                     }
                 }
                 .padding(CubbyTokens.Space.xs)
-                .background(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .fill(CubbyTokens.well)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-                )
+                .sunroomSurface(.sheet, fill: CubbyTokens.well)
                 .padding(.horizontal, CubbyTokens.Space.md)
                 .padding(.vertical, CubbyTokens.Space.sm)
                 .background(CubbyTokens.canvas)
@@ -1212,7 +1207,7 @@ package struct EntityListView: View {
                         .font(.subheadline.weight(selected ? .semibold : .medium))
                 }
                 .foregroundStyle(selected ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
-                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 6)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
                 .background(
                     RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                         .fill(selected ? CubbyTokens.surface : Color.clear)
@@ -1436,7 +1431,7 @@ package struct EntityListView: View {
                     .opacity(isReplacing ? 0.55 : 1)
                     .allowsHitTesting(!isReplacing)
                     .disabled(isReplacing)
-                    .animation(.easeOut(duration: 0.15), value: isReplacing)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isReplacing)
                     .overlay(alignment: .top) {
                         if isReplacing {
                             LoadingIndicator(label: "Searching \(descriptor.plural)")
@@ -1469,7 +1464,13 @@ package struct EntityListView: View {
                     usesColumn: usesBrowseSelection,
                     sections: model.visibleSections,
                     sectionIcon: { groupIcon(for: $0, model: model) },
-                    sectionActions: sectionActions(model))
+                    sectionActions: sectionActions(model),
+                    rowContextMenu: { row in
+                        AnyView(
+                            EntityRowContextMenu(
+                                placement: actionPlacement(row), key: key, row: row, runner: rowActions,
+                                onSelect: rowSelectAction))
+                    })
                 loadMore(model).padding(CubbyTokens.Space.md)
             }
         }
@@ -1992,7 +1993,7 @@ package struct EntityListView: View {
                                 LeadingRowCommand(
                                     action: command,
                                     busy: rowActions.busy,
-                                    accessibilityHidden: true,
+                                    accessibilityHidden: false,
                                     accessibilityIdentifier:
                                         "browse.\(key.rawValue).command.\(command.id).\(row.id)"
                                 ) {
@@ -2295,7 +2296,7 @@ package struct EntityListView: View {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text(resolved.title)
                                     .font(.body.weight(.medium))
-                                    .lineLimit(1)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                                     .truncationMode(.tail)
                                 if let diff = foldedMemberDiff?.trimmingCharacters(
                                     in: .whitespacesAndNewlines),
@@ -2304,12 +2305,12 @@ package struct EntityListView: View {
                                     Text(diff)
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(CubbyTokens.foregroundSecondary)
-                                        .lineLimit(1)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                                 } else if let subtitle = resolved.subtitle {
                                     Text(subtitle)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                                         .truncationMode(.tail)
                                 }
                             }
@@ -2593,28 +2594,38 @@ package struct EntityListView: View {
     private func loadMore(_ model: GenericEntityListModel) -> some View {
         if model.visibleHasMore {
             let nextPageError = model.isSearching ? model.searchModel?.nextPageError : model.nextPageError
-            if let error = nextPageError { Text(error).foregroundStyle(.secondary) }
-            Button {
-                Task { await model.loadNextVisiblePage() }
-            } label: {
-                if model.isSearching
-                    ? model.searchModel?.phase == .loading : model.activity == .loadingNextPage
-                {
-                    LoadingIndicator(label: "Loading more \(descriptor.plural)")
-                } else {
-                    Text(nextPageError == nil ? "Load more" : "Retry loading more")
+            let isLoadingMore =
+                model.isSearching
+                ? model.searchModel?.phase == .loading : model.activity == .loadingNextPage
+            if let error = nextPageError {
+                InlineLoadFailure(message: error, isRetrying: isLoadingMore) {
+                    await model.loadNextVisiblePage()
                 }
-            }
-            .disabled(model.isSearching ? model.searchModel?.phase != .loaded : model.activity != .idle)
-            .accessibilityIdentifier("browse.\(key.rawValue).loadMore")
-            // Scrolling to the row loads the next page; the button stays for retry after an error
-            // (a failed page never auto-retries) and for VoiceOver.
-            .onScrollVisibilityChange(threshold: 0.5) { visible in
-                let idle = model.isSearching ? model.searchModel?.phase == .loaded : model.activity == .idle
-                let noError =
-                    model.isSearching ? model.searchModel?.nextPageError == nil : model.nextPageError == nil
-                guard visible, idle, noError else { return }
-                Task { await model.loadNextVisiblePage() }
+                .accessibilityIdentifier("browse.\(key.rawValue).loadMore")
+            } else {
+                Button {
+                    Task { await model.loadNextVisiblePage() }
+                } label: {
+                    Group {
+                        if isLoadingMore {
+                            LoadingIndicator(label: "Loading more \(descriptor.plural)")
+                        } else {
+                            Text("Load more")
+                        }
+                    }
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+                }
+                .disabled(model.isSearching ? model.searchModel?.phase != .loaded : model.activity != .idle)
+                .accessibilityIdentifier("browse.\(key.rawValue).loadMore")
+                // Scrolling to the row loads the next page; the button stays for retry after an error
+                // (a failed page never auto-retries) and for VoiceOver.
+                .onScrollVisibilityChange(threshold: 0.5) { visible in
+                    let idle =
+                        model.isSearching ? model.searchModel?.phase == .loaded : model.activity == .idle
+                    guard visible, idle else { return }
+                    Task { await model.loadNextVisiblePage() }
+                }
             }
         }
     }

@@ -8,8 +8,10 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 /**
@@ -61,8 +63,7 @@ function ImpactRow({
   operations?: ImpactPreviewOperations;
 }) {
   const query = useConnectionImpact(id, operation, operations);
-  if (query.isPending)
-    return <Description size="xs">Checking connections…</Description>;
+  if (query.isPending) return <LoadingLine label="Checking connections…" />;
   if (query.isError)
     return <QueryError query={query} title="connection impact" />;
   const incoming = query.data.groups.filter(
@@ -93,6 +94,12 @@ function ConnectionImpactGroups({
             key={group.edgeKey}
             className={cn("min-w-0", blocking && "text-destructive")}
           >
+            {blocking ? (
+              <WarningIcon
+                aria-hidden="true"
+                className="mr-1 inline size-3 shrink-0 align-[-0.125em]"
+              />
+            ) : null}
             <span className="font-medium">{group.label}</span> ({group.count}) —{" "}
             <span>
               {group.disposition
@@ -146,7 +153,7 @@ function ImpactPreviewList({
           operations={operations}
           heading={
             showRowHeadings ? (
-              <p className="min-w-0 truncate text-xs font-medium">
+              <p className="min-w-0 text-xs font-medium wrap-anywhere">
                 {target.label}
               </p>
             ) : (

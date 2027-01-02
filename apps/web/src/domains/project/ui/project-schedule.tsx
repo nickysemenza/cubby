@@ -26,12 +26,14 @@ import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { useEntityMetadata } from "~/entity/metadata";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
+import { formatCount } from "~/lib/number-format";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { ForwardIcon } from "~/ui/icons/forward.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 
 import {
@@ -194,20 +196,23 @@ function ProjectScheduleSurface({
             className="min-w-0 flex-1"
           />
           {count > 0 && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-xs"
+              mobileSize="touch"
               aria-label={`Inspect dependencies for ${entry.name}`}
               aria-pressed={selectedId === entry.id}
-              title={`${count} dependencies`}
+              title={`${formatCount(count)} dependencies`}
               onClick={() =>
                 setSelectedId((current) =>
                   current === entry.id ? null : entry.id,
                 )
               }
-              className="inline-flex size-10 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+              className="shrink-0 text-muted-foreground hover:text-foreground"
             >
               <GraphIcon className="size-3.5" aria-hidden="true" />
-            </button>
+            </Button>
           )}
         </span>
       );
@@ -221,7 +226,10 @@ function ProjectScheduleSurface({
   return (
     <div className="min-w-0 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <ScheduleCounts label={`${allRows.length} activities`} items={stats} />
+        <ScheduleCounts
+          label={`${formatCount(allRows.length)} activities`}
+          items={stats}
+        />
         <span className="inline-flex items-center gap-1 max-sm:hidden">
           Open a name for its record{" "}
           <ForwardIcon className="size-3" aria-hidden="true" />
@@ -317,9 +325,7 @@ export function ProjectScheduleListSlot({ search }: ListSlotProps) {
     );
   if (query.isPending || query.hasNextPage || query.isFetchingNextPage) {
     return (
-      <output className="block p-4 text-sm text-muted-foreground">
-        Loading the full project schedule…
-      </output>
+      <LoadingLine align="center" label="Loading the full project schedule…" />
     );
   }
   return (
@@ -356,9 +362,7 @@ export const ProjectSchedule: DetailSlotComponent<"project"> = ({
   if (failure && !query.loaded) return failure;
   if (query.isPending) {
     return (
-      <output className="block p-4 text-sm text-muted-foreground">
-        Loading the full project schedule…
-      </output>
+      <LoadingLine align="center" label="Loading the full project schedule…" />
     );
   }
   return (

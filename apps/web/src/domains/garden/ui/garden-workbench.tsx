@@ -10,7 +10,7 @@ import {
   type LocationShortcode,
 } from "@cubby/schemas/identifiers";
 import { cn } from "cn";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useId, useMemo } from "react";
 
 import { ScheduleCounts } from "~/domains/schedule/ui/schedule-counts";
 import {
@@ -23,6 +23,7 @@ import {
 } from "~/entity/hooks/use-all-entity-records";
 import { plantingGuides } from "~/lib/garden-guides";
 import { gardenPractice, gardenPracticeSources } from "~/lib/garden-practice";
+import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -32,6 +33,9 @@ import { TaskIcon } from "~/ui/icons/task.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
+import { Label } from "~/ui/primitives/label";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 import { Toolbar } from "~/ui/surfaces/toolbar";
@@ -89,16 +93,23 @@ function maturityText(maturity: GardenPracticeEntry["maturity"]) {
 /** One compact toolbar control with its visible name inline, never stacked. */
 function ToolbarField({
   label,
+  htmlFor,
   className,
   children,
 }: {
   label: string;
+  htmlFor?: string;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <div className={cn("flex min-w-0 items-center gap-1.5", className)}>
-      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+      <Label
+        htmlFor={htmlFor}
+        className="shrink-0 text-xs font-normal text-muted-foreground"
+      >
+        {label}
+      </Label>
       <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
@@ -109,14 +120,9 @@ function MaturityBasis({ sourceId }: { sourceId: string | undefined }) {
   if (sourceId === "estimate") return <>Household estimate</>;
   const source = gardenPracticeSources.find((entry) => entry.id === sourceId);
   return source ? (
-    <a
-      href={source.url}
-      target="_blank"
-      rel="noreferrer"
-      className="text-link hover:underline"
-    >
+    <ExternalLinkText href={source.url} className="text-link">
       {source.name}
-    </a>
+    </ExternalLinkText>
   ) : (
     <>{sourceId}</>
   );
@@ -260,15 +266,14 @@ function SourceNotes({ rows }: { rows: readonly ScheduleRow[] }) {
             key={source.id}
             className="flex flex-col gap-0.5 py-1.5 sm:flex-row sm:items-baseline sm:gap-3"
           >
-            <a
+            <ExternalLinkText
               href={source.url}
-              target="_blank"
-              rel="noreferrer"
-              className="min-w-0 font-medium text-link hover:underline sm:max-w-[45%] sm:shrink-0 sm:truncate"
+              truncate
               title={source.name}
+              className="font-medium text-link hover:text-link hover:underline sm:max-w-[45%] sm:shrink-0"
             >
               {source.name}
-            </a>
+            </ExternalLinkText>
             <span className="min-w-0 text-muted-foreground">
               {[
                 source.publishedOrRevised,
@@ -491,19 +496,9 @@ function PlanView({
           }}
         />
       ) : loading ? (
-        <output className="block text-sm text-muted-foreground">
-          Loading the complete comparison…{" "}
-          <span className="font-mono tabular-nums">
-            {plantings.records.length}
-            {plantings.totalCount != null ? ` of ${plantings.totalCount}` : ""}
-          </span>{" "}
-          plantings,{" "}
-          <span className="font-mono tabular-nums">
-            {plants.records.length}
-            {plants.totalCount != null ? ` of ${plants.totalCount}` : ""}
-          </span>{" "}
-          plants
-        </output>
+        <LoadingLine
+          label={`Loading comparison… ${formatCount(plantings.records.length)}${plantings.totalCount != null ? ` of ${formatCount(plantings.totalCount)}` : ""} plantings, ${formatCount(plants.records.length)}${plants.totalCount != null ? ` of ${formatCount(plants.totalCount)}` : ""} plants`}
+        />
       ) : (
         <>
           <ScheduleGrid
@@ -574,6 +569,8 @@ function GardenToolbar({
   GardenWorkbenchProps,
   "mode" | "year" | "crop" | "onModeChange" | "onYearChange" | "onCropChange"
 > & { extra?: ReactNode }) {
+  const yearId = useId();
+  const cropId = useId();
   const yearOptions = useMemo(
     (): PickerOption[] =>
       Array.from({ length: 7 }, (_, index) => year - 3 + index)
@@ -598,8 +595,9 @@ function GardenToolbar({
             }}
             iconOnlyOnPhone
           />
-          <ToolbarField label="Year" className="w-32 shrink-0">
+          <ToolbarField label="Year" htmlFor={yearId} className="w-32 shrink-0">
             <Picker
+              inputId={yearId}
               mode="choose"
               label="Year"
               options={yearOptions}
@@ -611,9 +609,11 @@ function GardenToolbar({
           </ToolbarField>
           <ToolbarField
             label="Crop"
+            htmlFor={cropId}
             className="min-w-36 flex-1 basis-36 sm:max-w-60"
           >
             <Picker
+              inputId={cropId}
               label="Crop"
               options={CROP_OPTIONS}
               value={crop ?? ""}
@@ -641,6 +641,7 @@ function GardenPlanWorkbench({
   onCropChange,
   onLocationChange,
 }: GardenWorkbenchProps) {
+  const locationId = useId();
   const plantings = useAllEntityRecords("planting");
   const plants = useAllEntityRecords("plant");
   const locationOptions = useMemo((): PickerOption[] => {
@@ -676,10 +677,12 @@ function GardenPlanWorkbench({
         extra={
           <ToolbarField
             label="Location"
+            htmlFor={locationId}
             className="min-w-52 flex-1 sm:max-w-64"
           >
             <Picker
-              label="Current location"
+              inputId={locationId}
+              label="Location"
               options={locationOptions}
               value={location ?? ""}
               onValueChange={(next) => {

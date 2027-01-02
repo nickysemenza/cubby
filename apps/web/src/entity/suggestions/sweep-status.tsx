@@ -7,6 +7,7 @@ import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 const POLL_MS = 3000;
 
@@ -65,31 +66,75 @@ export function SweepStatusLine({ runId }: { runId: string }) {
     >
       <span className="font-medium">Sweep</span>
       <EntityRefLink entity="run" id={runId} />
-      {report.error ? (
-        <InlineLoadFailure error={report.error} title="Sweep steps" />
-      ) : !report.data ? (
-        <span className="text-muted-foreground">Loading steps…</span>
-      ) : report.data.status === "running" ? (
-        <>
-          <span>running</span>
-          {steps.length ? (
-            <span className="text-muted-foreground tabular-nums">
-              · step {Math.max(currentIndex, 0) + 1} of {steps.length}
-            </span>
-          ) : null}
-          {current ? (
-            <span className="min-w-0 truncate text-muted-foreground">
-              · {current.title}
-              {current.lines?.[0] ? ` ${current.lines[0].text}` : ""}
-            </span>
-          ) : null}
-        </>
-      ) : (
-        <span className="text-muted-foreground">
-          {report.data.status ? report.data.status : "finished"}
-          {failed ? ` · ${failed} failed` : ""}
-        </span>
-      )}
+      <SweepStatusDetail
+        error={report.error}
+        isFetching={report.isFetching}
+        onRetry={() => void report.refetch()}
+        status={report.data?.status}
+        hasData={Boolean(report.data)}
+        stepCount={steps.length}
+        currentIndex={currentIndex}
+        current={current}
+        failed={failed}
+      />
     </output>
+  );
+}
+
+function SweepStatusDetail({
+  error,
+  isFetching,
+  onRetry,
+  status,
+  hasData,
+  stepCount,
+  currentIndex,
+  current,
+  failed,
+}: {
+  error: unknown;
+  isFetching: boolean;
+  onRetry: () => void;
+  status: string | undefined;
+  hasData: boolean;
+  stepCount: number;
+  currentIndex: number;
+  current: StepRow | undefined;
+  failed: number;
+}) {
+  if (error) {
+    return (
+      <InlineLoadFailure
+        error={error}
+        title="Sweep steps"
+        isRetrying={isFetching}
+        onRetry={onRetry}
+      />
+    );
+  }
+  if (!hasData) return <LoadingLine label="Loading steps…" />;
+  if (status === "running") {
+    return (
+      <>
+        <span>running</span>
+        {stepCount ? (
+          <span className="text-muted-foreground tabular-nums">
+            · step {Math.max(currentIndex, 0) + 1} of {stepCount}
+          </span>
+        ) : null}
+        {current ? (
+          <span className="min-w-0 wrap-anywhere text-muted-foreground">
+            · {current.title}
+            {current.lines?.[0] ? ` ${current.lines[0].text}` : ""}
+          </span>
+        ) : null}
+      </>
+    );
+  }
+  return (
+    <span className="text-muted-foreground">
+      {status ? status : "finished"}
+      {failed ? ` · ${failed} failed` : ""}
+    </span>
   );
 }

@@ -11,6 +11,7 @@ import SwiftUI
 struct PhotoPlanView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let manifest: PhotoImportManifest
     let tasks: PhotoAssignTasks
     /// The placed photos, all at once, and what to call where they go ("4 meals").
@@ -87,7 +88,7 @@ struct PhotoPlanView: View {
             }
         }
         .cubbySectionStyle()
-        .animation(.snappy, value: groups)
+        .animation(reduceMotion ? nil : .snappy, value: groups)
         .safeAreaBar(edge: .bottom) {
             PhotoPlanFooter(
                 manifest: manifest, pendingIDs: Array(pending),
@@ -612,6 +613,7 @@ private struct PhotoTypeMenuItems: View {
 
 /// Upload progress and the one Assign. Its own view, so upload events redraw only this.
 private struct PhotoPlanFooter: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let manifest: PhotoImportManifest
     let pendingIDs: [String]
     let placedCount: Int
@@ -631,7 +633,7 @@ private struct PhotoPlanFooter: View {
                 PhotoPlanUpload(manifest: manifest, photoIDs: pendingIDs)
             }
             Button(action: assign) {
-                Text(label).contentTransition(.numericText())
+                Text(label).contentTransition(reduceMotion ? .identity : .numericText())
             }
             .buttonStyle(.cubby(.primary, fullWidth: true))
             .disabled(placedCount == 0 || manifest.isCommitting)
@@ -643,6 +645,7 @@ private struct PhotoPlanFooter: View {
 }
 
 private struct PhotoPlanUpload: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let manifest: PhotoImportManifest
     let photoIDs: [String]
 
@@ -653,7 +656,7 @@ private struct PhotoPlanUpload: View {
             ProgressView(value: fraction ?? 0)
                 .progressViewStyle(.linear)
                 .tint(CubbyTokens.interaction)
-                .animation(.linear(duration: 0.2), value: fraction)
+                .animation(reduceMotion ? nil : .linear(duration: 0.2), value: fraction)
                 .accessibilityHidden(true)
         }
         .opacity(photoIDs.isEmpty ? 0 : 1)

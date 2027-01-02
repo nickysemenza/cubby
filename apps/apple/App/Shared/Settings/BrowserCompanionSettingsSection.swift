@@ -62,7 +62,7 @@ struct BrowserCompanionSettingsSection: View {
                 LoadingIndicator(label: "Loading browsers")
             }
             if let actionError {
-                Text(actionError).foregroundStyle(CubbyTokens.destructive)
+                ActionFailureNotice(title: "Couldn’t update browser", message: actionError)
             }
         } header: {
             Text("Connected browsers")
@@ -70,20 +70,51 @@ struct BrowserCompanionSettingsSection: View {
     }
 
     private func grantRow(_ grant: BrowserCompanionGrantSummary) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+        let isBusy = busyIDs.contains(grant.id)
+        return HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(grant.deviceLabel)
-                Text(Self.grantDetail(grant))
-                    .font(.cubbyLabel)
-                    .foregroundStyle(.secondary)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                    Text(grant.extensionVersion.map { "Extension \($0)" } ?? "Not synced yet")
+                    if let seen = grant.lastSeenAt {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            Text("·").accessibilityHidden(true)
+                            Text("Seen")
+                            DateDisplay(date: seen, relativeOnly: true)
+                        }
+                    }
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        Text("·").accessibilityHidden(true)
+                        Text(Self.grantCounts(grant))
+                    }
+                }
+                .font(.cubbyLabel)
+                .foregroundStyle(.secondary)
             }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: CubbyTokens.Space.sm)
-            Button("Disable", role: .destructive) { pendingRevoke = grant }
+            HStack(spacing: CubbyTokens.Space.xs) {
+                if isBusy {
+                    LoadingIndicator.spinner(label: "Disabling")
+                }
+                Button(role: .destructive) {
+                    pendingRevoke = grant
+                } label: {
+                    Text("Disable")
+                        .frame(
+                            minWidth: CubbyTokens.hitTarget,
+                            minHeight: CubbyTokens.hitTarget,
+                            alignment: .trailing
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
                 .foregroundStyle(CubbyTokens.destructive)
-                .disabled(busyIDs.contains(grant.id))
+                .disabled(isBusy)
+                .accessibilityLabel("Disable \(grant.deviceLabel)")
                 .accessibilityIdentifier("settings.browser.revoke.\(grant.id)")
+            }
         }
-        .accessibilityElement(children: .combine)
     }
 
     private var safariSection: some View {
@@ -126,6 +157,12 @@ struct BrowserCompanionSettingsSection: View {
                 Clipboard.copy(Self.installCommand)
                 copiedInstallCommand = true
             }
+            .task(id: copiedInstallCommand) {
+                guard copiedInstallCommand else { return }
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                copiedInstallCommand = false
+            }
             .accessibilityIdentifier("settings.browser.copySetupCommand")
             Text(
                 """
@@ -147,14 +184,12 @@ struct BrowserCompanionSettingsSection: View {
 
     private var webSettingsSection: some View {
         Section {
-            Link(
-                destination: model.webHandoff.url(
-                    .route(path: "/settings/connections", fragment: "browser-companion"))
-            ) {
-                Label("All browser settings on the web", systemImage: CubbyIcon.externalLink.systemName)
-            }
+            OpenOnWebButton(
+                target: .route(path: "/settings/connections", fragment: "browser-companion"),
+                label: "All browser settings on the web"
+            )
         } footer: {
-            Text("Browser status and setup are managed on the web.")
+            Text("Manage additional browser permissions and history on the web.")
         }
     }
 
@@ -241,10 +276,17 @@ struct BrowserCompanionSettingsSection: View {
         if let seen = grant.lastSeenAt {
             parts.append("Seen \(DatePresentation.relativeInstant(seen, now: now))")
         }
-        parts.append(grant.captureCount == 1 ? "1 capture" : "\(grant.captureCount) captures")
-        let sites = grant.grantedOrigins.count
-        parts.append(sites == 1 ? "1 site" : "\(sites) sites")
+        parts.append(grantCounts(grant))
         return parts.joined(separator: " · ")
+    }
+
+    private static func grantCounts(_ grant: BrowserCompanionGrantSummary) -> String {
+        let captures =
+            grant.captureCount == 1
+            ? "1 capture" : "\(ValueFormat.count(grant.captureCount)) captures"
+        let sitesCount = grant.grantedOrigins.count
+        let sites = sitesCount == 1 ? "1 site" : "\(ValueFormat.count(sitesCount)) sites"
+        return "\(captures) · \(sites)"
     }
 }
 

@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
@@ -55,9 +56,17 @@ package struct ShipmentReceiveSlot: View {
         // The Pulse is best-effort here: without it the tracking report still renders. Its arrivals
         // are everyone's, so any member can receive a box someone else ordered.
         guard !Task.isCancelled else { return }
-        let pulse = try? await appModel.client.householdPulse(.init())
-        guard !Task.isCancelled else { return }
-        let arrival = pulse?.data?.arriving.first { $0.shipmentShortcode == shipmentID }
-        loaded = (shipmentID, arrival?.convergence.delivered == true ? arrival?.receivable ?? [] : [])
+        do {
+            let pulse = try await appModel.client.householdPulse(.init())
+            guard !Task.isCancelled else { return }
+            let arrival = pulse.data?.arriving.first { $0.shipmentShortcode == shipmentID }
+            loaded = (shipmentID, arrival?.convergence.delivered == true ? arrival?.receivable ?? [] : [])
+        } catch {
+            if !Task.isCancelled, !error.isCancellation {
+                Diagnostics.report(error, context: "shipment.receive.pulse")
+            }
+            guard !Task.isCancelled else { return }
+            loaded = (shipmentID, [])
+        }
     }
 }

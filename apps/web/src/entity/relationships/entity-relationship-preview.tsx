@@ -4,6 +4,8 @@ import { Link } from "@tanstack/react-router";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 
 /** The overview requests counts; the Relations tab owns its graph items. */
@@ -24,17 +26,15 @@ export function EntityRelationshipPreview({
       limit: 0,
     }),
   );
-  if (query.isPending)
-    return (
-      <output className="text-sm text-muted-foreground">
-        Loading connections…
-      </output>
-    );
+  if (query.isPending) return <LoadingLine label="Loading connections…" />;
   if (query.isError)
     return (
-      <Button size="sm" variant="ghost" onClick={() => void query.refetch()}>
-        Retry connections
-      </Button>
+      <InlineLoadFailure
+        error={query.error}
+        title="connections"
+        isRetrying={query.isFetching}
+        onRetry={() => void query.refetch()}
+      />
     );
   const populated = query.data.branches.filter(
     (branch) => branch.totalCount > 0,
@@ -74,7 +74,7 @@ export function EntityRelationshipPreview({
         <Link
           to="/graph"
           search={{ source: entity, id: sourceId }}
-          className="text-sm text-primary hover:underline"
+          className="text-sm text-link hover:underline"
         >
           Explore graph
         </Link>

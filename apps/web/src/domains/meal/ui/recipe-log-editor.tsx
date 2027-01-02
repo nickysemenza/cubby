@@ -40,6 +40,7 @@ import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -233,16 +234,13 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
   if (failed.length > 0)
     return (
       <Stack gap="sm">
-        <Description role="alert">
-          Couldn’t load recipe portions. {getErrorMessage(failed[0]?.error)}
-        </Description>
+        <InlineLoadFailure
+          title="recipe portions"
+          error={failed[0]?.error}
+          isRetrying={failed.some((query) => query.isFetching)}
+          onRetry={() => failed.forEach((query) => void query.refetch())}
+        />
         <Row gap="sm">
-          <Button
-            variant="outline"
-            onClick={() => failed.forEach((query) => void query.refetch())}
-          >
-            Try again
-          </Button>
           <Button variant="ghost" onClick={props.onCancel}>
             Cancel
           </Button>

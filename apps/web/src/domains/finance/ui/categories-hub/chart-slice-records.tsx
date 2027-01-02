@@ -252,7 +252,12 @@ function EntityPreview<E extends RecordEntity>({
   const query = useQuery(
     entityListFor(entity).queryOptions(params(slice, PREVIEW_SIZE)),
   );
-  if (query.isError) return <Description>Could not load these.</Description>;
+  if (query.isError)
+    return (
+      <Description>
+        Couldn't load preview. Click the slice to retry in the list.
+      </Description>
+    );
   if (!query.data) return <Description>Loading…</Description>;
   const rows: readonly ListRowOf<E>[] = query.data.items;
   return (

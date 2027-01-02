@@ -10,6 +10,7 @@ import type {
 } from "~/ui/data-ink/dependency-graph-model";
 import { DependencyGraphViewer } from "~/ui/data-ink/dependency-graph-viewer";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { EntityGraphControls } from "./entity-graph-controls";
@@ -55,7 +56,7 @@ export function RecipeDependencyGraph({
     }),
     [data, router],
   );
-  if (isLoading) return <output>Loading recipe graph…</output>;
+  if (isLoading) return <LoadingLine label="Loading recipe graph…" />;
   if (isError)
     return (
       <InlineLoadFailure

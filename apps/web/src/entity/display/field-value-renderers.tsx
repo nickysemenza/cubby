@@ -15,6 +15,7 @@ import {
 } from "@cubby/schemas/field-envelope-presentation";
 import { resolvedListSchema } from "@cubby/schemas/field-resolution";
 import type { QueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import prettyBytes from "pretty-bytes";
 import type { ReactNode } from "react";
 import { z } from "zod";
@@ -541,12 +542,13 @@ function referenceBrowse<TRecord extends object>(
     if (spec && value.success) search.set(filterUrlKey(spec), value.data);
   }
   return search.size ? (
-    <a
-      className="text-primary underline"
-      href={`/${entities[target].basePath}?${search}`}
+    <Link
+      className="text-link underline"
+      to={entities[target].routes.list}
+      search={Object.fromEntries(search.entries()) as never}
     >
-      View all
-    </a>
+      View all {entities[target].pluralLabel.toLowerCase()}
+    </Link>
   ) : null;
 }
 
@@ -557,7 +559,11 @@ export function referenceLink(
 ): ReactNode {
   const routed = referenceMediaEntity(entity);
   if (routed === null)
-    return <span className="font-mono text-xs">{item.name ?? item.id}</span>;
+    return (
+      <span className="font-mono text-xs tabular-nums">
+        {item.name ?? item.id}
+      </span>
+    );
   // A compact category reference reads as its full-path pill, like the
   // category's own list cell (`compactFieldRendererFor`).
   if (compact && routed === "productCategory")
@@ -663,7 +669,11 @@ export function renderSuggestedListFieldValue<TRecord extends { id: string }>(
       (option) => option.value === value,
     )
   )
-    return <span className="min-w-0 truncate">{label}</span>;
+    return (
+      <span className="min-w-0 truncate" title={label}>
+        {label}
+      </span>
+    );
   return renderCompactFieldValue(queryClient, entity, proposedRecord, field, {
     singleLine: true,
   });
@@ -743,7 +753,7 @@ export function renderDetailFieldValue<TRecord extends object>(
         name: label,
       });
     return label === null ? (
-      <>Not recorded</>
+      <NotRecordedValue />
     ) : (
       <span className="whitespace-pre-line">{label}</span>
     );
@@ -849,7 +859,7 @@ function renderFieldValue<TRecord extends object>(
         <span className="text-muted-foreground">{missingReferenceLabel}</span>
       );
     }
-    return surface === "detail" ? "Not recorded" : <NoneValue />;
+    return surface === "detail" ? <NotRecordedValue /> : <NoneValue />;
   }
   const browse = referenceBrowse(queryClient, record, field);
   const suggestionLabel = resolutionPolicyFor(queryClient, entity, field.key)

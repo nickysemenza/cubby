@@ -19,12 +19,12 @@ const alertVariants = cva(
       variant: {
         default: "border-border bg-sheet text-foreground [&>svg]:text-foreground-secondary",
         destructive:
-          "border-destructive/25 bg-destructive-surface text-destructive *:data-[slot=alert-description]:text-destructive/90 [&>svg]:text-current",
+          "border-destructive/25 bg-destructive-surface text-destructive *:data-[slot=alert-description]:text-destructive [&>svg]:text-current",
         info: "border-info/25 bg-info-surface text-foreground [&>svg]:text-info",
         success: "border-positive/25 bg-positive-surface text-foreground [&>svg]:text-positive",
         warning: "border-warning/25 bg-warning-surface text-foreground [&>svg]:text-warning-ink",
-        /** Attention = Citron: the household has something waiting on them. */
-        signal: "border-transparent bg-signal text-signal-ink *:data-[slot=alert-description]:text-signal-ink/80",
+        /** Attention = Persimmon: the household has something waiting on them. */
+        signal: "border-transparent bg-signal text-signal-ink *:data-[slot=alert-description]:text-signal-ink",
       },
     },
     defaultVariants: {

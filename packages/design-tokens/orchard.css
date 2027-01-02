@@ -135,8 +135,10 @@
     transform var(--brand-motion-fast) var(--brand-ease-cozy);
 }
 
-.orchard-btn-primary:hover {
-  background: var(--brand-interaction-hover);
+@media (hover: hover) {
+  .orchard-btn-primary:hover {
+    background: var(--brand-interaction-hover);
+  }
 }
 
 .orchard-btn-primary:active {

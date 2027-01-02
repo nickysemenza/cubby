@@ -144,11 +144,15 @@ private struct SummaryPhotoTile: View {
             .overlay { image }
             .overlay {
                 if more > 0 {
-                    Text("+\(more)")
-                        .font(.cubbyHeadline.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.onAccent)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(CubbyTokens.cta.opacity(0.72))
+                    ZStack {
+                        CubbyTokens.cta.opacity(0.45)
+                        Text("+\(more)")
+                            .font(.cubbyHeadline.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.onAccent)
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .background(CubbyTokens.cta, in: Capsule())
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous))

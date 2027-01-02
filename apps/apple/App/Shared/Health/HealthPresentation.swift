@@ -569,7 +569,7 @@ nonisolated enum HealthPresentation {
         if lowText.hasSuffix(" min") && highText.hasSuffix(" min") {
             return "\(minutes(low))–\(highText) left"
         }
-        return "\(lowText) – \(highText) left"
+        return "\(lowText)–\(highText) left"
     }
 
     static func relativeCheckedText(_ date: Date, now: Date = .now) -> String {

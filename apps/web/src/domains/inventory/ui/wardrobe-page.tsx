@@ -25,10 +25,16 @@ import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
 import { Image } from "~/ui/domain/image";
 import { ApparelIcon } from "~/ui/icons/apparel.gen";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { WardrobeOutfitsPanel } from "./wardrobe-outfits-panel";
-import { WardrobePhotoUpload } from "./wardrobe-photo-upload";
+import {
+  useWardrobePhotoUpload,
+  WardrobePhotoUploadButton,
+  WardrobePhotoUploadFeedback,
+} from "./wardrobe-photo-upload";
 
 import "./wardrobe.css";
 
@@ -101,6 +107,7 @@ export function WardrobePage() {
   const { q, color } = route.useSearch();
   const navigate = route.useNavigate();
   const [showOutfits, setShowOutfits] = useState(false);
+  const upload = useWardrobePhotoUpload();
   const loadMore = useRef<HTMLButtonElement>(null);
   const pageOptions = {
     pageParamSchema: z.string().nullable(),
@@ -213,8 +220,9 @@ export function WardrobePage() {
 
   return (
     <div className="wardrobe-page">
+      {upload.fileInput}
       <header className="flex items-center justify-between gap-3 px-3 py-2.5 md:px-5">
-        <h1 className="flex items-baseline gap-2 text-lg font-semibold text-foreground-strong">
+        <h1 className="flex items-baseline gap-2 text-xl font-semibold text-foreground-strong md:text-lg">
           Wardrobe
           {result && (
             <span className="text-sm font-normal text-muted-foreground tabular-nums">
@@ -232,9 +240,18 @@ export function WardrobePage() {
           >
             {showOutfits ? "Hide outfits" : "Outfits"}
           </Button>
-          <WardrobePhotoUpload />
+          <WardrobePhotoUploadButton
+            loading={upload.loading}
+            onClick={upload.openPicker}
+          />
         </div>
       </header>
+      <WardrobePhotoUploadFeedback
+        error={upload.error}
+        loading={upload.loading}
+        run={upload.run}
+        onRetry={upload.retry}
+      />
       <div className="border-y border-border px-3 py-2 md:px-5">
         <FilterBar
           fields={fields}
@@ -253,29 +270,37 @@ export function WardrobePage() {
             : "Loading Wardrobe"}
         </output>
         {query.isPending && (
-          <p className="p-4 text-sm text-muted-foreground">Loading Wardrobe…</p>
+          <LoadingLine className="p-4" label="Loading Wardrobe…" />
         )}
         {query.isError && !result && (
           <InlineLoadFailure
             className="p-4"
             title="Wardrobe"
             error={query.error}
+            isRetrying={query.isFetching}
             onRetry={() => void query.refetch()}
           />
         )}
         {result && items.length === 0 && (
-          <div className="px-4 py-10 text-center">
-            <h2 className="font-semibold">
-              {result.total
-                ? emptyFilterHeading(color, q)
-                : "No clothes in your wardrobe yet"}
-            </h2>
-            {result.total > 0 && (
-              <Button variant="outline" className="mt-3" onClick={clear}>
-                Clear filters
-              </Button>
-            )}
-          </div>
+          <EmptyState
+            size="page"
+            icon={ApparelIcon}
+            action={
+              result.total > 0 ? (
+                <Button variant="outline" onClick={clear}>
+                  Clear filters
+                </Button>
+              ) : (
+                <Button onClick={upload.openPicker} disabled={upload.loading}>
+                  Add photos
+                </Button>
+              )
+            }
+          >
+            {result.total
+              ? emptyFilterHeading(color, q)
+              : "No clothes in your wardrobe yet"}
+          </EmptyState>
         )}
         {items.length > 0 &&
           missing !== 0 &&

@@ -1337,7 +1337,7 @@ function PortionDraftRow({
     [targetMeals, queryClient],
   );
   return (
-    <div className="space-y-2 border border-[var(--border)] bg-sheet p-3">
+    <div className="space-y-2 border border-border bg-sheet p-3">
       <Row align="center" justify="between" gap="sm">
         <span className="text-xs font-medium text-muted-foreground">
           Person {index + 1}

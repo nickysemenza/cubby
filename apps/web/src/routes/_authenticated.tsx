@@ -15,6 +15,7 @@ export const Route = createFileRoute("/_authenticated")({
         to: "/auth/$authView",
         params: { authView: "sign-in" },
         search: { nativeWorkspace: search.nativeWorkspace },
+        replace: true,
       });
     }
 

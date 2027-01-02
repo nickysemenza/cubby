@@ -188,7 +188,7 @@ export function EventBands({
       <div
         role="toolbar"
         aria-label="Outing event bands"
-        className="relative h-8 w-full overflow-hidden rounded-well bg-fill-1"
+        className="relative h-8 w-full overflow-hidden rounded-well bg-fill-1 [@media(pointer:coarse)]:h-11"
       >
         {layout.clusters.map((cluster, index) => {
           const isSelected = selectedCluster?.id === cluster.id;
@@ -235,7 +235,7 @@ export function EventBands({
                 }
               }}
               className={cn(
-                "absolute top-1 bottom-1 flex min-w-3 items-center justify-center overflow-hidden rounded-sm border px-1.5 text-2xs font-medium transition-colors outline-none",
+                "absolute top-1 bottom-1 flex min-w-6 items-center justify-center overflow-hidden rounded-sm border px-1.5 text-2xs font-medium transition-colors outline-none [@media(pointer:coarse)]:top-0 [@media(pointer:coarse)]:bottom-0 [@media(pointer:coarse)]:min-w-11",
                 "focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-ring",
                 cluster.isCluster
                   ? "border-primary/40 bg-action-create-surface text-primary hover:bg-primary/15"

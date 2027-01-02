@@ -267,7 +267,8 @@ test.describe("Touch and narrow 375px chart journeys across both themes", () => 
       await howCalculated.tap();
       await expect(howCalculated).toHaveAttribute("aria-expanded", "true");
 
-      await page.getByRole("button", { name: "Notice → delivery" }).tap();
+      await page.getByRole("combobox", { name: "Timing measure" }).tap();
+      await page.getByRole("option", { name: "Notice → delivery" }).tap();
       await expect(page).toHaveURL(/view=notice/);
       await expectThemeAndNoHorizontalOverflow(page, theme);
     });

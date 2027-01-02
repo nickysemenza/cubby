@@ -1,5 +1,6 @@
 import type { PlotShipmentRowsInput } from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
+import { defaultParseSearch, Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { formatHumanDateRange } from "~/domains/plot/ui/plot-format";
@@ -265,10 +266,12 @@ function ShipmentExploreEvidenceActions({
   onDismiss: () => void;
   className?: string;
 }) {
+  const parsed = new URL(href, "http://local");
   return (
     <Row gap="xs" align="center" className={className}>
-      <a
-        href={href}
+      <Link
+        to={parsed.pathname as "/shipments/insights"}
+        search={defaultParseSearch(parsed.search) as never}
         className={cn(
           buttonVariants({ size: "sm", variant: "outline" }),
           "gap-1.5",
@@ -276,7 +279,7 @@ function ShipmentExploreEvidenceActions({
       >
         Open Shipment insights
         <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-      </a>
+      </Link>
       <Button
         type="button"
         size="sm"
@@ -315,7 +318,7 @@ export function ShipmentExploreEvidence({
           <Row gap="xs" align="center" className="min-w-0 grow basis-48">
             <WarningIcon
               aria-hidden="true"
-              className="text-warning-foreground size-4 shrink-0"
+              className="size-4 shrink-0 text-warning-ink"
             />
             <div className="min-w-0 text-xs">
               <div className="font-medium text-foreground-strong">

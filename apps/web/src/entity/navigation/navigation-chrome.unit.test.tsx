@@ -34,8 +34,9 @@ describe("phone tab bar", () => {
     expect(links(bar)).toEqual(["Today", "Docs"]);
   });
 
-  it("offers Sign in when signed out", () => {
+  it("offers Home and Sign in when signed out", () => {
     mount(<BottomNav authed={false} workspace={false} />, "/docs");
-    expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+    const bar = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(links(bar)).toEqual(["Home", "Docs", "Sign in"]);
   });
 });

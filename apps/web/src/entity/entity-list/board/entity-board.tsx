@@ -35,6 +35,7 @@ import {
   entityListParamsFromParsed,
 } from "~/entity/model/list-contracts";
 import { usePageWorkbenchTarget } from "~/entity/page/page";
+import { EntityEmptyState } from "~/entity/table/entity-empty-states";
 import { useTableState } from "~/entity/table/use-table-state";
 import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
@@ -356,23 +357,25 @@ export function EntityBoard({
       {loading ? (
         <ListLoadingSkeleton label="Loading board…" />
       ) : query.data && groups.length === 0 ? (
-        <p>
-          No records to show.{" "}
-          <Button
-            variant="ghost"
-            onClick={() =>
-              navigate(
-                Object.fromEntries(
-                  Object.keys(search)
-                    .filter((key) => key !== "view")
-                    .map((key) => [key, undefined]),
-                ),
-              )
-            }
-          >
-            Clear filters
-          </Button>
-        </p>
+        <EntityEmptyState
+          entity={entity}
+          isFiltered={
+            draftFilters.length > 0 ||
+            Object.entries(search).some(
+              ([key, value]) =>
+                key !== "view" && key !== "groupBy" && value !== undefined,
+            )
+          }
+          onClearFilters={() =>
+            navigate(
+              Object.fromEntries(
+                Object.keys(search)
+                  .filter((key) => key !== "view")
+                  .map((key) => [key, undefined]),
+              ),
+            )
+          }
+        />
       ) : (
         <GroupLabelsProvider
           grouping={metadata.listFields.grouping}
@@ -407,7 +410,7 @@ export function EntityBoard({
         </GroupLabelsProvider>
       )}
       {groups.length > GROUPS_PER_PAGE && (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="ghost"
             disabled={groupPage === 0}
@@ -415,6 +418,13 @@ export function EntityBoard({
           >
             Previous groups
           </Button>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            Groups {formatCount(groupPage * GROUPS_PER_PAGE + 1)}–
+            {formatCount(
+              Math.min((groupPage + 1) * GROUPS_PER_PAGE, groups.length),
+            )}{" "}
+            of {formatCount(groups.length)}
+          </span>
           <Button
             variant="ghost"
             disabled={(groupPage + 1) * GROUPS_PER_PAGE >= groups.length}
@@ -583,10 +593,11 @@ function BoardGroup({
               : `Page ${page + 1}`}
           </span>
           {!capped && (
-            <div>
+            <div className="flex gap-1">
               <Button
                 size="xs"
                 variant="ghost"
+                aria-label={`Previous page in ${group.label}`}
                 disabled={page === 0 || query.isFetching}
                 onClick={() => setPage(page - 1)}
               >
@@ -595,6 +606,7 @@ function BoardGroup({
               <Button
                 size="xs"
                 variant="ghost"
+                aria-label={`Next page in ${group.label}`}
                 disabled={
                   (page + 1) * view.pageSize >= group.count || query.isFetching
                 }
@@ -681,7 +693,6 @@ function BoardCard({
             {...drag.attributes}
             tabIndex={-1}
             aria-hidden="true"
-            aria-label={`Drag ${String(row[metadata.summary.titleField] ?? row.id)}`}
             className="-ml-0.5 flex min-h-11 shrink-0 cursor-grab touch-none items-center text-muted-foreground opacity-40 group-hover/card:opacity-100 active:cursor-grabbing md:min-h-(--control-height-xs)"
           >
             <DragHandleIcon aria-hidden="true" className="size-3" />

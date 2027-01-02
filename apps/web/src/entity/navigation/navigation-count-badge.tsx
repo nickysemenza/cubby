@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/dashboard";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
@@ -91,14 +90,10 @@ function CountBadgeLink({
           // One `dashboard.counts` read feeds every row, and any member write
           // marks it possibly stale until the post-write refresh lands. A
           // warning glyph per row turned one routine refresh into a column of
-          // triangles, so a stale count only dims; the row's tooltip says
-          // why, and a failed read surfaces once in the sidebar footer.
-          <span
-            className={cn(
-              "ml-auto flex shrink-0 items-center pl-1 font-mono text-xs text-muted-foreground tabular-nums in-[[aria-current=page]]:text-primary-foreground",
-              stale && "opacity-60",
-            )}
-          >
+          // triangles, and dimming with opacity pushed text below 4.5:1; keep
+          // full muted ink and let the row's tooltip and sidebar footer report
+          // staleness.
+          <span className="ml-auto flex shrink-0 items-center pl-1 font-mono text-xs text-muted-foreground tabular-nums in-[[aria-current=page]]:text-primary-foreground">
             <BadgeCount count={count} noun="records" />
             {stale ? (
               <span className="sr-only">, may be out of date</span>

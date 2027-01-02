@@ -22,6 +22,9 @@ import { runHref } from "~/entity/routing/purchase-import-links";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { parsePlainDateInput } from "~/lib/plain-date-input";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { DialogTrigger } from "~/ui/primitives/dialog";
 import {
@@ -30,7 +33,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
-import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
@@ -146,7 +148,12 @@ function StartInvestigationButton({
           disabled={starting}
           render={<Button type="button" variant="outline" size="sm" />}
         >
+          {starting ? <Spinner className="mr-1.5" aria-hidden="true" /> : null}
           {starting ? "Starting…" : label}
+          <ChevronDownIcon
+            aria-hidden="true"
+            className="ml-1 size-3.5 text-muted-foreground"
+          />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem onClick={() => void handleInvestigate()}>
@@ -295,27 +302,45 @@ export function ReconciliationDialog({
   const id = useId();
   const [includedOnly, setIncludedOnly] = useState(false);
   const [mode, setMode] = useState<"fill_gaps" | "refresh_all">("fill_gaps");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const [from, setFrom] = useState<string | null>(null);
+  const [to, setTo] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const account = !("purchaseShortcode" in target);
 
   const resetDraft = () => {
     setMode("fill_gaps");
     setIncludedOnly(false);
-    setFrom("");
-    setTo("");
+    setFrom(null);
+    setTo(null);
+  };
+
+  const readDateField = (
+    inputId: string,
+    committed: string | null,
+    label: "From" | "To",
+  ): string => {
+    const el = document.getElementById(inputId);
+    const raw =
+      el instanceof HTMLInputElement
+        ? el.value.trim()
+        : (committed?.trim() ?? "");
+    if (!raw) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      if (!reconciliationDate.safeParse(raw).success) {
+        throw new Error(`Enter a valid ${label} date in YYYY-MM-DD format.`);
+      }
+      return raw;
+    }
+    const parsed = parsePlainDateInput(raw);
+    if (!parsed.ok || !parsed.value) {
+      throw new Error(`Enter a valid ${label} date in YYYY-MM-DD format.`);
+    }
+    return parsed.value;
   };
 
   const start = async () => {
-    const startDate = account ? from.trim() : "";
-    const endDate = account ? to.trim() : "";
-    if (startDate && !reconciliationDate.safeParse(startDate).success) {
-      throw new Error("Enter a valid From date in YYYY-MM-DD format.");
-    }
-    if (endDate && !reconciliationDate.safeParse(endDate).success) {
-      throw new Error("Enter a valid To date in YYYY-MM-DD format.");
-    }
+    const startDate = account ? readDateField(`${id}-From`, from, "From") : "";
+    const endDate = account ? readDateField(`${id}-To`, to, "To") : "";
     if (startDate && endDate && startDate > endDate) {
       throw new Error("The From date must be on or before the To date.");
     }
@@ -409,24 +434,28 @@ export function ReconciliationDialog({
             Order dates (optional)
           </legend>
           <p id={`${id}-date-help`} className="text-xs text-muted-foreground">
-            Enter dates as YYYY-MM-DD. Both dates are inclusive. Setting either
-            date excludes orders without a date.
+            Both dates are inclusive. Setting either date excludes orders
+            without a date.
           </p>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label htmlFor={`${id}-From`} className="space-y-1 text-sm">
               <span>From</span>
-              <Input
+              <DatePickerInput
                 id={`${id}-From`}
                 value={from}
-                onChange={(event) => setFrom(event.target.value)}
+                onChange={setFrom}
+                clearable
+                disabled={starting}
               />
             </label>
             <label htmlFor={`${id}-To`} className="space-y-1 text-sm">
               <span>To</span>
-              <Input
+              <DatePickerInput
                 id={`${id}-To`}
                 value={to}
-                onChange={(event) => setTo(event.target.value)}
+                onChange={setTo}
+                clearable
+                disabled={starting}
               />
             </label>
           </div>
@@ -502,7 +531,7 @@ export function PurchaseHeaderActions({
 }) {
   const orderUrl = isHttps(record.orderUrl) ? record.orderUrl : null;
   return (
-    <>
+    <Row gap="xs" wrap>
       <ReceiptInvestigationDetailActions entity="purchase" record={record} />
       <ReconcileNow
         target={{
@@ -513,7 +542,7 @@ export function PurchaseHeaderActions({
       />
       <PurchaseDetailActions record={record} />
       <PurchaseLinePeopleAction record={record} />
-    </>
+    </Row>
   );
 }
 

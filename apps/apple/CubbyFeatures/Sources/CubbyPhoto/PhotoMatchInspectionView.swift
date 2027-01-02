@@ -218,8 +218,8 @@ private struct PhotoMatchEntryView: View {
     }
 
     var body: some View {
-        DiagnosticStoredPhotoPreview(id: evaluation.entry.id)
         DisclosureGroup {
+            DiagnosticStoredPhotoPreview(id: evaluation.entry.id)
             if !owners.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("Linked records")

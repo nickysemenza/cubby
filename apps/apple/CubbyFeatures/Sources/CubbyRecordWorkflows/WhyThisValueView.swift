@@ -8,6 +8,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry package var fieldExplanationListFilters = EntityFilterState()
+    @Entry fileprivate var hasEnclosingFieldExplanationPresenter = false
 }
 
 /// One row menu owns Explain and the assignment actions; a parent menu masks a nested label's
@@ -24,6 +25,7 @@ package struct FieldExplanationPresenter: ViewModifier {
     var opensOnClick = false
     var displayed: FieldEnvelope?
     @Environment(\.fieldExplanationListFilters) private var listFilters
+    @Environment(\.hasEnclosingFieldExplanationPresenter) private var hasEnclosingPresenter
     @Environment(InspectorDock.self) private var dock: InspectorDock?
     @Environment(InspectionTrail.self) private var trail: InspectionTrail?
     @State private var opened: InspectionTrail?
@@ -52,34 +54,52 @@ package struct FieldExplanationPresenter: ViewModifier {
     }
 
     package func body(content: Content) -> some View {
-        trigger(content)
-            .accessibilityActions {
-                if field.explanation != nil {
-                    Button("Explain", action: presentExplanation)
+        if hasEnclosingPresenter {
+            #if os(macOS)
+                trigger(content)
+                    .onChange(of: subject) { _, _ in opened = nil }
+                    .onChange(of: explanationScope) { _, _ in opened = nil }
+                    .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+            #else
+                content
+            #endif
+        } else {
+            trigger(content)
+                .environment(\.hasEnclosingFieldExplanationPresenter, true)
+                .accessibilityActions {
+                    if field.explanation != nil {
+                        Button("Explain", action: presentExplanation)
+                    }
                 }
-            }
-            .contextMenu {
-                if field.explanation != nil {
-                    #if os(macOS)
-                        Button("Explain “\(field.label)”", systemImage: CubbyIcon.info.systemName) {
-                            presentExplanation()
-                        }
-                    #else
-                        Button("Explain", systemImage: CubbyIcon.info.systemName) { presentExplanation() }
-                    #endif
+                .contextMenu {
+                    if field.explanation != nil {
+                        #if os(macOS)
+                            Button("Explain “\(field.label)”", systemImage: CubbyIcon.info.systemName) {
+                                presentExplanation()
+                            }
+                        #else
+                            Button("Explain", systemImage: CubbyIcon.info.systemName) { presentExplanation() }
+                        #endif
+                    }
+                    menuActions
                 }
-                menuActions
-            }
-            .onChange(of: subject) { _, _ in opened = nil }
-            .onChange(of: explanationScope) { _, _ in opened = nil }
-            .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+                .onChange(of: subject) { _, _ in opened = nil }
+                .onChange(of: explanationScope) { _, _ in opened = nil }
+                .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+        }
     }
 
     @ViewBuilder private func trigger(_ content: Content) -> some View {
         if opensOnClick, field.explanation != nil {
-            Button(action: presentExplanation) { content }
-                .buttonStyle(ExplainableLabelStyle())
-                .accessibilityHint("Explains this value")
+            Button(action: presentExplanation) {
+                content
+                    #if os(iOS)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                    #endif
+            }
+            .buttonStyle(ExplainableLabelStyle())
+            .accessibilityHint("Explains this value")
         } else {
             content
         }
@@ -354,8 +374,12 @@ package struct WhyThisValueView: View {
         if allowsActions, !actions.isEmpty, inspection.authorityNotice == nil {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(actions, id: \.self) { action in
-                    Button(action.label) {
+                    Button {
                         Task { await inspection.applyAuthority(action, appModel) }
+                    } label: {
+                        Text(action.label)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -368,7 +392,7 @@ package struct WhyThisValueView: View {
             Text(notice).font(.caption).foregroundStyle(.secondary)
         }
         if let error = inspection.authorityError {
-            DiagnosticMessage(diagnostic: error)
+            ActionFailureNotice(title: "Couldn’t update value", diagnostic: error)
         }
     }
 
@@ -614,6 +638,8 @@ package struct WhyThisValueView: View {
                         stage(action)
                     } label: {
                         Text(action.label)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier(
                         "field.explanation.stagePatch.\(action.mode.rawValue)")
@@ -621,7 +647,6 @@ package struct WhyThisValueView: View {
             }
             .buttonStyle(.borderless)
             .font(.callout)
-            .frame(minHeight: CubbyTokens.hitTarget)
             ForEach(
                 actions.compactMap(\.description).stableKeyed { $0 }
             ) { entry in
@@ -1131,7 +1156,7 @@ struct FieldResolutionLedgerView: View {
     }
 
     private func chainLinks(_ links: [ReportRecordsBlockLinksItem]) -> some View {
-        HStack(spacing: CubbyTokens.Space.md) {
+        WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             ForEach(links.stableKeyed { "\($0.href)|\($0.label)" }) { entry in
                 let link = entry.value
                 if let url = URL(string: link.href) {

@@ -41,7 +41,7 @@ package struct EditorConflictReview: View {
                     }
                 }
                 if let error = model.latestReadError {
-                    Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
+                    ActionFailureNotice(title: "Couldn’t load latest values", message: error)
                 }
                 if model.isReadingLatest {
                     LoadingIndicator(label: "Checking latest values")

@@ -140,7 +140,7 @@ function derivedRunBadge(
   browserState: BrowserLiveState,
 ): {
   label: string;
-  variant: "info" | "warning" | "positive" | "secondary";
+  variant: "info" | "warning" | "destructive" | "positive" | "secondary";
   working: boolean;
 } {
   if (browserState.pendingIntervention && run.status === "running") {
@@ -191,7 +191,7 @@ function derivedRunBadge(
     }
   }
   if (run.status === "failed" || run.status === "dispatch_failed") {
-    return { label: "Failed", variant: "warning", working: false };
+    return { label: "Failed", variant: "destructive", working: false };
   }
   if (run.status === "cancelled") {
     return { label: "Cancelled", variant: "secondary", working: false };
@@ -1164,17 +1164,19 @@ function RepairActionEntityRefs({
   );
 }
 
-function RepairActionDetail({
-  action,
-  change,
-  effectiveStatus,
-  outcome,
-}: {
+interface RepairActionDetailInput {
   action: BrowserRepairAction;
   change: string | null;
   effectiveStatus: BrowserRepairActionOutcome["status"] | null;
   outcome: BrowserRepairActionOutcome | undefined;
-}) {
+}
+
+function resolveRepairActionDetail({
+  action,
+  change,
+  effectiveStatus,
+  outcome,
+}: RepairActionDetailInput) {
   const outcomeDetail =
     (effectiveStatus === "failed" || effectiveStatus === "undone") &&
     outcome?.status === effectiveStatus
@@ -1185,6 +1187,21 @@ function RepairActionDetail({
       ? (action.productEvidence ?? [])
       : [];
   const showChange = Boolean(change && change !== action.rationale);
+  return { outcomeDetail, evidence, showChange };
+}
+
+function hasRepairActionDetail(input: RepairActionDetailInput) {
+  const { outcomeDetail, evidence, showChange } =
+    resolveRepairActionDetail(input);
+  return Boolean(
+    evidence.length || showChange || input.action.rationale || outcomeDetail,
+  );
+}
+
+function RepairActionDetail(input: RepairActionDetailInput) {
+  const { action, change } = input;
+  const { outcomeDetail, evidence, showChange } =
+    resolveRepairActionDetail(input);
   if (!evidence.length && !showChange && !action.rationale && !outcomeDetail) {
     return null;
   }
@@ -1221,6 +1238,32 @@ function RepairActionDetail({
       ) : null}
     </div>
   );
+}
+
+function entityFocusHandlers(
+  entityIds: ReadonlySet<string>,
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void,
+) {
+  if (!onHoverEntityIds || entityIds.size === 0) return {};
+  return {
+    onFocus: () => onHoverEntityIds(entityIds),
+    onBlur: (event: React.FocusEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) {
+        onHoverEntityIds(new Set());
+      }
+    },
+  };
+}
+
+function entityHoverHandlers(
+  entityIds: ReadonlySet<string>,
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void,
+) {
+  if (!onHoverEntityIds || entityIds.size === 0) return {};
+  return {
+    onMouseEnter: () => onHoverEntityIds(entityIds),
+    onMouseLeave: () => onHoverEntityIds(new Set()),
+  };
 }
 
 function RepairActionRow({
@@ -1263,101 +1306,104 @@ function RepairActionRow({
         : effectiveStatus === "undone"
           ? "skipped"
           : "not_reached";
-  const detailNode = RepairActionDetail({
+  const detailNode = hasRepairActionDetail({
     action,
     change,
     effectiveStatus,
     outcome,
-  });
+  }) ? (
+    <RepairActionDetail
+      action={action}
+      change={change}
+      effectiveStatus={effectiveStatus}
+      outcome={outcome}
+    />
+  ) : null;
 
   return (
-    <RecordRow
-      className={rowHighlighted ? "bg-row-selected/60" : undefined}
-      clip={false}
-      data-highlighted={rowHighlighted ? "true" : undefined}
-      onMouseEnter={
-        onHoverEntityIds && entityIds.size > 0
-          ? () => onHoverEntityIds(entityIds)
-          : undefined
-      }
-      onMouseLeave={
-        onHoverEntityIds && entityIds.size > 0
-          ? () => onHoverEntityIds(new Set())
-          : undefined
-      }
-      leading={
-        <RecordDot state={dotState} label={effectiveStatus ?? "Suggested"} />
-      }
-      primary={
-        <Row
-          id={`${prefix}repair-change-${action.id}`}
-          tabIndex={-1}
-          gap="xs"
-          align="center"
-          wrap
-          className="outline-none"
-        >
-          {mediaKey && browserState.stagedImages?.[mediaKey] ? (
-            <StagedImageThumb
-              runPublicId={run.publicId}
-              mediaKey={mediaKey}
-              alt={browserState.stagedImages[mediaKey]?.alt || "Staged cover"}
-              size={32}
-              className="rounded border border-border bg-muted/30"
-            />
-          ) : null}
-          <span className="font-medium text-foreground">{action.label}</span>
-          <Badge variant="secondary" size="xs">
-            {ACTION_KIND_LABELS[action.kind]}
-          </Badge>
-          {outcome?.landedCostAttribution ? (
-            <Badge variant="info" size="xs">
-              Landed-cost
-            </Badge>
-          ) : null}
-          {outcome?.decisionSource === "auto" &&
-          effectiveStatus === "applied" ? (
-            <Badge variant="positive" size="xs">
-              Auto
-            </Badge>
-          ) : null}
-          {effectiveStatus === "undone" ? (
-            <Badge variant="secondary" size="xs">
-              Undone
-            </Badge>
-          ) : null}
-          {effectiveStatus === "failed" ? (
-            <Badge variant="warning" size="xs">
-              Failed
-            </Badge>
-          ) : null}
-        </Row>
-      }
-      secondary={
-        entityIds.size > 0 ? (
-          <Row gap="xs" align="center" wrap>
-            <RepairActionEntityRefs action={action} outcome={outcome} />
-          </Row>
-        ) : undefined
-      }
-      detail={detailNode}
-      actions={
-        canUndo ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={undoingKey !== null}
-            onClick={() => onUndo([action.id])}
+    <div
+      className="contents"
+      {...entityFocusHandlers(entityIds, onHoverEntityIds)}
+    >
+      <RecordRow
+        className={rowHighlighted ? "bg-row-selected/60" : undefined}
+        clip={false}
+        data-highlighted={rowHighlighted ? "true" : undefined}
+        {...entityHoverHandlers(entityIds, onHoverEntityIds)}
+        leading={
+          <RecordDot state={dotState} label={effectiveStatus ?? "Suggested"} />
+        }
+        primary={
+          <Row
+            id={`${prefix}repair-change-${action.id}`}
+            tabIndex={-1}
+            gap="xs"
+            align="center"
+            wrap
+            className="outline-none"
           >
-            {undoingKey === action.id ? (
-              <Spinner className="mr-1" aria-hidden="true" />
+            {mediaKey && browserState.stagedImages?.[mediaKey] ? (
+              <StagedImageThumb
+                runPublicId={run.publicId}
+                mediaKey={mediaKey}
+                alt={browserState.stagedImages[mediaKey]?.alt || "Staged cover"}
+                size={32}
+                className="rounded border border-border bg-muted/30"
+              />
             ) : null}
-            Undo
-          </Button>
-        ) : null
-      }
-    />
+            <span className="font-medium text-foreground">{action.label}</span>
+            <Badge variant="secondary" size="xs">
+              {ACTION_KIND_LABELS[action.kind]}
+            </Badge>
+            {outcome?.landedCostAttribution ? (
+              <Badge variant="info" size="xs">
+                Landed-cost
+              </Badge>
+            ) : null}
+            {outcome?.decisionSource === "auto" &&
+            effectiveStatus === "applied" ? (
+              <Badge variant="positive" size="xs">
+                Auto
+              </Badge>
+            ) : null}
+            {effectiveStatus === "undone" ? (
+              <Badge variant="secondary" size="xs">
+                Undone
+              </Badge>
+            ) : null}
+            {effectiveStatus === "failed" ? (
+              <Badge variant="destructive" size="xs">
+                Failed
+              </Badge>
+            ) : null}
+          </Row>
+        }
+        secondary={
+          entityIds.size > 0 ? (
+            <Row gap="xs" align="center" wrap>
+              <RepairActionEntityRefs action={action} outcome={outcome} />
+            </Row>
+          ) : undefined
+        }
+        detail={detailNode}
+        actions={
+          canUndo ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={undoingKey !== null}
+              onClick={() => onUndo([action.id])}
+            >
+              {undoingKey === action.id ? (
+                <Spinner className="mr-1" aria-hidden="true" />
+              ) : null}
+              Undo
+            </Button>
+          ) : null
+        }
+      />
+    </div>
   );
 }
 

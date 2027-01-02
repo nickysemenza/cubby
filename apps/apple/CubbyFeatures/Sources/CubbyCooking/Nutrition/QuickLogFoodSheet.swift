@@ -403,9 +403,7 @@ struct QuickLogFoodSheet: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(message: errorMessage)
                     }
                 }
 
@@ -438,22 +436,15 @@ struct QuickLogFoodSheet: View {
                     }
                 }
             }
-            .navigationTitle(editing == nil ? "Log food" : "Edit food")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(editing == nil ? "Save" : "Update") {
-                        Task { await save() }
-                    }
-                    .disabled(!canSave || isSaving)
-                }
+            .nutritionSheetChrome(
+                title: editing == nil ? "Log food" : "Edit food",
+                confirmTitle: editing == nil ? "Save" : "Update",
+                isSaving: isSaving,
+                canConfirm: canSave,
+                onCancel: { dismiss() }
+            ) {
+                await save()
             }
-            .interactiveDismissDisabled(isSaving)
             .sheet(item: $selectedRecipe) { recipe in
                 NavigationStack {
                     RecipeQuickLogSheet(
@@ -592,7 +583,10 @@ struct QuickLogFoodSheet: View {
                         Button {
                             query = ""
                         } label: {
-                            Image(.clear).foregroundStyle(CubbyTokens.graphiteSecondary)
+                            Image(.clear)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear search")
@@ -704,8 +698,13 @@ struct QuickLogFoodSheet: View {
                 }
                 Spacer()
                 if editing == nil {
-                    Button("Change", action: onClear)
-                        .font(.caption.weight(.medium))
+                    Button(action: onClear) {
+                        Text("Change")
+                            .font(.caption.weight(.medium))
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
 

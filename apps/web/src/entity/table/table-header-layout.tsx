@@ -260,7 +260,7 @@ function headerContent<TData extends RowData>(header: Header<TData>) {
       <span
         data-header-icon=""
         data-header-entity={entityTarget ? "" : undefined}
-        className="mr-1 inline-flex align-[-2px] text-muted-foreground"
+        className="mr-1 hidden align-[-2px] text-muted-foreground @min-[6rem]/th:inline-flex"
       >
         <FieldPresentationMark meta={meta} />
       </span>
@@ -592,7 +592,7 @@ function StaticHeader<TData extends RowData>({
       )}
       style={inset}
     >
-      <div className="flex min-w-0 items-center">
+      <div className="@container/th flex min-w-0 items-center [[aria-hidden=true]_&]:@container-normal">
         <span
           className={cn(
             "inline-flex h-(--control-height-xs) min-w-0 flex-1 items-center gap-1",
@@ -699,7 +699,7 @@ function SortableHeader<TData extends RowData>({
           sort. Keyboard and touch dragging stay on the grip, the activator. */}
       {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- A pointer-only drag surface; the grip below is the keyboard activator. */}
       <div
-        className="flex min-w-0 items-center"
+        className="@container/th flex min-w-0 items-center [[aria-hidden=true]_&]:@container-normal"
         onMouseDown={(event) => {
           if (!locked) listeners?.onMouseDown?.(event);
         }}
@@ -712,8 +712,9 @@ function SortableHeader<TData extends RowData>({
             ref={setActivatorNodeRef}
             variant="ghost"
             size="icon-sm"
+            mobileSize="compact"
             aria-label={`Reorder ${headerLabel} column`}
-            className="absolute inset-y-0 left-0 z-10 my-auto h-5 w-2 shrink-0 cursor-grab touch-none rounded-none px-0 text-muted-foreground opacity-0 transition-opacity group-focus-within/th:opacity-100 group-hover/th:opacity-100 active:cursor-grabbing pointer-coarse:opacity-100"
+            className="absolute inset-y-0 left-0 z-10 my-auto h-5 w-2 shrink-0 cursor-grab touch-none rounded-none px-0 text-muted-foreground opacity-0 transition-opacity group-focus-within/th:opacity-100 group-hover/th:opacity-100 active:cursor-grabbing pointer-coarse:hidden"
             {...attributes}
             {...listeners}
           >

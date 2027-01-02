@@ -2,6 +2,7 @@ import { cn } from "cn";
 import prettyBytes from "pretty-bytes";
 import { type FC, useEffect, useRef } from "react";
 
+import { DocumentIcon } from "~/ui/icons/document.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
@@ -18,8 +19,19 @@ type ViewableDocument = {
   id: string;
   url: string;
   filename: string;
+  contentType?: string | null;
   size?: number;
 };
+
+function isPdfDocument(doc: ViewableDocument): boolean {
+  if (doc.contentType) {
+    return (
+      doc.contentType.toLowerCase().split(";")[0]?.trim() === "application/pdf"
+    );
+  }
+  const path = doc.url.split(/[?#]/, 1)[0] ?? "";
+  return /\.pdf$/i.test(path) || /\.pdf$/i.test(doc.filename);
+}
 
 /**
  * A wiki-link jump request from the notes (see ProductNotesMarkdown). `nonce`
@@ -67,31 +79,57 @@ const DocumentViewer: FC<{
   // re-fetch hits the browser cache (R2 serves an ETag).
   const iframeKey = active ? `jump-${active.nonce}` : "base";
 
+  const isPdf = isPdfDocument(doc);
+  const headerRow = (
+    <Row align="center" gap="sm" className="min-w-0">
+      {!isPdf && (
+        <DocumentIcon
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+      )}
+      <span
+        title={doc.filename}
+        className="min-w-0 flex-1 truncate text-sm font-medium"
+      >
+        {doc.filename}
+      </span>
+      {doc.size !== undefined && doc.size > 0 && (
+        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+          {prettyBytes(doc.size)}
+        </span>
+      )}
+      <a
+        href={doc.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Open ${doc.filename} in new tab`}
+        className={cn(
+          buttonVariants({ variant: "outline", size: "sm" }),
+          "shrink-0",
+        )}
+      >
+        <ExternalLinkIcon aria-hidden className="size-3" />
+        Open
+      </a>
+    </Row>
+  );
+
+  if (!isPdf) {
+    return (
+      <Stack
+        gap="xs"
+        ref={containerRef}
+        className="scroll-mt-16 rounded-well border border-border bg-sheet px-3 py-2"
+      >
+        {headerRow}
+      </Stack>
+    );
+  }
+
   return (
     <Stack gap="xs" ref={containerRef} className="scroll-mt-16">
-      <Row align="center" gap="sm" className="min-w-0">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">
-          {doc.filename}
-        </span>
-        {doc.size !== undefined && doc.size > 0 && (
-          <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-            {prettyBytes(doc.size)}
-          </span>
-        )}
-        <a
-          href={doc.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`Open ${doc.filename} in new tab`}
-          className={cn(
-            buttonVariants({ variant: "outline", size: "sm" }),
-            "shrink-0",
-          )}
-        >
-          <ExternalLinkIcon aria-hidden className="size-3" />
-          Open
-        </a>
-      </Row>
+      {headerRow}
       {/* oxlint-disable-next-line react/iframe-missing-sandbox -- Native previews require browser document rendering; the source is a trusted Cubby object URL. */}
       <iframe
         key={iframeKey}

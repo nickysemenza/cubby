@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -17,6 +18,7 @@ import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { InventoryIcon } from "~/ui/icons/inventory.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
+import { PackageFormIcon } from "~/ui/icons/package-form.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
@@ -102,7 +104,7 @@ export function StockCohorts() {
         {
           id: "single-unit",
           label: "Single units",
-          icon: InventoryIcon,
+          icon: PackageFormIcon,
           value: formatCount(totals.lastUnit),
           context: "Counted as 1 each · no reorder levels",
           spark: spark(series.lastUnit, "Single-unit entries", formatCount),
@@ -131,12 +133,12 @@ export function StockCohorts() {
               through={through}
               label="Current stock value by month added"
               format={formatCurrency}
-              total={`${formatCurrency(totals.valuation)} in ${formatCount(totals.entries)} entries`}
+              total={`${formatCurrency(totals.valuation)} in ${countLabel(totals.entries, "entry", { formatted: true })}`}
               detail={(i) => {
                 const row = filled.rows[i];
                 if (!row) return "none still in stock";
                 return (
-                  `${formatCount(row.entries)} entries` +
+                  countLabel(row.entries, "entry", { formatted: true }) +
                   (row.unvalued
                     ? ` · ${formatCount(row.unvalued)} unvalued`
                     : "")

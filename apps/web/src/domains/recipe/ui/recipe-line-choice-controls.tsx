@@ -22,6 +22,7 @@ import { FocusIcon } from "~/ui/icons/focus.gen";
 import { MoreIcon } from "~/ui/icons/more.gen";
 import { PrimaryIcon } from "~/ui/icons/primary.gen";
 import { PurchasesIcon } from "~/ui/icons/purchases.gen";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -282,10 +283,10 @@ function LineDefaultActionsMenu({
             : "Line options and defaults"
         }
         className={cn(
-          "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded transition-opacity hover:bg-well hover:opacity-100",
+          "relative inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-chip transition-colors duration-(--brand-motion-fast) ease-cozy focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:hover)_and_(pointer:fine)]:hover:bg-well [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3",
           singleOnly
-            ? "bg-primary/10 text-primary opacity-100"
-            : "text-muted-foreground opacity-70 hover:text-foreground",
+            ? "bg-primary/10 text-primary"
+            : "text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground",
         )}
       >
         <MoreIcon className="size-3.5" weight="bold" />
@@ -438,19 +439,15 @@ export function RecipeLineChoiceControls({
   return (
     <span
       className={cn(
-        "inline-flex max-w-full flex-nowrap items-center gap-x-1.5 align-baseline",
-        resolved.excluded && "opacity-55",
+        "inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 align-baseline",
+        resolved.excluded && "text-muted-foreground",
       )}
     >
       {isOptional && onDecisionsChange && (
-        <input
-          type="checkbox"
+        <Checkbox
           checked={!resolved.excluded}
-          onChange={(event) =>
-            applyLinePatch(
-              { excluded: event.target.checked ? false : undefined },
-              true,
-            )
+          onCheckedChange={(checked) =>
+            applyLinePatch({ excluded: checked ? false : undefined }, true)
           }
           aria-label={`Include optional ${resolved.name}`}
           title={
@@ -458,14 +455,14 @@ export function RecipeLineChoiceControls({
               ? "Excluded (optional) — check to include"
               : "Optional — uncheck to exclude"
           }
-          className="size-3.5 shrink-0 cursor-pointer accent-primary"
+          className="shrink-0"
         />
       )}
 
       {chips.length > 0 ? (
         <span
           className={cn(
-            "inline-flex min-w-36 flex-nowrap items-center gap-1 overflow-hidden",
+            "inline-flex flex-wrap items-center gap-1",
             resolved.excluded && "line-through",
           )}
         >

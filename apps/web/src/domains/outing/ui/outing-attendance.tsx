@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/outing-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -26,11 +26,16 @@ import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Label } from "~/ui/primitives/label";
 import { Switch } from "~/ui/primitives/switch";
 import { Textarea } from "~/ui/primitives/textarea";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { type MemberEditorProps, formatCents } from "./outing-editor";
+import {
+  type MemberEditorProps,
+  formatCents,
+  useOutingFieldId,
+} from "./outing-editor";
 
 const TIER_OPTIONS: readonly PickerOption[] = [
   { value: "", label: "No tier" },
@@ -75,10 +80,12 @@ export function OutingAttendance({
   memberOptions,
   defaultMemberId,
 }: MemberEditorProps) {
-  const publishSwitchId = useId();
+  const fieldId = useOutingFieldId();
 
   const [attendanceDraft, setAttendanceDraft] =
     useState<AttendanceDraft | null>(null);
+  const [pendingDelete, setPendingDelete] =
+    useState<OutingAttendanceOut | null>(null);
 
   const upsertAttendance = useMutation({
     ...outing.upsertAttendance.mutationOptions(),
@@ -167,8 +174,9 @@ export function OutingAttendance({
             <Stack gap="sm">
               <Row wrap gap="sm">
                 <Stack gap="xs" className="min-w-40 flex-1">
-                  <Label>Member</Label>
+                  <Label htmlFor={fieldId("member")}>Member</Label>
                   <Picker
+                    inputId={fieldId("member")}
                     mode="choose"
                     options={memberOptions}
                     value={attendanceDraft.ledgerPartyId}
@@ -189,8 +197,9 @@ export function OutingAttendance({
                   />
                 </Stack>
                 <Stack gap="xs" className="w-28">
-                  <Label>Tier</Label>
+                  <Label htmlFor={fieldId("tier")}>Tier</Label>
                   <Picker
+                    inputId={fieldId("tier")}
                     mode="choose"
                     options={TIER_OPTIONS}
                     value={attendanceDraft.tier ?? ""}
@@ -207,8 +216,11 @@ export function OutingAttendance({
                   />
                 </Stack>
                 <Stack gap="xs" className="w-28">
-                  <Label>Rating (optional, 1–10)</Label>
+                  <Label htmlFor={fieldId("rating")}>
+                    Rating (optional, 1–10)
+                  </Label>
                   <NumberInput
+                    id={fieldId("rating")}
                     value={attendanceDraft.rating}
                     onValueChange={(next) =>
                       setAttendanceDraft((prev) =>
@@ -223,9 +235,9 @@ export function OutingAttendance({
                 </Stack>
               </Row>
 
-              <Label htmlFor={publishSwitchId} className="cursor-pointer">
+              <Label htmlFor={fieldId("publish")} className="cursor-pointer">
                 <Switch
-                  id={publishSwitchId}
+                  id={fieldId("publish")}
                   size="sm"
                   checked={attendanceDraft.publishToSite}
                   onCheckedChange={(checked) =>
@@ -238,8 +250,9 @@ export function OutingAttendance({
               </Label>
 
               <Stack gap="xs">
-                <Label>Review</Label>
+                <Label htmlFor={fieldId("review")}>Review</Label>
                 <Textarea
+                  id={fieldId("review")}
                   value={attendanceDraft.review}
                   onChange={(event) =>
                     setAttendanceDraft((prev) =>
@@ -334,14 +347,10 @@ export function OutingAttendance({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
+                      className="hover:bg-destructive-surface hover:text-destructive"
                       aria-label={`Remove ${att.ledgerPartyName} attendance`}
                       disabled={deleteAttendance.isPending}
-                      onClick={() =>
-                        deleteAttendance.mutate({
-                          outingId: outingRecord.id,
-                          ledgerPartyId: att.ledgerPartyId,
-                        })
-                      }
+                      onClick={() => setPendingDelete(att)}
                     >
                       <DeleteIcon />
                     </Button>
@@ -353,6 +362,41 @@ export function OutingAttendance({
           </RecordList>
         )}
       </Stack>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        irreversible={true}
+        title={
+          pendingDelete
+            ? `Remove ${pendingDelete.ledgerPartyName}’s attendance?`
+            : "Remove attendance?"
+        }
+        description="This removes their tier, rating, and review for this outing."
+        action="Remove attendance"
+        pendingAction="Removing…"
+        pending={deleteAttendance.isPending}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          const target = pendingDelete;
+          deleteAttendance.mutate(
+            {
+              outingId: outingRecord.id,
+              ledgerPartyId: target.ledgerPartyId,
+            },
+            {
+              onSuccess: () => {
+                setPendingDelete((current) =>
+                  current?.ledgerPartyId === target.ledgerPartyId
+                    ? null
+                    : current,
+                );
+              },
+            },
+          );
+        }}
+      />
     </Stack>
   );
 }

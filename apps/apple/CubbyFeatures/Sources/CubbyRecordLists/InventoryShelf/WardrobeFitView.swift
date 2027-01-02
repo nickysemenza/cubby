@@ -30,38 +30,51 @@
         }
 
         var body: some View {
-            List {
-                Section {
-                    if let household {
-                        Picker("Wearer", selection: $selectedMember) {
-                            Text("Me").tag(nil as String?)
-                            ForEach(household.members.filter { $0.id != household.viewerMemberId }, id: \.id)
-                            {
-                                Text($0.name).tag(Optional($0.id))
-                            }
-                        }
-                    }
-                    NavigationLink {
-                        WardrobeShoppingComparison(
-                            wearer: wearer, memberID: selectedMember, knownFits: fits)
-                    } label: {
-                        Label("Shopping comparison", icon: .length)
-                    }
-                    .disabled(fits == nil)
-                }
-                if let fits {
-                    WardrobeFitSections(fits: fits, wearer: wearer, query: query)
-                }
-                if let failure {
-                    InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: false) {
+            Group {
+                if household == nil && fits == nil, let failure {
+                    LoadFailureView(title: "fit history", message: failure) {
                         await load(member: selectedMember)
                     }
-                } else if fits == nil {
-                    ProgressView("Loading fit history")
+                } else if household == nil && fits == nil {
+                    LoadingIndicator.screen(label: "Loading fit history")
+                } else {
+                    List {
+                        Section {
+                            if let household {
+                                Picker("Wearer", selection: $selectedMember) {
+                                    Text("Me").tag(nil as String?)
+                                    ForEach(
+                                        household.members.filter { $0.id != household.viewerMemberId },
+                                        id: \.id
+                                    ) {
+                                        Text($0.name).tag(Optional($0.id))
+                                    }
+                                }
+                            }
+                            NavigationLink {
+                                WardrobeShoppingComparison(
+                                    wearer: wearer, memberID: selectedMember, knownFits: fits)
+                            } label: {
+                                Label("Shopping comparison", icon: .length)
+                            }
+                            .disabled(fits == nil)
+                        }
+                        if let fits {
+                            WardrobeFitSections(fits: fits, wearer: wearer, query: query)
+                        }
+                        if let failure {
+                            InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: false) {
+                                await load(member: selectedMember)
+                            }
+                        } else if fits == nil {
+                            LoadingIndicator(label: "Loading fit history")
+                        }
+                    }
+                    .searchable(text: $query, prompt: "Brand, cut, or labeled size")
+                    .refreshable { await load(member: selectedMember) }
                 }
             }
             .navigationTitle("Fit")
-            .searchable(text: $query, prompt: "Brand, cut, or labeled size")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cubby", systemImage: CubbyIcon.back.systemName, action: onReturn)
@@ -69,7 +82,6 @@
                 }
             }
             .task(id: selectedMember) { await load(member: selectedMember) }
-            .refreshable { await load(member: selectedMember) }
             .reloadsForEntityChanges(of: [.product, .inventory]) {
                 await load(member: selectedMember)
             }
@@ -219,7 +231,7 @@
                     .disabled(isComparing || clean(size) == nil)
                 }
                 .disabled(isComparing)
-                if isComparing { ProgressView("Comparing fits") }
+                if isComparing { LoadingIndicator(label: "Comparing fits") }
                 if let failure {
                     InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: isComparing) {
                         await compare()

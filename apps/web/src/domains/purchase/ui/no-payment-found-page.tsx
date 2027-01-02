@@ -9,6 +9,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 const route = getRouteApi("/_authenticated/purchases/no-payment-found");
 const currency = (cents: number) =>
@@ -36,9 +37,7 @@ export function NoPaymentFoundPage() {
         {query.isError ? (
           <QueryError query={query} title="orders" />
         ) : data === undefined ? (
-          <output className="block text-sm text-muted-foreground">
-            Loading orders…
-          </output>
+          <LoadingLine label="Loading orders…" />
         ) : data.count === 0 ? (
           <p className="text-sm text-muted-foreground">
             All orders in this spending selection matched to a payment.
@@ -46,7 +45,10 @@ export function NoPaymentFoundPage() {
         ) : (
           <>
             <p className="text-sm tabular-nums">
-              {currency(data.totalCents)} across {formatCount(data.count)}{" "}
+              <span className="font-mono">
+                {formatCurrency(data.totalCents / 100)}
+              </span>{" "}
+              across {formatCount(data.count)}{" "}
               {data.count === 1 ? "order" : "orders"} in this spending selection
             </p>
             <ul className="divide-y divide-border border-y border-border">
@@ -64,7 +66,7 @@ export function NoPaymentFoundPage() {
                     {order.date && (
                       <time
                         dateTime={order.date}
-                        className="text-muted-foreground"
+                        className="font-mono text-muted-foreground"
                       >
                         {formatCalendarDay(order.date, "dateShort")}
                       </time>
@@ -96,8 +98,9 @@ export function NoPaymentFoundPage() {
                     Previous
                   </Button>
                 )}
-                <span className="text-sm text-muted-foreground">
-                  Page {Math.min(page, pageCount)} of {pageCount}
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  Page {formatCount(Math.min(page, pageCount))} of{" "}
+                  {formatCount(pageCount)}
                 </span>
                 {page < pageCount && (
                   <Button

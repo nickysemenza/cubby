@@ -44,33 +44,30 @@ struct PhotoImportHero: View {
     }
 
     private func heroButton(for item: PhotoSelectionItem) -> some View {
-        ZStack(alignment: .bottomTrailing) {
-            Button {
-                showingFullScreen = true
-            } label: {
-                PhotoImportProgressiveImage(item: item, maxPixelSize: 1_800)
-                    .frame(maxWidth: .infinity)
-                    .containerRelativeFrame(.vertical) { length, _ in
-                        min(120, length * 0.14)
-                    }
-                    .background(.quaternary)
-                    .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Photo preview")
-            .accessibilityHint("Opens a full-screen photo viewer")
-            .accessibilityIdentifier("photos.import.hero")
-
-            Button {
-                showingFullScreen = true
-            } label: {
-                Image(.maximize)
-            }
-            .buttonStyle(.glass)
-            .controlSize(.small)
-            .padding(CubbyTokens.Space.sm)
-            .accessibilityLabel("Inspect full screen")
+        Button {
+            showingFullScreen = true
+        } label: {
+            PhotoImportProgressiveImage(item: item, maxPixelSize: 1_800)
+                .frame(maxWidth: .infinity)
+                .containerRelativeFrame(.vertical) { length, _ in
+                    min(120, length * 0.14)
+                }
+                .background(.quaternary)
+                .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
+                .overlay(alignment: .bottomTrailing) {
+                    Image(.maximize)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(CubbyTokens.Space.xs)
+                        .background(.black.opacity(0.6), in: Circle())
+                        .padding(CubbyTokens.Space.sm)
+                        .accessibilityHidden(true)
+                }
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Photo preview")
+        .accessibilityHint("Opens a full-screen photo viewer")
+        .accessibilityIdentifier("photos.import.hero")
     }
 
     private func filmstrip(focused: PhotoSelectionItem) -> some View {
@@ -125,6 +122,7 @@ struct PhotoImportProgressiveImage: View {
     let maxPixelSize: Int
     let loadsImmediately: Bool
     let fullResolution: Bool
+    let accessibilityLabelText: String?
     @State private var image: CGImage?
     @State private var failed = false
     @State private var zoomScale = 1.0
@@ -132,12 +130,13 @@ struct PhotoImportProgressiveImage: View {
 
     init(
         item: PhotoSelectionItem, maxPixelSize: Int, loadsImmediately: Bool = true,
-        fullResolution: Bool = false
+        fullResolution: Bool = false, accessibilityLabel: String? = nil
     ) {
         self.item = item
         self.maxPixelSize = maxPixelSize
         self.loadsImmediately = loadsImmediately
         self.fullResolution = fullResolution
+        self.accessibilityLabelText = accessibilityLabel
     }
 
     var body: some View {
@@ -198,35 +197,56 @@ struct PhotoImportProgressiveImage: View {
             zoomScale = 1
             magnificationStart = 1
         }
-        .accessibilityLabel("Photo preview")
-        .accessibilityHint(
-            fullResolution
-                ? "Pinch, double tap, or use the Zoom action to zoom. Swipe or use the navigation buttons to inspect other photos."
-                : "Opens a full-screen photo viewer"
+        .modifier(
+            PhotoImportZoomAndAccessibility(
+                fullResolution: fullResolution,
+                accessibilityLabel: accessibilityLabelText,
+                reduceMotion: reduceMotion,
+                zoomScale: $zoomScale,
+                magnificationStart: $magnificationStart
+            )
         )
-        .simultaneousGesture(
-            MagnificationGesture()
-                .onChanged { value in
-                    zoomScale = min(4, max(1, magnificationStart * value))
-                }
-                .onEnded { _ in magnificationStart = zoomScale }
-        )
-        .onTapGesture(count: 2) {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                zoomScale = zoomScale > 1.01 ? 1 : 2
-                magnificationStart = zoomScale
-            }
-        }
-        // Pinch and double-tap are gesture-only; the full-resolution viewer also zooms by action.
-        .accessibilityActions {
-            if fullResolution {
-                Button(zoomScale > 1.01 ? "Zoom out" : "Zoom in") {
-                    zoomScale = zoomScale > 1.01 ? 1 : 2
-                    magnificationStart = zoomScale
-                }
-            }
-        }
         .id(item.id)
+    }
+}
+
+private struct PhotoImportZoomAndAccessibility: ViewModifier {
+    let fullResolution: Bool
+    let accessibilityLabel: String?
+    let reduceMotion: Bool
+    @Binding var zoomScale: Double
+    @Binding var magnificationStart: Double
+
+    func body(content: Content) -> some View {
+        if fullResolution {
+            content
+                .accessibilityLabel(accessibilityLabel ?? "Photo preview")
+                .accessibilityHint(
+                    "Pinch, double tap, or use the Zoom action to zoom. Swipe or use the navigation buttons to inspect other photos."
+                )
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            zoomScale = min(4, max(1, magnificationStart * value.magnification))
+                        }
+                        .onEnded { _ in magnificationStart = zoomScale }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        zoomScale = zoomScale > 1.01 ? 1 : 2
+                        magnificationStart = zoomScale
+                    }
+                }
+                // Pinch and double-tap are gesture-only; the full-resolution viewer also zooms by action.
+                .accessibilityActions {
+                    Button(zoomScale > 1.01 ? "Zoom out" : "Zoom in") {
+                        zoomScale = zoomScale > 1.01 ? 1 : 2
+                        magnificationStart = zoomScale
+                    }
+                }
+        } else {
+            content
+        }
     }
 }
 
@@ -306,19 +326,18 @@ private struct PhotoImportFullScreenViewer: View {
                 }
             }
             .frame(minWidth: 720, minHeight: 620)
-            .preferredColorScheme(.dark)
+            .darkChromeOverMedia()
         #else
             NavigationStack {
                 TabView(selection: $selection) {
                     ForEach(items) { item in
+                        let position = items.firstIndex(where: { $0.id == item.id }).map { $0 + 1 } ?? 0
                         PhotoImportProgressiveImage(
-                            item: item, maxPixelSize: 1_800, fullResolution: true
+                            item: item, maxPixelSize: 1_800, fullResolution: true,
+                            accessibilityLabel: "Photo \(position) of \(items.count)"
                         )
                         .tag(item.id)
                         .padding(CubbyTokens.Space.md)
-                        .accessibilityLabel(
-                            "Photo \(items.firstIndex(where: { $0.id == item.id }).map { $0 + 1 } ?? 0) of \(items.count)"
-                        )
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .automatic))
@@ -332,7 +351,7 @@ private struct PhotoImportFullScreenViewer: View {
                     }
                 }
             }
-            .preferredColorScheme(.dark)
+            .darkChromeOverMedia()
         #endif
     }
 

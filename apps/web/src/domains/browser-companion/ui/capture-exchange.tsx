@@ -10,6 +10,8 @@ import { captureExchange } from "~/domains/system/corpus";
 import { authClient } from "~/lib/auth-client";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 const photoContext = browserCommandObservation
@@ -173,7 +175,7 @@ export function CaptureExchange({
       {captureMs ? <CaptureTimings captureMs={captureMs} /> : null}
       {data.request ? (
         <Disclosure trace summary="To Chrome · request">
-          <pre className="max-h-80 overflow-auto bg-well p-3 text-xs break-all whitespace-pre-wrap">
+          <pre className="max-h-80 overflow-auto rounded-well bg-well p-3 font-mono text-xs break-all whitespace-pre-wrap">
             {JSON.stringify(data.request, null, 2)}
           </pre>
         </Disclosure>
@@ -188,7 +190,7 @@ export function CaptureExchange({
       <CollapsedItems observation={data.response?.observation} />
       {data.response ? (
         <Disclosure trace summary="From Chrome · saved report">
-          <pre className="max-h-96 overflow-auto bg-well p-3 text-xs break-all whitespace-pre-wrap">
+          <pre className="max-h-96 overflow-auto rounded-well bg-well p-3 font-mono text-xs break-all whitespace-pre-wrap">
             {JSON.stringify(data.response, null, 2)}
           </pre>
         </Disclosure>
@@ -229,8 +231,8 @@ export function RunCaptureExchange({
     },
   });
   if (query.isError)
-    return <p role="alert">Unable to read this Capture exchange.</p>;
-  if (!query.data) return <p>Loading stored payloads…</p>;
+    return <QueryError query={query} title="Capture exchange" />;
+  if (!query.data) return <LoadingLine label="Loading stored payloads…" />;
   return (
     <CaptureExchange
       source="Run history"

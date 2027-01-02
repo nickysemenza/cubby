@@ -33,13 +33,16 @@ struct AIReviewSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CubbyTokens.Space.md)
             }
+            .cubbyScreen()
             .navigationTitle(review.label)
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.accessibilityIdentifier("aiReview.done")
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("aiReview.done")
                 }
             }
         }

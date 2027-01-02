@@ -38,6 +38,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -153,6 +154,8 @@ const decisionSearch = {
   placeholder: "Search decisions, entities, models…",
 };
 
+const COMPACT_BASIS_LIMIT = 3;
+
 function BasisFieldList({
   items,
   compact = false,
@@ -160,15 +163,23 @@ function BasisFieldList({
   items: DecisionCatalogRow["basis"];
   compact?: boolean;
 }) {
+  const visible =
+    compact && items.length > COMPACT_BASIS_LIMIT
+      ? items.slice(0, COMPACT_BASIS_LIMIT)
+      : items;
+  const hiddenCount = items.length - visible.length;
+  const fullList = items.map((item) => item.label).join(", ");
+
   return (
     <span
+      title={compact ? fullList : undefined}
       className={
         compact
-          ? "inline-flex max-w-full min-w-0 flex-nowrap items-center gap-2.5 overflow-hidden whitespace-nowrap"
+          ? "inline-flex max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap"
           : "mt-1 flex flex-wrap items-center gap-x-3 gap-y-1"
       }
     >
-      {items.map((item) => (
+      {visible.map((item) => (
         <span
           key={item.key}
           data-basis-field={item.key}
@@ -183,6 +194,11 @@ function BasisFieldList({
           <span>{item.label}</span>
         </span>
       ))}
+      {hiddenCount > 0 ? (
+        <Badge variant="secondary" size="xs" className="shrink-0 font-mono">
+          +{formatCount(hiddenCount)}
+        </Badge>
+      ) : null}
     </span>
   );
 }
@@ -250,7 +266,7 @@ function CoverageCell({
         max={coverage.total}
         size="xs"
         className={detail ? "w-16 shrink-0" : "max-w-10 min-w-6 flex-1"}
-        fillClassName={metric.fill ?? "bg-muted-foreground/65"}
+        fillClassName={metric.fill ?? "bg-muted-foreground"}
       />
       {detail ? (
         <span>
@@ -727,7 +743,7 @@ function DecisionsTable({
       {coverage.isError ? (
         <QueryError query={coverage} title="field coverage" />
       ) : coverage.isPending ? (
-        <output>Loading field coverage…</output>
+        <LoadingLine label="Loading field coverage…" />
       ) : null}
       <FloatingInspectorLayout
         title={current?.label ?? "Decision"}

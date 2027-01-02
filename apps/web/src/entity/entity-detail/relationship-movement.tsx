@@ -9,6 +9,7 @@ import type { generatedEntityRelationListOutputSchema } from "~/entity/generated
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { CellFrame } from "~/ui/data-ink/table/cell-frame";
 import { Badge } from "~/ui/primitives/badge";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 type MovementEvidence = Pick<
   ProductPurchaseOut,
   "movementKinds" | "hasPlanned" | "source"
@@ -102,12 +103,15 @@ function combineMovementQueries(
             : null;
       if (typeof id === "string") rows.set(id, row);
     }
+  const failed = queries.filter((query) => query.isError);
   return {
     rows,
     pending: queries.some((query) => query.isPending),
-    errors: queries
-      .filter((query) => query.isError)
-      .map((query) => query.error),
+    error: failed[0]?.error,
+    isRetrying: failed.some((query) => query.isFetching),
+    refetchFailed: () => {
+      for (const query of failed) void query.refetch();
+    },
   };
 }
 
@@ -149,11 +153,14 @@ export function RelationshipMovementProvider({
   return (
     <MovementContext.Provider value={evidence}>
       {children}
-      {[...new Set(evidence.errors.map(String))].map((error) => (
-        <p key={error} role="alert" className="text-xs text-destructive">
-          Could not load movement evidence: {error}
-        </p>
-      ))}
+      {evidence.error ? (
+        <InlineLoadFailure
+          title="movement evidence"
+          error={evidence.error}
+          isRetrying={evidence.isRetrying}
+          onRetry={evidence.refetchFailed}
+        />
+      ) : null}
     </MovementContext.Provider>
   );
 }

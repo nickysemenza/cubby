@@ -140,12 +140,18 @@ private struct ReportSlotContent: View {
                     InlineLoadFailure(message: failure) { await model.refresh() }
                 }
                 if model.canLoadMore {
-                    Button("Load more") { Task { await model.loadMore() } }
-                        .disabled(model.isLoading)
+                    Button {
+                        Task { await model.loadMore() }
+                    } label: {
+                        Text("Load more")
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.isLoading)
                 }
                 if let error = model.actionError {
-                    Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
-                        .textSelection(.enabled)
+                    ActionFailureNotice(message: error)
                 }
                 if let progress = model.actionProgress {
                     Text(progress).font(.caption).foregroundStyle(.secondary)
@@ -286,7 +292,7 @@ package extension ReportPresentation.Tone {
     var color: Color {
         switch self {
         case .positive: CubbyTokens.positive
-        case .warning: CubbyTokens.warning
+        case .warning: CubbyTokens.warningInk
         case .destructive: CubbyTokens.destructive
         case .muted: CubbyTokens.graphiteSecondary
         }
@@ -489,6 +495,8 @@ private struct ReportTableView: View {
                 ForEach(table.rows) { row in
                     if let route = routeTarget(row.ref) {
                         NavigationLink(value: route) { cells(row) }
+                            .buttonStyle(.plain)
+                            .navigationLinkIndicatorVisibility(.hidden)
                     } else {
                         cells(row)
                     }
@@ -508,6 +516,18 @@ private struct ReportTableView: View {
         } label: {
             Text(row.cells.first ?? "")
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(rowAccessibilityLabel(row))
+    }
+
+    private func rowAccessibilityLabel(_ row: ReportPresentation.Table.Row) -> String {
+        row.cells.enumerated().map { index, value in
+            if table.columns.indices.contains(index), !table.columns[index].isEmpty {
+                return "\(table.columns[index]): \(value)"
+            }
+            return value
+        }
+        .joined(separator: ", ")
     }
 }
 
@@ -526,6 +546,8 @@ package final class ReportSavedPriceActions {
     package var editing: EditingPrice?
     package let presenter = RecordActionPresenter(entity: .price, showsNotice: false)
     package private(set) var isToggling = false
+    package private(set) var copiedNotice: String?
+    @ObservationIgnored private var copiedClearTask: Task<Void, Never>?
 
     package var isBusy: Bool { isToggling || presenter.isBusy }
 
@@ -593,6 +615,14 @@ package final class ReportSavedPriceActions {
 
     package func copyCode(_ price: ReportPresentation.Table.SavedPrice) {
         Clipboard.copy(price.id)
+        copiedNotice = "Copied \(price.id)"
+        AccessibilityNotification.Announcement("Copied \(price.id)").post()
+        copiedClearTask?.cancel()
+        copiedClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.copiedNotice = nil
+        }
     }
 
     package func toggleEstimate(_ price: ReportPresentation.Table.SavedPrice, appModel: AppModel) {
@@ -703,7 +733,21 @@ private struct ReportListTableView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if let title = table.title { Text(title).cubbyEyebrow() }
+            if let title = table.title {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    Text(title).cubbyEyebrow()
+                    Spacer(minLength: 0)
+                    if let copiedNotice = priceActions.copiedNotice {
+                        Label(copiedNotice, icon: .check)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.positive)
+                    }
+                }
+            } else if let copiedNotice = priceActions.copiedNotice {
+                Label(copiedNotice, icon: .check)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.positive)
+            }
             if horizontalSizeClass == .compact {
                 compactRows
             } else {
@@ -954,7 +998,7 @@ private struct ReportListTableView: View {
             .fixedSize()
         #endif
         .disabled(priceActions.isBusy)
-        .accessibilityLabel("Price actions")
+        .accessibilityLabel("Price actions for \(row.cells.first ?? "row")")
         .accessibilityIdentifier("report.table.menu.\(row.id)")
     }
 
@@ -1168,6 +1212,7 @@ private struct ReportChecklistView: View {
     let checklist: ReportPresentation.Checklist
     var model: ReportSlotModel?
     var onStagePatch: ((StagePatchAction) -> Void)?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         if let disclosureLabel = checklist.disclosureLabel {
@@ -1212,30 +1257,21 @@ private struct ReportChecklistView: View {
         let icon = stateIcon(for: item.state)
         let color = item.tone?.color ?? defaultColor(for: item.state)
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                Image(icon)
-                    .foregroundStyle(color)
-                    .cubbyIconSlot(relativeTo: .callout)
-                    .accessibilityHidden(true)
-                itemLabel(item)
-                if let badge = item.badge {
-                    Text(badge.label)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(badge.tone?.color ?? CubbyTokens.graphiteSecondary)
-                        .padding(.horizontal, CubbyTokens.Space.xs)
-                        .padding(.vertical, CubbyTokens.Space.xs)
-                        .background(Capsule().fill(CubbyTokens.well))
+            if dynamicTypeSize.isAccessibilitySize {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    checklistLead(item, icon: icon, color: color)
                 }
-                Spacer(minLength: CubbyTokens.Space.xs)
-                if let stateLabel = item.stateLabel, !stateLabel.isEmpty {
-                    Text(stateLabel)
-                        .font(.caption)
-                        .foregroundStyle(color)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    checklistBadge(item)
+                    checklistTrailing(item, color: color)
                 }
-                if let value = item.value, !value.isEmpty {
-                    Text(value)
-                        .font(.cubbyData)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .padding(.leading, CubbyTokens.Space.xl)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    checklistLead(item, icon: icon, color: color)
+                    checklistBadge(item)
+                    Spacer(minLength: CubbyTokens.Space.xs)
+                    checklistTrailing(item, color: color)
                 }
             }
             if let detail = item.detail, !detail.isEmpty {
@@ -1255,6 +1291,8 @@ private struct ReportChecklistView: View {
                 } label: {
                     Text(stagePatch.label)
                         .font(.caption.weight(.medium))
+                        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .padding(.leading, CubbyTokens.Space.xl)
@@ -1263,6 +1301,45 @@ private struct ReportChecklistView: View {
         }
         .padding(.vertical, CubbyTokens.Space.xs)
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func checklistLead(
+        _ item: ReportPresentation.Checklist.Item, icon: CubbyIcon, color: Color
+    ) -> some View {
+        Image(icon)
+            .foregroundStyle(color)
+            .cubbyIconSlot(relativeTo: .callout)
+            .accessibilityHidden(true)
+        itemLabel(item)
+    }
+
+    @ViewBuilder
+    private func checklistBadge(_ item: ReportPresentation.Checklist.Item) -> some View {
+        if let badge = item.badge {
+            Text(badge.label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(badge.tone?.color ?? CubbyTokens.graphiteSecondary)
+                .padding(.horizontal, CubbyTokens.Space.xs)
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .background(Capsule().fill(CubbyTokens.well))
+        }
+    }
+
+    @ViewBuilder
+    private func checklistTrailing(
+        _ item: ReportPresentation.Checklist.Item, color: Color
+    ) -> some View {
+        if let stateLabel = item.stateLabel, !stateLabel.isEmpty {
+            Text(stateLabel)
+                .font(.caption)
+                .foregroundStyle(color)
+        }
+        if let value = item.value, !value.isEmpty {
+            Text(value)
+                .font(.cubbyData)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
     }
 
     @ViewBuilder
@@ -1275,6 +1352,8 @@ private struct ReportChecklistView: View {
                     .font(.callout)
                     .foregroundStyle(CubbyTokens.interaction)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         } else {

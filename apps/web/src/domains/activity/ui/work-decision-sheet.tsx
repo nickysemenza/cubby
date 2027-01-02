@@ -139,7 +139,7 @@ function DecisionFooterButtons({
               onClick={() => onApplyAction(action)}
             >
               {onSkip && isPrimary ? (
-                <Kbd className="bg-primary-foreground/20 text-primary-foreground">
+                <Kbd className="border-primary-foreground/35 bg-primary-hover text-primary-foreground">
                   A
                 </Kbd>
               ) : null}
@@ -277,6 +277,7 @@ export function DecisionSheet({
   domain,
   now,
   decision,
+  headingAs = "h3",
   headingRef,
   onSkip,
   onOpenRecord,
@@ -286,11 +287,13 @@ export function DecisionSheet({
   domain?: NeedsYouDomain;
   now: number | undefined;
   decision: ReturnType<typeof useNeedsYouDecision>;
+  headingAs?: "h2" | "h3";
   headingRef?: RefObject<HTMLHeadingElement | null>;
   onSkip?: () => void;
   onOpenRecord: () => void;
   repairApproveRef?: RefObject<(() => void) | null>;
 }) {
+  const Heading = headingAs;
   const [pendingAction, setPendingAction] = useState<{
     itemId: string;
     actionId: string;
@@ -345,14 +348,14 @@ export function DecisionSheet({
           </time>
         </span>
       </div>
-      <h3
+      <Heading
         ref={headingRef}
         id="work-decision-title"
         tabIndex={-1}
         className="text-base leading-snug font-semibold tracking-[-0.01em] text-foreground-strong outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {item.prompt}
-      </h3>
+      </Heading>
       <DecisionComparisonBody
         item={item}
         comparisons={comparisons}
@@ -385,7 +388,7 @@ export function DecisionSheet({
       ) : answered ? (
         <output className="text-sm text-positive">Answered.</output>
       ) : (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3 pointer-coarse:gap-3">
           {renderFooterButtons()}
         </div>
       )}

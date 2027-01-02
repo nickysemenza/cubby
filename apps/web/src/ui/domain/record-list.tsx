@@ -15,7 +15,13 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { type Fact, factColumnStyle, Facts } from "./facts";
-import { Ledger, LedgerCell, LedgerRow } from "./ledger";
+import {
+  Ledger,
+  LedgerCell,
+  LedgerRow,
+  useInLedger,
+  useInLedgerRow,
+} from "./ledger";
 
 import "./record-list.css";
 
@@ -389,7 +395,7 @@ const STATE_DOT = {
   warning: TONE_DOT.warning,
   failed: TONE_DOT.destructive,
   skipped: TONE_DOT.muted,
-  not_reached: "size-1.5 rounded-full bg-muted-foreground/35",
+  not_reached: "size-1.5 rounded-full bg-input-border",
 } as const satisfies Record<RecordDotState, string>;
 
 /** Visual weight on a timeline rail: `current` anchors the latest event, `milestone` highlights a stage shift, `routine` recedes so intermediate hops stay quiet. */
@@ -398,7 +404,7 @@ export type RecordDotEmphasis = "current" | "milestone" | "routine";
 const EMPHASIS_DOT = {
   current: "size-[9px] rounded-full bg-info",
   milestone: "size-2 rounded-full border-2 border-positive bg-sheet",
-  routine: "size-[7px] rounded-full bg-hairline-strong",
+  routine: "size-[7px] rounded-full bg-input-border",
 } as const satisfies Record<RecordDotEmphasis, string>;
 
 /**
@@ -466,7 +472,9 @@ export function RecordDetail({
   keepFolded?: boolean;
   children: ReactNode;
 }) {
-  return (
+  const inLedger = useInLedger();
+  const inLedgerRow = useInLedgerRow();
+  const disclosure = (
     <Disclosure
       summary={summary}
       defaultOpen={defaultOpen}
@@ -476,4 +484,14 @@ export function RecordDetail({
       {children}
     </Disclosure>
   );
+  if (inLedger && !inLedgerRow) {
+    return (
+      <LedgerRow data-record-detail="">
+        <LedgerCell slot="group" as="div">
+          {disclosure}
+        </LedgerCell>
+      </LedgerRow>
+    );
+  }
+  return disclosure;
 }

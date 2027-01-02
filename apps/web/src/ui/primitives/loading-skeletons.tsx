@@ -53,14 +53,19 @@ function FlowContentStatus({
 function LedgerRowsLoading({
   label,
   count = 6,
+  className,
 }: {
   label: string;
   count?: number;
+  className?: string;
 }) {
   return (
     <FlowContentStatus
       label={label}
-      className="overflow-hidden rounded-sheet border border-border bg-card"
+      className={cn(
+        "overflow-hidden rounded-sheet border border-border bg-card",
+        className,
+      )}
     >
       {/* Page renders the actual identity before this Suspense fallback. This
           band stands in for the list's toolbar instead of repeating a second
@@ -79,11 +84,15 @@ function LedgerRowsLoading({
 export function ListLoadingSkeleton({
   count = 6,
   label = "Loading records…",
+  className,
 }: {
   count?: number;
   label?: string;
+  className?: string;
 }) {
-  return <LedgerRowsLoading label={label} count={count} />;
+  return (
+    <LedgerRowsLoading label={label} count={count} className={className} />
+  );
 }
 
 /** Detail transition shaped like the destination's ruled specification plate. */

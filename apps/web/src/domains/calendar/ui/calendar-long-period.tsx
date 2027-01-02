@@ -100,7 +100,7 @@ const SEASON_LANES = {
 } satisfies Record<CalendarLongPeriodKind, number>;
 
 const HEADER_PX = 24;
-const DAY_HEADER_PX = 18;
+const DAY_HEADER_PX = 20;
 const LANE_PX = 16;
 const ROW_FIXED_PX = DAY_HEADER_PX + 4;
 const GUTTER_PX = 76;
@@ -1084,7 +1084,7 @@ function LongPeriodFrame({
                   )}
                 >
                   {cell.day === null ? null : (
-                    <span className="leading-[18px] tabular-nums">
+                    <span className="leading-5 tabular-nums">
                       {civilOfEpochDay(cell.day).day}
                     </span>
                   )}
@@ -1110,10 +1110,7 @@ function LongPeriodFrame({
             {row.runs.length + row.chips.length > 0 && (
               // Not a grid column: each day's cell names its own records, and
               // these lines are pointer shortcuts with no tab stops.
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-0 z-[1]"
-              >
+              <div className="pointer-events-none absolute inset-0 z-1">
                 {row.runs.map((run) => (
                   <LongPeriodRun
                     key={run.key}
@@ -1530,7 +1527,7 @@ function LongPeriodRun({
         onClick={() => onOpenSeason?.(season)}
         className={cn(
           shape,
-          "cursor-pointer text-foreground transition-opacity duration-(--brand-motion-fast) hover:opacity-80",
+          "cursor-pointer text-foreground transition-opacity duration-(--brand-motion-fast) ease-cozy hover:opacity-80",
         )}
         style={{
           ...position,
@@ -1597,7 +1594,7 @@ function LongPeriodRun({
       onClick={() => onInspect?.(item, plainDateOfEpochDay(run.firstDay))}
       className={cn(
         shape,
-        "cursor-pointer text-foreground transition-opacity duration-(--brand-motion-fast) hover:opacity-80",
+        "cursor-pointer text-foreground transition-opacity duration-(--brand-motion-fast) ease-cozy hover:opacity-80",
         item.kind === "project" ? "font-semibold" : "font-medium",
         draw.dashed && "text-foreground-secondary",
         item.kind === "event" && calendarEventClass,
@@ -1726,7 +1723,7 @@ export function CalendarShadeControl({
           className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted-foreground"
         >
           <span>
-            <b className="font-semibold text-foreground">{spec.label}</b>{" "}
+            <span className="font-semibold text-foreground">{spec.label}</span>{" "}
             {spec.unit}
             {spec.excludes ? ` (not ${spec.excludes})` : null}
           </span>

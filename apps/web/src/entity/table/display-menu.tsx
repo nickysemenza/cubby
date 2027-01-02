@@ -68,6 +68,7 @@ export function DisplayMenu({
               type="button"
               variant="outline"
               size="sm"
+              aria-description={customized ? "Customized" : undefined}
               className="relative h-(--input-height) shrink-0 gap-1.5 text-sm"
             />
           }

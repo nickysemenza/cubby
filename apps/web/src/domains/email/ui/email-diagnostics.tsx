@@ -14,7 +14,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { formatSmallCurrency } from "~/lib/number-format";
+import { formatCount, formatSmallCurrency } from "~/lib/number-format";
 import { formatOrderExportAmount } from "~/lib/order-export-amount";
 import {
   AttributeIcon,
@@ -48,6 +48,73 @@ const models = [
   })),
 ];
 
+function SettlementPreviewSection({
+  emailId,
+  hydrated,
+}: {
+  emailId: Parameters<
+    typeof imports.settlementNoticePreview.call
+  >[0]["emailId"];
+  hydrated: boolean;
+}) {
+  const settlement = useMutation({
+    mutationFn: (id: typeof emailId) =>
+      imports.settlementNoticePreview.call({ emailId: id }),
+    retry: false,
+  });
+  const notice = settlement.variables === emailId ? settlement.data : undefined;
+
+  return (
+    <section
+      aria-label="Settlement evidence"
+      className="grid justify-items-start gap-2"
+    >
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={!hydrated || settlement.isPending}
+        onClick={() => settlement.mutate(emailId)}
+      >
+        {settlement.isPending
+          ? "Previewing settlement notice…"
+          : "Preview settlement notice"}
+      </Button>
+      {settlement.isError && settlement.variables === emailId && (
+        <InlineLoadFailure
+          title="settlement preview"
+          error={settlement.error}
+          onRetry={() => settlement.mutate(emailId)}
+        />
+      )}
+      {notice && (
+        <output className="block text-sm">
+          <p>
+            {notice.status === "ready"
+              ? "Printed evidence"
+              : notice.status === "review"
+                ? "Review required"
+                : "Unsupported notice"}
+            {notice.kind && ` · ${sentenceCase(notice.kind)}`}
+            {notice.reference && ` · ${notice.reference}`}
+          </p>
+          {notice.reason && <p>{notice.reason}</p>}
+          <ul>
+            {notice.amounts.map((amount) => (
+              <li key={amount.label + formatOrderExportAmount(amount)}>
+                {amount.label} {formatOrderExportAmount(amount)}
+              </li>
+            ))}
+          </ul>
+          <p className="text-muted-foreground">
+            Preview only. No payment or allocation changed.
+          </p>
+        </output>
+      )}
+    </section>
+  );
+}
+
 /** On-demand classifier and settlement previews for the Email's owner. */
 export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
   const effectiveRecordOwnedByViewer = fieldValueOf(
@@ -56,13 +123,6 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
   const hydrated = useHydrated();
   const client = useQueryClient();
   const [model, setModel] = useState("live");
-  const settlement = useMutation({
-    mutationFn: (emailId: typeof record.id) =>
-      imports.settlementNoticePreview.call({ emailId }),
-    retry: false,
-  });
-  const notice =
-    settlement.variables === record.id ? settlement.data : undefined;
   const preview = useMutation({
     mutationFn: (input: MailTriagePreviewInput) =>
       client.fetchQuery({
@@ -117,7 +177,20 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
             including Luna when needed. Does not apply the result.
           </Description>
           {isForRecord && preview.error && (
-            <InlineLoadFailure error={preview.error} />
+            <InlineLoadFailure
+              title="classification preview"
+              error={preview.error}
+              onRetry={() =>
+                preview.mutate({
+                  mailboxId: record.mailboxId,
+                  messageId: record.messageId,
+                  decisionModel:
+                    model === "live"
+                      ? undefined
+                      : supportedDecisionModelSchema.parse(model),
+                })
+              }
+            />
           )}
           {result && !preview.isPending && (
             <div aria-live="polite" className="space-y-1 text-sm">
@@ -145,7 +218,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
                         label: "Decision view",
                         icon: <AttributeIcon name="document" />,
                         value: result.view
-                          ? `${result.view.bytes} bytes; ${result.view.incompleteReasons.map(sentenceCase).join(", ") || "complete"}`
+                          ? `${formatCount(result.view.bytes)} bytes; ${result.view.incompleteReasons.map(sentenceCase).join(", ") || "complete"}`
                           : "Unavailable",
                       },
                       {
@@ -160,7 +233,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
                             {
                               label: "Image evidence",
                               icon: <AttributeIcon name="photos" />,
-                              value: `${result.imageEvidence.supplied}/${result.imageEvidence.candidates} images supplied; ${result.imageEvidence.sourceBytes} source bytes; ${result.imageEvidence.requestBytes} request bytes`,
+                              value: `${formatCount(result.imageEvidence.supplied)}/${formatCount(result.imageEvidence.candidates)} images supplied; ${formatCount(result.imageEvidence.sourceBytes)} source bytes; ${formatCount(result.imageEvidence.requestBytes)} request bytes`,
                             },
                             {
                               label: "Readability",
@@ -179,7 +252,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
                       {
                         label: "Model calls / elapsed",
                         icon: <AttributeIcon name="time" />,
-                        value: `${result.usage.calls} / ${result.usage.elapsedMs} ms`,
+                        value: `${formatCount(result.usage.calls)} / ${formatCount(result.usage.elapsedMs)} ms`,
                       },
                       {
                         label: "Catalog / charged cost",
@@ -199,51 +272,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
           )}
         </section>
       )}
-      <section
-        aria-label="Settlement evidence"
-        className="grid justify-items-start gap-2"
-      >
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!hydrated || settlement.isPending}
-          onClick={() => settlement.mutate(record.id)}
-        >
-          Preview settlement notice
-        </Button>
-        {settlement.isError && settlement.variables === record.id && (
-          <InlineLoadFailure
-            title="settlement preview"
-            error={settlement.error}
-            onRetry={() => settlement.mutate(record.id)}
-          />
-        )}
-        {notice && (
-          <output className="block text-sm">
-            <p>
-              {notice.status === "ready"
-                ? "Printed evidence"
-                : notice.status === "review"
-                  ? "Review required"
-                  : "Unsupported notice"}
-              {notice.kind && ` · ${sentenceCase(notice.kind)}`}
-              {notice.reference && ` · ${notice.reference}`}
-            </p>
-            {notice.reason && <p>{notice.reason}</p>}
-            <ul>
-              {notice.amounts.map((amount) => (
-                <li key={amount.label + formatOrderExportAmount(amount)}>
-                  {amount.label} {formatOrderExportAmount(amount)}
-                </li>
-              ))}
-            </ul>
-            <p className="text-muted-foreground">
-              Preview only. No payment or allocation changed.
-            </p>
-          </output>
-        )}
-      </section>
+      <SettlementPreviewSection emailId={record.id} hydrated={hydrated} />
     </Stack>
   );
 };

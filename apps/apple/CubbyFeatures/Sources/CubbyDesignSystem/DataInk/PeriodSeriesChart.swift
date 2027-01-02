@@ -169,7 +169,10 @@ package struct PeriodSeriesChart: View {
     private let isPartialLastBucket: Bool
     @Binding private var selection: MarkSelection
     @ScaledMetric(relativeTo: .caption) private var scale: CGFloat = 1
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     /// `isPartialLastBucket` marks the newest bucket as still filling (this month so far): its
     /// bar draws faded and the line into it dashes, the web's partial-bucket grammar.
@@ -335,7 +338,7 @@ package struct PeriodReadout: View {
     }
 
     package var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             if let point {
                 Text(point.label).foregroundStyle(CubbyTokens.graphiteSecondary)
                 Text(point.valueText)
@@ -356,6 +359,8 @@ package struct PeriodReadout: View {
                             CubbyTokens.infoSurface,
                             in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip)
                         )
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Locked. Tap or press Escape to release.")
@@ -374,6 +379,7 @@ package struct PeriodReadout: View {
         .font(.caption.monospacedDigit())
         .lineLimit(1)
         .minimumScaleFactor(0.85)
+        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
         // The chart already speaks the active bucket unless an unlock button is shown.
         .accessibilityHidden(point != nil && !locked)
     }

@@ -105,11 +105,7 @@ struct CarrierPipView: View {
     let size: CGFloat
 
     private var pipStroke: Color {
-        #if os(iOS)
-            Color(uiColor: .systemBackground)
-        #else
-            Color(nsColor: .windowBackgroundColor)
-        #endif
+        Color("Surface")
     }
 
     var body: some View {
@@ -146,7 +142,7 @@ struct DeliveryThumbnailView: View {
                 let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
             {
                 if isLogo {
-                    Color.white
+                    Color(white: 0.93)
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFit()
@@ -164,7 +160,7 @@ struct DeliveryThumbnailView: View {
                 Image(systemName: delivered ? CubbyIcon.success.systemName : CubbyIcon.shipment.systemName)
                     .symbolVariant(delivered ? .none : .fill)
                     .font(.system(size: size * 0.44))
-                    .foregroundStyle(delivered ? Color.green : Color("Interaction"))
+                    .foregroundStyle(delivered ? Color("Positive") : Color("Interaction"))
             }
         }
         .frame(width: size, height: size)
@@ -210,16 +206,16 @@ struct DeliveryRowMark: View {
         ZStack(alignment: .bottomTrailing) {
             if item.anonymized == true {
                 ZStack {
-                    Color.green.opacity(0.18)
+                    Color("PositiveSurface")
                     Image(systemName: CubbyIcon.success.systemName)
                         .font(.system(size: size * 0.48, weight: .semibold))
-                        .foregroundStyle(Color.green)
+                        .foregroundStyle(Color("Positive"))
                 }
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.green.opacity(0.35), lineWidth: 0.6)
+                        .strokeBorder(Color("Positive").opacity(0.35), lineWidth: 0.6)
                 )
             } else if let data = cachedThumbnail {
                 DeliveryThumbnailView(
@@ -246,8 +242,8 @@ struct DeliveryStatusPill: View {
     private var foreground: Color {
         switch tone {
         case "active": Color("Interaction")
-        case "delivered": Color.green
-        case "delayed": Color.orange
+        case "delivered": Color("Positive")
+        case "delayed": Color("WarningInk")
         default: Color.secondary
         }
     }
@@ -255,8 +251,8 @@ struct DeliveryStatusPill: View {
     private var background: Color {
         switch tone {
         case "active": Color("Interaction").opacity(0.18)
-        case "delivered": Color.green.opacity(0.16)
-        case "delayed": Color.orange.opacity(0.18)
+        case "delivered": Color("PositiveSurface")
+        case "delayed": Color("WarningSurface")
         default: Color.secondary.opacity(0.14)
         }
     }
@@ -293,7 +289,8 @@ extension DeliveryActivityAttributes.ContentState {
     var headline: String {
         if allDelivered {
             if let title = sharedPackageTitle {
-                return "\(totalCount) \(title)s delivered"
+                let carrier = title.dropLast(" package".count)
+                return "\(totalCount) \(carrier) packages delivered"
             }
             return totalCount == 1 ? "Package delivered" : "\(totalCount) delivered today"
         }
@@ -393,20 +390,18 @@ struct DeliveryDetails: View {
                                 Text(item.title)
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                                 Spacer(minLength: 0)
-                                if let suffix = item.trackingSuffix, item.anonymized != true {
-                                    Text("•• \(suffix)")
-                                        .font(.caption2)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize()
-                                }
                                 trailingBadge(for: item, isSingle: isSingle)
                             }
-                            if let subtitle = item.subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
+                            let secondaryLine = [
+                                item.subtitle.flatMap { $0.isEmpty ? nil : $0 },
+                                item.anonymized == true ? nil : item.trackingSuffix.map { "•• \($0)" },
+                            ].compactMap { $0 }.joined(separator: " · ")
+                            if !secondaryLine.isEmpty {
+                                Text(secondaryLine)
                                     .font(.caption)
+                                    .monospacedDigit()
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -422,11 +417,11 @@ struct DeliveryDetails: View {
                         }
                     }
                     .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
         .font(.caption)
-        .lineLimit(1)
     }
 
     @ViewBuilder
@@ -487,6 +482,11 @@ struct DeliveryWindowProgressView: View {
             .monospacedDigit()
             .foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            // display-format-ok: live delivery window clock in device zone
+            "Delivery window \(interval.lowerBound.formatted(date: .omitted, time: .shortened)) to \(interval.upperBound.formatted(date: .omitted, time: .shortened))"
+        )
     }
 }
 
@@ -497,7 +497,7 @@ struct DeliveryCount: View {
             Text("\(state.totalCount)")
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(Color.green)
+                .foregroundStyle(Color("Positive"))
         } else if state.totalCount == 1, let interval = state.items.first?.liveWindowInterval {
             Text(timerInterval: interval, countsDown: true)
                 .font(.caption2.weight(.semibold))
@@ -526,7 +526,9 @@ struct DeliveryMark: View {
             Image(systemName: symbol.systemName)
                 .symbolVariant(state.allDelivered || state.showingDelay ? .none : .fill)
                 .foregroundStyle(
-                    state.allDelivered ? Color.green : state.showingDelay ? .orange : Color("Interaction")
+                    state.allDelivered
+                        ? Color("Positive")
+                        : state.showingDelay ? Color("WarningInk") : Color("Interaction")
                 )
                 .accessibilityLabel(state.headline)
         }

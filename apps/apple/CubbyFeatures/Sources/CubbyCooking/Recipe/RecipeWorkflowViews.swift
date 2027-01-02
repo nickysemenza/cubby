@@ -55,9 +55,15 @@ struct RecipeWorkflowFormulaView: View {
                 Image(.focus).font(.caption).accessibilityHidden(true)
                 Text("100% = \(anchor.name)").font(.caption)
                 if anchorOverride != nil {
-                    Button("Reset") { anchorOverride = nil }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
+                    Button {
+                        anchorOverride = nil
+                    } label: {
+                        Text("Reset")
+                            .font(.caption)
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
             .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -152,7 +158,8 @@ struct RecipeWorkflowFormulaView: View {
                     .background {
                         if isAnchor { Capsule().fill(CubbyTokens.linkSurface) }
                     }
-                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(
@@ -493,7 +500,7 @@ struct RecipeWorkflowMatrixView: View {
                         Divider().gridCellUnsizedAxes(.horizontal)
                         GridRow(alignment: .firstTextBaseline) {
                             HStack(spacing: CubbyTokens.Space.xs) {
-                                Text(row.name).font(.subheadline).lineLimit(1)
+                                Text(row.name).font(.subheadline).lineLimit(1).help(row.name)
                                 if row.uses > 1 {
                                     Text("×\(row.uses)").font(.caption2.monospacedDigit())
                                         .foregroundStyle(CubbyTokens.warningInk)

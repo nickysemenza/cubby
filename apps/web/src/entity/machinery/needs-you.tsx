@@ -262,7 +262,7 @@ function GenericClusterRecords({
             <li key={item.id} className="flex min-w-0 items-start gap-2">
               {bulkable(item) ? (
                 <Checkbox
-                  aria-label={`Select ${item.primaryRef.id}`}
+                  aria-label={`Select ${item.primaryRef.label ?? item.prompt}`}
                   className="mt-3"
                   checked={isSelected(item)}
                   onCheckedChange={(checked) => {

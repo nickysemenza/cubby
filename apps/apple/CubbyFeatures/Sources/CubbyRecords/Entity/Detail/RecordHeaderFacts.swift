@@ -30,7 +30,7 @@ struct RecordHeaderFacts: View {
                     AttributeLabel(line.label, icon: line.field.icon)
                         .font(.cubbyLabel).foregroundStyle(.secondary)
                 }
-                .labeledContentStyle(HeaderLineStyle())
+                .labeledContentStyle(HeaderLineStyle(combineAccessibility: !isInteractiveLine(line.field)))
             }
             if let aiSummary {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -87,6 +87,13 @@ struct RecordHeaderFacts: View {
         return (option, explanation)
     }
 
+    private func isInteractiveLine(_ field: FieldDescriptor) -> Bool {
+        if EntityFieldValue.reference(in: row.raw, field: field) != nil { return true }
+        let value = field.surfaceValue(in: row.raw, surface: "detail")
+        return value?["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)) != nil
+            && value?["id"]?.stringValue != nil
+    }
+
     /// A line naming a record stays a link to it.
     @ViewBuilder
     private func lineValue(_ field: FieldDescriptor, text: String) -> some View {
@@ -108,12 +115,14 @@ struct RecordHeaderFacts: View {
 
 /// A header line: a short label over (phone) or beside (wide) its value.
 private struct HeaderLineStyle: LabeledContentStyle {
+    var combineAccessibility = true
+
     func makeBody(configuration: Configuration) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 configuration.label
-                    .lineLimit(1)
-                    .frame(width: 90, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 90, alignment: .leading)
                 configuration.content.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -122,6 +131,6 @@ private struct HeaderLineStyle: LabeledContentStyle {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: combineAccessibility ? .combine : .contain)
     }
 }

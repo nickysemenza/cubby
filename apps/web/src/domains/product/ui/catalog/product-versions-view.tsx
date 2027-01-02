@@ -1,4 +1,5 @@
 import type { ProductVersion } from "@cubby/schemas/product-group";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
@@ -80,9 +81,10 @@ const SORT_OPTIONS = [
 type VersionRow = Extract<VersionEntry, { kind: "version" }>;
 
 function versionCountText(shown: number, total: number) {
+  const totalLabel = countLabel(total, "version", { formatted: true });
   return shown === total
-    ? `${formatCount(total)} versions`
-    : `${formatCount(shown)} of ${formatCount(total)} versions`;
+    ? totalLabel
+    : `${formatCount(shown)} of ${totalLabel}`;
 }
 
 function VersionsTable({
@@ -160,21 +162,11 @@ function VersionsTable({
           };
         return {
           ...openCell(entry),
-          tabIndex: 0,
           className: cn(
-            "max-w-56 min-w-36 py-1 whitespace-normal focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring max-sm:sticky max-sm:left-0 max-sm:z-10 max-sm:border-r max-sm:border-hairline-soft max-sm:bg-card max-sm:group-hover/row:bg-row-hover",
+            "max-w-56 min-w-36 py-1 whitespace-normal max-sm:sticky max-sm:left-0 max-sm:z-10 max-sm:border-r max-sm:border-hairline-soft max-sm:bg-card max-sm:group-hover/row:bg-row-hover",
             selectedId === entry.version.id &&
               "max-sm:bg-[var(--row-selected)] max-sm:group-hover/row:bg-[var(--row-selected)]",
           ),
-          onKeyDown: (event) => {
-            if (
-              event.target !== event.currentTarget ||
-              (event.key !== "Enter" && event.key !== " ")
-            )
-              return;
-            event.preventDefault();
-            onOpen(entry.version);
-          },
         };
       },
       cell: (entry) => {
@@ -192,7 +184,7 @@ function VersionsTable({
               <ChevronRightIcon
                 aria-hidden
                 className={cn(
-                  "size-3 shrink-0 text-muted-foreground",
+                  "size-3 shrink-0 text-muted-foreground transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
                   open && "rotate-90",
                 )}
               />
@@ -205,7 +197,7 @@ function VersionsTable({
         return (
           <div className="flex min-w-0 items-center gap-2">
             <CatalogPhoto src={imageUrl} alt={name} size="small" />
-            <span className="min-w-0" title={name}>
+            <span className="min-w-0 flex-1" title={name}>
               <EntityRefLink
                 entity="product"
                 id={id}
@@ -219,6 +211,16 @@ function VersionsTable({
                 </span>
               ) : null}
             </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Inspect ${name}`}
+              onClick={() => onOpen(entry.version)}
+              className="shrink-0 opacity-0 transition-opacity duration-(--brand-motion-fast) ease-cozy group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+            >
+              <ChevronRightIcon aria-hidden className="size-3.5" />
+            </Button>
           </div>
         );
       },
@@ -593,7 +595,7 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
                 key={id}
                 title={title}
                 headingAs="h2"
-                count={`${formatCount(groupCount)} ${groupCount === 1 ? "group" : "groups"}`}
+                count={countLabel(groupCount, "group", { formatted: true })}
               >
                 <VersionsTable
                   title={title}

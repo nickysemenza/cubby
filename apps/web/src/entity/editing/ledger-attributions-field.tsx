@@ -2,7 +2,7 @@ import { ledgerAttributions } from "@cubby/schemas/ledger-party";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery } from "@tanstack/react-query";
 import { isEqual } from "es-toolkit";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Controller,
   type FieldValues,
@@ -42,67 +42,90 @@ function LedgerAttributionRowFields({
 }) {
   const { dialog, items, onSearchChange, isLoading, onOpenChange, ...paging } =
     useEntityListSource("ledgerParty");
+  const [weightHint, setWeightHint] = useState<string | null>(null);
+  const pickedPartyIds = new Set<string>(
+    rows
+      .filter((_, at) => at !== index)
+      .map((other) => other.partyId)
+      .filter((id) => id !== null),
+  );
+  const availableItems = items.filter((item) => !pickedPartyIds.has(item.id));
+  const partyName = row.partyId
+    ? (items.find((item) => item.id === row.partyId)?.name ?? row.partyId)
+    : null;
   return (
-    <div className="flex items-center gap-2">
-      {dialog}
-      <Picker
-        entity="ledgerParty"
-        label={`${label} party`}
-        disabled={disabled}
-        placeholder="Unattributed share"
-        items={items}
-        {...paging}
-        onSearchChange={onSearchChange}
-        isLoading={isLoading}
-        onOpenChange={onOpenChange}
-        value={
-          row.partyId
-            ? (items.find((item) => item.id === row.partyId) ?? {
-                id: row.partyId,
-                name: row.partyId,
-              })
-            : null
-        }
-        setValue={(item) => {
-          if (
-            rows.some(
-              (other, at) =>
-                at !== index && other.partyId === (item?.id ?? null),
+    <div className="space-y-1">
+      <div className="flex items-center gap-2">
+        {dialog}
+        <Picker
+          entity="ledgerParty"
+          label={`${label} party`}
+          disabled={disabled}
+          placeholder="Unattributed share"
+          items={availableItems}
+          {...paging}
+          onSearchChange={onSearchChange}
+          isLoading={isLoading}
+          onOpenChange={onOpenChange}
+          value={
+            row.partyId
+              ? (items.find((item) => item.id === row.partyId) ?? {
+                  id: row.partyId,
+                  name: row.partyId,
+                })
+              : null
+          }
+          setValue={(item) => {
+            if (
+              rows.some(
+                (other, at) =>
+                  at !== index && other.partyId === (item?.id ?? null),
+              )
             )
-          )
-            return;
-          onChangeRows(
-            rows.map((other, at) =>
-              at === index ? { ...other, partyId: item?.id ?? null } : other,
-            ),
-          );
-        }}
-      />
-      <NumberInput
-        className="w-20"
-        min={1}
-        step={1}
-        aria-label={`${label} relative weight`}
-        disabled={disabled}
-        value={row.weight}
-        onValueChange={(weight) => {
-          if (weight != null && Number.isSafeInteger(weight) && weight > 0)
+              return;
             onChangeRows(
               rows.map((other, at) =>
-                at === index ? { ...other, weight } : other,
+                at === index ? { ...other, partyId: item?.id ?? null } : other,
               ),
             );
-        }}
-      />
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={disabled}
-        onClick={() => onChangeRows(rows.filter((_, at) => at !== index))}
-      >
-        Remove
-      </Button>
+          }}
+        />
+        <NumberInput
+          className="w-20"
+          min={1}
+          step={1}
+          aria-label={`${label} relative weight`}
+          disabled={disabled}
+          value={row.weight}
+          onValueChange={(weight) => {
+            if (weight != null && Number.isSafeInteger(weight) && weight > 0) {
+              setWeightHint(null);
+              onChangeRows(
+                rows.map((other, at) =>
+                  at === index ? { ...other, weight } : other,
+                ),
+              );
+            } else {
+              setWeightHint("Weight must be a whole number of at least 1.");
+            }
+          }}
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          aria-label={`Remove ${partyName ?? "unattributed share"}`}
+          onClick={() => onChangeRows(rows.filter((_, at) => at !== index))}
+        >
+          Remove
+        </Button>
+      </div>
+      {weightHint ? (
+        <p role="alert" className="text-xs text-destructive">
+          {weightHint}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -165,25 +188,30 @@ export function LedgerAttributionsField({
   prefillFromVendor?: boolean;
 }) {
   const edited = useVendorAttributionPrefill(form, name, prefillFromVendor);
+  const errorId = useId();
   return (
     <Controller
       control={form.control}
       name={name}
       render={({ field, fieldState }) => {
         const rows = ledgerAttributions.parse(field.value ?? []);
+        const errorMessage = fieldState.error?.message;
         return (
           <>
             <LedgerAttributionsEditor
               rows={rows}
               label={label}
+              describedBy={errorMessage ? errorId : undefined}
               onChangeRows={(next) => {
                 edited.current = true;
                 field.onChange(next);
               }}
               disabled={field.disabled}
             />
-            {fieldState.error?.message ? (
-              <p role="alert">{fieldState.error.message}</p>
+            {errorMessage ? (
+              <p id={errorId} role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
             ) : null}
           </>
         );
@@ -196,16 +224,18 @@ export function LedgerAttributionsField({
 function LedgerAttributionsEditor({
   rows,
   label,
+  describedBy,
   onChangeRows,
   disabled,
 }: {
   rows: readonly LedgerAttributionRow[];
   label: string;
+  describedBy?: string;
   onChangeRows: (rows: LedgerAttributionRow[]) => void;
   disabled?: boolean;
 }) {
   return (
-    <fieldset className="space-y-2">
+    <fieldset aria-describedby={describedBy} className="space-y-2">
       <legend className="text-sm font-medium">{label}</legend>
       {rows.map((row, index) => (
         <LedgerAttributionRowFields

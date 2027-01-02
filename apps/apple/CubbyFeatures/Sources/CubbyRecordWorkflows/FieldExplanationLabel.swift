@@ -58,17 +58,13 @@ package struct FieldExplanationLabel: View {
         .accessibilityIdentifier(
             "field.explanation.\(subject.entity.rawValue).\(subject.id).\(field.key)"
         )
+        .modifier(
+            FieldExplanationPresenter(
+                field: field, subject: subject, surface: surface, opensOnClick: opensOnClick,
+                displayed: displayed)
+        )
         #if os(macOS)
-            .modifier(
-                FieldExplanationPresenter(
-                    field: field, subject: subject, surface: surface, opensOnClick: opensOnClick,
-                    displayed: displayed)
-            )
             .help(reading(envelope: displayed))
-        #else
-            .modifier(
-                FieldExplanationPresenter(
-                    field: field, subject: subject, surface: surface, displayed: displayed))
         #endif
     }
 
@@ -91,6 +87,7 @@ struct ExplanationEvidenceValue: View {
     var hidesByteIdentity = false
     var subjectKey: String? = nil
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 102
 
     var body: some View { content(value) }
@@ -113,8 +110,9 @@ struct ExplanationEvidenceValue: View {
     }
 
     @ViewBuilder private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
+        let stacked = fullWidth || dynamicTypeSize.isAccessibilitySize
         let layout =
-            fullWidth
+            stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
         if property == "checks", let outcome = CheckOutcome(published: item.stringValue) {
@@ -123,7 +121,7 @@ struct ExplanationEvidenceValue: View {
             layout {
                 Text(factLabel(key))
                     .font(.caption).foregroundStyle(.secondary)
-                    .frame(width: fullWidth ? nil : labelWidth, alignment: .leading)
+                    .frame(width: stacked ? nil : labelWidth, alignment: .leading)
                 ExplanationEvidenceValue(
                     value: item, property: key, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey
                 )

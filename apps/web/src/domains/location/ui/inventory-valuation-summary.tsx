@@ -25,7 +25,11 @@ export function InventoryValuationSummary({
     <div>
       <Description as="div" size="xs">
         <FieldRecordValue record={{ fields: { valuation } }} field="valuation">
-          {directValue === null ? <NoneValue /> : formatCurrency(directValue)}
+          {directValue === null ? (
+            <NoneValue />
+          ) : (
+            formatCurrency(directValue, 2, { fixedCents: true })
+          )}
         </FieldRecordValue>
         {pricingSummary && <span className="ml-1">({pricingSummary})</span>}
       </Description>

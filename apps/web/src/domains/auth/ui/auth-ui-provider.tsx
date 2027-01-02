@@ -58,6 +58,14 @@ export function AuthUIProvider({ children }: { children: ReactNode }) {
         navigate={(href) => navigate({ to: href })}
         replace={(href) => navigate({ to: href, replace: true })}
         Link={Link}
+        localization={{
+          SIGN_IN: "Sign in",
+          SIGN_IN_ACTION: "Sign in",
+          SIGN_IN_DESCRIPTION:
+            "Enter your email below to sign in to your account",
+          SIGN_IN_USERNAME_DESCRIPTION:
+            "Enter your username or email to sign in to your account",
+        }}
         social={{
           providers: ["google"],
           signIn: signInWithGoogle,

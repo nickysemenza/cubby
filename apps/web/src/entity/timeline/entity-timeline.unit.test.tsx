@@ -158,8 +158,12 @@ describe("EntityTimeline", () => {
     expect(await screen.findByText("Toolco · Order 42")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Lifecycles" }));
     expect(await screen.findByText("Record")).toBeInTheDocument();
-    expect(screen.getByTitle("Uncertain after Feb 1, 2026")).toBeVisible();
-    expect(screen.getByTitle(/^Jan 10 – Feb 1, 2026 · /)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Uncertain after Feb 1, 2026" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^Jan 10 – Feb 1, 2026 · / }),
+    ).toBeInTheDocument();
     expect(screen.getByText("Inferred")).toBeVisible();
     expect(
       screen.getByRole("link", { name: "Recommended transplant · Tomato" }),

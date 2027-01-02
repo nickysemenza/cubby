@@ -110,7 +110,11 @@ export function DateSpanInput({
           />
         )}
         <div
-          className={mode === "range" ? "grid grid-cols-2 gap-2" : "grid gap-2"}
+          className={
+            mode === "range"
+              ? "grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-2"
+              : "grid gap-2"
+          }
         >
           <label htmlFor={`${id}-start`} className="space-y-1 text-xs">
             <span>{mode === "range" ? "Start" : "Date"}</span>

@@ -1,3 +1,4 @@
+import { formatCount } from "~/lib/number-format";
 import { Badge } from "~/ui/primitives/badge";
 
 export function SubtaskProgress({
@@ -8,8 +9,8 @@ export function SubtaskProgress({
   total: number;
 }) {
   return total > 0 ? (
-    <Badge variant="outline">
-      {done}/{total}
+    <Badge variant="outline" className="tabular-nums">
+      {formatCount(done)}/{formatCount(total)}
     </Badge>
   ) : null;
 }

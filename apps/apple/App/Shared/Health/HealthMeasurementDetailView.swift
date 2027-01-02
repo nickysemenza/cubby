@@ -19,7 +19,7 @@ struct HealthMeasurementDetailView: View {
     @State private var more = true
     @State private var cursor: String?
     @State private var loadingSamples = false
-    @State private var samplesFailed = false
+    @State private var samplesError: ErrorDiagnostic?
 
     private var title: String {
         presentation?.title ?? HealthPresentation.measurementTitle(type)
@@ -57,9 +57,10 @@ struct HealthMeasurementDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, CubbyTokens.Space.sm)
                         .sunroomRowOnPhone()
-                } else if samples.isEmpty && samplesFailed {
+                } else if samples.isEmpty, let samplesError {
                     InlineLoadFailure(
-                        message: "Couldn’t load readings for this measurement."
+                        title: "readings for this measurement",
+                        diagnostic: samplesError
                     ) {
                         await loadSamples()
                     }
@@ -83,9 +84,10 @@ struct HealthMeasurementDetailView: View {
                         LoadingIndicator(label: "Loading older readings")
                             .frame(maxWidth: .infinity, alignment: .center)
                             .sunroomRowOnPhone()
-                    } else if samplesFailed {
+                    } else if let samplesError {
                         InlineLoadFailure(
-                            message: "Couldn’t load older readings."
+                            title: "older readings",
+                            diagnostic: samplesError
                         ) {
                             await loadSamples()
                         }
@@ -111,7 +113,7 @@ struct HealthMeasurementDetailView: View {
             samples = []
             cursor = nil
             more = true
-            samplesFailed = false
+            samplesError = nil
             await loadSamples()
         }
     }
@@ -185,9 +187,11 @@ struct HealthMeasurementDetailView: View {
             samples.append(contentsOf: page.samples)
             cursor = page.nextCursor
             more = cursor != nil
-            samplesFailed = false
+            samplesError = nil
         } catch {
-            if !Task.isCancelled { samplesFailed = true }
+            if !Task.isCancelled, !error.isCancellation {
+                samplesError = model.handleInlineError(error, context: "health.browse")
+            }
         }
     }
 }
@@ -205,7 +209,7 @@ private struct HealthSeriesChartSection: View {
     @State private var loadedRange: HealthDayRange?
     @State private var requestGeneration = 0
     @State private var loading = false
-    @State private var failed = false
+    @State private var seriesError: ErrorDiagnostic?
     @State private var selection = MarkSelection()
 
     private struct ChartPoint: Identifiable, Equatable {
@@ -284,9 +288,10 @@ private struct HealthSeriesChartSection: View {
             if loading && series == nil {
                 LoadingIndicator(label: "Loading \(range.accessibilityTitle)")
                     .frame(maxWidth: .infinity, minHeight: chartHeight, alignment: .center)
-            } else if failed && series == nil {
+            } else if let seriesError, series == nil {
                 InlineLoadFailure(
-                    message: "Couldn’t load the \(range.accessibilityTitle) trend."
+                    title: "the \(range.accessibilityTitle) trend",
+                    diagnostic: seriesError
                 ) {
                     await loadSeries()
                 }
@@ -418,8 +423,7 @@ private struct HealthSeriesChartSection: View {
                 )
                 .symbolSize(isSelected ? 76 : (points.count > 45 ? 18 : 30))
                 .foregroundStyle(CubbyTokens.interaction)
-                .accessibilityLabel(DatePresentation.format(point.date, as: .dateShort))
-                .accessibilityValue(HealthPresentation.formatValue(point.rawValue, unit: series?.unit))
+                .accessibilityHidden(true)
             }
         }
         .chartYScale(domain: domain)
@@ -443,8 +447,6 @@ private struct HealthSeriesChartSection: View {
                 : HealthPresentation.formatNumber($0)
         }
         .frame(height: chartHeight)
-        .accessibilityLabel("\(title), \(range.accessibilityTitle) chart")
-        .accessibilityHint(series?.label ?? "")
     }
 
     private var emptyRangeNote: some View {
@@ -471,7 +473,7 @@ private struct HealthSeriesChartSection: View {
         requestGeneration += 1
         let generation = requestGeneration
         loading = true
-        failed = false
+        seriesError = nil
         defer {
             if generation == requestGeneration { loading = false }
         }
@@ -484,13 +486,15 @@ private struct HealthSeriesChartSection: View {
             loadedSeries = PreparedSeries(result)
             loadedRange = requestedRange
         } catch {
-            guard !Task.isCancelled, generation == requestGeneration, requestedRange == range else { return }
+            guard !Task.isCancelled, !error.isCancellation, generation == requestGeneration,
+                requestedRange == range
+            else { return }
             if let apiError = error as? CubbyAPIError, apiError.status == 403 || apiError.status == 404 {
                 loadedSeries = nil
                 loadedRange = nil
                 selection.release()
             }
-            failed = true
+            seriesError = model.handleInlineError(error, context: "health.series")
         }
     }
 }
@@ -546,7 +550,7 @@ struct HealthReadingDetailView: View {
 
     @State private var provenance: HealthProvenancePresentation?
     @State private var loadingDetail = false
-    @State private var detailFailed = false
+    @State private var detailError: ErrorDiagnostic?
 
     private var readableSourceTitle: String {
         if let name = provenance?.sourceName, !name.isEmpty {
@@ -655,9 +659,10 @@ struct HealthReadingDetailView: View {
                 if loadingDetail {
                     LoadingIndicator(label: "Loading source details")
                         .sunroomRowOnPhone()
-                } else if detailFailed {
+                } else if let detailError {
                     InlineLoadFailure(
-                        message: "Couldn’t load extended provenance."
+                        title: "extended provenance",
+                        diagnostic: detailError
                     ) {
                         await loadDetail()
                     }
@@ -690,7 +695,7 @@ struct HealthReadingDetailView: View {
     private func loadDetail() async {
         guard !loadingDetail else { return }
         loadingDetail = true
-        detailFailed = false
+        detailError = nil
         defer { loadingDetail = false }
         do {
             let out = try await model.client.healthDetail(
@@ -701,7 +706,9 @@ struct HealthReadingDetailView: View {
         } catch let error as CubbyAPIError where error.status == 403 || error.status == 404 {
             if !Task.isCancelled { provenance = nil }
         } catch {
-            if !Task.isCancelled { detailFailed = true }
+            if !Task.isCancelled, !error.isCancellation {
+                detailError = model.handleInlineError(error, context: "health.detail")
+            }
         }
     }
 }

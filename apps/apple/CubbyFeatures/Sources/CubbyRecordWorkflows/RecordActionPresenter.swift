@@ -173,6 +173,8 @@ private struct RecordActionPresentation: ViewModifier {
     let onFinished: @MainActor (HeroActionPlan, HeroActionOutcome) -> Void
     let onEditorSaved: () -> Void
     @Environment(AppModel.self) private var appModel
+    @State private var lastConfirmationTitle = ""
+    @State private var lastNoticeTitle = ""
 
     private func binding<Value>(_ path: ReferenceWritableKeyPath<RecordActionPresenter, Value?>) -> Binding<
         Value?
@@ -188,7 +190,15 @@ private struct RecordActionPresentation: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let confirmationTitle = presenter?.confirmation.map { "\($0.plan.label) \($0.row.title)?" }
+        let noticeTitle = presenter?.notice
         content
+            .onChange(of: confirmationTitle) { _, next in
+                if let next { lastConfirmationTitle = next }
+            }
+            .onChange(of: noticeTitle) { _, next in
+                if let next { lastNoticeTitle = next }
+            }
             .sheet(item: binding(\.form)) { form in
                 HeroActionSheet(model: form) { outcome in
                     presenter?.finish(form.plan, outcome, appModel: appModel, onFinished: onFinished)
@@ -210,7 +220,7 @@ private struct RecordActionPresentation: ViewModifier {
                 .environment(appModel)
             }
             .confirmationDialog(
-                presenter?.confirmation.map { "\($0.plan.label) \($0.row.title)?" } ?? "",
+                confirmationTitle ?? lastConfirmationTitle,
                 isPresented: isPresented(\.confirmation), titleVisibility: .visible,
                 presenting: presenter?.confirmation
             ) { confirmation in
@@ -226,6 +236,6 @@ private struct RecordActionPresentation: ViewModifier {
                     confirmation.plan.kind == .delete
                         ? "This cannot be undone." : "This records the change now.")
             }
-            .alert(presenter?.notice ?? "", isPresented: isPresented(\.notice)) { Button("OK") {} }
+            .alert(noticeTitle ?? lastNoticeTitle, isPresented: isPresented(\.notice)) { Button("OK") {} }
     }
 }

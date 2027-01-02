@@ -1,3 +1,5 @@
+import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
+import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import type {
   IngestMessageOut,
   MessageIntakeCounts,
@@ -6,7 +8,7 @@ import type {
 } from "@cubby/schemas/message-intake";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
 import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -20,11 +22,17 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
-import { StatusText } from "~/ui/primitives/status-text";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Section } from "~/ui/surfaces/section";
@@ -36,29 +44,53 @@ import { SourceDaysChart } from "./source-days-chart";
 type Data = NonNullable<SourcesOverview["data"]>;
 
 const STATUS = {
-  queued: { label: "Queued", tone: "muted" },
-  recorded: { label: "Recorded", tone: "positive" },
-  duplicate: { label: "Duplicate", tone: "muted" },
-  unmatched: { label: "Unmatched", tone: "warning" },
-  ignored: { label: "Ignored", tone: "muted" },
-  failed: { label: "Failed", tone: "destructive" },
+  queued: { label: "Queued", stage: "waiting", phase: "active" },
+  recorded: { label: "Recorded", stage: "done", phase: "finished" },
+  duplicate: { label: "Duplicate", stage: "ended", phase: "finished" },
+  unmatched: { label: "Unmatched", stage: "needs_you", phase: "needs" },
+  ignored: { label: "Ignored", stage: "ended", phase: "finished" },
+  failed: { label: "Failed", stage: "stuck", phase: "needs" },
 } as const satisfies Record<
   MessageIntakeStatus,
-  { label: string; tone: "muted" | "positive" | "warning" | "destructive" }
+  { label: string; stage: KernelStage; phase: EntityPhase }
 >;
 
 function Status({
   status,
-  title,
+  detail,
 }: {
   status: MessageIntakeStatus;
-  title?: string;
+  detail?: string;
 }) {
-  const { label, tone } = STATUS[status];
+  const { label, stage, phase } = STATUS[status];
+  const badge = <StateBadge option={{ label, stage }} phase={phase} />;
+  if (!detail) return badge;
+  const tone = status === "failed" ? "text-destructive" : "text-warning-ink";
   return (
-    <StatusText tone={tone} title={title}>
-      {label}
-    </StatusText>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {badge}
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className={tone}
+              aria-label="View intake error details"
+            />
+          }
+        >
+          Details
+        </PopoverTrigger>
+        <PopoverContent className="w-80 text-xs">
+          <p className={`font-medium ${tone}`}>Intake detail</p>
+          <p className="break-words whitespace-pre-wrap text-foreground">
+            {detail}
+          </p>
+        </PopoverContent>
+      </Popover>
+    </span>
   );
 }
 
@@ -124,7 +156,7 @@ function Result({ result }: { result: IngestMessageOut }) {
         </p>
       ) : null}
       {result.preview ? (
-        <pre className="overflow-x-auto rounded-sm bg-muted p-2 font-mono text-xs whitespace-pre-wrap">
+        <pre className="overflow-x-auto rounded-well bg-well p-3 font-mono text-xs whitespace-pre-wrap">
           {result.preview}
         </pre>
       ) : null}
@@ -134,6 +166,9 @@ function Result({ result }: { result: IngestMessageOut }) {
 
 /** Paste a synthetic text and see what intake would do, then send it for real. */
 function TestMessage() {
+  const fieldId = useId();
+  const senderId = `${fieldId}-sender`;
+  const contentId = `${fieldId}-content`;
   const [sender, setSender] = useState("");
   const [content, setContent] = useState("");
   const send = useMutation({
@@ -165,9 +200,9 @@ function TestMessage() {
     <Disclosure summary="Test a message">
       <Stack gap="sm" className="max-w-2xl">
         <div className="grid gap-1">
-          <Label htmlFor="message-intake-sender">Sender</Label>
+          <Label htmlFor={senderId}>Sender</Label>
           <Input
-            id="message-intake-sender"
+            id={senderId}
             value={sender}
             placeholder="A shortcode such as 12345"
             onChange={(event) => {
@@ -177,9 +212,9 @@ function TestMessage() {
           />
         </div>
         <div className="grid gap-1">
-          <Label htmlFor="message-intake-content">Message</Label>
+          <Label htmlFor={contentId}>Message</Label>
           <Textarea
-            id="message-intake-content"
+            id={contentId}
             value={content}
             rows={4}
             placeholder="Paste a synthetic carrier text or Toast receipt link"
@@ -189,7 +224,7 @@ function TestMessage() {
             }}
           />
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
             variant="outline"
@@ -209,6 +244,9 @@ function TestMessage() {
           >
             Send for real
           </Button>
+          <Description size="xs">
+            Send for real creates live intake records.
+          </Description>
         </div>
         {currentResult ? <Result result={currentResult} /> : null}
       </Stack>
@@ -259,7 +297,7 @@ const messageColumns = (scope: MemberScope) =>
           <OwnedValue scope={scope} owners={row.original.ledgerPartyId}>
             <Status
               status={row.original.status}
-              title={row.original.error ?? undefined}
+              detail={row.original.error ?? undefined}
             />
           </OwnedValue>
         ),

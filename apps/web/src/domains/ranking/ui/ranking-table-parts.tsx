@@ -35,14 +35,16 @@ export function TargetCell({ target }: { target: RankingTargetSummaryOut }) {
 export function MovementPill({ movement }: { movement: number | null }) {
   if (movement === null)
     return (
-      <span className="text-muted-foreground" aria-label="No earlier session">
-        —
+      <span className="text-muted-foreground">
+        <span aria-hidden>—</span>
+        <span className="sr-only">No earlier session</span>
       </span>
     );
   if (movement === 0)
     return (
-      <span className="text-2xs text-muted-foreground" aria-label="No change">
-        —
+      <span className="text-2xs text-muted-foreground">
+        <span aria-hidden>—</span>
+        <span className="sr-only">No change</span>
       </span>
     );
   const up = movement > 0;

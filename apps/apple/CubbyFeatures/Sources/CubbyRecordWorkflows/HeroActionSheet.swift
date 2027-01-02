@@ -26,7 +26,7 @@ struct HeroActionSheet: View {
                 inputSection
                 previewSection
                 if let message = model.errorMessage {
-                    Section { Text(message).foregroundStyle(CubbyTokens.destructive) }
+                    Section { ActionFailureNotice(message: message) }
                 }
             }
             .navigationTitle(model.plan.label)
@@ -39,6 +39,7 @@ struct HeroActionSheet: View {
                         draftDismissal.request(
                             isDirty: model.hasEdits, isSaving: model.isRunning, dismiss: dismiss)
                     }
+                    .keyboardShortcut(.cancelAction)
                     .disabled(model.isRunning)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -56,7 +57,8 @@ struct HeroActionSheet: View {
                 }
             }
             .draftDismissal(
-                $draftDismissal, isDirty: model.hasEdits, isSaving: model.isRunning
+                $draftDismissal, isDirty: model.hasEdits, isSaving: model.isRunning,
+                confirmInteractiveDismissal: true
             ) { dismiss() }
             .confirmationDialog(
                 "\(model.plan.label) \(model.row.title)?", isPresented: $confirming, titleVisibility: .visible
@@ -148,7 +150,7 @@ struct HeroActionSheet: View {
 
     @ViewBuilder private func amountControl(key: String, label: String, icon: CubbyIcon) -> some View {
         LabeledContent {
-            TextField(label, value: amountValueBinding(key), format: .number, prompt: Text("0"))
+            TextField(label, value: amountValueBinding(key), format: .number, prompt: Text("Required"))
                 .multilineTextAlignment(.trailing)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
@@ -239,7 +241,7 @@ struct HeroActionSheet: View {
                     advisory.message,
                     icon: advisory.isDestructive ? .error : .warning
                 )
-                .foregroundStyle(advisory.isDestructive ? CubbyTokens.destructive : CubbyTokens.warning)
+                .foregroundStyle(advisory.isDestructive ? CubbyTokens.destructive : CubbyTokens.warningInk)
             }
         }
         if case .deleteImpact(let impact)? = model.preview {

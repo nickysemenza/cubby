@@ -170,14 +170,16 @@ package struct EntityDetailView: View {
         if developerOverlays, let row = model?.row {
             ToolbarItem { copyDiagnosticsButton(row: row, fetchedAt: model?.fetchedAt) }
         }
-        if model?.row != nil {
-            ToolbarItem(placement: .principal) {
-                Text(descriptor.singular)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
+        #if os(iOS)
+            if model?.row != nil {
+                ToolbarItem(placement: .principal) {
+                    Text(descriptor.singular)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                }
             }
-        }
+        #endif
         if let row = model?.row {
             if canEdit(row) {
                 ToolbarItem(placement: .primaryAction) {

@@ -331,10 +331,12 @@ function FormulaRow({
     <TableRow
       onPointerEnter={() => ctx.onHighlight(line.linePath)}
       onPointerLeave={() => ctx.onHighlight(null)}
+      onFocus={() => ctx.onHighlight(line.linePath)}
+      onBlur={() => ctx.onHighlight(null)}
       className={cn(
         "border-border text-sm",
         highlighted && "bg-primary/5",
-        line.excluded && "text-muted-foreground line-through opacity-60",
+        line.excluded && "bg-well/40 text-muted-foreground line-through",
       )}
     >
       <TableCell className="h-auto py-1.5 pl-0 whitespace-normal">
@@ -552,7 +554,7 @@ export function ScalingPill({
       }
       title={isBase ? "100% scaling base" : "Set as 100% base"}
       className={cn(
-        "cursor-pointer rounded-chip border px-1.5 font-mono text-xs tabular-nums transition-colors duration-(--brand-motion-fast) ease-cozy",
+        "relative cursor-pointer rounded-chip border px-1.5 font-mono text-xs tabular-nums transition-colors duration-(--brand-motion-fast) ease-cozy focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3",
         isBase
           ? "border-primary/40 bg-primary/10 font-medium text-primary"
           : "border-transparent hover:border-hairline-strong hover:text-primary",
@@ -634,8 +636,10 @@ function FormulaTable({
                     ctx={ctx}
                     leading={
                       child ? (
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="icon-xs"
                           aria-expanded={isOpen}
                           aria-label={`${isOpen ? "Collapse" : "Expand"} ${line.name}`}
                           onClick={() =>
@@ -643,15 +647,16 @@ function FormulaTable({
                               toggleInSet(prev, row.linePath),
                             )
                           }
-                          className="-ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded-control text-muted-foreground hover:bg-well hover:text-foreground"
+                          className="-ml-1 size-5 shrink-0 text-muted-foreground"
                         >
                           <ChevronRightIcon
+                            aria-hidden
                             className={cn(
-                              "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy",
+                              "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
                               isOpen && "rotate-90",
                             )}
                           />
-                        </button>
+                        </Button>
                       ) : null
                     }
                     trailing={
@@ -866,7 +871,9 @@ export function RecipeFormulaView({
         >
           <span className="font-mono tabular-nums">100%</span>
           <span>=</span>
-          <span className="min-w-0 truncate text-foreground">{baseName}</span>
+          <span title={baseName} className="min-w-0 truncate text-foreground">
+            {baseName}
+          </span>
           {pickedBaseId !== null && baseId !== defaultBaseId ? (
             <>
               <span aria-hidden>·</span>

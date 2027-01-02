@@ -58,15 +58,15 @@ function progressLabelParts(value: ProgressValue): {
       ? ` ${value.unit}`
       : ` of ${formatCount(value.total)} ${value.unit}`;
   const statusParts = [
-    value.failed ? `${value.failed} failed` : null,
-    value.stalled ? `${value.stalled} stalled` : null,
+    value.failed ? `${formatCount(value.failed)} failed` : null,
+    value.stalled ? `${formatCount(value.stalled)} stalled` : null,
   ].filter(Boolean);
   const statusSuffix =
     statusParts.length > 0 ? ` · ${statusParts.join(" · ")}` : "";
   return {
     countTail,
     statusSuffix,
-    fullText: `${value.done}${countTail}${statusSuffix}`,
+    fullText: `${formatCount(value.done)}${countTail}${statusSuffix}`,
   };
 }
 
@@ -142,7 +142,7 @@ function Track({
         <span
           key={state}
           className={cn("h-full min-w-0 basis-0", drawClass(state, paused))}
-          title={count+" "+state+" of "+total}
+          title={`${formatCount(count)} ${state} of ${formatCount(total)}`}
           style={{ flexGrow: count }}
         />
       ))}
@@ -237,7 +237,9 @@ export function ProgressMeter({
         >
           {label ?? (
             <>
-              <b className="font-medium text-foreground">{value.done}</b>
+              <b className="font-medium text-foreground">
+                {formatCount(value.done)}
+              </b>
               {countTail}
             </>
           )}

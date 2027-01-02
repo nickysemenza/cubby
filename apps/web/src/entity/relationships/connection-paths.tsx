@@ -36,7 +36,10 @@ export function ConnectionRoute({ paths }: { paths: ConnectedItem["paths"] }) {
   const route = connectionRoute(paths) ?? "Direct connection";
   const label = paths.length > 1 ? `${route} · ${paths.length} paths` : route;
   return (
-    <span className="block max-w-full truncate text-muted-foreground">
+    <span
+      className="block max-w-full truncate text-muted-foreground"
+      title={label}
+    >
       {label}
     </span>
   );
@@ -68,7 +71,14 @@ export function ConnectionPaths({
               >
                 {index > 0 ? (
                   <span className="text-muted-foreground">
-                    {node.via ? `→ ${node.via.label} →` : "→"}
+                    {node.via ? (
+                      <>
+                        <span aria-hidden="true">→</span> {node.via.label}{" "}
+                        <span aria-hidden="true">→</span>
+                      </>
+                    ) : (
+                      <span aria-hidden="true">→</span>
+                    )}
                   </span>
                 ) : null}
                 <GraphRecordLink node={node} />

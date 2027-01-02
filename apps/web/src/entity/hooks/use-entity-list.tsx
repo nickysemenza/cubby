@@ -1186,8 +1186,11 @@ export function useEntityList<
             group.path.at(-1) === "finished" &&
             hidesOlder &&
             recentDays ? (
-              <span className="text-muted-foreground">
-                last {recentDays === 1 ? "24 hours" : `${recentDays} days`}
+              <span className="text-muted-foreground tabular-nums">
+                last{" "}
+                {recentDays === 1
+                  ? "24 hours"
+                  : `${formatCount(recentDays)} days`}
               </span>
             ) : null}
             <ListEvidenceSummary

@@ -12,7 +12,7 @@
     <header class="topbar">
       <span id="connection-dot" class="status-dot" aria-hidden="true"></span>
       <h1>Cubby</h1>
-      <span id="connection-status" class="sr-only" role="status"
+      <span id="connection-status" class="status-label" role="status"
         >Checking…</span
       >
       <button
@@ -43,7 +43,32 @@
       </button>
     </header>
     <main>
-      <p id="connect-error" role="alert" hidden></p>
+      <div id="connect-error-banner" class="error-banner" role="alert" hidden>
+        <svg
+          class="error-icon"
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+          width="14"
+          height="14"
+        >
+          <path
+            d="M8 2.2 14.2 13H1.8L8 2.2ZM8 6v3.5M8 11.4v.2"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <p id="connect-error" hidden></p>
+        <button
+          id="connect-error-dismiss"
+          class="secondary error-dismiss"
+          type="button"
+        >
+          Dismiss
+        </button>
+      </div>
       <aside
         id="verification"
         aria-label="Site verification"
@@ -246,9 +271,26 @@
             </form>
           </li>
           <li id="disconnect-row" hidden>
-            <button id="disconnect" class="secondary" type="button">
+            <button id="disconnect" class="destructive" type="button">
               Disable this browser
             </button>
+            <div id="disconnect-confirm" class="actions" hidden>
+              <span class="muted">Disconnect this browser from Cubby?</span>
+              <button
+                id="disconnect-confirm-yes"
+                class="destructive"
+                type="button"
+              >
+                Yes, disable
+              </button>
+              <button
+                id="disconnect-confirm-cancel"
+                class="secondary"
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
           </li>
         </ul>
         <p class="muted">Build <span id="build">__CUBBY_BUILD__</span></p>

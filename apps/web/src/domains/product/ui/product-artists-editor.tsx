@@ -19,6 +19,7 @@ import { EditIcon } from "~/ui/icons/edit.gen";
 import { Alert } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
@@ -90,26 +91,29 @@ function ArtistDraftEditorBody({
   return (
     <Stack gap="sm">
       {draft.length > 0 ? (
-        <Row wrap gap="xs">
+        <Row wrap gap="xs" className="pointer-coarse:gap-3">
           {draft.map((item) => (
             <span
               key={item.id}
-              className="inline-flex h-6 items-center gap-1 rounded-chip border border-border bg-well pr-1 pl-2 text-xs font-medium text-foreground"
+              className="inline-flex min-h-6 items-center gap-1 rounded-chip border border-border bg-well pr-0.5 pl-2 text-xs font-medium text-foreground"
             >
               <span
                 aria-hidden="true"
                 className="size-1.5 shrink-0 rounded-full bg-domain-plan"
               />
               <span className="max-w-44 truncate">{item.name}</span>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-xs"
+                mobileSize="touch"
                 disabled={disabled}
                 onClick={() => onRemove(item.id)}
                 aria-label={`Remove ${item.name}`}
-                className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-fill-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                className="size-6 rounded-sm text-muted-foreground hover:bg-fill-2 hover:text-foreground"
               >
                 <CloseIcon className="size-3" />
-              </button>
+              </Button>
             </span>
           ))}
         </Row>
@@ -122,7 +126,7 @@ function ArtistDraftEditorBody({
       <EntityReferencePicker
         entity="artist"
         label="Add artist"
-        placeholder="Search or create artist..."
+        placeholder="Search or create artist…"
         creatable
         disabled={disabled}
         value={null}
@@ -304,7 +308,7 @@ export function ProductArtistsField({
             pending={isPending}
             primary={{
               label: "Save",
-              pendingLabel: "Saving...",
+              pendingLabel: "Saving…",
               pending: isPending,
               disabled: !dirty,
               onClick: handleSave,
@@ -370,7 +374,7 @@ export function ProductArtistsField({
                 disabled={!dirty || isPending}
                 onClick={handleSave}
               >
-                {isPending ? "Saving..." : "Save"}
+                {isPending ? "Saving…" : "Save"}
               </Button>
             </Row>
           </PopoverContent>
@@ -460,7 +464,7 @@ export function ProductArtistsDialog({
       pending={isPending}
       primary={{
         label: "Save",
-        pendingLabel: "Saving...",
+        pendingLabel: "Saving…",
         pending: isPending,
         disabled: !dirty,
         onClick: () => {
@@ -470,19 +474,12 @@ export function ProductArtistsDialog({
       }}
     >
       {!ready && detailQuery.isError ? (
-        <Stack gap="sm">
-          <Alert variant="destructive">
-            {getErrorMessage(detailQuery.error)}
-          </Alert>
-          <Button
-            type="button"
-            size="sm"
-            disabled={detailQuery.isFetching}
-            onClick={() => void detailQuery.refetch()}
-          >
-            Retry loading artists
-          </Button>
-        </Stack>
+        <InlineLoadFailure
+          title="linked artists"
+          error={detailQuery.error}
+          isRetrying={detailQuery.isFetching}
+          onRetry={() => void detailQuery.refetch()}
+        />
       ) : !ready ? (
         <LoadingLine label="Loading linked artists…" />
       ) : (

@@ -19,7 +19,7 @@ function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
     <SheetPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-foreground/20 backdrop-blur-[2px] transition-opacity duration-(--brand-motion-fast) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-ending-style:opacity-0 data-starting-style:opacity-0",
+        "fixed inset-0 z-50 bg-foreground/20 backdrop-blur-[2px] transition-opacity duration-(--brand-motion-fast) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-opacity",
         className,
       )}
       {...props}
@@ -53,12 +53,13 @@ function SheetContent({
         className={cn(
           popoverElevationClassName,
           "bg-sheet text-foreground fixed z-50 flex min-w-0 max-w-full flex-col overflow-x-clip overscroll-contain bg-clip-padding text-sm/relaxed outline-none",
-          "transition-[opacity,transform,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit)",
+          "transition-[opacity,transform,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit) motion-reduce:transition-opacity",
           "data-starting-style:opacity-0 data-ending-style:opacity-0",
-          "data-[side=right]:data-starting-style:translate-x-10 data-[side=right]:data-ending-style:translate-x-10",
-          "data-[side=left]:data-starting-style:-translate-x-10 data-[side=left]:data-ending-style:-translate-x-10",
-          "data-[side=top]:data-starting-style:-translate-y-10 data-[side=top]:data-ending-style:-translate-y-10",
-          "data-[side=bottom]:data-starting-style:translate-y-10 data-[side=bottom]:data-ending-style:translate-y-10",
+          "motion-safe:data-[side=right]:data-starting-style:translate-x-10 motion-safe:data-[side=right]:data-ending-style:translate-x-10",
+          "motion-safe:data-[side=left]:data-starting-style:-translate-x-10 motion-safe:data-[side=left]:data-ending-style:-translate-x-10",
+          "motion-safe:data-[side=top]:data-starting-style:-translate-y-10 motion-safe:data-[side=top]:data-ending-style:-translate-y-10",
+          "motion-safe:data-[side=bottom]:data-starting-style:translate-y-10 motion-safe:data-[side=bottom]:data-ending-style:translate-y-10",
+          "motion-reduce:data-starting-style:translate-0 motion-reduce:data-ending-style:translate-0",
           variant === "floating"
             ? "top-3 right-3 bottom-3 h-auto w-[44vw] max-w-[calc(100vw-1.5rem)] min-w-[min(22.5rem,calc(100vw-1.5rem))] overflow-hidden rounded-tray border border-hairline-strong max-md:inset-0 max-md:h-full max-md:w-screen max-md:max-w-none max-md:rounded-none max-md:border-0"
             : cn(
@@ -81,7 +82,7 @@ function SheetContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-2 right-2 max-md:min-h-11 max-md:min-w-11"
+                className="absolute top-2 right-2"
                 size="icon-sm"
               />
             }
@@ -296,7 +297,7 @@ function SheetDetentContent({
                 onPointerCancel={resetDrag}
                 onLostPointerCapture={resetDrag}
                 onKeyDown={onKeyDown}
-                className="flex h-6 shrink-0 cursor-grab touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
+                className="relative flex h-6 shrink-0 cursor-grab touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
               >
                 <span
                   aria-hidden
@@ -327,7 +328,7 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
     <SheetPrimitive.Title
       data-slot="sheet-title"
       className={cn(
-        "text-foreground-strong font-heading text-lg font-[650] tracking-[-0.02em]",
+        "text-foreground-strong font-heading text-lg/6 font-semibold tracking-[-0.02em]",
         className,
       )}
       {...props}

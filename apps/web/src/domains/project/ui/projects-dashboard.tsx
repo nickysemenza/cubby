@@ -34,7 +34,11 @@ import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
-import { formatCurrency, formatPercent } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatPercent,
+} from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { EChartBulletBar } from "~/ui/data-ink/spark-echarts";
@@ -299,7 +303,7 @@ function OverviewView({
               : `up to ${formatCurrency(data.summary.estimateUpperTotal)}`,
             data.summary.estimateCoverage.projectsWithEstimate <
             data.summary.estimateCoverage.projectsInScope
-              ? `covers ${data.summary.estimateCoverage.projectsWithEstimate} of ${data.summary.estimateCoverage.projectsInScope} projects`
+              ? `covers ${formatCount(data.summary.estimateCoverage.projectsWithEstimate)} of ${formatCount(data.summary.estimateCoverage.projectsInScope)} projects`
               : null,
           ]
             .filter((part) => part !== null)
@@ -561,7 +565,7 @@ function ProjectCard({
         <Link
           to={entities.project.routes.detail}
           params={entityDetailParams(project.id)}
-          className="inline-flex max-w-full min-w-0 items-center gap-2"
+          className="inline-flex max-w-full min-w-0 items-center gap-2 outline-none after:absolute after:inset-0 focus-visible:after:rounded-sheet focus-visible:after:ring-2 focus-visible:after:ring-ring"
         >
           <RecordEmoji
             entity="project"
@@ -593,11 +597,7 @@ function ProjectCard({
           {spent != null && spent !== 0 && (
             <Badge
               variant={
-                hasEstimate
-                  ? overBudget
-                    ? "destructive"
-                    : "positive"
-                  : "outline"
+                hasEstimate ? (overBudget ? "urgency" : "positive") : "outline"
               }
             >
               <WalletIcon className="size-3" />
@@ -628,7 +628,7 @@ function ProjectCard({
       {tasks && tasks.taskCount > 0 && (
         <div
           className="mt-2 flex items-center gap-2 text-xs text-muted-foreground"
-          title={`${tasks.doneTaskCount} of ${tasks.taskCount} tasks done${
+          title={`${formatCount(tasks.doneTaskCount)} of ${formatCount(tasks.taskCount)} tasks done${
             tasks.projectCount > 0 ? ", sub-projects included" : ""
           }`}
         >
@@ -642,7 +642,8 @@ function ProjectCard({
           <FieldValueMark envelope={project.fields.rollup}>
             <span className="shrink-0">
               <span className="font-mono tabular-nums">
-                {tasks.doneTaskCount}/{tasks.taskCount}
+                {formatCount(tasks.doneTaskCount)}/
+                {formatCount(tasks.taskCount)}
               </span>{" "}
               tasks
             </span>

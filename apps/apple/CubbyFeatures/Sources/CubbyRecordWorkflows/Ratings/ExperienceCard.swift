@@ -106,6 +106,7 @@ private struct ExperienceRow: View {
     var body: some View {
         HStack(spacing: CubbyTokens.Space.md) {
             MediaCover(url: experience.photoURL, width: 36, height: 48, symbol: .product, contentMode: .fill)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(experience.product.name)
                     .font(.cubbyTitle)
@@ -358,10 +359,20 @@ private struct MyNoteEditor: View {
 /// Whole scores from 1 to 10; tapping the chosen one clears it. A recorded 8.5 stays until changed.
 struct RatingScoreGrid: View {
     @Binding var score: Double?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var rows: [ClosedRange<Int>] {
+        dynamicTypeSize.isAccessibilitySize
+            ? [1...2, 3...4, 5...6, 7...8, 9...10]
+            : [1...5, 6...10]
+    }
 
     var body: some View {
-        Grid(horizontalSpacing: CubbyTokens.Space.sm, verticalSpacing: 0) {
-            ForEach([1...5, 6...10], id: \.self) { row in
+        Grid(
+            horizontalSpacing: CubbyTokens.Space.sm,
+            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? CubbyTokens.Space.xs : 0
+        ) {
+            ForEach(rows, id: \.self) { row in
                 GridRow {
                     ForEach(row, id: \.self) { value in
                         let isOn = score == Double(value)

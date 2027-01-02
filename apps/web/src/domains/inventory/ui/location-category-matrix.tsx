@@ -272,6 +272,26 @@ function LocationCategorySliceTable({
  * collapsible location hierarchy rows crossed with top-level item category
  * columns, backed by a bottom-docked stock table slice.
  */
+function MatrixErrorBanner({
+  error,
+  retrying,
+  onRetry,
+}: {
+  error: unknown;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  if (!error) return null;
+  return (
+    <InlineLoadFailure
+      title="location × category matrix"
+      error={error}
+      isRetrying={retrying}
+      onRetry={onRetry}
+    />
+  );
+}
+
 export function LocationCategoryMatrix() {
   const [metricMode, setMetricMode] = useState<MetricMode>("entries");
   const [search, setSearch] = useState("");
@@ -497,13 +517,13 @@ export function LocationCategoryMatrix() {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Filter locations…"
-              className="h-8 w-52 min-w-36"
+              className="w-full min-w-36 sm:w-52"
               aria-label="Filter locations"
             />
             <Button
               type="button"
               size="xs"
-              variant={onlyWithStock ? "default" : "outline"}
+              variant={onlyWithStock ? "secondary" : "outline"}
               aria-pressed={onlyWithStock}
               onClick={() => setOnlyWithStock((current) => !current)}
             >
@@ -514,19 +534,18 @@ export function LocationCategoryMatrix() {
           <TreeExpandAllButton {...tree.expandAllProps} />
         </div>
 
-        {error && (
-          <InlineLoadFailure
-            error={error}
-            onRetry={() => {
-              void locationsTreeQuery.refetch();
-              void categoriesQuery.refetch();
-              void matrixQuery.refetch();
-            }}
-          />
-        )}
+        <MatrixErrorBanner
+          error={error}
+          retrying={locationsTreeQuery.isFetching || matrixQuery.isFetching}
+          onRetry={() => {
+            void locationsTreeQuery.refetch();
+            void categoriesQuery.refetch();
+            void matrixQuery.refetch();
+          }}
+        />
 
         {isLoading ? (
-          <Description>Loading location × category matrix…</Description>
+          <LoadingLine label="Loading location × category matrix…" />
         ) : (
           <Stack gap="xs">
             <RelationalMatrix
@@ -551,11 +570,7 @@ export function LocationCategoryMatrix() {
                   cell: (row) => {
                     const metric = rollup.locationTotals.get(row.id);
                     if (!metric || metric.entries === 0) {
-                      return (
-                        <span className="text-muted-foreground opacity-55">
-                          —
-                        </span>
-                      );
+                      return <span className="text-muted-foreground">—</span>;
                     }
                     return metricMode === "valuation"
                       ? formatCurrency(metric.valuationCents / 100, 0)

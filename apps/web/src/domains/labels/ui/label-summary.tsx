@@ -1,3 +1,5 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
+
 import { Description } from "~/ui/primitives/description";
 
 export function LabelSummary({
@@ -12,9 +14,9 @@ export function LabelSummary({
   const totalSlots = labelCount + skip;
   const pages = Math.ceil(totalSlots / labelsPerSheet);
   return (
-    <Description>
-      {labelCount} label{labelCount !== 1 && "s"}, {pages} page
-      {pages !== 1 && "s"}
+    <Description className="tabular-nums">
+      {countLabel(labelCount, "label", { formatted: true })},{" "}
+      {countLabel(pages, "page", { formatted: true })}
     </Description>
   );
 }

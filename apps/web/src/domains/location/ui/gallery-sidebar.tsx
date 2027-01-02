@@ -56,8 +56,8 @@ export function GallerySidebar({
           <button
             type="button"
             onClick={() => onSelect(undefined)}
-            aria-current={!selectedId ? "page" : undefined}
-            className="min-h-11 px-1 text-xs font-medium hover:underline sm:min-h-7"
+            aria-current={!selectedId ? "true" : undefined}
+            className="min-h-11 rounded-chip px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:underline aria-[current=true]:bg-fill-2 aria-[current=true]:font-semibold aria-[current=true]:text-foreground-strong sm:min-h-7"
           >
             All locations
           </button>
@@ -86,7 +86,7 @@ export function GallerySidebar({
       {!collapsed && (
         <div
           ref={outlineRef}
-          className="max-h-56 min-h-0 overflow-y-auto md:max-h-none md:flex-1"
+          className="max-h-56 min-h-0 overflow-y-auto overscroll-contain md:max-h-none md:flex-1"
         >
           {locations.length ? (
             <LocationOutline

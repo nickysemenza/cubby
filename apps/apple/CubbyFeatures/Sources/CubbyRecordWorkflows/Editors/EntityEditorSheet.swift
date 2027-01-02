@@ -12,6 +12,36 @@ import SwiftUI
 /// editors retain a read-only summary and a named web handoff. Required web-only fields keep create
 /// on web. DraftDismissalState and inline validation preserve edits until Save or explicit discard.
 /// A detail assignment action is staged only when the fresh record still offers it.
+extension View {
+    /// Inline navigation title and Cancel / Confirm toolbar shared by draft-dismissal sheets.
+    func draftSheetToolbar(
+        title: String,
+        confirmTitle: String,
+        confirmDisabled: Bool,
+        confirmAccessibilityID: String,
+        isSaving: Bool,
+        onCancel: @escaping () -> Void,
+        onConfirm: @escaping () -> Void
+    ) -> some View {
+        navigationTitle(title)
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(confirmTitle, action: onConfirm)
+                        .disabled(confirmDisabled)
+                        .accessibilityIdentifier(confirmAccessibilityID)
+                }
+            }
+    }
+}
+
 package struct ResolutionActionRequest: Hashable, Identifiable {
     package let field: String
     package let kind: FieldAssignmentAction.Kind
@@ -47,6 +77,7 @@ package struct EntityEditorSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: GenericEntityEditModel?
     @State private var networkAvailable: Bool?
     @State private var openedSession: Int?
@@ -54,6 +85,7 @@ package struct EntityEditorSheet: View {
     @State private var selections: [PhotoSelectionItem] = []
     @State private var pickedTitles: [String: String] = [:]
     @State private var uploadStatus: String?
+    @State private var uploadError: String?
     @State private var showingSources = false
     @State private var revealedSections: Set<String> = []
     @State private var resolutionNotice: String?
@@ -154,28 +186,19 @@ package struct EntityEditorSheet: View {
                     LoadingIndicator.screen()
                 }
             }
-            .navigationTitle(title)
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        draftDismissal.request(isDirty: isDirty, isSaving: isSaving, dismiss: dismiss)
-                    }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { startSave() }
-                        .disabled(
-                            !(model?.canSave(addingPhotos: !selections.isEmpty) ?? false)
-                                || !handoffRequiredFields.isEmpty
-                                || isSaving || !canSendEdits
-                        )
-                        .accessibilityIdentifier("editor.\(key.rawValue).save")
-                }
-            }
+            .draftSheetToolbar(
+                title: title,
+                confirmTitle: "Save",
+                confirmDisabled: !(model?.canSave(addingPhotos: !selections.isEmpty) ?? false)
+                    || !handoffRequiredFields.isEmpty
+                    || isSaving || !canSendEdits,
+                confirmAccessibilityID: "editor.\(key.rawValue).save",
+                isSaving: isSaving,
+                onCancel: {
+                    draftDismissal.request(isDirty: isDirty, isSaving: isSaving, dismiss: dismiss)
+                },
+                onConfirm: startSave
+            )
         }
         .nativeSheet(.editor)
         .draftDismissal(
@@ -338,16 +361,18 @@ package struct EntityEditorSheet: View {
             {
                 if let suggestion = photoDaySuggestion(model) {
                     Section {
-                        // display-format-ok: camera time
-                        Button("Use photo date: \(suggestion.formatted(date: .abbreviated, time: .omitted))")
-                        {
-                            model.draft["observedOn"] = .string(PlainDate(suggestion).rawValue)
+                        let dayString = PlainDate(suggestion, in: HouseholdDay.timeZone).rawValue
+                        Button(
+                            "Use photo date: \(DatePresentation.format(day: dayString, as: .dateShort) ?? dayString)"
+                        ) {
+                            model.draft["observedOn"] = .string(dayString)
                         }
                     }
                 }
                 EntityImageBlock(
                     model: model, selections: Self.photoSelectionBinding($selections, model: model),
-                    uploadStatus: uploadStatus, disabled: isSaving)
+                    uploadStatus: uploadStatus, uploadError: uploadError,
+                    onRetryUpload: { startSave() }, disabled: isSaving)
             }
         }
         .formStyle(.grouped)
@@ -369,7 +394,11 @@ package struct EntityEditorSheet: View {
             if !fields.isEmpty {
                 let rows = ForEach(fieldRows) { row in
                     if row.fields.count == 2 {
-                        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+                        let layout =
+                            dynamicTypeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
+                            : AnyLayout(HStackLayout(alignment: .top, spacing: CubbyTokens.Space.md))
+                        layout {
                             ForEach(row.fields, id: \.key) { field in
                                 editorField(field, model: model, stackedNumber: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,12 +572,15 @@ package struct EntityEditorSheet: View {
         guard let field = model.visibleFields.first(where: { $0.key == "observedOn" }), field.kind == .date,
             let first = selections.first?.capturedAt
         else { return nil }
-        let calendar = Calendar.current
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = HouseholdDay.timeZone
         guard
             selections.allSatisfy({ $0.capturedAt.map { calendar.isDate($0, inSameDayAs: first) } ?? false })
         else { return nil }
         let day = calendar.startOfDay(for: first)
-        if let current = model.draft["observedOn"]?.stringValue, current == PlainDate(day).rawValue {
+        if let current = model.draft["observedOn"]?.stringValue,
+            current == PlainDate(day, in: HouseholdDay.timeZone).rawValue
+        {
             return nil
         }
         return day
@@ -637,13 +669,16 @@ package struct EntityEditorSheet: View {
         else { return }
         if !selections.isEmpty {
             isUploading = true
+            uploadError = nil
             defer { isUploading = false }
             do {
                 try await uploadSelections(into: model)
             } catch is CancellationError {
+                uploadStatus = nil
                 return
             } catch {
-                uploadStatus = "Couldn't upload photos: \(error.userMessage)"
+                uploadStatus = nil
+                uploadError = error.userMessage
                 Diagnostics.report(error, context: "editor.upload")
                 return
             }

@@ -1,6 +1,7 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
 
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
+import { formatCount } from "~/lib/number-format";
 import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 
@@ -37,7 +38,10 @@ export function ProjectPortfolioAnalyticsView({
               sections: data.blocks.map((block, index) => ({
                 id: `portfolio-${index}`,
                 title:
-                  "title" in block ? (block.title ?? "Portfolio") : "Portfolio",
+                  ("title" in block ? block.title : undefined) ??
+                  (data.blocks.length > 1
+                    ? `Portfolio section ${formatCount(index + 1)}`
+                    : "Portfolio"),
                 content: (
                   <ReportBlocks
                     blocks={[

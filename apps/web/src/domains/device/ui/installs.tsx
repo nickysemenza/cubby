@@ -10,6 +10,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
+import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { createEntityDisplayColumns } from "~/entity/display/entity-display";
@@ -33,9 +34,11 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { RecordDot, type RecordDotState } from "~/ui/domain/record-list";
-import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Switch } from "~/ui/primitives/switch";
@@ -110,6 +113,32 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({
     ...device.setAllPaused.mutationOptions(),
     onSuccess: invalidate,
   });
+
+  const runSetAllPaused = useCallback(
+    (remotePaused: boolean) => {
+      setAllPaused.mutate(
+        { deviceId: deviceCode, remotePaused },
+        {
+          onSuccess: () => {
+            toast.success(
+              remotePaused ? "Paused all installs." : "Resumed all installs.",
+              {
+                action: {
+                  label: "Undo",
+                  onClick: () =>
+                    setAllPaused.mutate({
+                      deviceId: deviceCode,
+                      remotePaused: !remotePaused,
+                    }),
+                },
+              },
+            );
+          },
+        },
+      );
+    },
+    [deviceCode, setAllPaused],
+  );
 
   const updateInstall = useMutation({
     ...entityMutationOptionsFactory("deviceInstall", "update")(),
@@ -199,18 +228,18 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({
                   const displayName =
                     fieldValueOf(install.fields.displayName) ?? installCode;
                   return (
-                    <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-                      <span>{install.remotePaused ? "Paused" : "Active"}</span>
+                    <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
                       <Switch
                         size="sm"
-                        checked={!install.remotePaused}
+                        checked={Boolean(install.remotePaused)}
                         disabled={pausePending}
                         aria-label={`${install.remotePaused ? "Resume" : "Pause"} ${displayName}`}
-                        onCheckedChange={(active) =>
-                          handleToggleInstall(installCode, !active)
+                        onCheckedChange={(paused) =>
+                          handleToggleInstall(installCode, paused)
                         }
                       />
-                    </label>
+                      <span>{install.remotePaused ? "Paused" : "Active"}</span>
+                    </span>
                   );
                 },
               }),
@@ -254,12 +283,7 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({
               variant="outline"
               size="sm"
               disabled={setAllPaused.isPending}
-              onClick={() =>
-                setAllPaused.mutate({
-                  deviceId: deviceCode,
-                  remotePaused: true,
-                })
-              }
+              onClick={() => runSetAllPaused(true)}
             >
               Pause all
             </Button>
@@ -269,12 +293,7 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({
               variant="outline"
               size="sm"
               disabled={setAllPaused.isPending}
-              onClick={() =>
-                setAllPaused.mutate({
-                  deviceId: deviceCode,
-                  remotePaused: false,
-                })
-              }
+              onClick={() => runSetAllPaused(false)}
             >
               Resume all
             </Button>
@@ -283,14 +302,16 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({
       )}
       {(
         [
-          ["all-installs", setAllPaused.error],
-          ["one-install", updateInstall.error],
+          ["all-installs", "Couldn't update installs", setAllPaused.error],
+          ["one-install", "Couldn't update install", updateInstall.error],
         ] as const
-      ).map(([scope, mutationError]) =>
+      ).map(([scope, title, mutationError]) =>
         mutationError ? (
-          <Alert key={scope} variant="destructive">
-            <AlertDescription>{mutationError.message}</AlertDescription>
-          </Alert>
+          <ActionFailureNotice
+            key={scope}
+            title={title}
+            error={mutationError}
+          />
         ) : null,
       )}
       {isLoading ? (

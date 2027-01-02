@@ -218,7 +218,8 @@ it("names the sheet action as hiding all copies and invokes it with the shortcod
     name: "Hide all copies of Sample product",
   });
   expect(cells).toHaveLength(2);
+  expect(cells[0]?.tagName).toBe("BUTTON");
   expect(cells[0]).not.toHaveAttribute("aria-pressed");
-  fireEvent.keyDown(cells[0]!, { key: " " });
+  fireEvent.click(cells[0]!);
   expect(toggle).toHaveBeenCalledWith(item.shortcode);
 });

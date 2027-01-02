@@ -171,7 +171,8 @@ struct DiaryEntryReviewRelinkFields: View {
                 Text(row.name)
                 Text(
                     DiaryEntryReviewFormat.context(
-                        row.date.rawValue, row.mealType?.rawValue.capitalized,
+                        DatePresentation.format(day: row.date.rawValue, as: .dateShort) ?? row.date.rawValue,
+                        row.mealType?.rawValue.capitalized,
                         DiaryEntryReviewFormat.amount(row.amount))
                 )
                 .font(.subheadline)

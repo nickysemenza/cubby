@@ -348,7 +348,10 @@ export function ImagePreviewCard({
             </div>
           )}
           {meta != null && meta !== "" && (
-            <div className="truncate text-2xs leading-tight text-muted-foreground/75">
+            <div
+              title={typeof meta === "string" ? meta : undefined}
+              className="truncate text-2xs leading-tight text-muted-foreground"
+            >
               {meta}
             </div>
           )}

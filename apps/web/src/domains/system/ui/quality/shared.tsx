@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { formatCount, formatPercent } from "~/lib/number-format";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 
 export type QualityData = NonNullable<QualityOverview["data"]>;
 
@@ -16,13 +17,16 @@ const DASH = <span className="text-muted-foreground">—</span>;
 
 /** A count; zero reads muted so the eye lands on the non-zero cells. */
 export function Count({ value, tone }: { value: number; tone?: "warning" }) {
+  const warn = value > 0 && tone === "warning";
   return (
     <span
       className={cn(
+        "inline-flex items-center justify-end gap-1",
         value === 0 && "text-muted-foreground",
-        value > 0 && tone === "warning" && "text-warning-ink",
+        warn && "text-warning-ink",
       )}
     >
+      {warn ? <WarningIcon aria-hidden className="size-3 shrink-0" /> : null}
       {formatCount(value)}
     </span>
   );

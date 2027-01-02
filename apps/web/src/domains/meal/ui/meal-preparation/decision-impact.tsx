@@ -17,6 +17,7 @@ import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { scaleTotals } from "~/lib/nutrition-estimates";
 import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -170,6 +171,8 @@ export function PreparationDecisionImpact(props: DecisionImpactProps) {
       batch={batch}
       isRefreshing={preparation.isFetching}
       loadFailed={preparation.isError}
+      loadError={preparation.error}
+      onRetryLoad={() => void preparation.refetch()}
       refresh={async () => {
         const current = await meal.getPreparations.call({
           mealId: request.mealId,
@@ -185,7 +188,12 @@ export function PreparationDecisionImpact(props: DecisionImpactProps) {
       {preparation.isFetching ? (
         <LoadingLine label="Loading batch portions…" />
       ) : (
-        <p>Could not load this batch.</p>
+        <InlineLoadFailure
+          title="this batch"
+          error={preparation.error}
+          isRetrying={preparation.isFetching}
+          onRetry={() => void preparation.refetch()}
+        />
       )}
       <Button type="button" variant="ghost" onClick={onDismiss}>
         Cancel
@@ -198,6 +206,8 @@ function CostingImpact({
   batch,
   isRefreshing,
   loadFailed,
+  loadError,
+  onRetryLoad,
   refresh,
   request,
   onDismiss,
@@ -206,6 +216,8 @@ function CostingImpact({
   batch: MealPreparation;
   isRefreshing: boolean;
   loadFailed: boolean;
+  loadError: unknown;
+  onRetryLoad: () => void;
   refresh: () => Promise<MealPreparation | undefined>;
 }) {
   const costing = useQuery({
@@ -288,7 +300,15 @@ function CostingImpact({
             The batch’s choices changed. Cancel this preview and choose again.
           </output>
         ) : costing.isError || loadFailed ? (
-          <output>Could not load the nutrition preview.</output>
+          <InlineLoadFailure
+            title="the nutrition preview"
+            error={costing.error ?? loadError}
+            isRetrying={costing.isFetching || isRefreshing}
+            onRetry={() => {
+              if (costing.isError) void costing.refetch();
+              if (loadFailed) onRetryLoad();
+            }}
+          />
         ) : next ? (
           <>
             {showServing && showDensity && (

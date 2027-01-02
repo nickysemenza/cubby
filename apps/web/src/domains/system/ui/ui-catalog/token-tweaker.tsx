@@ -329,11 +329,17 @@ function HexColorCell({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? value;
+  const invalid =
+    draft !== null && draft.trim().length > 0 && normalizeHex(draft) === null;
   return (
     <div
       className={cn(
-        "flex w-[4.75rem] items-center gap-1 rounded-chip border bg-sheet px-1 py-0.5",
-        changed ? "border-link" : "border-border",
+        "flex w-24 items-center gap-1.5 rounded-chip border bg-sheet px-1 py-0.5",
+        invalid
+          ? "border-destructive"
+          : changed
+            ? "border-link"
+            : "border-border",
       )}
     >
       <input
@@ -344,11 +350,12 @@ function HexColorCell({
           setDraft(null);
           onPick(event.target.value);
         }}
-        className="size-4 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+        className="size-6 shrink-0 cursor-pointer border-0 bg-transparent p-0"
       />
       <input
         type="text"
         aria-label={`${role} ${scheme} hex`}
+        aria-invalid={invalid || undefined}
         value={shown.replace(/^#/, "")}
         maxLength={7}
         spellCheck={false}

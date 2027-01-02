@@ -31,9 +31,18 @@ export function RecordBucketLabel({
       {record ? (
         <RecordEmoji entity={entity} emoji={emoji} size={size} />
       ) : (
-        <span aria-hidden="true" className="shrink-0" style={{ width: size }} />
+        <span
+          aria-hidden="true"
+          className="shrink-0"
+          style={{ width: size, height: size }}
+        />
       )}
-      <span className="min-w-0 truncate">{children}</span>
+      <span
+        className="min-w-0 truncate"
+        title={typeof children === "string" ? children : undefined}
+      >
+        {children}
+      </span>
     </span>
   );
 }
@@ -70,7 +79,9 @@ export function RecordChartLabel({
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
       <RecordEmoji entity={entity} emoji={identity.emoji} size={12} />
-      <span className="truncate">{identity.name}</span>
+      <span className="truncate" title={identity.name}>
+        {identity.name}
+      </span>
     </span>
   );
 }

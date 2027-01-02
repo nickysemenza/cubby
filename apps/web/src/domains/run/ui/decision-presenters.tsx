@@ -11,15 +11,15 @@ import { z } from "zod";
 
 import type { RunDecision } from "~/contracts/run-detail.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { formatInstant } from "~/lib/date-format";
+import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { FailureIcon } from "~/ui/icons/failure.gen";
 import { MoveDownIcon } from "~/ui/icons/move-down.gen";
 import { MoveUpIcon } from "~/ui/icons/move-up.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { Panel } from "~/ui/surfaces/panel";
 import { SidePanelSection } from "~/ui/surfaces/side-panel";
 
 import { humanizeKey } from "../humanize-key";
@@ -182,11 +182,14 @@ const genericPresenter = (family: SuggestionFamily): DecisionPresenter => ({
       id: "summary",
       header: "Judgment",
       value: (row) => summaryOf(row.judgment),
-      cell: (row) => (
-        <span className="block max-w-[28rem] truncate">
-          {summaryOf(row.judgment)}
-        </span>
-      ),
+      cell: (row) => {
+        const text = summaryOf(row.judgment);
+        return (
+          <span title={text} className="block max-w-[28rem] truncate">
+            {text}
+          </span>
+        );
+      },
     },
     {
       id: "producer",
@@ -380,12 +383,12 @@ function TransferEvidence({ row }: { row: RunDecision }) {
     ],
     [
       "Date",
-      (leg) => formatInstant(`${leg.date}T12:00:00Z`, "dateShort"),
+      (leg) => formatCalendarDay(leg.date, "dateShort"),
       !judgment.blockers.includes("date_gap"),
     ],
     [
       "Amount",
-      (leg) => formatCurrency(Math.abs(leg.amount)),
+      (leg) => formatCurrency(Math.abs(leg.amount), 2, { fixedCents: true }),
       Math.abs(outflow.amount) === Math.abs(inflow.amount),
     ],
     ["Description", (leg) => leg.description ?? leg.merchant ?? "—", null],
@@ -489,7 +492,7 @@ function TransferEvidence({ row }: { row: RunDecision }) {
         </Disclosure>
       </SidePanelSection>
       <SidePanelSection title="Outcome">
-        <Panel tone="default" flush className="grid overflow-hidden text-xs">
+        <div className="grid overflow-hidden rounded-well border border-border bg-well/40 text-xs">
           <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-2.5 px-2.5 py-2">
             <span className="text-muted-foreground">Recommendation</span>
             <span className="grid gap-0.5">
@@ -505,7 +508,7 @@ function TransferEvidence({ row }: { row: RunDecision }) {
               {decisionExplanation(row)}
             </span>
           </div>
-          <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-2.5 border-t border-border bg-muted px-2.5 py-2">
+          <div className="grid grid-cols-[6.75rem_minmax(0,1fr)] gap-2.5 border-t border-border bg-well px-2.5 py-2">
             <span className="text-muted-foreground">Your records</span>
             <span className="grid gap-0.5">
               <strong className="text-sm font-semibold text-foreground-strong">
@@ -518,7 +521,7 @@ function TransferEvidence({ row }: { row: RunDecision }) {
               Transfers create no Expenses.
             </span>
           </div>
-        </Panel>
+        </div>
       </SidePanelSection>
       <SidePanelSection title="Sources">
         <div className="flex flex-wrap gap-x-3.5 gap-y-1 text-xs">
@@ -607,9 +610,10 @@ const transferPairPresenter: DecisionPresenter = {
       value: decisionExplanation,
       className: "text-muted-foreground",
       cell: (row) => {
+        const text = decisionExplanation(row);
         return (
-          <span className="block max-w-[17.5rem] truncate">
-            {decisionExplanation(row)}
+          <span title={text} className="block max-w-[17.5rem] truncate">
+            {text}
           </span>
         );
       },
@@ -627,8 +631,17 @@ const transferPairPresenter: DecisionPresenter = {
         const judgment = parse(row);
         if (!judgment) return "—";
         const count = passed(judgment);
+        const partial = count < CHECKS.length;
         return (
-          <span className={cn(count < CHECKS.length && "text-destructive")}>
+          <span
+            className={cn(
+              "inline-flex items-center justify-end gap-1",
+              partial && "text-warning-ink",
+            )}
+          >
+            {partial ? (
+              <WarningIcon aria-hidden="true" className="size-3 shrink-0" />
+            ) : null}
             {count}/{CHECKS.length}
           </span>
         );

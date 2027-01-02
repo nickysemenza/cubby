@@ -319,11 +319,11 @@ export function MethodComparisonView({
           const lines = [
             `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(row.target.label)}</div>`,
             row.directRating !== null
-              ? `<div style="font-size:12px">Direct rating: ${formatStars(row.directRating)} (rank #${row.directRank ?? "—"})</div>`
-              : `<div style="font-size:12px">Direct rating: —</div>`,
-            `<div style="font-size:12px">Personal fitted: #${row.fittedRank} · ${row.fittedStars !== null ? `${formatStars(row.fittedStars)}★ · ` : ""}${escapeTooltipHtml(formatTheta(row.fittedTheta, row.fittedSe))} (${countLabel(row.personalComparisons, "vote")})</div>`,
+              ? `<div style="font-size:12px;font-variant-numeric:tabular-nums">Direct rating: ${formatStars(row.directRating)} (rank #${row.directRank ?? "—"})</div>`
+              : `<div style="font-size:12px;font-variant-numeric:tabular-nums">Direct rating: —</div>`,
+            `<div style="font-size:12px;font-variant-numeric:tabular-nums">Personal fitted: #${row.fittedRank} · ${row.fittedStars !== null ? `${formatStars(row.fittedStars)}★ · ` : ""}${escapeTooltipHtml(formatTheta(row.fittedTheta, row.fittedSe))} (${countLabel(row.personalComparisons, "vote")})</div>`,
             row.consensusRank !== null
-              ? `<div style="font-size:12px">Household consensus: #${row.consensusRank} · ${row.consensusSufficient ? "sufficient" : "needs more votes"} (${countLabel(row.consensusTotalComparisons, "vote")})</div>`
+              ? `<div style="font-size:12px;font-variant-numeric:tabular-nums">Household consensus: #${row.consensusRank} · ${row.consensusSufficient ? "sufficient" : "needs more votes"} (${countLabel(row.consensusTotalComparisons, "vote")})</div>`
               : `<div style="font-size:12px">Household consensus: not in shared pool</div>`,
           ];
           return lines.join("");

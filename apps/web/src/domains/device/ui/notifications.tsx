@@ -11,6 +11,7 @@ import { devicePush } from "~/integrations/tanstack-query/generated/domains/devi
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { useDeviceInstalls } from "./installs";
@@ -43,7 +44,7 @@ function InstallPushTestRow({
   backgroundAlerts: boolean;
   pushLastError: string | null;
 }) {
-  const { test, feedback } = usePushTest(pushLastError);
+  const { test, accepted, errorText } = usePushTest(pushLastError);
 
   return (
     <RecordRow
@@ -61,8 +62,13 @@ function InstallPushTestRow({
               ? "Registered with background alerts enabled."
               : "Registered for notifications."}
           </span>
-          {feedback && (
-            <output role={test.error ? "alert" : undefined}>{feedback}</output>
+          {accepted && <output>{APNS_ACCEPTED_MESSAGE}</output>}
+          {errorText && (
+            <ActionFailureNotice
+              title="Couldn't send test notification"
+              error={test.error ?? undefined}
+              messages={test.error ? undefined : [errorText]}
+            />
           )}
         </Stack>
       }
@@ -154,9 +160,11 @@ export const DeviceInstallNotifications: DetailSlotComponent<
         </Alert>
       )}
       {errorText && (
-        <Alert variant="destructive">
-          <AlertDescription>{errorText}</AlertDescription>
-        </Alert>
+        <ActionFailureNotice
+          title="Couldn't send test notification"
+          error={test.error ?? undefined}
+          messages={test.error ? undefined : [errorText]}
+        />
       )}
     </Stack>
   );

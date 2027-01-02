@@ -7,6 +7,7 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadata } from "~/entity/metadata";
 import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { Button } from "~/ui/primitives/button";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Table } from "~/ui/primitives/table";
 
 import { dialogSessionRequest } from "./editor-requests";
@@ -122,7 +123,7 @@ export function DraftReviewPanel({
   return (
     <section
       aria-label="Review draft"
-      className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm"
+      className="space-y-2 rounded-well bg-well p-3 text-sm"
     >
       {review ? (
         <>
@@ -133,39 +134,41 @@ export function DraftReviewPanel({
           >
             Review your draft against the current record
           </h3>
-          <Table layout="fixed" className="text-left">
-            <thead>
-              <tr>
-                <th scope="col" className="w-1/4 pb-1">
-                  Field
-                </th>
-                <th scope="col" className="pb-1">
-                  Current value
-                </th>
-                <th scope="col" className="pb-1">
-                  Your draft
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(review.draft).map(([field, value]) => (
-                <tr
-                  key={field}
-                  className="border-t border-hairline-soft align-top"
-                >
-                  <th scope="row" className="py-1.5 pr-2 break-words">
-                    {fieldLabel(field)}
+          <div className="overflow-x-auto">
+            <Table layout="fixed" className="min-w-[26rem] text-left">
+              <thead>
+                <tr>
+                  <th scope="col" className="w-1/4 pb-1">
+                    Field
                   </th>
-                  <td className="py-1.5 pr-2 break-words whitespace-pre-wrap">
-                    {reviewValue(review.current[field])}
-                  </td>
-                  <td className="py-1.5 break-words whitespace-pre-wrap">
-                    {reviewValue(value)}
-                  </td>
+                  <th scope="col" className="pb-1">
+                    Current value
+                  </th>
+                  <th scope="col" className="pb-1">
+                    Your draft
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </Table>
+              </thead>
+              <tbody>
+                {Object.entries(review.draft).map(([field, value]) => (
+                  <tr
+                    key={field}
+                    className="border-t border-hairline-soft align-top"
+                  >
+                    <th scope="row" className="py-1.5 pr-2 break-words">
+                      {fieldLabel(field)}
+                    </th>
+                    <td className="py-1.5 pr-2 break-words whitespace-pre-wrap">
+                      {reviewValue(review.current[field])}
+                    </td>
+                    <td className="py-1.5 break-words whitespace-pre-wrap">
+                      {reviewValue(value)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" onClick={() => onApply(review)}>
               Apply reviewed draft
@@ -187,7 +190,12 @@ export function DraftReviewPanel({
               ? "Your draft is kept. Review it before saving."
               : "This editor can’t review your saved draft."}
           </p>
-          {error ? <p role="alert">{error}</p> : null}
+          {error ? (
+            <ActionFailureNotice
+              title="Couldn’t load current values"
+              messages={[error]}
+            />
+          ) : null}
           {canRead ? (
             <Button
               data-draft-review-action=""
@@ -218,7 +226,7 @@ export function DraftMediaReviewPanel({
   return (
     <section
       aria-label="Review media changes"
-      className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm"
+      className="space-y-2 rounded-well bg-well p-3 text-sm"
     >
       <p>
         {saved

@@ -6,7 +6,6 @@ import type {
 } from "@cubby/schemas/maintenance";
 import type { MaintenanceCounts } from "@cubby/schemas/problems";
 import { DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE } from "@cubby/schemas/recipe";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   useMutation,
@@ -31,13 +30,17 @@ import { problems } from "~/integrations/tanstack-query/generated/domains/proble
 import { problemsStreams } from "~/integrations/tanstack-query/generated/domains/problemsStreams.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
+import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
-import { Eyebrow } from "~/ui/primitives/eyebrow";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { BackfillButton, type BackfillButtonProps } from "./backfill-button";
@@ -71,8 +74,8 @@ function MaintenanceRow({
           {count == null
             ? "—"
             : approximate
-              ? `up to ${count}`
-              : `${count} to do`}
+              ? `up to ${formatCount(count)}`
+              : `${formatCount(count)} to do`}
         </span>
       ) : null}
       {action}
@@ -113,7 +116,7 @@ function MaintenanceDryRunRow({
   backfill: ReactNode;
 }) {
   return (
-    <Row align="center" gap="sm">
+    <Row align="center" gap="sm" wrap>
       {summary && (
         <span className="font-mono text-2xs text-muted-foreground tabular-nums">
           {summary}
@@ -200,10 +203,10 @@ export function RecomputeAction({
   );
   const summary = dryRunProgress
     ? dryRunProgress.done
-      ? `${dryRunProgress.wouldChange} of ${dryRunProgress.total} would change`
-      : `Checking ${dryRunProgress.scanned} of ${dryRunProgress.total}… (${dryRunProgress.wouldChange} would change)`
+      ? `${formatCount(dryRunProgress.wouldChange)} of ${formatCount(dryRunProgress.total)} would change`
+      : `Checking ${formatCount(dryRunProgress.scanned)} of ${formatCount(dryRunProgress.total)}… (${formatCount(dryRunProgress.wouldChange)} would change)`
     : counts && counts.staleRecipeTotals > 0
-      ? `${countLabel(counts.staleRecipeTotals, "recipe")} pending recompute`
+      ? `${countLabel(counts.staleRecipeTotals, "recipe", { formatted: true })} pending recompute`
       : null;
   return (
     <Stack gap="sm">
@@ -379,6 +382,7 @@ function PreviewApplyAction<
             rows={dryRun.data.sample}
             rowKey={rowKey}
             columns={columns}
+            emptyMessage="No changes would be made."
           />
         </Stack>
       ) : null}
@@ -393,7 +397,9 @@ function ReparseAction() {
   return (
     <PreviewApplyAction
       queryOptions={problems.dryRunReparse.queryOptions()}
-      summary={(data) => `${data.wouldChange} of ${data.total} would change`}
+      summary={(data) =>
+        `${formatCount(data.wouldChange)} of ${formatCount(data.total)} would change`
+      }
       canApply={(data) => data.wouldChange > 0}
       run={(signal) => problemsStreams.reparseStale.open(undefined, { signal })}
       invalidateTags={ripple.recipe}
@@ -408,7 +414,7 @@ function ReparseAction() {
       })}
       previewTitle="Recipe reparse preview"
       previewNote={(data) =>
-        `Showing ${data.sample.length} of ${data.wouldChange} changed lines. This repair can overwrite manual amounts, modifiers and ingredient choices. The server checks current eligibility again when applying; this preview does not lock the records.`
+        `Showing ${formatCount(data.sample.length)} of ${formatCount(data.wouldChange)} changed lines. This repair can overwrite manual amounts, modifiers and ingredient choices. The server checks current eligibility again when applying; this preview does not lock the records.`
       }
       rowKey={(line) => line.recipeSectionIngredientId}
       columns={(col) => [
@@ -469,7 +475,7 @@ function PruneAliasesAction() {
       })}
       previewTitle="Alias pruning preview"
       previewNote={(data) =>
-        `Showing ${data.sample.length} of ${data.ingredients} affected Ingredients. Applying removes all eligible unused aliases, including aliases outside this sample. Cubby checks eligibility again when applying.`
+        `Showing ${formatCount(data.sample.length)} of ${formatCount(data.ingredients)} affected Ingredients. Applying removes all eligible unused aliases, including aliases outside this sample. Cubby checks eligibility again when applying.`
       }
       rowKey={(item) => item.id}
       columns={(col) => [
@@ -515,57 +521,54 @@ export function ImageProvenanceAction({
   const classify = useMutation(operations.classifyImageProvenance());
   const result = classify.data;
   return (
-    <MaintenanceDryRunRow
-      summary={
-        <>
-          {result && <ProvenanceSummary result={result} />}
-          {classify.error && (
-            <span
-              role="alert"
-              className="block whitespace-normal text-destructive"
-            >
-              {getErrorMessage(classify.error)}
-            </span>
-          )}
-        </>
-      }
-      onDryRun={() =>
-        classify.mutate(
-          {
-            dryRun: true,
-            batchSize: 25,
-            maxBatches: 1,
-            afterId: previewCursor,
-          },
-          {
-            onSuccess: (page) => setPreviewCursor(page.nextCursor ?? undefined),
-          },
-        )
-      }
-      dryRunPending={classify.isPending}
-      backfill={
-        <Button
-          size="sm"
-          disabled={classify.isPending}
-          onClick={() =>
-            classify.mutate(
-              {
-                dryRun: false,
-                batchSize: 25,
-                maxBatches: 20,
-                afterId: applyCursor,
-              },
-              {
-                onSuccess: (page) =>
-                  setApplyCursor(page.nextCursor ?? undefined),
-              },
-            )
-          }
-        >
-          {applyCursor ? "Continue" : "Apply"}
-        </Button>
-      }
-    />
+    <Stack gap="sm">
+      <MaintenanceDryRunRow
+        summary={result ? <ProvenanceSummary result={result} /> : null}
+        onDryRun={() =>
+          classify.mutate(
+            {
+              dryRun: true,
+              batchSize: 25,
+              maxBatches: 1,
+              afterId: previewCursor,
+            },
+            {
+              onSuccess: (page) =>
+                setPreviewCursor(page.nextCursor ?? undefined),
+            },
+          )
+        }
+        dryRunPending={classify.isPending}
+        backfill={
+          <Button
+            size="sm"
+            disabled={classify.isPending}
+            onClick={() =>
+              classify.mutate(
+                {
+                  dryRun: false,
+                  batchSize: 25,
+                  maxBatches: 20,
+                  afterId: applyCursor,
+                },
+                {
+                  onSuccess: (page) =>
+                    setApplyCursor(page.nextCursor ?? undefined),
+                },
+              )
+            }
+          >
+            {applyCursor ? "Continue" : "Apply"}
+          </Button>
+        }
+      />
+      {classify.error ? (
+        <ActionFailureNotice
+          title="Couldn't classify image provenance"
+          error={classify.error}
+        />
+      ) : null}
+    </Stack>
   );
 }
 
@@ -579,13 +582,15 @@ function ProvenanceSummary({ result }: { result: ClassifyImageProvenanceOut }) {
   const detail = [
     BATCH_STOPPED_LABEL[result.stopped],
     result.capturedAtSeeded > 0 &&
-      `seeded capture date on ${countLabel(result.capturedAtSeeded, "image")}`,
-    result.unresolved > 0 && `${result.unresolved} remain unresolved`,
+      `seeded capture date on ${countLabel(result.capturedAtSeeded, "image", { formatted: true })}`,
+    result.unresolved > 0 &&
+      `${formatCount(result.unresolved)} remain unresolved`,
   ].filter(Boolean);
   return (
     <span title={detail.join(" · ")}>
-      {result.dryRun ? "would classify" : "classified"} {result.classified} of{" "}
-      {result.scanned} · {result.remaining} unknown
+      {result.dryRun ? "would classify" : "classified"}{" "}
+      {formatCount(result.classified)} of {formatCount(result.scanned)} ·{" "}
+      {formatCount(result.remaining)} unknown
     </span>
   );
 }
@@ -694,8 +699,7 @@ export function MaintenanceTools() {
   return (
     <Stack gap="lg">
       {MAINTENANCE_GROUPS.map(({ group, tools }) => (
-        <Stack key={group} gap="tight">
-          <Eyebrow>{group}</Eyebrow>
+        <Section key={group} headingAs="h3" title={group} compact>
           <div className="divide-y divide-border/60">
             {tools.map((t) => (
               <MaintenanceRow
@@ -710,7 +714,7 @@ export function MaintenanceTools() {
               />
             ))}
           </div>
-        </Stack>
+        </Section>
       ))}
     </Stack>
   );

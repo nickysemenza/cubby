@@ -60,6 +60,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -829,11 +830,11 @@ export function NutritionTrend({
       {overviewQuery.isError ? (
         <QueryError query={overviewQuery} title="nutrition trend" />
       ) : !overviewQuery.data ? (
-        <output className="block py-6 text-sm text-muted-foreground">
-          {overviewQuery.isPaused
-            ? "Trend unavailable offline."
-            : "Loading nutrition trend…"}
-        </output>
+        overviewQuery.isPaused ? (
+          <Description className="py-6">Trend unavailable offline.</Description>
+        ) : (
+          <LoadingLine className="py-6" label="Loading nutrition trend…" />
+        )
       ) : (
         <CoachingMemberContent
           key={selectedMember ?? "current"}

@@ -24,6 +24,7 @@ import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Spinner } from "~/ui/primitives/spinner";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -80,46 +81,50 @@ export const CookbookActions: DetailHeaderAction<"cookbook"> = ({
       <DetailAction>
         <Row gap="sm" wrap>
           {notImported > 0 && (
+            <LazyTooltip content="Selectively import recipes from this cookbook's source (no AI)">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  navigate({
+                    to: "/recipes/import",
+                    search: { from: cookbook.id },
+                  })
+                }
+              >
+                <AddIcon aria-hidden />
+                Add from source ({formatCount(notImported)})
+              </Button>
+            </LazyTooltip>
+          )}
+          <LazyTooltip content="Re-derive recipes from the stored extraction (no AI)">
             <Button
               variant="outline"
               size="sm"
-              onClick={() =>
-                navigate({
-                  to: "/recipes/import",
-                  search: { from: cookbook.id },
-                })
-              }
-              title="Selectively import recipes from this cookbook's source (no AI)"
+              onClick={() => void runReprocess(cookbook.id)}
+              disabled={reprocess.running}
             >
-              <AddIcon />
-              Add from source ({notImported})
+              {reprocess.running ? <Spinner /> : <RefreshIcon aria-hidden />}
+              Reprocess
             </Button>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void runReprocess(cookbook.id)}
-            disabled={reprocess.running}
-            title="Re-derive recipes from the stored extraction (no AI)"
-          >
-            {reprocess.running ? <Spinner /> : <RefreshIcon />}
-            Reprocess
-          </Button>
+          </LazyTooltip>
         </Row>
       </DetailAction>
       {reprocess.running && (
-        <ProgressMeter
-          value={countedProgress({
-            done: reprocess.progress?.done ?? 0,
-            total: reprocess.progress?.total ?? null,
-            unit: "recipes",
-          })}
-          label={
-            reprocess.progress
-              ? `Reprocessing ${reprocess.progress.done} of ${reprocess.progress.total}`
-              : "Reprocessing…"
-          }
-        />
+        <output className="block">
+          <ProgressMeter
+            value={countedProgress({
+              done: reprocess.progress?.done ?? 0,
+              total: reprocess.progress?.total ?? null,
+              unit: "recipes",
+            })}
+            label={
+              reprocess.progress
+                ? `Reprocessing ${formatCount(reprocess.progress.done)} of ${formatCount(reprocess.progress.total)}`
+                : "Reprocessing…"
+            }
+          />
+        </output>
       )}
     </Stack>
   );
@@ -143,7 +148,10 @@ export const CookbookImportProgress: DetailSlotComponent<"cookbook"> = ({
         <AlertDescription>
           This book was extracted in a retired format. Extract the EPUB again to
           restore its source, its report and its sub-recipe links.{" "}
-          <Link to="/recipes/import" className="text-link hover:underline">
+          <Link
+            to="/recipes/import"
+            className="text-link underline underline-offset-4"
+          >
             Go to import
           </Link>
         </AlertDescription>
@@ -167,9 +175,9 @@ export const CookbookImportProgress: DetailSlotComponent<"cookbook"> = ({
       </span>
       {imported < source ? (
         <Button
-          variant="ghost"
+          variant="link"
           size="xs"
-          className="-ml-2 text-xs text-link"
+          className="px-0 text-xs"
           onClick={() => setListing(true)}
         >
           Show what’s missing

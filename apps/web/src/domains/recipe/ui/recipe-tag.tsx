@@ -48,7 +48,9 @@ export const RecipeTag: FC<RecipeTagProps> = ({
       {prefix !== "none" && (
         <span className="text-muted-foreground">{prefix}:</span>
       )}
-      <span className="min-w-0 truncate">{displayLabel}</span>
+      <span title={displayLabel} className="min-w-0 truncate">
+        {displayLabel}
+      </span>
       {onRemove && (
         <RemoveButton
           aria-label={`Remove ${displayLabel}`}

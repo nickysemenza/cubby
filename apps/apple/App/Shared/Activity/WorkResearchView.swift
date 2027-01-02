@@ -8,6 +8,7 @@ struct WorkResearchView: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = WorkResearchModel()
     @State private var view: WorkResearchInputView = .open
     @State private var entity: EntityKey?
@@ -144,48 +145,74 @@ struct WorkResearchView: View {
         }
         let storeCounts = model.storeCounts
         ForEach(model.rows, id: \.recordID) { row in
+            let isExpanded = expanded == row.recordID
+            let storeCount = row.storeGroup.flatMap { storeCounts[$0] } ?? 0
             WorkResearchRowView(
-                row: row, isExpanded: expanded == row.recordID, isSending: model.isSending,
-                storeCount: row.storeGroup.flatMap { storeCounts[$0] } ?? 0,
-                toggle: { expanded = expanded == row.recordID ? nil : row.recordID },
-                perform: { choose($0, row: row) }
+                row: row,
+                isExpanded: isExpanded,
+                toggle: { expanded = isExpanded ? nil : row.recordID }
             )
             .sunroomRowOnPhone()
+            if isExpanded {
+                WorkResearchExpandedRows(
+                    row: row,
+                    isSending: model.isSending,
+                    storeCount: storeCount,
+                    perform: { choose($0, row: row) }
+                )
+            }
         }
     }
 
-    private var columnHeading: some View {
-        ViewThatFits(in: .horizontal) {
-            ResearchColumns {
-                Text("Record")
-            } quality: {
-                Text("Quality")
-            } status: {
-                Text("Research")
-            } reason: {
-                Text("What happened or what’s missing")
-            } attempt: {
-                Text("Last attempt")
-            }
-            .font(.caption.weight(.semibold))
-            .fixedSize(horizontal: true, vertical: false)
-
+    @ViewBuilder private var columnHeading: some View {
+        if dynamicTypeSize.isAccessibilitySize {
             Text(view == .open ? "Open research" : "Research history")
+                .accessibilityAddTraits(.isHeader)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                ResearchColumns {
+                    Text("Record")
+                } quality: {
+                    Text("Quality")
+                } status: {
+                    Text("Research")
+                } reason: {
+                    Text("What happened or what’s missing")
+                } attempt: {
+                    Text("Last attempt")
+                }
+                .font(.caption.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: false)
+
+                Text(view == .open ? "Open research" : "Research history")
+            }
+            .accessibilityAddTraits(.isHeader)
         }
-        .accessibilityAddTraits(.isHeader)
     }
 
     private var paging: some View {
         HStack {
-            Button("Previous") { Task { await load(page: model.page - 1) } }
-                .disabled(model.page == 0 || model.isLoading)
+            Button {
+                Task { await load(page: model.page - 1) }
+            } label: {
+                Text("Previous page")
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .disabled(model.page == 0 || model.isLoading)
             Spacer()
             Text("\(model.page * 25 + 1)–\(model.page * 25 + model.rows.count) of \(model.total)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
             Spacer()
-            Button("Next") { Task { await load(page: model.page + 1) } }
-                .disabled(!model.hasNextPage || model.isLoading)
+            Button {
+                Task { await load(page: model.page + 1) }
+            } label: {
+                Text("Next page")
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .disabled(!model.hasNextPage || model.isLoading)
         }
         .buttonStyle(.borderless)
     }
@@ -246,15 +273,15 @@ private struct ResearchColumns<Record: View, Quality: View, Status: View, Reason
 private struct WorkResearchRowView: View {
     let row: WorkResearchModel.Row
     let isExpanded: Bool
-    let isSending: Bool
-    let storeCount: Int
     let toggle: () -> Void
-    let perform: (WorkResearchPresentedAction) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            Button(action: toggle) {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+        Button(action: toggle) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    stackedSummary
+                } else {
                     ViewThatFits(in: .horizontal) {
                         ResearchColumns {
                             record
@@ -269,40 +296,41 @@ private struct WorkResearchRowView: View {
                         }
                         .fixedSize(horizontal: true, vertical: false)
 
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                            HStack(alignment: .top) {
-                                record
-                                Spacer(minLength: CubbyTokens.Space.sm)
-                                score
-                            }
-                            status
-                            reason
-                            HStack(spacing: CubbyTokens.Space.xs) {
-                                Text("Last attempt").foregroundStyle(.secondary)
-                                lastAttempt
-                            }
-                            .font(.caption)
-                        }
+                        stackedSummary
                     }
-                    Spacer(minLength: 0)
-                    Image(isExpanded ? .chevronUp : .chevronDown)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
                 }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                Spacer(minLength: 0)
+                Image(isExpanded ? .chevronUp : .chevronDown)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityElement(children: .combine)
-            .accessibilityHint(isExpanded ? "Hide research details" : "Show research details")
-            .accessibilityIdentifier("research.row.\(row.id)")
-
-            if isExpanded {
-                details
-            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityHint(isExpanded ? "Hide research details" : "Show research details")
+        .accessibilityIdentifier("research.row.\(row.id)")
         .padding(.vertical, CubbyTokens.Space.xs)
+    }
+
+    private var stackedSummary: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            HStack(alignment: .top) {
+                record
+                Spacer(minLength: CubbyTokens.Space.sm)
+                score
+            }
+            status
+            reason
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Text("Last attempt").foregroundStyle(.secondary)
+                lastAttempt
+            }
+            .font(.caption)
+        }
     }
 
     private var record: some View {
@@ -391,98 +419,114 @@ private struct WorkResearchRowView: View {
         }
     }
 
-    private var details: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            Divider()
-            if let key = EntityKey(rawValue: row.entity.rawValue) {
-                NavigationLink("Open record", value: Route.entityDetail(key, id: row.id))
-            }
-            if let handoff = row.handoff {
-                storeHandoff(handoff)
-            } else if !row.presentedActions.isEmpty {
-                actions
-            }
-            if !row.gaps.isEmpty {
-                detailGroup("Gaps") {
-                    ForEach(row.gaps, id: \.self) { gap in
-                        detailLine(gap.message, secondary: gap.code)
-                    }
-                }
-            }
-            if !row.attempts.isEmpty {
-                detailGroup("Attempts") {
-                    ForEach(row.attempts, id: \.self) { attempt in
-                        NavigationLink(value: Route.entityDetail(.run, id: attempt.runId)) {
-                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                HStack {
-                                    Text(attempt.status.replacingOccurrences(of: "_", with: " ").capitalized)
-                                    Spacer()
-                                    Text(DatePresentation.absolute(attempt.at))
-                                        .monospacedDigit()
-                                }
-                                if let reason = attempt.reason {
-                                    detailLine(reason.message, secondary: reason.code)
-                                }
-                            }
-                            .font(.callout)
-                        }
-                    }
-                    if row.moreAttempts == true {
-                        Text("Showing latest 8 attempts")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if !row.evidence.isEmpty {
-                detailGroup("Evidence") {
-                    ForEach(row.evidence, id: \.self) { evidence in
-                        if let url = evidence.safeURL {
-                            Link(destination: url) { detailLine(evidence.label, secondary: evidence.host) }
-                        } else {
-                            detailLine(evidence.label, secondary: evidence.host)
-                        }
-                    }
-                }
-            }
-        }
-    }
+}
 
-    private func storeHandoff(_ handoff: WorkResearchOutputItemsItemHandoff) -> some View {
-        detailGroup("Store access") {
-            detailLine(handoff.host, secondary: "\(handoff.accountLabel) · \(handoff.deviceLabel)")
-            if storeCount > 1 {
-                Text("\(storeCount) records on this page share this store account.")
+/// Emits expanded details as separate List rows so every link and action owns its own cell.
+private struct WorkResearchExpandedRows: View {
+    let row: WorkResearchModel.Row
+    let isSending: Bool
+    let storeCount: Int
+    let perform: (WorkResearchPresentedAction) -> Void
+
+    var body: some View {
+        if let key = EntityKey(rawValue: row.entity.rawValue) {
+            NavigationLink("Open record", value: Route.entityDetail(key, id: row.id))
+                .sunroomRowOnPhone()
+        }
+        if let handoff = row.handoff {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("Store access")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                detailLine(handoff.host, secondary: "\(handoff.accountLabel) · \(handoff.deviceLabel)")
+                if storeCount > 1 {
+                    Text("\(storeCount) records on this page share this store account.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if row.presentedActions.contains(where: { $0.input.action == .openStore }) {
+                    Text(
+                        "If Chrome asks you to sign in, finish there. You can choose 1Password in Chrome. Cubby resumes after it verifies access."
+                    )
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
             }
-            if row.presentedActions.contains(where: { $0.input.action == .openStore }) {
-                Text(
-                    "If Chrome asks you to sign in, finish there. You can choose 1Password in Chrome. Cubby resumes after it verifies access."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .sunroomRowOnPhone()
+            actionRows
+        } else if !row.presentedActions.isEmpty {
+            actionRows
+        }
+        if !row.gaps.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("Gaps")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(row.gaps, id: \.self) { gap in
+                    detailLine(gap.message, secondary: gap.code)
+                }
             }
-            actions
+            .sunroomRowOnPhone()
         }
-    }
-
-    private var actions: some View {
-        ForEach(row.presentedActions) { action in
-            Button(action.label) { perform(action) }
-                .disabled(isSending)
-                .accessibilityIdentifier("research.action.\(action.input.action.rawValue)")
-        }
-        .buttonStyle(.borderless)
-    }
-
-    private func detailGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View
-    {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            Text(title)
+        if !row.attempts.isEmpty {
+            Text("Attempts")
                 .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            content()
+                .sunroomRowOnPhone()
+            ForEach(row.attempts, id: \.self) { attempt in
+                NavigationLink(value: Route.entityDetail(.run, id: attempt.runId)) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        HStack {
+                            Text(attempt.status.replacingOccurrences(of: "_", with: " ").capitalized)
+                            Spacer()
+                            Text(DatePresentation.absolute(attempt.at))
+                                .monospacedDigit()
+                        }
+                        if let reason = attempt.reason {
+                            detailLine(reason.message, secondary: reason.code)
+                        }
+                    }
+                    .font(.callout)
+                }
+                .sunroomRowOnPhone()
+            }
+            if row.moreAttempts == true {
+                Text("Showing latest 8 attempts")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .sunroomRowOnPhone()
+            }
+        }
+        if !row.evidence.isEmpty {
+            Text("Evidence")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .sunroomRowOnPhone()
+            ForEach(row.evidence, id: \.self) { evidence in
+                if let url = evidence.safeURL {
+                    Link(destination: url) { detailLine(evidence.label, secondary: evidence.host) }
+                        .sunroomRowOnPhone()
+                } else {
+                    detailLine(evidence.label, secondary: evidence.host)
+                        .sunroomRowOnPhone()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var actionRows: some View {
+        ForEach(row.presentedActions) { action in
+            Button {
+                perform(action)
+            } label: {
+                Text(action.label)
+                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(isSending)
+            .accessibilityIdentifier("research.action.\(action.input.action.rawValue)")
+            .sunroomRowOnPhone()
         }
     }
 

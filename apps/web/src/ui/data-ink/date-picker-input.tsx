@@ -85,14 +85,19 @@ const DateClearButton = ({
   onClear: () => void;
 }) => {
   if (!visible) {
-    return <span aria-hidden className="h-full w-7 shrink-0 max-sm:w-10" />;
+    return (
+      <span
+        aria-hidden
+        className="h-full w-7 shrink-0 max-sm:w-11 pointer-coarse:w-11"
+      />
+    );
   }
   return (
     <RemoveButton
       type="button"
       aria-label="Clear date"
       disabled={disabled}
-      className="inline-flex h-full w-7 shrink-0 items-center justify-center text-muted-foreground transition-colors disabled:pointer-events-none disabled:opacity-50 max-sm:w-10"
+      className="inline-flex h-full w-7 shrink-0 items-center justify-center text-muted-foreground transition-colors disabled:pointer-events-none disabled:opacity-50 max-sm:w-11 pointer-coarse:w-11"
       onClick={onClear}
     />
   );
@@ -243,7 +248,7 @@ export function DatePickerInput({
         <div
           data-composite-input=""
           className={cn(
-            "flex h-8 w-full min-w-0 items-center rounded-control border border-input-border bg-sheet transition-colors focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30 hover:border-input-border-hover has-[input:disabled]:bg-well has-[input:disabled]:hover:border-input-border max-sm:min-h-11",
+            "flex h-8 w-full min-w-0 items-center rounded-control border border-input-border bg-sheet transition-colors focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30 hover:border-input-border-hover has-[input:disabled]:bg-well has-[input:disabled]:hover:border-input-border max-sm:min-h-11 pointer-coarse:min-h-11",
             invalid &&
               "border-destructive focus-within:border-destructive focus-within:ring-destructive/20",
           )}
@@ -286,7 +291,7 @@ export function DatePickerInput({
           <PopoverTrigger
             aria-label="Open calendar"
             disabled={disabled}
-            className="inline-flex h-full w-7 shrink-0 items-center justify-center border-l border-input-border text-muted-foreground transition-colors hover:bg-input/40 hover:text-foreground focus-visible:ring-[2px] focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 max-sm:w-10"
+            className="inline-flex h-full w-7 shrink-0 items-center justify-center border-l border-input-border text-muted-foreground transition-colors hover:bg-input/40 hover:text-foreground focus-visible:ring-[2px] focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 max-sm:w-11 pointer-coarse:w-11"
           >
             <DateIcon className="size-3.5" />
           </PopoverTrigger>

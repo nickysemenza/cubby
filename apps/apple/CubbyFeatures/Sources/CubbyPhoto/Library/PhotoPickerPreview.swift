@@ -82,8 +82,10 @@ struct PhotoPickerPreview: View {
             .toolbar { toolbar }
             .navigationDestination(item: $inspecting) { id in
                 PhotoPreviewInspection(id: id)
+                    .restorePresentationColorScheme()
             }
         }
+        .darkChromeOverMedia()
     }
 
     private var title: String {
@@ -229,10 +231,18 @@ private struct PhotoPreviewCaption: View {
     private func ownerButton(_ owner: PhotoMatchOwner) -> some View {
         let icon =
             EntityCatalog.descriptor(forShortcode: owner.shortcode).map { entitySymbol(for: $0.key) } ?? .open
-        return Button(owner.label, systemImage: icon.systemName) { onOpenRecord(owner.shortcode) }
-            .buttonStyle(.bordered)
+        return Button {
+            onOpenRecord(owner.shortcode)
+        } label: {
+            Label(owner.label, icon: icon)
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        #if os(macOS)
             .controlSize(.small)
-            .accessibilityHint("Opens this \(owner.kindName)")
+        #endif
+        .accessibilityHint("Opens this \(owner.kindName)")
     }
 }
 

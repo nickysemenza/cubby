@@ -9,6 +9,7 @@ struct DiaryBudgetStrip: View {
     let onEditTargets: () -> Void
     let onOpenDetails: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showProjected = true
 
     private var scopeOptions: [(value: NutritionDiaryModel.DiaryScope, label: String)] {
@@ -129,7 +130,11 @@ struct DiaryBudgetStrip: View {
 
     private var plannedToggle: some View {
         Button {
-            withAnimation(.snappy(duration: 0.16)) { showProjected.toggle() }
+            if reduceMotion {
+                showProjected.toggle()
+            } else {
+                withAnimation(.snappy(duration: 0.16)) { showProjected.toggle() }
+            }
         } label: {
             StatusPill(
                 text: showProjected ? "Incl. planned" : "Eaten only",
@@ -277,11 +282,15 @@ struct DiaryBudgetStrip: View {
     }
 
     private func spokenBudget(_ item: NutritionDayProgress) -> String {
+        let share = DiaryShare(foods: foods(item.personID))
+        let cost =
+            share.costLabel != nil
+            ? ", food cost \(MeasuredText.spoken(share.cost, style: .currency))" : ""
         guard let calories = item.goalProgress(.calories) else {
-            return "\(item.personName): \(item.projected.spokenSummary())"
+            return "\(item.personName): \(item.projected.spokenSummary())\(cost)"
         }
         let protein = item.goalProgress(.protein).map { ", protein \($0.spoken(style: .grams))" } ?? ""
-        return "\(item.personName): calories \(calories.spoken(style: .calories))\(protein)"
+        return "\(item.personName): calories \(calories.spoken(style: .calories))\(protein)\(cost)"
     }
 }
 

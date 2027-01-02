@@ -10,6 +10,7 @@ import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -286,7 +287,7 @@ function RecipeCoverage({
   return read.data?.counts ? (
     <RecipeResolutionCoverage waterfall={read.data.counts} />
   ) : (
-    <output>Checking recipe lines…</output>
+    <LoadingLine label="Checking recipe lines…" />
   );
 }
 

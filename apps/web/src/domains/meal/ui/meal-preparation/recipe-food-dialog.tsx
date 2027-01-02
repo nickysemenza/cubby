@@ -7,9 +7,8 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { toast } from "sonner";
 
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
-import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -107,14 +106,14 @@ export function RecipeFoodDialog({
       >
         {controller.loadError ||
         (!addRecipe.isPending && controller.openMealRecipeId != null) ? (
-          <>
-            <Description role="alert">
-              Could not open the portion editor.
-            </Description>
-            <Button onClick={() => void controller.refetchPreparations()}>
-              Retry
-            </Button>
-          </>
+          <InlineLoadFailure
+            title="the portion editor"
+            error={
+              controller.loadError ??
+              new Error("Could not open the portion editor.")
+            }
+            onRetry={() => void controller.refetchPreparations()}
+          />
         ) : (
           <LoadingLine align="center" label="Preparing portion editor…" />
         )}

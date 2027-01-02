@@ -44,6 +44,7 @@ import {
   ActionFailureNotice,
   InlineLoadFailure,
 } from "~/ui/primitives/error-display";
+import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
@@ -195,7 +196,10 @@ export function CategoryDeltas({
   if (!moved.length)
     return <Description>No category dollar totals change.</Description>;
   const dollars = (cents: string) =>
-    formatCurrency(Number(cents) / 100, 2, { fixedCents: true });
+    formatCurrency(Number(cents) / 100, 2, { fixedCents: true }).replace(
+      "$",
+      "",
+    );
   // Spending that moves in prints `+`, and spending that moves out `−`.
   const signed = (cents: string) =>
     Number(cents) > 0 ? `+${dollars(cents)}` : dollars(cents);
@@ -218,16 +222,19 @@ export function CategoryDeltas({
           ),
         ),
         col.text("Before", (row) => dollars(row.beforeCents), {
+          unit: "$",
           headClassName: "text-right",
-          cellClassName: "text-right tabular-nums",
+          cellClassName: "text-right font-mono tabular-nums",
         }),
         col.text(SHARED_COPY.spending.change, (row) => signed(row.deltaCents), {
+          unit: "$",
           headClassName: "text-right",
-          cellClassName: "text-right tabular-nums",
+          cellClassName: "text-right font-mono tabular-nums",
         }),
         col.text("After", (row) => dollars(row.afterCents), {
+          unit: "$",
           headClassName: "text-right",
-          cellClassName: "text-right tabular-nums",
+          cellClassName: "text-right font-mono tabular-nums",
         }),
       ]}
     />
@@ -327,7 +334,9 @@ function ClassificationReview({
   initialParent?: ComboboxItem<ProductCategoryShortcode> | null;
 }) {
   const mappingId = useId();
+  const parentId = useId();
   const profileId = useId();
+  const categoryId = useId();
   const [request, setRequest] = useState(initial);
   const [parent, setParent] = useState(initialParent ?? null);
   const startingCategory =
@@ -386,7 +395,7 @@ function ClassificationReview({
       </p>
       {request.action === "productCategory" && (
         <div className="space-y-1 text-sm">
-          <span>Item category mapping</span>
+          <Label htmlFor={mappingId}>Item category mapping</Label>
           <Picker
             mode="choose"
             inputId={mappingId}
@@ -410,14 +419,15 @@ function ClassificationReview({
       )}
       {request.action === "productCategory" && (
         <div className="space-y-1 text-sm">
-          <span>Parent category</span>
+          <Label htmlFor={parentId}>Parent category</Label>
           <CategorySearch>
             {({ items, ...search }) => (
               <RecordPicker
                 {...search}
                 entity="productCategory"
-                items={items}
+                inputId={parentId}
                 label="Parent category"
+                items={items}
                 value={parent}
                 disabled={busy}
                 clearable
@@ -440,7 +450,7 @@ function ClassificationReview({
       {request.action === "vendor" && (
         <div className="space-y-1 text-sm">
           <div className="flex items-center gap-1">
-            Merchant context
+            <Label htmlFor={profileId}>Merchant context</Label>
             <WhyValue
               entity="vendor"
               id={request.vendorId}
@@ -477,19 +487,20 @@ function ClassificationReview({
         (request.action !== "productCategory" ||
           request.spendingCategoryMode === "mapped") && (
           <div className="space-y-1 text-sm">
-            {request.action === "vendor" && (
-              <div className="flex items-center gap-1">
-                Spending category
+            <div className="flex items-center gap-1">
+              <Label htmlFor={categoryId}>Spending category</Label>
+              {request.action === "vendor" && (
                 <WhyValue
                   entity="vendor"
                   id={request.vendorId}
                   field="defaultSpendingCategoryId"
                   label="Spending category"
                 />
-              </div>
-            )}
+              )}
+            </div>
             <EntityReferencePicker
               entity="spendingCategory"
+              inputId={categoryId}
               label="Spending category"
               value={category}
               disabled={busy}

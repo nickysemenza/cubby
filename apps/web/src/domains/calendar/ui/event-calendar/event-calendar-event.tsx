@@ -105,7 +105,7 @@ function EventCalendarEvent<TData = unknown>({
       settings.onEventClick?.(occurrence, segment, e);
     },
     className: cn(
-      "group/ec-event relative flex w-full min-w-0 cursor-pointer touch-none overflow-hidden text-start text-foreground select-none",
+      "group/ec-event relative flex w-full min-w-0 cursor-pointer overflow-hidden text-start text-foreground select-none",
       "outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1",
       "@container rounded-sm",
       // A single-day record is a bare line in its cell; a bar crossing days
@@ -113,7 +113,8 @@ function EventCalendarEvent<TData = unknown>({
       !spansDays
         ? "items-stretch hover:bg-well"
         : "items-center gap-1 bg-(--ec-event-color)/14 px-1.5 inset-ring inset-ring-(--ec-event-color)/18 hover:bg-(--ec-event-color)/22",
-      "transition-[background-color,box-shadow] duration-150",
+      "transition-colors duration-(--brand-motion-fast) ease-cozy",
+      isDragging && "touch-none",
       "data-dragging:opacity-40",
       segment.continuesBefore && "rounded-s-none",
       segment.continuesAfter && "rounded-e-none",

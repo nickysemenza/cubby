@@ -31,6 +31,8 @@ import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import type { RecordDotEmphasis } from "~/ui/domain/record-list";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
@@ -104,6 +106,105 @@ function shipmentDotEmphasis(
   };
 }
 
+type StepState = "done" | "active" | "warning" | "error" | "todo";
+
+const STEP_STATE_LABEL: Record<StepState, string> = {
+  done: "completed",
+  active: "current",
+  warning: "delayed",
+  error: "exception",
+  todo: "upcoming",
+};
+
+function TransitStepGlyph({ state }: { state: StepState }) {
+  if (state === "done") {
+    return (
+      <CheckIcon
+        aria-hidden="true"
+        className="size-2.5 shrink-0 text-positive"
+      />
+    );
+  }
+  if (state === "active") {
+    return (
+      <span
+        aria-hidden="true"
+        className="size-1.5 shrink-0 rounded-full bg-info"
+      />
+    );
+  }
+  if (state === "warning" || state === "error") {
+    return (
+      <WarningIcon
+        aria-hidden="true"
+        className={cn(
+          "size-2.5 shrink-0",
+          state === "warning" ? "text-warning-ink" : "text-destructive",
+        )}
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="size-1.5 shrink-0 rounded-full border border-muted-foreground"
+    />
+  );
+}
+
+function resolveStepState(
+  status: DeliveryStatus,
+  meta: { stepIndex: number; isError?: boolean },
+  index: number,
+): StepState {
+  if (meta.isError && index === meta.stepIndex) {
+    return status === "exception" ? "error" : "warning";
+  }
+  if (index < meta.stepIndex || (status === "delivered" && index === 3)) {
+    return "done";
+  }
+  return index === meta.stepIndex ? "active" : "todo";
+}
+
+function TransitProgressStep({
+  label,
+  state,
+}: {
+  label: string;
+  state: StepState;
+}) {
+  return (
+    <li className="flex min-w-0 flex-col gap-1">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "h-1 rounded-xs transition-colors",
+          state === "done" && "bg-positive",
+          state === "active" && "bg-info",
+          state === "warning" && "bg-warning",
+          state === "error" && "bg-destructive",
+          state === "todo" &&
+            "border border-dashed border-hairline-strong bg-transparent",
+        )}
+      />
+      <span
+        className={cn(
+          "inline-flex min-w-0 items-center gap-1 text-2xs/3.5",
+          state === "done" && "font-medium text-foreground",
+          state === "active" && "font-semibold text-foreground-strong",
+          state === "warning" && "font-medium text-warning-ink",
+          state === "error" && "font-medium text-destructive",
+          state === "todo" && "text-muted-foreground",
+        )}
+      >
+        <TransitStepGlyph state={state} />
+        <span className="truncate">{label}</span>
+        <span className="sr-only"> ({STEP_STATE_LABEL[state]})</span>
+      </span>
+    </li>
+  );
+}
+
 /** Four-step Orchard progress strip: Label → Accepted → In transit → Delivered. */
 function TransitProgressBar({ status }: { status: DeliveryStatus }) {
   const meta = STATUS_META[status];
@@ -121,44 +222,13 @@ function TransitProgressBar({ status }: { status: DeliveryStatus }) {
       className="grid grid-cols-4 gap-1"
       aria-label={`Delivery progress: ${SHIPMENT_STATUS_LABELS[status]}`}
     >
-      {steps.map((label, index) => {
-        const state =
-          meta.isError && index === meta.stepIndex
-            ? status === "exception"
-              ? "error"
-              : "warning"
-            : index < meta.stepIndex || (status === "delivered" && index === 3)
-              ? "done"
-              : index === meta.stepIndex
-                ? "active"
-                : "todo";
-        return (
-          <li key={label} className="flex min-w-0 flex-col gap-1">
-            <span
-              className={cn(
-                "h-1 rounded-xs transition-colors",
-                state === "done" && "bg-positive",
-                state === "active" && "bg-info",
-                state === "warning" && "bg-warning",
-                state === "error" && "bg-destructive",
-                state === "todo" && "bg-fill-2",
-              )}
-            />
-            <span
-              className={cn(
-                "truncate text-2xs/3.5",
-                state === "active" && "font-medium text-foreground",
-                state === "warning" && "font-medium text-warning-ink",
-                state === "error" && "font-medium text-destructive",
-                (state === "done" || state === "todo") &&
-                  "text-muted-foreground",
-              )}
-            >
-              {label}
-            </span>
-          </li>
-        );
-      })}
+      {steps.map((label, index) => (
+        <TransitProgressStep
+          key={label}
+          label={label}
+          state={resolveStepState(status, meta, index)}
+        />
+      ))}
     </ol>
   );
 }

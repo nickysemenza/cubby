@@ -54,7 +54,7 @@ private struct IridescentProposalModifier: ViewModifier {
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                         .padding(.horizontal, CubbyTokens.Space.sm)
                         .padding(.vertical, CubbyTokens.Space.xs / 2)
-                        .background(Capsule().fill(CubbyTokens.positiveSurface.opacity(0.7)))
+                        .background(Capsule().fill(CubbyTokens.proposalSurface))
                         .overlay(
                             Capsule().strokeBorder(
                                 CubbyTokens.proposalBorder,

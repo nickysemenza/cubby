@@ -1,4 +1,5 @@
 import type { RetailerShortlistOut } from "@cubby/schemas/retailer-capture";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -6,9 +7,11 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
 import { formatInstant, formatPlainDate } from "~/lib/date-format";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 
 type Session = RetailerShortlistOut["retailers"][number];
@@ -58,7 +61,7 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
     return read.isError ? (
       <QueryError query={read} title={title} />
     ) : (
-      <output>Loading {title.toLowerCase()}…</output>
+      <LoadingLine label={`Loading ${title.toLowerCase()}…`} />
     );
   const { retailers, totalSessions } = read.data;
   const active =
@@ -72,8 +75,8 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
   return (
     <section aria-label={title} className="grid min-w-0 gap-2">
       <div className="flex items-center gap-2">
-        <h2 className="font-medium">
-          {title} · {totalSessions}
+        <h2 className="font-medium tabular-nums">
+          {title} · {formatCount(totalSessions)}
         </h2>
         <Button
           size="xs"
@@ -107,14 +110,15 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
                   setOrderOffset(0);
                   setSelected(sessionKey(session));
                 }}
-                className="grid w-full gap-1 px-3 py-2 text-left hover:bg-muted aria-pressed:bg-muted"
+                className="grid w-full gap-1 px-3 py-2 text-left outline-none hover:bg-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-pressed:bg-row-current"
               >
                 <span className="font-medium">{session.vendorName}</span>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-muted-foreground tabular-nums">
                   {session.account?.memberName ?? "Account unconfirmed"} ·{" "}
-                  {session.openPurchaseCount}{" "}
-                  {session.openPurchaseCount === 1 ? "order" : "orders"} ·{" "}
-                  {formatCurrency(session.openTotalAmount)}
+                  {countLabel(session.openPurchaseCount, "order", {
+                    formatted: true,
+                  })}{" "}
+                  · {formatCurrency(session.openTotalAmount)}
                 </span>
               </button>
             ))}
@@ -141,9 +145,11 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
                 href={url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-fit text-link hover:underline"
+                className="inline-flex w-fit items-center gap-1 text-link hover:underline"
               >
                 Open order history
+                <ExternalLinkIcon aria-hidden className="size-3.5 shrink-0" />
+                <span className="sr-only"> (opens in new tab)</span>
               </a>
             )}
             {lane === "laptop" && (
@@ -220,9 +226,9 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
                 >
                   Previous orders
                 </Button>
-                <span>
+                <span className="tabular-nums">
                   {active.purchases.length
-                    ? `${orderOffset + 1}–${orderOffset + active.purchases.length} of ${active.openPurchaseCount}`
+                    ? `${formatCount(orderOffset + 1)}–${formatCount(orderOffset + active.purchases.length)} of ${formatCount(active.openPurchaseCount)}`
                     : "This page has cleared."}
                 </span>
                 <Button

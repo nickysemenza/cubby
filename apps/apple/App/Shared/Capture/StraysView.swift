@@ -163,6 +163,14 @@ struct StrayProductRow: View {
                 onDismiss()
             }
         }
+        .contextMenu {
+            Button(dismissLabel, systemImage: dismissIcon.systemName, role: .destructive) {
+                onDismiss()
+            }
+        }
+        .accessibilityAction(named: dismissLabel) {
+            onDismiss()
+        }
     }
 }
 

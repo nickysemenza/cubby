@@ -1,4 +1,5 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import { useId } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { formatCurrency } from "~/lib/number-format";
@@ -14,4 +15,9 @@ export interface MemberEditorProps extends OutingEditorProps {
 
 export function formatCents(cents: number): string {
   return formatCurrency(cents / 100);
+}
+
+export function useOutingFieldId() {
+  const prefix = useId();
+  return (name: string) => `${prefix}-${name}`;
 }

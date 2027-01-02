@@ -47,7 +47,7 @@ export function InlineTextDiff({
           ) : (
             <del
               key={index}
-              className="rounded-xs bg-destructive/15 px-0.5 text-destructive line-through" /* tight: inline word-diff highlight */
+              className="rounded-xs bg-destructive-surface px-0.5 text-destructive line-through" /* tight: inline word-diff highlight */
             >
               {s.text}
             </del>

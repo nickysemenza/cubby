@@ -6,7 +6,7 @@ import type {
   MealRecipePreparationOut,
 } from "@cubby/schemas/meal";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -280,6 +280,7 @@ function SharedPortionBalancerContent({
     sharedGramsEdit ??
     (preparation?.sharedGrams ? String(preparation.sharedGrams) : "");
   const sharedGrams = Number(sharedGramsText);
+  const sharedGramsId = useId();
   const [initialized, setInitialized] = useState(false);
   // Until someone edits, the fields follow the suggested fit.
   const [suggesting, setSuggesting] = useState(false);
@@ -665,13 +666,13 @@ function SharedPortionBalancerContent({
           {preparation.preparedHere && usesGrams ? (
             <Row align="center" justify="between" gap="sm" wrap>
               <Label
-                htmlFor="balancer-shared-grams"
+                htmlFor={sharedGramsId}
                 className="text-xs text-muted-foreground"
               >
                 Shared with guests (g, excluded from personal intake)
               </Label>
               <NumberInput
-                id="balancer-shared-grams"
+                id={sharedGramsId}
                 min={0}
                 step={1}
                 align="right"

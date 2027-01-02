@@ -7,6 +7,7 @@ import { EntityIcon } from "~/entity/entities";
 import RTable from "~/entity/table/table";
 import { entityInspectorHealth } from "~/integrations/tanstack-query/generated/domains/entityInspectorHealth.gen";
 import { authClient } from "~/lib/auth-client";
+import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -40,20 +41,21 @@ import {
 import { schemaOverviewQueryOptions } from "./schema-presentation";
 import { type SchemaSheet } from "./schema-sheet";
 
-const dash = <span className="text-muted-foreground/40">—</span>;
+const dash = <span className="text-muted-foreground">—</span>;
 
 // Gridlines on every cell; `border-separate` keeps them attached to sticky
 // header and pinned cells, which `border-collapse` would leave behind.
-const gridCell =
-  "h-7 border-r border-b border-border/70 px-2 whitespace-nowrap";
+const gridCell = "h-7 border-r border-b border-border px-2 whitespace-nowrap";
 const gridHead =
   "border-r border-b border-border bg-muted px-2 text-2xs font-medium text-muted-foreground whitespace-nowrap";
 
 function Num({ value }: { value: number | undefined }) {
   if (value === undefined) return dash;
   return (
-    <span className={value === 0 ? "text-muted-foreground/40" : undefined}>
-      {value}
+    <span
+      className={cn("tabular-nums", value === 0 && "text-muted-foreground")}
+    >
+      {formatCount(value)}
     </span>
   );
 }
@@ -459,83 +461,94 @@ function RelationsMatrix({
 }) {
   return (
     <div className="space-y-2">
-      <Table
-        containerClassName="max-h-[calc(100dvh-12rem)] overflow-auto border-t border-l border-border"
-        className="table-auto border-separate border-spacing-0 font-mono text-2xs"
+      <section
+        aria-label="Entity relations matrix"
+        className="max-h-[calc(100dvh-12rem)] overflow-auto overscroll-contain rounded-chip"
       >
-        <TableHeader className="sticky top-0 z-20">
-          <TableRow>
-            <TableHead className={cn(gridHead, "sticky left-0 z-10 h-6")}>
-              from \ to
-            </TableHead>
-            {graph.map(({ entity: target, abbreviation }) => (
-              <TableHead
-                key={target}
-                title={target}
-                className={cn(gridHead, "h-6 text-center")}
-              >
-                {abbreviation}
+        <Table
+          containerClassName="overflow-visible border-t border-l border-border"
+          className="table-auto border-separate border-spacing-0 font-mono text-2xs"
+        >
+          <TableHeader className="sticky top-0 z-20">
+            <TableRow>
+              <TableHead className={cn(gridHead, "sticky left-0 z-10 h-6")}>
+                from \ to
               </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {graph.map(({ entity: source, abbreviation, relationships }) => (
-            <TableRow key={source} className="group/row">
-              <TableHead
-                scope="row"
-                className={cn(
-                  gridCell,
-                  "sticky left-0 z-10 h-6 bg-card p-0 text-left font-normal group-hover/row:bg-muted",
-                )}
-              >
-                <button
-                  type="button"
-                  title={`Open ${source} in the entities sheet`}
-                  onClick={() => onSelect(source)}
-                  className="size-full px-2 text-left hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              {graph.map(({ entity: target, abbreviation }) => (
+                <TableHead
+                  key={target}
+                  title={target}
+                  className={cn(gridHead, "h-6 text-center")}
                 >
                   {abbreviation}
-                </button>
-              </TableHead>
-              {graph.map(({ entity: target }) => {
-                const details = relationships.filter(
-                  (relation) => relation.target === target,
-                );
-                return (
-                  <TableCell
-                    key={target}
-                    title={
-                      details
-                        .map(
-                          ({ key, detail }) =>
-                            `${key}: ${detail.status}${detail.reason ? ` — ${detail.reason}` : ""}`,
-                        )
-                        .join("\n") || undefined
-                    }
-                    className={cn(
-                      gridCell,
-                      "h-6 bg-card px-1 text-center group-hover/row:bg-muted",
-                    )}
-                  >
-                    {details.map(({ key, cardinality, detail }) => (
-                      <span
-                        key={key}
-                        className={cn(
-                          "mx-px",
-                          relationStatusClass(detail.status),
-                        )}
-                      >
-                        {cardinality === "many" ? "●" : "○"}
-                      </span>
-                    ))}
-                  </TableCell>
-                );
-              })}
+                </TableHead>
+              ))}
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {graph.map(({ entity: source, abbreviation, relationships }) => (
+              <TableRow key={source} className="group/row">
+                <TableHead
+                  scope="row"
+                  className={cn(
+                    gridCell,
+                    "sticky left-0 z-10 h-6 bg-card p-0 text-left font-normal group-hover/row:bg-muted",
+                  )}
+                >
+                  <button
+                    type="button"
+                    title={`Open ${source} in the entities sheet`}
+                    onClick={() => onSelect(source)}
+                    className="size-full px-2 text-left hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                  >
+                    {abbreviation}
+                  </button>
+                </TableHead>
+                {graph.map(({ entity: target }) => {
+                  const details = relationships.filter(
+                    (relation) => relation.target === target,
+                  );
+                  return (
+                    <TableCell
+                      key={target}
+                      title={
+                        details
+                          .map(
+                            ({ key, detail }) =>
+                              `${key}: ${detail.status}${detail.reason ? ` — ${detail.reason}` : ""}`,
+                          )
+                          .join("\n") || undefined
+                      }
+                      className={cn(
+                        gridCell,
+                        "h-6 bg-card px-1 text-center group-hover/row:bg-muted",
+                      )}
+                    >
+                      {details.map(({ key, cardinality, detail }) => (
+                        <span
+                          key={key}
+                          className={cn(
+                            "mx-px",
+                            relationStatusClass(detail.status),
+                          )}
+                        >
+                          <span aria-hidden="true">
+                            {cardinality === "many" ? "●" : "○"}
+                          </span>
+                          <span className="sr-only">
+                            {key}: {detail.status} ({cardinality})
+                            {detail.reason ? ` — ${detail.reason}` : ""}
+                          </span>
+                        </span>
+                      ))}
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </section>
       <div className="flex flex-wrap gap-3 text-2xs text-muted-foreground">
         {RELATION_STATUS_LEGEND.map(([status, label]) => (
           <span key={status} className="inline-flex items-center gap-1">

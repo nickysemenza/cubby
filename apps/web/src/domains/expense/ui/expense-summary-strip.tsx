@@ -1,4 +1,4 @@
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 
 import {
@@ -42,7 +42,10 @@ export function ExpenseSummaryStrip({
                     {
                       id: "count",
                       label: "Count",
-                      value: summary?.count ?? "Unavailable",
+                      value:
+                        summary?.count !== undefined
+                          ? formatCount(summary.count)
+                          : "Unavailable",
                     },
                   ]
                 : []),

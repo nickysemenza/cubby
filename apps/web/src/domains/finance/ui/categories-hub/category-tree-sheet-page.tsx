@@ -3,6 +3,7 @@ import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
+import { unpricedExpensesText } from "~/domains/expense/ui/expense-summary-metrics";
 import { SuggestedSpendNote } from "~/domains/expense/ui/suggested-spend";
 import { CategorySpendingRemainders } from "~/domains/finance/ui/category-spending-remainders";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -87,8 +88,8 @@ function formatPolicyPill(record: SpendingCategoryRow) {
   const product = fieldValueOf(record.fields.productExpectation);
   if (itemize === "unknown" || product === "unknown") {
     return (
-      <Badge variant="destructive" size="sm">
-        Policy unclassified
+      <Badge variant="warning" size="sm">
+        Policy unset
       </Badge>
     );
   }
@@ -338,7 +339,7 @@ function UnifiedCategoryTreeSheet() {
         cell: (row) => {
           if (row.data.kind === "unmapped-bucket") {
             return (
-              <Badge variant="destructive" size="sm">
+              <Badge variant="warning" size="sm">
                 Needs mapping
               </Badge>
             );
@@ -353,7 +354,7 @@ function UnifiedCategoryTreeSheet() {
                 Blocked
               </Badge>
             ) : !mapping?.category ? (
-              <Badge variant="destructive" size="sm">
+              <Badge variant="warning" size="sm">
                 Unmapped
               </Badge>
             ) : axis === "item-first" ? (
@@ -585,7 +586,7 @@ function UnifiedCategoryTreeSheet() {
           ) => {
             if (row.data.kind === "unmapped-bucket") {
               return (
-                <span className="truncate font-medium text-destructive">
+                <span className="truncate font-medium text-warning-ink">
                   {row.data.name}
                 </span>
               );
@@ -631,7 +632,7 @@ function UnifiedCategoryTreeSheet() {
               );
             }
             return (
-              <Badge variant="destructive" size="xs">
+              <Badge variant="warning" size="xs">
                 GAP
               </Badge>
             );
@@ -703,8 +704,19 @@ function UnifiedCategoryTreeSheet() {
                     ) : (
                       "—"
                     )}
-                    {workspace.scopeUnpricedCount > 0 ? " + unknown" : ""}
                   </strong>
+                  {workspace.scopeUnpricedCount > 0 && (
+                    <span className="ml-1.5 text-warning-ink">
+                      ·{" "}
+                      {unpricedExpensesText({
+                        actual: 0,
+                        committed: 0,
+                        credits: 0,
+                        net: workspace.scopeNet ?? 0,
+                        unpricedCount: workspace.scopeUnpricedCount,
+                      })}
+                    </span>
+                  )}
                 </span>
                 {workspace.tailNet != null && workspace.tailNet !== 0 && (
                   <span>

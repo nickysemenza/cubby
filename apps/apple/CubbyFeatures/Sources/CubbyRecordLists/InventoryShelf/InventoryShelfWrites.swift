@@ -96,6 +96,7 @@
 
     struct InventoryShelfNotice: View {
         @Environment(AppModel.self) private var appModel
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         let writes: InventoryShelfWriteModel
 
         var body: some View {
@@ -135,13 +136,16 @@
                 }
                 .padding(.leading, CubbyTokens.Space.md)
                 .padding(.trailing, CubbyTokens.Space.xs)
-                .background(.regularMaterial, in: .rect(cornerRadius: CubbyTokens.Radius.tray))
+                .background(.bar, in: .rect(cornerRadius: CubbyTokens.Radius.tray))
                 .overlay {
                     RoundedRectangle(cornerRadius: CubbyTokens.Radius.tray)
                         .strokeBorder(CubbyTokens.hairline)
                         .allowsHitTesting(false)
                 }
-                .padding(.horizontal, CubbyTokens.Space.xl)
+                .padding(
+                    .horizontal,
+                    horizontalSizeClass == .compact ? CubbyTokens.Space.md : CubbyTokens.Space.xl
+                )
                 .padding(.bottom, CubbyTokens.Space.xs)
             }
         }

@@ -119,23 +119,17 @@ struct NutrientTrendChart: View {
         .valueYAxis { ValueFormat.number($0) }
         .frame(height: 184)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: bars.map(\.planned))
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let frame = proxy.plotFrame {
-                    let rect = geometry[frame]
-                    Color.clear.frame(width: rect.width, height: rect.height)
-                        .markReading(
-                            $reading, ids: dates, label: trend.nutrient.label + " by day",
-                            spoken: { id in
-                                guard let id else { return "Select a day" }
-                                if let day = trend.days.first(where: { $0.date == id }) { return spoken(day) }
-                                return id + " · Not loaded"
-                            }, locate: { point, _ in proxy.value(atX: point.x, as: String.self) }
-                        )
-                        .position(x: rect.midX, y: rect.midY)
-                }
-            }
-        }
+        .chartMarkReadingOverlay(
+            $reading,
+            ids: dates,
+            label: trend.nutrient.label + " by day",
+            spoken: { id in
+                guard let id else { return "Select a day" }
+                if let day = trend.days.first(where: { $0.date == id }) { return spoken(day) }
+                return id + " · Not loaded"
+            },
+            locate: { proxy, point, _ in proxy.value(atX: point.x, as: String.self) }
+        )
     }
 
     private func segment(

@@ -72,7 +72,9 @@ describe("cookbook worker open lifecycle", () => {
       },
     );
     dropCookbook(container, "example.epub");
-    fireEvent.click(await screen.findByRole("button", { name: "Remove book" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove example" }),
+    );
     await act(async () => {
       release();
       await Promise.resolve();
@@ -89,7 +91,7 @@ describe("cookbook worker open lifecycle", () => {
       },
     );
     dropCookbook(container, "example.epub");
-    await screen.findByRole("button", { name: "Remove book" });
+    await screen.findByRole("button", { name: "Remove example" });
     unmount();
     await act(async () => {
       release();
@@ -106,7 +108,7 @@ describe("cookbook worker open lifecycle", () => {
       { wrapper: harness.wrapper },
     );
     dropCookbook(container, "broken.epub");
-    await screen.findByRole("button", { name: "Remove book" });
+    await screen.findByRole("button", { name: "Remove broken" });
     await act(async () => release());
     expect(await screen.findByText("Broken synthetic EPUB")).toBeVisible();
     expect(close).toHaveBeenCalledExactlyOnceWith();
@@ -141,7 +143,7 @@ describe("cookbook worker open lifecycle", () => {
       },
     );
     dropCookbook(container, "example.pdf");
-    await screen.findByRole("button", { name: "Remove book" });
+    await screen.findByRole("button", { name: "Remove example" });
     await act(async () => {
       release();
       await Promise.resolve();
@@ -187,7 +189,7 @@ describe("cookbook worker open lifecycle", () => {
         { wrapper: harness.wrapper },
       );
       dropCookbook(container, "cover.pdf");
-      await screen.findByRole("button", { name: "Remove book" });
+      await screen.findByRole("button", { name: "Remove cover" });
       await act(async () => {
         release();
         await Promise.resolve();

@@ -6,6 +6,8 @@ import { copyTextWithToast } from "~/lib/clipboard";
 import { CF_ACCOUNT_ID } from "~/lib/cloudflare-account";
 import { CLOUDFLARE_OBSERVABILITY_URL } from "~/lib/error-diagnostics";
 import { CopyIcon } from "~/ui/icons/copy.gen";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 function Identifier({ label, value }: { label: string; value: string }) {
@@ -34,7 +36,7 @@ function GatewayLogs({ runId }: { runId: string }) {
   const rows = usage.data?.pages.flatMap((page) => page.records) ?? [];
   return (
     <div className="grid min-w-0 gap-1">
-      {usage.isPending && <span>Loading AI Gateway IDs…</span>}
+      {usage.isPending && <LoadingLine label="Loading AI Gateway IDs…" />}
       {rows.map((row) =>
         row.gatewayLogId ? (
           <Identifier
@@ -45,17 +47,16 @@ function GatewayLogs({ runId }: { runId: string }) {
         ) : null,
       )}
       {usage.isError ? (
-        <button
-          type="button"
-          className="text-left underline"
-          onClick={() =>
+        <InlineLoadFailure
+          title="AI Gateway IDs"
+          error={usage.error}
+          isRetrying={usage.isFetching}
+          onRetry={() =>
             void (usage.isFetchNextPageError
               ? usage.fetchNextPage()
               : usage.refetch())
           }
-        >
-          Retry loading Gateway IDs
-        </button>
+        />
       ) : usage.hasNextPage ? (
         <button
           type="button"

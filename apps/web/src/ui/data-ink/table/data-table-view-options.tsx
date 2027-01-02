@@ -51,7 +51,7 @@ export function ColumnVisibilityList<TData extends RowData>({
           return (
             <label
               key={column.id}
-              className="flex min-h-7 cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-muted"
+              className="flex min-h-7 cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-xs hover:bg-muted pointer-coarse:min-h-11"
             >
               <Checkbox
                 checked={shown}

@@ -243,7 +243,7 @@ function IdentityLines({
   }
   if (!kindTag) return children;
   return (
-    <span className="@container/identity block min-w-0">
+    <span className="@container/identity block w-full min-w-0 flex-1">
       <Row align="center" gap="xs" className="min-w-0">
         <span className="min-w-0 flex-1 truncate">{children}</span>
         <span className="hidden shrink-0 @min-[17rem]/identity:block">
@@ -278,6 +278,8 @@ export function createNameColumn<T extends BaseRow>(
     namePrefix?: (row: T) => ReactNode;
     /** The declared kind tag, after the title on a full-width pane. */
     kindTag?: (row: T) => ReactNode;
+    /** Column id of the entity's kind field; suppresses kindTag when that column is visible. */
+    kindField?: string;
     /** The declared second line's values by field; drawn under the title in two-line rows. */
     secondLine?: (
       row: T,
@@ -403,9 +405,10 @@ export function createNameColumn<T extends BaseRow>(
         return true;
       });
 
+      const kindVisible = visibleColumnIds.has(options?.kindField ?? "kind");
       const withLines = (nameEl: ReactNode) => (
         <IdentityLines
-          kindTag={options?.kindTag?.(info.row.original)}
+          kindTag={kindVisible ? null : options?.kindTag?.(info.row.original)}
           secondLine={secondLine}
           code={String(info.row.original.id)}
         >
@@ -427,6 +430,7 @@ export function createNameColumn<T extends BaseRow>(
             canExpand={row.getCanExpand()}
             isExpanded={row.getIsExpanded()}
             onToggle={() => row.getToggleExpandedHandler()()}
+            label={value}
             childCount={childCount}
           >
             <span className="block min-w-0 truncate">{content}</span>

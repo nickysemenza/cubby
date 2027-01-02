@@ -393,7 +393,7 @@ export function RunPhaseWaterfall({
                     {cursorPct !== null ? (
                       <span
                         aria-hidden
-                        className="pointer-events-none absolute inset-y-0 z-[1] w-px bg-destructive"
+                        className="pointer-events-none absolute inset-y-0 z-[1] w-px bg-urgency"
                         style={{ left: `${cursorPct}%` }}
                       />
                     ) : null}
@@ -439,12 +439,12 @@ export function RunPhaseWaterfall({
                     aria-label={marker.label}
                     onClick={() => onSelectMarker?.(marker.id)}
                     className={cn(
-                      "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-card focus-visible:ring-2 focus-visible:ring-ring",
+                      "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 border border-card outline-none after:absolute after:-inset-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:-inset-4",
                       marker.kind === "error"
-                        ? "bg-destructive"
+                        ? "rotate-45 rounded-[1px] bg-destructive"
                         : marker.kind === "outcome"
-                          ? "bg-positive"
-                          : "bg-link",
+                          ? "rounded-[1px] bg-positive"
+                          : "rounded-full bg-link",
                     )}
                     style={{ left: `${pctOf(marker.atMs)}%` }}
                   />
@@ -452,7 +452,7 @@ export function RunPhaseWaterfall({
                 {cursorPct !== null ? (
                   <span
                     aria-hidden
-                    className="pointer-events-none absolute inset-y-0 w-px bg-destructive"
+                    className="pointer-events-none absolute inset-y-0 w-px bg-urgency"
                     style={{ left: `${cursorPct}%` }}
                   />
                 ) : null}

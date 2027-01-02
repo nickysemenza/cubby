@@ -54,7 +54,7 @@ export function BrowserCompanionStatus({
     <Link
       to="/settings/connections"
       hash="browser-companion"
-      className="text-xs underline underline-offset-2"
+      className="inline-flex items-center text-xs text-link underline underline-offset-2 pointer-coarse:min-h-11"
     >
       Browser Companion settings
     </Link>

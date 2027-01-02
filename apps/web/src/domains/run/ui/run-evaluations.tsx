@@ -26,9 +26,10 @@ import { runPollInterval } from "./run-polling";
 /** "about 12 min", "about 3 h", "under a minute". */
 function formatMinutesLeft(minutes: number) {
   if (minutes < 1) return "under a minute";
-  if (minutes < 90) return `about ${Math.round(minutes)} min`;
-  if (minutes < 48 * 60) return `about ${Math.round(minutes / 60)} h`;
-  return `about ${Math.round(minutes / (24 * 60))} days`;
+  if (minutes < 90) return `about ${formatCount(Math.round(minutes))} min`;
+  if (minutes < 48 * 60)
+    return `about ${formatCount(Math.round(minutes / 60))} h`;
+  return `about ${formatCount(Math.round(minutes / (24 * 60)))} days`;
 }
 
 /** "950/min", "4.5/min", "0.2/min". */
@@ -215,7 +216,7 @@ export function RunEvaluations({ record }: { record: EvaluationRun }) {
               headClassName: "text-right",
               cellClassName: "text-right font-mono tabular-nums",
               cell: (row: RunEvaluationsOut["byKind"][number]) =>
-                row[key] ? formatCount(row[key]) : "·",
+                row[key] ? formatCount(row[key]) : "—",
             })),
           ]}
         />

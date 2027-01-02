@@ -27,6 +27,7 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { Badge } from "~/ui/primitives/badge";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
 import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import type { PanelDrillEntry } from "~/ui/surfaces/panel-drill";
@@ -184,15 +185,35 @@ export function CalendarRecordInspector({
       <EventDetail item={event} onClose={onClose} />
     ) : (
       <SidePanel title={seedName ?? "Event"} label="Event" onClose={onClose}>
-        <p className="p-4 text-sm text-muted-foreground">
+        <div className="flex flex-col items-start gap-2 p-4 text-sm text-muted-foreground">
           {status?.kind === "loading" ? (
             <output>Loading event…</output>
           ) : status?.kind === "error" ? (
-            <Button onClick={status.onRetry}>Retry loading event</Button>
+            <InlineLoadFailure
+              error={status.error ?? new Error("Could not load this event.")}
+              title="this event"
+              onRetry={status.onRetry}
+              isRetrying={status.isRetrying}
+            />
           ) : (
-            "Event details are unavailable."
+            <>
+              <p>
+                This event may have been removed or moved. Refresh calendars or
+                return to the day.
+              </p>
+              {onClose && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={onClose}
+                >
+                  Return to calendar
+                </Button>
+              )}
+            </>
           )}
-        </p>
+        </div>
       </SidePanel>
     );
   return (
@@ -407,7 +428,12 @@ function usePanelRead(
   });
   const status: CalendarPanelStatus =
     query.isError && !query.data
-      ? { kind: "error", onRetry: () => void query.refetch() }
+      ? {
+          kind: "error",
+          error: query.error,
+          isRetrying: query.isFetching,
+          onRetry: () => void query.refetch(),
+        }
       : query.data
         ? { kind: "ready" }
         : { kind: "loading" };
@@ -633,17 +659,12 @@ export function CalendarOverviewPeek({
       className="flex flex-col items-start gap-1 text-xs text-muted-foreground"
     >
       {status.kind === "error" ? (
-        <>
-          <span>This day’s records could not load.</span>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={status.onRetry}
-          >
-            Try again
-          </Button>
-        </>
+        <InlineLoadFailure
+          error={status.error ?? new Error("Could not load this day.")}
+          title="this day’s records"
+          onRetry={status.onRetry}
+          isRetrying={status.isRetrying}
+        />
       ) : known ? (
         `${countLabel(known.itemCount, "record")}. Loading the list…`
       ) : (

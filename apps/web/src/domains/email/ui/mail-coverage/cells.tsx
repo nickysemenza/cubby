@@ -40,9 +40,12 @@ export function ColumnHeader({
   if (!hint) return label;
   return (
     <LazyTooltip content={hint}>
-      <span className="underline decoration-border decoration-dotted underline-offset-2">
+      <button
+        type="button"
+        className="font-inherit inline cursor-help border-0 bg-transparent p-0 text-inherit underline decoration-border decoration-dotted underline-offset-2 focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-ring"
+      >
         {label}
-      </span>
+      </button>
     </LazyTooltip>
   );
 }

@@ -5,6 +5,7 @@ import { projectGraphFocusSchema } from "~/domains/project/ui/project-graph-sear
 import { Page } from "~/entity/page/page";
 import type { GraphFilters } from "~/ui/data-ink/dependency-graph-model";
 import { Description } from "~/ui/primitives/description";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 const route = getRouteApi("/_authenticated/projects/graph");
@@ -54,7 +55,9 @@ export function ProjectGraphPage() {
           hierarchy connectors show projects and subtasks. Click a record to
           open it.
         </Description>
-        <Suspense fallback={<p>Loading graph…</p>}>
+        <Suspense
+          fallback={<LoadingLine align="center" label="Loading graph…" />}
+        >
           <WorkDependencyGraph
             search={search.q ?? ""}
             onSearch={(q) =>

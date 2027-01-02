@@ -33,6 +33,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
     @ViewBuilder let actions: Actions
     @ViewBuilder let content: Content
     @Environment(\.keepsFoldedContent) private var keepsFoldedContent
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let open = isExpanded?.wrappedValue ?? true
@@ -105,7 +106,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
                             Text(summaryLine)
                                 .font(.caption)
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                .lineLimit(1)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                                 .truncationMode(.tail)
                         }
                     }
@@ -305,7 +306,8 @@ struct RecordPageFiguresView: View {
                     figure.jump != nil ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary
                 )
                 .underline(figure.jump != nil, color: CubbyTokens.hairlineStrong)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.tail)
             if reading.isLoading {
                 LoadingIndicator.spinner(label: "Loading \(figure.title)")
@@ -1724,18 +1726,24 @@ struct RecordPageSectionView: View {
                 emptyLine("No documents yet.")
             } else {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    ForEach(shown.compactMap { $0["id"]?.stringValue }, id: \.self) { docID in
-                        let doc = shown.first { $0["id"]?.stringValue == docID }
-                        let title = doc?["filename"]?.stringValue ?? docID
-                        if let urlString = doc?.recordValue("url")?.stringValue,
+                    ForEach(
+                        shown.stableKeyed {
+                            $0["id"]?.stringValue ?? $0["filename"]?.stringValue ?? ""
+                        }
+                    ) { entry in
+                        let doc = entry.value
+                        let title =
+                            doc["filename"]?.stringValue ?? doc["id"]?.stringValue ?? "Document"
+                        if let urlString = doc.recordValue("url")?.stringValue,
                             let url = URL(string: urlString)
                         {
                             Link(destination: url) {
                                 Label(title, icon: .document)
                                     .font(.subheadline)
                                     .foregroundStyle(CubbyTokens.interaction)
+                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
                             }
-                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
                         } else {
                             Label(title, icon: .document)
                                 .font(.subheadline)
@@ -1817,14 +1825,20 @@ struct RecordPageSectionView: View {
     @ViewBuilder
     private func headerExplain(_ fieldKey: String?) -> some View {
         if let fieldKey, let field = descriptor.field(fieldKey), field.explanation != nil {
-            FieldExplanationLabel(
-                field: field,
-                subject: subject,
-                labelOverride: "",
-                raw: row.raw,
-                opensOnClick: true
-            )
-            .accessibilityLabel("Explain \(section.title)")
+            Image(.info)
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+                .modifier(
+                    FieldExplanationPresenter(
+                        field: field,
+                        subject: subject,
+                        opensOnClick: true,
+                        displayed: FieldEnvelope.of(row.raw, field: field)
+                    )
+                )
+                .accessibilityLabel("Explain \(section.title)")
         }
     }
 
@@ -2050,11 +2064,7 @@ struct RecordPhotosSheet: View {
                     .background(CubbyTokens.canvas)
                     .overlay(alignment: .topLeading) {
                         if isCover {
-                            Text("Cover")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, CubbyTokens.Space.xs)
-                                .padding(.vertical, CubbyTokens.Space.xs)
-                                .background(CubbyTokens.well, in: Capsule())
+                            PhotoCornerPill(text: "Cover", prominent: true)
                                 .padding(CubbyTokens.Space.xs)
                         }
                     }
@@ -2076,14 +2086,11 @@ struct RecordPhotosSheet: View {
 
 extension View {
     /// Expands compact header/inline controls to the platform hit target (44pt on iOS, 24pt on
-    /// Mac) without inflating the visible row height, using negative vertical layout margin on iOS.
+    /// Mac) with non-overlapping layout bounds.
     func compactHitTarget() -> some View {
         self
             .frame(minHeight: CubbyTokens.hitTarget)
             .contentShape(Rectangle())
-            #if os(iOS)
-                .padding(.vertical, -CubbyTokens.Space.sm)
-            #endif
     }
 }
 

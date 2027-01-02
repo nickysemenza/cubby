@@ -131,7 +131,7 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
             {
               key: "whisker",
               label: "Whiskers (min–max)",
-              color: "var(--muted-foreground)",
+              color: "var(--chart-neutral)",
             },
           ]}
           howCalculated={report.howCalculated}
@@ -220,7 +220,7 @@ export function EntertainmentSpendingView({
     const style = reportChartStyle(tokens);
     return {
       animation: false,
-      grid: { top: 16, right: 16, bottom: 28, left: 56 },
+      grid: { top: 16, right: 16, bottom: 28, left: 12, containLabel: true },
       tooltip: style.tooltip("axis"),
       xAxis: style.categoryAxis(monthly.map((m) => m.month)),
       yAxis: style.valueAxis({
@@ -401,7 +401,7 @@ export function CollectionOverlapView({
     const style = reportChartStyle(tokens);
     return {
       animation: false,
-      grid: { top: 12, right: 20, bottom: 24, left: 140 },
+      grid: { top: 12, right: 20, bottom: 24, left: 12, containLabel: true },
       tooltip: style.tooltip("axis"),
       xAxis: style.valueAxis({ minInterval: 1 }),
       yAxis: style.categoryAxis(

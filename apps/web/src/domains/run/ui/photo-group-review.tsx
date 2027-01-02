@@ -97,6 +97,7 @@ import { CheckIcon } from "~/ui/icons/check.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { GridIcon } from "~/ui/icons/grid.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
 import { MergeIcon } from "~/ui/icons/merge.gen";
 import { PackageFormIcon } from "~/ui/icons/package-form.gen";
 import { SplitIcon } from "~/ui/icons/split.gen";
@@ -119,7 +120,7 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
@@ -967,6 +968,47 @@ function CorrectionFold({
   );
 }
 
+function commitInputValidationError(
+  type: "text" | "number",
+  required: boolean,
+  trimmedDraft: string,
+): string | null {
+  if (type === "number" && !/^[1-9]\d*$/.test(trimmedDraft)) {
+    return "Enter a whole number greater than 0.";
+  }
+  if (required && !trimmedDraft) {
+    return "Enter a value before approving.";
+  }
+  return null;
+}
+
+function CommitInputComparison({
+  comparison,
+  actions,
+}: {
+  comparison: PhotoFieldCrossCheck;
+  actions?: ReactNode;
+}) {
+  const note =
+    comparison.mark === "agree"
+      ? "Matches label"
+      : comparison.labelValue
+        ? `Label: ${comparison.labelValue}`
+        : "Label differs";
+  return (
+    <div className="min-w-0 space-y-1">
+      <p className="text-muted-foreground">
+        <FieldMark check={comparison} /> {note}
+      </p>
+      {actions ? (
+        <Row gap="xs" wrap>
+          {actions}
+        </Row>
+      ) : null}
+    </div>
+  );
+}
+
 /** A text field that saves when it loses focus (or on Enter) and only when changed. */
 function CommitInput({
   label,
@@ -1021,11 +1063,13 @@ function CommitInput({
       ? crossCheck
       : null;
   const trimmedDraft = draft.trim();
-  const invalidNumber = type === "number" && !/^[1-9]\d*$/.test(trimmedDraft);
-  const invalidRequired = Boolean(required && !trimmedDraft);
+  const validationError = commitInputValidationError(
+    type,
+    required,
+    trimmedDraft,
+  );
   const commit = () => {
-    if (invalidNumber || invalidRequired) return;
-    if (trimmedDraft === value.trim()) return;
+    if (validationError || trimmedDraft === value.trim()) return;
     void onCommit(trimmedDraft, () =>
       flushSync(() => session.acknowledge(inputId, trimmedDraft)),
     );
@@ -1051,7 +1095,8 @@ function CommitInput({
           // Text with a numeric keyboard: the draft is validated as a
           // positive whole number below, so partial entry stays visible.
           inputMode={type === "number" ? "numeric" : undefined}
-          aria-invalid={invalidNumber || invalidRequired}
+          aria-invalid={Boolean(validationError)}
+          aria-describedby={validationError ? `${inputId}-error` : undefined}
           value={draft}
           disabled={disabled}
           onChange={(event) =>
@@ -1065,21 +1110,7 @@ function CommitInput({
           }}
         />
         {comparison ? (
-          <div className="min-w-0 space-y-1">
-            <p className="text-muted-foreground">
-              <FieldMark check={comparison} />{" "}
-              {comparison.mark === "agree"
-                ? "Matches label"
-                : comparison.labelValue
-                  ? `Label: ${comparison.labelValue}`
-                  : "Label differs"}
-            </p>
-            {actions ? (
-              <Row gap="xs" wrap>
-                {actions}
-              </Row>
-            ) : null}
-          </div>
+          <CommitInputComparison comparison={comparison} actions={actions} />
         ) : null}
       </div>
       {savedChangedUnderDraft ? (
@@ -1106,11 +1137,11 @@ function CommitInput({
           </Button>
         </Row>
       ) : null}
-      {invalidNumber && (
-        <StatusText tone="destructive">
-          Enter a whole number greater than 0.
+      {validationError ? (
+        <StatusText id={`${inputId}-error`} tone="destructive">
+          {validationError}
         </StatusText>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -1505,7 +1536,7 @@ function ExistingProductChanges({
           ) : null}
         </Stack>
       ) : !current.isError ? (
-        <p>Loading current Product…</p>
+        <LoadingLine label="Loading current Product…" />
       ) : null}
     </section>
   );
@@ -2286,7 +2317,7 @@ function ProductPanel({
                 }
               />
             ) : !currentProduct.isError ? (
-              <Description size="xs">Loading Product evidence…</Description>
+              <LoadingLine label="Loading Product evidence…" />
             ) : null
           ) : (
             <StatusText tone="warning">Choose a live Product.</StatusText>
@@ -2449,18 +2480,12 @@ function PhotoProductSuggestions({
   // The stored error is a server diagnostic (it can carry SQL); only Retry helps.
   if (failed)
     return (
-      <Row gap="xs" align="center" wrap className="text-xs">
-        <output>Couldn't check for matching Products.</output>
-        <Button
-          size="sm"
-          variant="outline"
-          className="min-h-11 sm:min-h-0"
-          disabled={suggestions.isFetching}
-          onClick={() => void suggestions.refetch(proposal.groupKey)}
-        >
-          {suggestions.isFetching ? "Checking…" : "Retry"}
-        </Button>
-      </Row>
+      <InlineLoadFailure
+        title="matching Products"
+        error="Couldn't check for matching Products."
+        isRetrying={suggestions.isFetching}
+        onRetry={() => void suggestions.refetch(proposal.groupKey)}
+      />
     );
   const selectedClosest =
     proposal.product.kind === "existing" &&
@@ -2470,7 +2495,7 @@ function PhotoProductSuggestions({
   return (
     <Stack gap="xs">
       {selectedClosest ? null : !group ? (
-        <Description size="xs">Checking existing Products…</Description>
+        <LoadingLine label="Checking existing Products…" />
       ) : closest && strongDuplicate ? (
         <Panel
           tone="warning"
@@ -3440,6 +3465,57 @@ function InventoryFields({
   );
 }
 
+function ProposalKindBadge({
+  kind,
+}: {
+  kind: PhotoGroupProposal["product"]["kind"];
+}) {
+  return (
+    <Badge
+      variant="secondary"
+      className={
+        kind === "create"
+          ? "bg-action-create-surface text-action-create"
+          : "bg-action-link-surface text-action-link"
+      }
+    >
+      {kind === "create" ? (
+        <>
+          <AddIcon aria-hidden="true" className="size-3" /> New
+        </>
+      ) : (
+        <>
+          <LinkIcon aria-hidden="true" className="size-3" /> Attach
+        </>
+      )}
+    </Badge>
+  );
+}
+
+function approveButtonLabel({
+  proposal,
+  inventoryQuantity,
+  isStagedMove,
+  changeCount,
+}: {
+  proposal: PhotoGroupProposal;
+  inventoryQuantity: number | null;
+  isStagedMove: boolean;
+  changeCount: number;
+}): string {
+  if (proposal.product.kind === "create") {
+    return inventoryQuantity !== null
+      ? `Create product and add ${countLabel(inventoryQuantity, "unit")}`
+      : "Create product and attach photos";
+  }
+  if (inventoryQuantity !== null) {
+    const verb = changeCount ? "Update product" : "Attach photos";
+    const action = isStagedMove ? "move" : "add";
+    return `${verb} and ${action} ${countLabel(inventoryQuantity, "unit")}`;
+  }
+  return `Apply and attach ${countLabel(proposal.images.length, "photo")}`;
+}
+
 function ProposalCard({
   runId,
   runStatus,
@@ -3515,16 +3591,7 @@ function ProposalCard({
       title={
         <span className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="min-w-0 break-words">{proposalName(proposal)}</span>
-          <Badge
-            variant="secondary"
-            className={
-              proposal.product.kind === "create"
-                ? "bg-action-create-surface text-action-create"
-                : "bg-action-link-surface text-action-link"
-            }
-          >
-            {proposal.product.kind === "create" ? "＋ New" : "↪ Attach"}
-          </Badge>
+          <ProposalKindBadge kind={proposal.product.kind} />
         </span>
       }
       actions={
@@ -3746,6 +3813,7 @@ function ProposalCard({
           </p>
           <Button
             onMouseDown={(event) => event.preventDefault()}
+            aria-keyshortcuts="Meta+Enter Control+Enter"
             disabled={
               approving ||
               approvalPaused ||
@@ -3757,16 +3825,16 @@ function ProposalCard({
             onClick={() => void approve(proposal.groupKey)}
           >
             <CheckIcon />
-            {proposal.product.kind === "create"
-              ? inventoryView
-                ? `Create product and add ${inventoryView.quantity}`
-                : "Create product and attach photos"
-              : inventoryView
-                ? isStagedMove
-                  ? `${changeCount ? "Update product" : "Attach photos"} and move ${inventoryView.quantity}`
-                  : `${changeCount ? "Update product" : "Attach photos"} and add ${inventoryView.quantity}`
-                : `Apply and attach ${countLabel(proposal.images.length, "photo")}`}
-            <Kbd aria-hidden="true" className="text-xs opacity-70">
+            {approveButtonLabel({
+              proposal,
+              inventoryQuantity: inventoryView?.quantity ?? null,
+              isStagedMove,
+              changeCount,
+            })}
+            <Kbd
+              aria-hidden="true"
+              className="border-primary-foreground/35 bg-primary-hover text-primary-foreground"
+            >
               Ctrl/⌘ Enter
             </Kbd>
           </Button>
@@ -4903,6 +4971,7 @@ export function PhotoGroupReview({
     <PhotoReviewEmpty
       total={review.proposals.length}
       visible={visibleProposals.length}
+      onShowAll={reviewView.showAll}
     />
   );
   const browse = (

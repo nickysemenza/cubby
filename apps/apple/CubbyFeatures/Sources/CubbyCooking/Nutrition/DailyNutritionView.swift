@@ -169,6 +169,8 @@ package struct DailyNutritionView: View {
                             Image(.close)
                                 .font(.caption)
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Dismiss notice")
@@ -181,8 +183,14 @@ package struct DailyNutritionView: View {
                     ActionFailureNotice(
                         title: "Diary action failed",
                         diagnostic: .from(message: actionError))
-                    Button("Dismiss error") { self.actionError = nil }
-                        .buttonStyle(.plain)
+                    Button {
+                        self.actionError = nil
+                    } label: {
+                        Text("Dismiss error")
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 if diary.day == selectedDay {
@@ -452,8 +460,15 @@ package struct DailyNutritionView: View {
     private var dateControls: some View {
         VStack(spacing: CubbyTokens.Space.xs) {
             HStack {
-                Button("Previous day", systemImage: CubbyIcon.chevronLeft.systemName) { moveDay(by: -1) }
-                    .keyboardShortcut(.leftArrow, modifiers: .command)
+                Button {
+                    moveDay(by: -1)
+                } label: {
+                    Label("Previous day", icon: .chevronLeft)
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .keyboardShortcut(.leftArrow, modifiers: .command)
                 Spacer(minLength: 0)
                 Button {
                     choosingDate = true
@@ -465,6 +480,8 @@ package struct DailyNutritionView: View {
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                             .accessibilityHidden(true)
                     }
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
                 }
                 .accessibilityHint("Choose date")
                 .popover(isPresented: $choosingDate) {
@@ -485,13 +502,18 @@ package struct DailyNutritionView: View {
                     .restorePresentationColorScheme()
                 }
                 Spacer(minLength: 0)
-                Button("Next day", systemImage: CubbyIcon.chevronRight.systemName) { moveDay(by: 1) }
-                    .keyboardShortcut(.rightArrow, modifiers: .command)
+                Button {
+                    moveDay(by: 1)
+                } label: {
+                    Label("Next day", icon: .chevronRight)
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .keyboardShortcut(.rightArrow, modifiers: .command)
             }
             .buttonStyle(.borderless)
-            .labelStyle(.iconOnly)
             .controlSize(.large)
-            .frame(minHeight: CubbyTokens.hitTarget)
 
             if let diary {
                 DiaryWeekStrip(

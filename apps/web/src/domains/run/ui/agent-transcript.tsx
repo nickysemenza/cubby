@@ -26,6 +26,7 @@ import { displayToolAction } from "~/domains/run/ui/agent-tool-names";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { mcpReadTiming, mcpSpan } from "~/lib/mcp-read-timing";
 import { formatCompactCount } from "~/lib/number-format";
@@ -53,6 +54,9 @@ import {
   CodeBlockContent,
   CodeBlockHeader,
 } from "~/ui/primitives/code-block";
+import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Spinner } from "~/ui/primitives/spinner";
 import { StatusText } from "~/ui/primitives/status-text";
 import {
@@ -361,13 +365,51 @@ function messageMatchesFilter(
 
 function InspectButton({ onClick }: { onClick: () => void }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="xs"
       onClick={onClick}
-      className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+      className="ml-auto shrink-0 text-2xs text-muted-foreground"
     >
       Inspect
-    </button>
+    </Button>
+  );
+}
+
+function BackoffNotice({
+  backoff,
+  effectiveNow,
+  staleHeartbeat,
+}: {
+  backoff: { from: number; at: number };
+  effectiveNow: number;
+  staleHeartbeat: boolean;
+}) {
+  return (
+    <output className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+      {effectiveNow < backoff.at ? (
+        <>
+          <div className="w-28">
+            <ProgressMeter
+              value={countedProgress({
+                done: Math.max(0, effectiveNow - backoff.from),
+                total: Math.max(1, backoff.at - backoff.from),
+                unit: "ms",
+              })}
+              label={null}
+            />
+          </div>
+          <span>
+            Model retry in {Math.ceil((backoff.at - effectiveNow) / 1000)}s
+          </span>
+        </>
+      ) : staleHeartbeat ? (
+        "Retry due · Waiting for heartbeat"
+      ) : (
+        "Retry due · Waiting for Pi"
+      )}
+    </output>
   );
 }
 
@@ -428,7 +470,7 @@ export function AgentTranscript({
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
   const prefix = useRunAnchorPrefix();
-  const paneRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLElement>(null);
   const headerAboveRef = useRef<HTMLDivElement>(null);
   const prevHeaderHeightRef = useRef<number | null>(null);
   const [pinned, setPinned] = useState(true);
@@ -584,6 +626,7 @@ export function AgentTranscript({
   const handleSelectTimelineEvent = (span: ToolTimelineSpan) => {
     triggerToolJump(span.toolCallId);
   };
+  const showJumpToLatest = contained && live && !pinned;
 
   return (
     <TranscriptRun.Provider value={runId}>
@@ -607,51 +650,23 @@ export function AgentTranscript({
                 className="pb-1"
               />
             ) : null}
-            {backoff ? (
-              <output className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-                {effectiveNow < backoff.at ? (
-                  <>
-                    <progress
-                      aria-label="Model retry delay"
-                      max={backoff.at - backoff.from}
-                      value={Math.max(0, effectiveNow - backoff.from)}
-                    />
-                    Model retry in{" "}
-                    {Math.ceil((backoff.at - effectiveNow) / 1000)}s
-                  </>
-                ) : staleHeartbeat ? (
-                  "Retry due · Waiting for heartbeat"
-                ) : (
-                  "Retry due · Waiting for Pi"
-                )}
-              </output>
-            ) : !hideHeader ? (
-              <div className="flex items-center justify-between gap-2 pb-1 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">Agent trace</span>
-                <output className="flex min-w-0 items-center gap-1.5">
-                  {live && !staleHeartbeat ? (
-                    <Spinner aria-hidden="true" />
-                  ) : null}
-                  <span
-                    className={cn(
-                      "truncate",
-                      live &&
-                        generating &&
-                        !staleHeartbeat &&
-                        "thinking-shimmer",
-                    )}
-                  >
-                    {activityText}
-                  </span>
-                </output>
-              </div>
-            ) : null}
+            <TranscriptStatusBar
+              backoff={backoff}
+              hideHeader={hideHeader}
+              live={live}
+              generating={generating}
+              staleHeartbeat={staleHeartbeat}
+              effectiveNow={effectiveNow}
+              activityText={activityText}
+            />
           </div>
-          <div
+          <section
             ref={paneRef}
             className={cn(
               "@container/trace min-w-0 border-t border-border py-1",
-              contained && "max-h-[70vh] overflow-auto border-b",
+              contained &&
+                "max-h-[70dvh] overflow-auto overscroll-contain border-b",
+              showJumpToLatest && "pb-12",
             )}
             aria-label="Agent conversation transcript"
             onScroll={
@@ -712,8 +727,8 @@ export function AgentTranscript({
                 ))}
               </Trace>
             ) : null}
-          </div>
-          {contained && live && !pinned ? (
+          </section>
+          {showJumpToLatest ? (
             <Button
               type="button"
               size="sm"
@@ -732,6 +747,51 @@ export function AgentTranscript({
         </div>
       </PendingToolJump.Provider>
     </TranscriptRun.Provider>
+  );
+}
+
+function TranscriptStatusBar({
+  backoff,
+  hideHeader,
+  live,
+  generating,
+  staleHeartbeat,
+  effectiveNow,
+  activityText,
+}: {
+  backoff: { from: number; at: number } | undefined;
+  hideHeader: boolean | undefined;
+  live: boolean;
+  generating: boolean;
+  staleHeartbeat: boolean;
+  effectiveNow: number;
+  activityText: string;
+}) {
+  if (backoff) {
+    return (
+      <BackoffNotice
+        backoff={backoff}
+        effectiveNow={effectiveNow}
+        staleHeartbeat={staleHeartbeat}
+      />
+    );
+  }
+  if (hideHeader) return null;
+  return (
+    <div className="flex items-center justify-between gap-2 pb-1 text-xs text-muted-foreground">
+      <span className="font-medium text-foreground">Agent trace</span>
+      <output className="flex min-w-0 items-center gap-1.5">
+        {live && !staleHeartbeat ? <Spinner aria-hidden="true" /> : null}
+        <span
+          className={cn(
+            "truncate",
+            live && generating && !staleHeartbeat && "thinking-shimmer",
+          )}
+        >
+          {activityText}
+        </span>
+      </output>
+    </div>
   );
 }
 
@@ -834,7 +894,7 @@ function OffsetCell({
   return (
     <time
       dateTime={offset.iso}
-      title={offset.iso}
+      title={formatInstant(offset.iso, "timestampExact")}
       className="font-mono text-2xs text-muted-foreground tabular-nums"
     >
       {offset.text}
@@ -948,6 +1008,20 @@ function TranscriptMessage({
             ? () => onHoverEntityIds(new Set())
             : undefined
         }
+        onFocus={
+          onHoverEntityIds && messageEntityIds.size > 0
+            ? () => onHoverEntityIds(messageEntityIds)
+            : undefined
+        }
+        onBlur={
+          onHoverEntityIds && messageEntityIds.size > 0
+            ? (event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) {
+                  onHoverEntityIds(new Set());
+                }
+              }
+            : undefined
+        }
       >
         {member ? (
           <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -958,7 +1032,7 @@ function TranscriptMessage({
             {messageOffset ? (
               <time
                 dateTime={messageOffset.iso}
-                title={messageOffset.iso}
+                title={formatInstant(messageOffset.iso, "timestampExact")}
                 className="font-mono text-2xs tabular-nums"
               >
                 {messageOffset.text}
@@ -1209,19 +1283,19 @@ function MessagePart({
 function CategoryIcon({ category }: { category: ToolCategory }) {
   switch (category) {
     case "search":
-      return <SearchIcon className="text-positive" />;
+      return <SearchIcon className="text-chart-1" />;
     case "read":
-      return <DocumentIcon className="text-positive" />;
+      return <DocumentIcon className="text-chart-1" />;
     case "write":
-      return <EditIcon className="text-warning-ink" />;
+      return <EditIcon className="text-chart-2" />;
     case "browser":
-      return <WebIcon className="text-info" />;
+      return <WebIcon className="text-chart-3" />;
     case "photo":
-      return <PhotosIcon className="text-warning-ink" />;
+      return <PhotosIcon className="text-chart-2" />;
     case "code":
-      return <TerminalIcon className="text-positive" />;
+      return <TerminalIcon className="text-chart-1" />;
     case "control":
-      return <ActivityIcon className="text-positive" />;
+      return <ActivityIcon className="text-chart-1" />;
     default:
       return <ToolsIcon />;
   }
@@ -1567,13 +1641,15 @@ function ToolStep({
                 <>
                   {rendered}
                   <div className="pt-0.5">
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="xs"
                       onClick={() => setShowRaw((open) => !open)}
-                      className="text-2xs font-medium text-muted-foreground hover:text-foreground"
+                      className="px-1 text-2xs font-medium text-muted-foreground"
                     >
                       {showRaw ? "Hide payload" : "Payload (raw JSON)"}
-                    </button>
+                    </Button>
                     {showRaw ? (
                       <div className="mt-1.5 grid gap-1.5">
                         <ToolPayloads part={part} />
@@ -1618,13 +1694,8 @@ function CallDetail({ reference }: { reference: string }) {
         .parse(await response.json());
     },
   });
-  if (detail.isError)
-    return (
-      <Button variant="outline" size="sm" onClick={() => void detail.refetch()}>
-        Retry loading call details
-      </Button>
-    );
-  if (!detail.data) return <StatusText>Loading call details…</StatusText>;
+  if (detail.isError) return <QueryError query={detail} title="call details" />;
+  if (!detail.data) return <LoadingLine label="Loading call details…" />;
   return (
     <>
       <ToolPayload label="Arguments" value={detail.data.args} />

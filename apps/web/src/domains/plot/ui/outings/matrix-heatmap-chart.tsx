@@ -76,20 +76,24 @@ export function MatrixHeatmapChart({
         xLabels.map((x) => x.label),
         { splitArea: { show: false } },
       ),
-      yAxis: style.categoryAxis(
-        yLabels.map((y) => y.label),
-        {
-          splitArea: { show: false },
-          axisLine: { show: false },
-          axisTick: { show: false },
-          label: {
-            color: tokens.foreground,
-            fontFamily: tokens.fontSans,
-            width: 120,
-            overflow: "truncate",
+      yAxis: {
+        ...style.categoryAxis(
+          yLabels.map((y) => y.label),
+          {
+            splitArea: { show: false },
+            axisLine: { show: false },
+            axisTick: { show: false },
+            label: {
+              color: tokens.foreground,
+              fontFamily: tokens.fontSans,
+              width: 120,
+              overflow: "truncate",
+            },
           },
-        },
-      ),
+        ),
+        triggerEvent: true,
+        tooltip: { show: true },
+      },
       visualMap: {
         min: 0,
         max: maxValue,

@@ -211,7 +211,7 @@ export function MatchSnippet({ snippet }: { snippet: string }) {
         segment.match ? (
           <mark
             key={segment.key}
-            className="rounded-[2px] bg-primary/15 px-0.5 text-foreground"
+            className="rounded-chip bg-primary/15 px-0.5 text-foreground"
           >
             {segment.part}
           </mark>

@@ -42,25 +42,25 @@ package struct RecordPathView: View {
         if middle.isEmpty {
             Text("Direct").foregroundStyle(.secondary)
         } else {
-            ScrollView(.horizontal) {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    Text("via").foregroundStyle(.secondary)
-                    ForEach(middle.stableKeyed(by: \.entityId)) { entry in
-                        let node = entry.value
-                        let kind = EntityCatalog[node.entityKind].singular
-                        if entry.position > 0 {
-                            Text("→").foregroundStyle(.secondary).accessibilityHidden(true)
-                        }
-                        NavigationLink(value: Route.entityDetail(node.entityKind, id: node.entityId)) {
-                            Text(kind).lineLimit(1)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("\(kind): \(node.label)")
-                        .help("\(kind): \(node.label)")
+            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                Text("via").foregroundStyle(.secondary)
+                ForEach(middle.stableKeyed(by: \.entityId)) { entry in
+                    let node = entry.value
+                    let kind = EntityCatalog[node.entityKind].singular
+                    if entry.position > 0 {
+                        Text("→").foregroundStyle(.secondary).accessibilityHidden(true)
                     }
+                    NavigationLink(value: Route.entityDetail(node.entityKind, id: node.entityId)) {
+                        Text(kind)
+                            .lineLimit(1)
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(kind): \(node.label)")
+                    .help("\(kind): \(node.label)")
                 }
             }
-            .scrollIndicators(.hidden)
         }
     }
 }

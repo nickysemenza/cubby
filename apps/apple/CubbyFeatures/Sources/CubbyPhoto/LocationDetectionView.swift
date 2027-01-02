@@ -49,6 +49,7 @@ struct LocationDetectionView: View {
 }
 
 private struct DetectedItemRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let row: LocationDetectionModel.Row
     let approve: () -> Void
 
@@ -57,12 +58,21 @@ private struct DetectedItemRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title)
-                    .font(.cubbyBody)
-                    .foregroundStyle(CubbyTokens.foreground)
-                Spacer(minLength: CubbyTokens.Space.sm)
-                action
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text(title)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.foreground)
+                    action
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    action
+                }
             }
             Text(detail)
                 .font(.cubbyLabel)

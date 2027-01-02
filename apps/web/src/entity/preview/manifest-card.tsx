@@ -124,7 +124,7 @@ export function ManifestCard({
                 {showOpenAction && isBrowserRoutedEntity(entity) ? (
                   <Link
                     {...browserEntityDetailLink(entity, routeParam)}
-                    aria-label="Open"
+                    aria-label={`Open ${name}`}
                     className={openIcon}
                   >
                     <OpenIcon className="size-3.5" />

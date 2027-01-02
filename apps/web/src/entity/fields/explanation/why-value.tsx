@@ -48,6 +48,7 @@ import {
   InlineLoadFailure,
   QueryError,
 } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   Popover,
   PopoverContent,
@@ -381,6 +382,7 @@ function PropertyQualityChecks({
       surface: "detail",
     }),
   );
+  if (query.isPending) return <LoadingLine label="Loading quality checks…" />;
   if (query.isError) return <QueryError query={query} title="quality checks" />;
   const keys = new Set(checks.map((check) => check.check));
   return (
@@ -659,8 +661,8 @@ export function WhyValue({
           className={cn(
             "max-h-[min(42rem,85dvh,var(--available-height))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay",
             field === "dataQuality" || resolution != null
-              ? "w-[min(38rem,calc(100vw-1rem))]"
-              : "w-[min(25rem,calc(100vw-1rem))]",
+              ? "w-[min(38rem,calc(100dvw-1rem))]"
+              : "w-[min(25rem,calc(100dvw-1rem))]",
           )}
         >
           {open && unassessed ? (
@@ -695,7 +697,7 @@ function ExplanationHeader({
 }) {
   const Title = drill ? "h3" : PopoverTitle;
   return (
-    <div className="flex min-w-0 items-center gap-2 border-b border-border bg-muted/35 px-3.5 py-2.5">
+    <div className="flex min-w-0 items-center gap-2 border-b border-border bg-well px-3.5 py-2.5">
       <Title className="min-w-0 flex-1 text-sm font-semibold text-foreground-strong">
         {inspectorLabel(label)}
       </Title>
@@ -893,19 +895,14 @@ export function WhyValueContents({
         )}
         {result.data && !scored ? <ChangeAtSource data={result.data} /> : null}
         {result.isPending ? (
-          <p className="text-xs text-muted-foreground">Loading evidence…</p>
+          <LoadingLine label="Loading evidence…" />
         ) : result.isError && result.data === undefined ? (
-          <Stack gap="sm">
-            <InlineLoadFailure error={result.error} title="this explanation" />
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void result.refetch()}
-              disabled={result.isFetching}
-            >
-              Retry explanation
-            </Button>
-          </Stack>
+          <InlineLoadFailure
+            error={result.error}
+            title="this explanation"
+            isRetrying={result.isFetching}
+            onRetry={() => void result.refetch()}
+          />
         ) : result.data.publication?.kind === "superseded" ? (
           <Stack gap="sm">
             <p className="text-xs leading-5">
@@ -932,6 +929,7 @@ export function WhyValueContents({
             id={id}
             data={result.data}
             error={result.isError ? result.error : null}
+            isRetrying={result.isFetching}
             onRetry={() => void result.refetch()}
             scored={scored}
             chain={chain}
@@ -954,6 +952,7 @@ function WhyValueLoadedBody({
   id,
   data,
   error,
+  isRetrying,
   onRetry,
   scored,
   chain,
@@ -969,6 +968,7 @@ function WhyValueLoadedBody({
   id: string;
   data: FieldExplanationOutput;
   error: Error | null;
+  isRetrying: boolean;
   onRetry: () => void;
   scored: boolean;
   chain: ReactNode;
@@ -991,15 +991,12 @@ function WhyValueLoadedBody({
   return (
     <>
       {error ? (
-        <div className="grid gap-1">
-          <InlineLoadFailure
-            error={error}
-            title="refreshing this explanation"
-          />
-          <Button size="xs" variant="link" onClick={onRetry}>
-            Retry explanation
-          </Button>
-        </div>
+        <InlineLoadFailure
+          error={error}
+          title="refreshing this explanation"
+          isRetrying={isRetrying}
+          onRetry={onRetry}
+        />
       ) : null}
       <Interpretation data={data} />
       {data.publication?.kind === "unavailable" ? (

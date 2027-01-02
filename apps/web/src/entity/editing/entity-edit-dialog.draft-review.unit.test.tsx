@@ -335,7 +335,7 @@ it("edits existing Product manuals and label photos through their own controls",
     const row = screen.getByText(filename).parentElement;
     if (!row) throw new Error("Missing manual row");
     fireEvent.click(
-      within(row).getByRole("button", { name: "Remove document" }),
+      within(row).getByRole("button", { name: `Remove ${filename}` }),
     );
   };
   removeDocument(setup.filename);

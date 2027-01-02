@@ -12,7 +12,7 @@ import { scheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
-import { StatusText } from "~/ui/primitives/status-text";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Switch } from "~/ui/primitives/switch";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -198,9 +198,15 @@ function MailImportSettingsBody({
   return (
     <Stack gap="md">
       {status.isLoading ? (
-        <StatusText>Loading connected mailboxes…</StatusText>
+        <LoadingLine label="Loading connected mailboxes…" />
       ) : null}
-      {status.error ? <InlineLoadFailure error={status.error} /> : null}
+      {status.error ? (
+        <InlineLoadFailure
+          title="connected mailboxes"
+          error={status.error}
+          onRetry={() => void status.refetch()}
+        />
+      ) : null}
       {status.data && mailboxes.length === 0 ? (
         <Description size="xs">
           {isOther && target
@@ -340,10 +346,16 @@ export function HouseholdHistoryCrawlSettings() {
   const historicalToggle = useMailHistoryMutation(statusOptions.queryKey);
 
   if (status.isLoading) {
-    return <StatusText>Loading history crawl setting…</StatusText>;
+    return <LoadingLine label="Loading history crawl setting…" />;
   }
   if (status.error) {
-    return <InlineLoadFailure error={status.error} />;
+    return (
+      <InlineLoadFailure
+        title="history crawl setting"
+        error={status.error}
+        onRetry={() => void status.refetch()}
+      />
+    );
   }
 
   return (

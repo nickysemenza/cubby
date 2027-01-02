@@ -67,7 +67,7 @@ function CredentialValue({
   secret?: boolean;
 }) {
   return (
-    <Stack gap="xs" className="rounded border border-border px-4 py-3">
+    <Stack gap="xs" className="rounded-control border border-border px-4 py-3">
       <Row align="center" justify="between" gap="sm">
         <span className="text-sm font-medium">{label}</span>
         <CopyButton value={value} label={label} />
@@ -158,7 +158,7 @@ function SetupNotes() {
   return (
     <Stack
       gap="xs"
-      className="rounded border border-border bg-well/25 px-4 py-3"
+      className="rounded-control border border-border bg-well/25 px-4 py-3"
     >
       <span className="text-sm font-medium">Calendar.app setup</span>
       <Description size="xs">
@@ -279,9 +279,9 @@ function FeedRow({
 }) {
   const url = feedUrl(origin, token, file);
   return (
-    <Stack gap="xs" className="rounded border border-border px-4 py-2">
+    <Stack gap="xs" className="rounded-control border border-border px-4 py-2">
       <Row align="center" justify="between" gap="sm">
-        <span className="font-medium">{label}</span>
+        <span className="text-sm font-medium">{label}</span>
         <Row gap="xs" className="shrink-0">
           <CopyButton value={url} label={`${label} URL`} />
           <a

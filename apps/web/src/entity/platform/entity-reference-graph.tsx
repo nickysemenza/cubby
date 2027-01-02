@@ -3,7 +3,9 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { QuerySection } from "~/ui/primitives/query-section";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type { EntityReferenceFlowCanvas as EntityReferenceFlowCanvasComponent } from "./entity-reference-flow-canvas";
 import { schemaOverviewQueryOptions } from "./schema-presentation";
@@ -15,9 +17,11 @@ export type EntityGraphLens = "logical" | "health";
 const EMPTY_UNHEALTHY: ReadonlySet<Entity> = new Set();
 
 const SchemaGraphPlaceholder = () => (
-  <output className="flex h-[460px] w-full items-center justify-center rounded-lg border border-border bg-muted/25 text-xs text-muted-foreground">
-    Loading schema graph…
-  </output>
+  <LoadingLine
+    align="center"
+    label="Loading schema graph…"
+    className="h-[460px] w-full rounded-sheet border border-border bg-well/40"
+  />
 );
 
 const EntityReferenceFlowCanvas = browserOnlyLazy<
@@ -72,21 +76,22 @@ function ReferenceGraph({
         unhealthyEntities={unhealthyEntities}
         summary={summary}
       />
-      {/* oxlint-disable-next-line react/forbid-elements -- a debug view of the reference graph. */}
-      <details className="border-t border-border p-2 text-xs">
-        <summary className="cursor-pointer">
-          {selected
+      <Disclosure
+        summary={
+          selected
             ? `${selected} references`
-            : "Reference directions and self-references"}
-        </summary>
-        <ul className="max-h-64 space-y-2 overflow-auto py-2">
+            : "Reference directions and self-references"
+        }
+        className="border-t border-border p-2 text-xs"
+      >
+        <ul className="max-h-64 space-y-2 overflow-auto overscroll-contain py-2">
           {shown.map(({ entity: from, relationships }) => (
             <li key={from}>
               {onSelect ? (
                 <button
                   type="button"
                   onClick={() => onSelect(from)}
-                  className="min-h-11 text-primary hover:underline sm:min-h-0"
+                  className="min-h-11 text-link hover:underline sm:min-h-0"
                 >
                   {from}
                 </button>
@@ -96,7 +101,8 @@ function ReferenceGraph({
               <ul className="pl-3">
                 {relationships.map((relation) => (
                   <li key={relation.key}>
-                    {relation.key} → {relation.target} ({relation.cardinality})
+                    {relation.key} <span aria-hidden="true">→</span>{" "}
+                    {relation.target} ({relation.cardinality})
                     {relation.target === from ? " · self-reference" : ""}
                   </li>
                 ))}
@@ -104,7 +110,7 @@ function ReferenceGraph({
             </li>
           ))}
         </ul>
-      </details>
+      </Disclosure>
     </div>
   );
 }

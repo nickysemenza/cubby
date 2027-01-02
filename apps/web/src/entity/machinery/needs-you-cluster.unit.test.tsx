@@ -238,8 +238,8 @@ describe("ClusterRecords", () => {
     );
 
     expect(await screen.findByText("Classify synthetic row 1?")).toBeVisible();
-    fireEvent.click(screen.getByLabelText(`Select ${makeCode("STR", 1)}`));
-    fireEvent.click(screen.getByLabelText(`Select ${makeCode("STR", 3)}`));
+    fireEvent.click(screen.getByLabelText("Select Synthetic row 1"));
+    fireEvent.click(screen.getByLabelText("Select Synthetic row 3"));
 
     await chooseAction("Transfer");
 
@@ -351,10 +351,14 @@ describe("ClusterRecords", () => {
     expect(
       await screen.findByText("Is synthetic row 1 a refund?"),
     ).toBeVisible();
-    const row = (n: number) =>
-      screen.getByLabelText(`Select ${makeCode("STR", n)}`);
-    expect(row(1)).toHaveAttribute("aria-checked", "false");
-    expect(row(2)).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByLabelText("Select Synthetic row 1")).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(screen.getByLabelText("Select Synthetic row 2")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
 
     fireEvent.click(
       screen.getByRole("button", { name: "Apply to 1 selected question" }),
@@ -380,7 +384,7 @@ describe("ClusterRecords", () => {
     expect(await screen.findByText("Classify synthetic row 1?")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByText("Classify synthetic row 51?")).toBeVisible();
-    fireEvent.click(screen.getByLabelText(`Select ${makeCode("STR", 51)}`));
+    fireEvent.click(screen.getByLabelText("Select Synthetic row 51"));
     await chooseAction("Purchase");
     fireEvent.click(
       screen.getByRole("button", { name: "Apply to 1 selected question" }),
@@ -416,8 +420,8 @@ describe("ClusterRecords", () => {
     uploadOnly.actions = uploadOnly.actions.slice(0, 1);
     serve(() => [duplicate(1), uploadOnly]);
 
-    const first = await screen.findByLabelText(`Select ${makeCode("STR", 1)}`);
-    expect(screen.queryByLabelText(`Select ${makeCode("STR", 2)}`)).toBeNull();
+    const first = await screen.findByLabelText("Select Synthetic row 1");
+    expect(screen.queryByLabelText("Select Synthetic row 2")).toBeNull();
     fireEvent.click(first);
     const trigger = screen.getByRole("combobox", {
       name: "Answer for selected records",

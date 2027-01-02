@@ -27,6 +27,7 @@ import {
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import {
   ByLayerLens,
@@ -263,10 +264,8 @@ export function EntityProvenanceInspector({
               </span>
             )}
           </div>
-          <fieldset
-            aria-label="Composition lens"
-            className="flex flex-wrap items-center gap-1"
-          >
+          <fieldset className="flex flex-wrap items-center gap-1">
+            <legend className="sr-only">Composition lens</legend>
             {visibleLenses.map((item) => (
               <Button
                 key={item.key}
@@ -340,8 +339,10 @@ function InspectorBody({
   merged: EntityProvenanceGraphOutput | null;
   graph: {
     isError: boolean;
+    error: unknown;
     isFetchNextPageError: boolean;
     hasNextPage: boolean;
+    isFetching: boolean;
     isFetchingNextPage: boolean;
     refetch: () => Promise<unknown>;
     fetchNextPage: () => Promise<unknown>;
@@ -361,9 +362,11 @@ function InspectorBody({
   const traceOpen = lens === "trace";
   if (loading) {
     return (
-      <output className="rounded-md border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">
-        {traceOpen ? "Loading trace…" : "Loading composition…"}
-      </output>
+      <LoadingLine
+        align="center"
+        label={traceOpen ? "Loading trace…" : "Loading composition…"}
+        className="rounded-md border border-border bg-card py-6"
+      />
     );
   }
   return (
@@ -372,19 +375,7 @@ function InspectorBody({
         <QueryError query={explanation} title="quality checks" />
       ) : null}
       {supported && graph.isError && !merged ? (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
-        >
-          <span>Unable to load fact provenance.</span>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => void graph.refetch()}
-          >
-            Retry
-          </Button>
-        </div>
+        <QueryError query={graph} title="fact provenance" />
       ) : null}
       {traceOpen && trace.isError ? (
         <QueryError
@@ -404,21 +395,16 @@ function InspectorBody({
         />
       ) : null}
       {merged && (graph.isFetchNextPageError || graph.isError) ? (
-        <div
-          role="alert"
-          data-provenance-load-more-error
-          className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
-        >
-          <span>Unable to load additional provenance facts.</span>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              void (graph.hasNextPage ? graph.fetchNextPage() : graph.refetch())
-            }
-          >
-            Retry
-          </Button>
+        <div data-provenance-load-more-error>
+          <QueryError
+            query={{
+              error: graph.error,
+              isFetching: graph.isFetchingNextPage || graph.isFetching,
+              refetch: () =>
+                graph.hasNextPage ? graph.fetchNextPage() : graph.refetch(),
+            }}
+            title="additional provenance facts"
+          />
         </div>
       ) : null}
       {merged && graph.hasNextPage ? (

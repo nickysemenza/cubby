@@ -41,6 +41,8 @@ struct RunPhotoProgressContent: View {
                             }
                         } label: {
                             Label("Start grouping", icon: .stack)
+                                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         .disabled(actionBusy)
                     case .descriptionsMissing(let ids):
@@ -72,15 +74,19 @@ struct RunPhotoProgressContent: View {
             Label("Grouping photos", icon: .stack)
         case .readyForHandoff:
             Text("Photo descriptions are ready for Claude or Codex.")
-            Button("Copy agent prompt", systemImage: CubbyIcon.copy.systemName) {
+            Button {
                 Clipboard.copy(
                     "Use Cubby MCP to inspect photo import \(runID). Read its photos and descriptions, propose item groups, and leave the groups for member review. Do not create or approve products. Optional device analysis must not delay grouping."
                 )
+            } label: {
+                Label("Copy agent prompt", icon: .copy)
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
             }
         case .needsAttention:
             Label("Some photos need attention", icon: .warning)
             if let error = review.lifecycle.dispatchError {
-                Text(error).textSelection(.enabled)
+                ActionFailureNotice(title: "Couldn’t dispatch photo grouping", message: error)
             }
             if !review.lifecycle.failedImageIds.isEmpty {
                 ForEach(review.images.filter { review.lifecycle.failedImageIds.contains($0.id) }, id: \.id) {
@@ -89,13 +95,17 @@ struct RunPhotoProgressContent: View {
                         MediaCover(url: URL(string: image.originalUrl), size: 58)
                         VStack(alignment: .leading) {
                             Text(missingDescriptionText(image)).textSelection(.enabled)
-                            Button("Retry this photo") {
+                            Button {
                                 Task {
                                     await recoverPhotos([image.id], context: "photos.retryImageProcessing") {
                                         _ = try await appModel.client.retryImageProcessing(
                                             .init(id: image.id))
                                     }
                                 }
+                            } label: {
+                                Text("Retry this photo")
+                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
                             }
                             .disabled(actionBusy)
                         }
@@ -146,14 +156,21 @@ struct RunPhotoProgressContent: View {
 
     /// Excludes photos whose description failed or was skipped, so grouping continues without them.
     private func continueWithoutButton(_ ids: [ImageCode]) -> some View {
-        Button(ids.count == 1 ? "Continue without this photo" : "Continue without these \(ids.count) photos")
-        {
+        Button {
             Task {
                 await recoverPhotos(ids, context: "photos.excludeFailedDescriptions") {
                     _ = try await appModel.client.excludeFailedPhotoDescriptions(
                         .init(runId: runID, imageIds: ids))
                 }
             }
+        } label: {
+            Text(
+                ids.count == 1
+                    ? "Continue without this photo"
+                    : "Continue without these \(ids.count) photos"
+            )
+            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .disabled(actionBusy || ids.isEmpty)
     }

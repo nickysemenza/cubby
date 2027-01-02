@@ -6,7 +6,7 @@ import type {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueries } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useId, useMemo, useRef } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 
 import { useSecondClock } from "~/domains/run/ui/run-health-model";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
@@ -24,6 +24,7 @@ import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
 import { formatCountedProgressNote } from "~/ui/primitives/progress-eta";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -170,31 +171,43 @@ export function BookGroupCard({
     [existingData],
   );
 
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
   const allSelected = flat.length > 0 && book.selected.size === flat.length;
+  const bookLabel = name || "book";
+  const hasWorkToLose =
+    book.extraction != null ||
+    book.extract.status === "extracting" ||
+    book.importProgress != null ||
+    book.photoProgress != null ||
+    book.importStage !== undefined;
 
   return (
     <Panel tone="default">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {ready && flat.length > 0 ? (
           <Checkbox
-            aria-label="Select all in book"
+            aria-label={`Select all recipes in ${bookLabel}`}
             checked={allSelected}
             onCheckedChange={() => handlers.toggleAll(book.source)}
           />
         ) : null}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           onClick={() => handlers.toggleExpanded(book.source)}
           className="text-muted-foreground"
-          aria-label={book.expanded ? "Collapse" : "Expand"}
+          aria-label={
+            book.expanded ? `Collapse ${bookLabel}` : `Expand ${bookLabel}`
+          }
           aria-expanded={book.expanded}
         >
           {book.expanded ? (
-            <ChevronDownIcon className="size-4" />
+            <ChevronDownIcon className="size-4" aria-hidden />
           ) : (
-            <ChevronRightIcon className="size-4" />
+            <ChevronRightIcon className="size-4" aria-hidden />
           )}
-        </button>
+        </Button>
         <Input
           value={book.name}
           onChange={(e) => handlers.rename(book.source, e.target.value)}
@@ -223,7 +236,20 @@ export function BookGroupCard({
           {!book.expanded && book.runId ? (
             <CookbookRunPill runId={book.runId} />
           ) : null}
-          <ExtractStatusLine book={book} recipeCount={flat.length} />
+          <ExtractStatusLine
+            book={book}
+            recipeCount={flat.length}
+            onRetry={
+              book.extract.status === "error" && book.outline
+                ? () => handlers.extract(book.source)
+                : undefined
+            }
+            onExpand={
+              !book.expanded
+                ? () => handlers.toggleExpanded(book.source)
+                : undefined
+            }
+          />
           {ready && flat.length > 0 && (
             <Button
               type="button"
@@ -233,18 +259,36 @@ export function BookGroupCard({
                 importing || book.selected.size === 0 || name.length === 0
               }
             >
-              <DownloadIcon className="mr-1 size-4" />
-              Import {book.selected.size}
+              <DownloadIcon className="mr-1 size-4" aria-hidden />
+              Import {countLabel(book.selected.size, "recipe")}
             </Button>
           )}
           <RemoveButton
             type="button"
-            onClick={() => handlers.remove(book.source)}
-            className="text-muted-foreground"
-            aria-label="Remove book"
+            onClick={() => {
+              if (hasWorkToLose) setConfirmRemoveOpen(true);
+              else handlers.remove(book.source);
+            }}
+            className="text-muted-foreground hover:text-destructive"
+            aria-label={`Remove ${bookLabel}`}
           />
         </Row>
       </div>
+
+      <ConfirmDialog
+        irreversible
+        title={`Remove ${bookLabel}?`}
+        description="Removing this book discards extracted recipes, run reports, and cached images on this page."
+        action="Remove book"
+        cancel="Keep book"
+        open={confirmRemoveOpen}
+        onOpenChange={setConfirmRemoveOpen}
+        onConfirm={() => {
+          setConfirmRemoveOpen(false);
+          handlers.remove(book.source);
+        }}
+        onCancel={() => setConfirmRemoveOpen(false)}
+      />
 
       {book.expanded && (
         <BookDetails
@@ -685,7 +729,7 @@ function ChapterRow({
             {context.map((item) => (
               <li key={item.id}>
                 {item.title}
-                <span className="opacity-60"> · {item.kind}</span>
+                <span> · {item.kind}</span>
               </li>
             ))}
           </ul>

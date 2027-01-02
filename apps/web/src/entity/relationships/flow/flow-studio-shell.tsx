@@ -194,7 +194,7 @@ export function FlowStudioShell<N extends Node, E extends Edge>({
             aria-label={canvasLabel}
           >
             <ReactFlow<N, E>
-              className="opacity-0 transition-opacity duration-200 ease-out data-[ready=true]:opacity-100 motion-reduce:transition-none"
+              className="opacity-0 transition-opacity duration-(--brand-motion-standard) ease-cozy data-[ready=true]:opacity-100 motion-reduce:transition-none"
               data-ready={ready}
               forceColorMode={colorScheme}
               edgesReconnectable={false}

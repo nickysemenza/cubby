@@ -46,7 +46,7 @@ export function MealSuggestionsPage({
   const activeFilter = activeSuggestionFilter(filter);
 
   return (
-    <Stack>
+    <Stack className="pt-2">
       <Picker
         mode="segmented"
         label="Recipe readiness"
@@ -165,6 +165,7 @@ function MissingIngredients({
                 id={ingredientId}
                 name={name}
                 bare
+                className="text-link underline decoration-border underline-offset-2"
               />
             ) : (
               <span>{name}</span>
@@ -232,10 +233,10 @@ function RecipeCoverageCard({ recipe }: { recipe: RecipeAvailability }) {
             >
               <div
                 className={cn(
-                  "h-full transition-all",
+                  "h-full w-full origin-left transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
                   ready ? "bg-positive" : "bg-primary/70",
                 )}
-                style={{ width: `${pct}%` }}
+                style={{ transform: `scaleX(${pct / 100})` }}
               />
             </div>
           ) : null}

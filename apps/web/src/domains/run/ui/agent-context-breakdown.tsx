@@ -325,7 +325,7 @@ export function AgentTokenAccounting({
               cellProps: (row) => {
                 const difference = row.pi - row.recorded;
                 return {
-                  className: `px-2 py-1 text-right ${difference && settled ? "font-semibold text-destructive" : "text-muted-foreground"}`,
+                  className: `px-2 py-1 text-right font-normal ${difference && settled ? "text-destructive" : "text-muted-foreground"}`,
                 };
               },
               cell: (row) => {

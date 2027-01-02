@@ -52,6 +52,7 @@ struct ExperienceForm: View {
     @State private var photoTask: Task<Void, Never>?
     @State private var photoStatus: String?
     @State private var photoError: String?
+    @State private var formError: String?
     /// What the last photo filled in, so another photo replaces that and never a typed value.
     @State private var identified = ProductFactsDraft()
     /// One per logged occasion, so a retry can't log it twice.
@@ -94,16 +95,31 @@ struct ExperienceForm: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let failure = model.actionError { ActionFailureNotice(message: failure) }
-                if candidates.isEmpty { fields } else { choose }
+            ScrollViewReader { proxy in
+                Form {
+                    if let failure = formError {
+                        Section {
+                            ActionFailureNotice(message: failure)
+                        }
+                        .id("ratings.form.error")
+                    }
+                    if candidates.isEmpty { fields } else { choose }
+                }
+                .formStyle(.grouped)
+                .cubbyScreen()
+                .onChange(of: formError) { _, failure in
+                    if failure != nil { proxy.scrollTo("ratings.form.error", anchor: .top) }
+                }
             }
-            .formStyle(.grouped)
-            .cubbyScreen()
             .navigationTitle(title)
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
+            .onKeyPress(.escape) {
+                guard !candidates.isEmpty else { return .ignored }
+                candidates = []
+                return .handled
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(candidates.isEmpty ? "Cancel" : "Back") {
@@ -113,6 +129,7 @@ struct ExperienceForm: View {
                             candidates = []
                         }
                     }
+                    .keyboardShortcut(candidates.isEmpty ? .cancelAction : nil)
                 }
                 if candidates.isEmpty {
                     ToolbarItem(placement: .confirmationAction) {
@@ -131,10 +148,8 @@ struct ExperienceForm: View {
         .draftDismissal(
             $dismissal, isDirty: isDirty, isSaving: model.isSaving, confirmInteractiveDismissal: true
         ) { dismiss() }
-        .onAppear { model.clearError() }
         .onDisappear {
             photoTask?.cancel()
-            model.clearError()
         }
     }
 
@@ -254,20 +269,26 @@ struct ExperienceForm: View {
                         url: photo.url, localImage: photo.preview, width: 72, height: 96,
                         symbol: .image, contentMode: .fill, isUploading: photoTask != nil)
                 }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Button(
-                        photo == nil ? "Add photo" : "Change photo", systemImage: CubbyIcon.camera.systemName
-                    ) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    Button {
                         photoPicker = PhotoPickerRequest(
                             mode: .selectOnly(title: "Photo", limit: 1) { items in
                                 if let item = items.first { use(item) }
                             })
+                    } label: {
+                        Label(photo == nil ? "Add photo" : "Change photo", icon: .camera)
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("ratings.form.photo")
                     if photo != nil {
-                        Button("Remove photo", role: .destructive) {
+                        Button(role: .destructive) {
                             photoTask?.cancel()
                             (photoTask, photo, photoStatus, photoError) = (nil, nil, nil, nil)
+                        } label: {
+                            Text("Remove photo")
+                                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                     }
                 }
@@ -340,8 +361,14 @@ struct ExperienceForm: View {
                     Button(place?.title ?? "Add") { picking = .place }
                         .accessibilityIdentifier("ratings.form.place")
                     if place != nil {
-                        Button("Remove place", systemImage: CubbyIcon.clear.systemName) { place = nil }
-                            .labelStyle(.iconOnly)
+                        Button {
+                            place = nil
+                        } label: {
+                            Label("Remove place", icon: .clear)
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
+                        }
                     }
                 }
                 .buttonStyle(.borderless)
@@ -389,7 +416,9 @@ struct ExperienceForm: View {
                     HStack(spacing: CubbyTokens.Space.md) {
                         MediaCover(
                             url: candidate.photoUrl.flatMap(URL.init(string:)), width: 36, height: 48,
-                            symbol: .product, contentMode: .fill)
+                            symbol: .product, contentMode: .fill
+                        )
+                        .accessibilityHidden(true)
                         VStack(alignment: .leading) {
                             Text(candidate.name).font(.cubbyTitle)
                             Text(
@@ -458,9 +487,9 @@ struct ExperienceForm: View {
                 Diagnostics.report(error, context: "ratings.photo")
                 if photo?.id == nil {
                     photo = nil
-                    photoError = "Couldn't upload the photo: \(error.userMessage)"
+                    photoError = "Couldn’t upload the photo: \(error.userMessage)"
                 } else {
-                    photoError = "Couldn't read the label. Fill in what you know."
+                    photoError = "Couldn’t read the label. Fill in what you know."
                 }
             }
             (photoTask, photoStatus) = (nil, nil)
@@ -500,14 +529,23 @@ struct ExperienceForm: View {
     }
 
     private func save() async {
+        formError = nil
         if case .edit(let experience) = mode {
-            if await saveEdit(of: experience) { dismiss() }
+            let previousError = model.actionError
+            if await saveEdit(of: experience) {
+                dismiss()
+            } else {
+                formError = model.actionError
+                if previousError == nil { model.clearError() }
+            }
         } else {
             await save(as: product.map { known(ProductCode($0.id)) } ?? .init(facts: factsInput))
         }
     }
 
     private func save(as target: ExperienceTarget) async {
+        formError = nil
+        let previousError = model.actionError
         let result: CategoryRatingsModel.SaveResult
         switch mode {
         case .edit: return
@@ -533,7 +571,9 @@ struct ExperienceForm: View {
         switch result {
         case .saved: dismiss()
         case .choose(let found): candidates = found
-        case .failed: break
+        case .failed:
+            formError = model.actionError
+            if previousError == nil { model.clearError() }
         }
     }
 

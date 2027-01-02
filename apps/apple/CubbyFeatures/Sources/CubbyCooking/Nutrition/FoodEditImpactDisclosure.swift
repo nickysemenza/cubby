@@ -23,7 +23,7 @@ struct FoodEditImpactDisclosure: View {
             } else if let errorMessage {
                 styled(InlineLoadFailure(message: errorMessage) { revision += 1 })
             } else {
-                styled(ProgressView("Checking food history"))
+                styled(LoadingIndicator(label: "Checking food history"))
             }
         }
         .task(id: Request(subject: subject, revision: revision)) {
@@ -73,8 +73,8 @@ struct FoodEditImpactDisclosure: View {
 
     private func recipes(_ impact: DiaryFoodEditImpactOut) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            ForEach(impact.usedInRecipes.indices, id: \.self) { index in
-                Text(impact.usedInRecipes[index].name)
+            ForEach(impact.usedInRecipes, id: \.recipeId) { recipe in
+                Text(recipe.name)
             }
         }
     }

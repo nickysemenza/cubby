@@ -137,8 +137,9 @@ final class WardrobeOutfitsModel {
             }
         }
         if excludedByPromptCount > 0 {
-            return
-                "Your request excluded \(excludedByPromptCount) pieces, leaving too few for a pairing."
+            return excludedByPromptCount == 1
+                ? "Your request excluded 1 piece, leaving too few for a pairing."
+                : "Your request excluded \(excludedByPromptCount) pieces, leaving too few for a pairing."
         }
         return "There aren’t enough eligible pieces to make a pairing."
     }
@@ -248,7 +249,7 @@ final class WardrobeOutfitsModel {
 #if os(iOS)
     import CubbyAppCore
     import CubbyDesignSystem
-    import PhotosUI
+    import CubbyPhotoServices
     import SwiftUI
 
     struct WardrobeOutfitView: View {
@@ -266,7 +267,8 @@ final class WardrobeOutfitsModel {
         @State private var model: WardrobeOutfitsModel?
         @State private var reloadTick = 0
         @State private var prompt = ""
-        @State private var pickedPhoto: PhotosPickerItem?
+        @State private var photoPicker: PhotoPickerRequest?
+        @State private var pickedPhoto: PhotoSelectionItem?
         @State private var photoResult: PhotoResult?
         @State private var hostedJob: HostedJob?
         @State private var hostedMessage: String?
@@ -302,7 +304,8 @@ final class WardrobeOutfitsModel {
 
         private var enteredPrompt: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
         private var currentPhotoResult: PhotoResult? {
-            photoResult?.item == pickedPhoto ? photoResult : nil
+            guard let pickedPhoto else { return nil }
+            return photoResult?.itemID == pickedPhoto.id ? photoResult : nil
         }
         private var inspirationPhoto: WardrobePairingPhoto? { currentPhotoResult?.photo }
         private var readingPhoto: Bool { pickedPhoto != nil && currentPhotoResult == nil }
@@ -315,20 +318,16 @@ final class WardrobeOutfitsModel {
             Group {
                 if let model {
                     if !model.hasLoaded && model.isLoading {
-                        ProgressView("Opening your wardrobe…")
+                        LoadingIndicator.screen(label: "Opening your wardrobe…")
                     } else if !model.hasLoaded, let error = model.loadError {
-                        ContentUnavailableView {
-                            Label("Couldn’t open your wardrobe", icon: .apparel)
-                        } description: {
-                            Text(error)
-                        } actions: {
-                            Button("Try again") { reloadTick += 1 }
+                        LoadFailureView(headline: "Couldn’t open your wardrobe", message: error) {
+                            reloadTick += 1
                         }
                     } else {
                         pairingForm(model)
                     }
                 } else {
-                    ProgressView("Opening your wardrobe…")
+                    LoadingIndicator.screen(label: "Opening your wardrobe…")
                 }
             }
             .navigationTitle(anchorProductID == nil ? "Outfit ideas" : "Wear this with…")
@@ -350,9 +349,13 @@ final class WardrobeOutfitsModel {
                     }
                 }
             }
+            .sheet(item: $photoPicker) { AppHooks.photoPicker($0.mode) }
             .safeAreaInset(edge: .bottom, spacing: 0) { resultNotice }
+            .onChange(of: notice) { _, newValue in
+                if let newValue { AccessibilityNotification.Announcement(newValue).post() }
+            }
             .task(id: queryKey) { await reloadOutfits() }
-            .task(id: pickedPhoto) { await readPhoto() }
+            .task(id: pickedPhoto?.id) { await readPhoto() }
             .task(id: hostedJob?.id) {
                 if let hostedJob { await run(hostedJob) }
             }
@@ -412,7 +415,7 @@ final class WardrobeOutfitsModel {
                 if model.outfits.isEmpty {
                     Section("From your wardrobe") {
                         if model.isLoading {
-                            ProgressView("Matching wardrobe…").sunroomRow()
+                            LoadingIndicator(label: "Matching wardrobe…").sunroomRow()
                         } else {
                             Label(emptyReason(model), icon: .info)
                                 .font(.subheadline)
@@ -447,17 +450,23 @@ final class WardrobeOutfitsModel {
                 .lineLimit(1...4)
                 .focused($promptFocused)
                 .sunroomRow()
-                PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                Button {
+                    photoPicker = PhotoPickerRequest(
+                        mode: .selectOnly(title: "Inspiration photo", limit: 1) { items in
+                            guard let item = items.first else { return }
+                            pickedPhoto = item
+                        })
+                } label: {
                     Label(
                         pickedPhoto == nil ? "Add inspiration photo" : "Change inspiration photo",
-                        systemImage: CubbyIcon.image.systemName)
+                        icon: .image)
                 }
                 .sunroomRow()
                 if let inspirationPhoto {
                     WardrobePairingPhotoView(photo: inspirationPhoto).sunroomRow()
                 }
                 if readingPhoto {
-                    ProgressView("Reading photo…").sunroomRow()
+                    LoadingIndicator(label: "Reading photo…").sunroomRow()
                 }
                 if let currentPhotoResult, currentPhotoResult.photo == nil {
                     Text("Couldn’t read this photo. Choose another image.")
@@ -468,7 +477,7 @@ final class WardrobeOutfitsModel {
                     Button("Remove inspiration photo") { pickedPhoto = nil }.sunroomRow()
                 }
                 if let hostedJob {
-                    ProgressView(hostedJob.label).sunroomRow()
+                    LoadingIndicator(label: hostedJob.label).sunroomRow()
                     Button("Cancel AI request") { self.hostedJob = nil }.sunroomRow()
                 } else if onPreview != nil && onSend != nil {
                     Button {
@@ -727,14 +736,18 @@ final class WardrobeOutfitsModel {
             }
             var photo: WardrobePairingPhoto?
             do {
-                if let data = try await item.loadTransferable(type: Data.self), !Task.isCancelled {
+                let file = try await item.materialize()
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try Data(contentsOf: file.url)
+                }.value
+                if !Task.isCancelled {
                     photo = WardrobePairingPhoto(sourceData: data)
                 }
             } catch {
                 // The picker row reports a failed import and offers another selection.
             }
-            guard !Task.isCancelled, pickedPhoto == item else { return }
-            photoResult = PhotoResult(item: item, photo: photo)
+            guard !Task.isCancelled, pickedPhoto?.id == item.id else { return }
+            photoResult = PhotoResult(itemID: item.id, photo: photo)
         }
 
         private func save(_ draft: WardrobeLookDraft) async throws {
@@ -769,7 +782,7 @@ final class WardrobeOutfitsModel {
         }
 
         private struct PhotoResult {
-            let item: PhotosPickerItem
+            let itemID: String
             let photo: WardrobePairingPhoto?
         }
 

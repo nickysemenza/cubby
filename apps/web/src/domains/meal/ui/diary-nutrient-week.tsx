@@ -187,7 +187,7 @@ export function DiaryNutrientWeek({
               (point) => point.actual.proxy && point.possible > point.certain,
             ) && (
               <LegendSwatch
-                className={cn(fill, "opacity-[0.35]")}
+                className={cn(fill, "opacity-35")}
                 label={SHARED_COPY.nutrition.otherSource}
               />
             )}
@@ -219,10 +219,16 @@ export function DiaryNutrientWeek({
                 label={SHARED_COPY.nutrition.planned}
               />
             )}
-            {points.some((point) => point.unknown || point.partial) && (
+            {points.some((point) => point.unknown) && (
               <LegendSwatch
-                className="border border-warning-ink"
-                label={SHARED_COPY.nutrition.someValuesMissing}
+                className="rounded-full border border-warning-ink bg-background"
+                label="Unknown"
+              />
+            )}
+            {points.some((point) => point.partial) && (
+              <LegendSwatch
+                className="rotate-45 rounded-none border border-warning-ink bg-warning-ink"
+                label="Partial"
               />
             )}
           </div>
@@ -235,10 +241,19 @@ export function DiaryNutrientWeek({
             {series.length > 1 && (
               <h4 className="text-sm font-medium">{name}</h4>
             )}
+            <div
+              aria-hidden
+              className="mb-1 flex items-center justify-between text-2xs text-muted-foreground tabular-nums sm:hidden"
+            >
+              <span>0</span>
+              <span>
+                {amountRange(max, max, unit === "kcal" ? 0 : 2).text} {unit}
+              </span>
+            </div>
             <div className="flex items-start gap-1">
               <div
                 aria-hidden
-                className="flex h-28 flex-col justify-between text-right text-2xs text-muted-foreground tabular-nums"
+                className="hidden h-28 flex-col justify-between text-right text-2xs text-muted-foreground tabular-nums sm:flex"
               >
                 <span className="whitespace-nowrap">
                   {amountRange(max, max, unit === "kcal" ? 0 : 2).text} {unit}
@@ -301,9 +316,7 @@ export function DiaryNutrientWeek({
                                 className={cn(
                                   "absolute inset-x-0",
                                   fill,
-                                  actual.proxy
-                                    ? "opacity-[0.35]"
-                                    : "opacity-50",
+                                  actual.proxy ? "opacity-35" : "opacity-50",
                                 )}
                                 style={{
                                   bottom: height(certain),
@@ -347,7 +360,11 @@ export function DiaryNutrientWeek({
                             )}
                           </span>
                         </span>
-                        <span className="whitespace-nowrap">
+                        <span className="whitespace-nowrap tabular-nums sm:hidden">
+                          {formatCalendarDay(date, "weekdayShort").slice(0, 1)}{" "}
+                          {Number(date.slice(-2))}
+                        </span>
+                        <span className="hidden whitespace-nowrap sm:inline">
                           {formatCalendarDay(date, "monthDay")}
                         </span>
                       </button>

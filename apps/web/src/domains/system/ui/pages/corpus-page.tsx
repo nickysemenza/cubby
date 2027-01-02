@@ -6,7 +6,9 @@ import { corpusAssets, corpusCase, corpusIndex } from "~/domains/system/corpus";
 import { Page } from "~/entity/page/page";
 import { authClient } from "~/lib/auth-client";
 import { Button } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 // oxlint-disable-next-line cubby/no-raw-table-primitive -- renders arbitrary captured HTML tables with dynamic column counts
 import { Table } from "~/ui/primitives/table";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -28,6 +30,40 @@ async function readCorpus(
           : "Couldn’t load the private corpus.",
     );
   return response.json();
+}
+
+const CORPUS_QUICK_FILTERS = [
+  ["html", "HTML"],
+  ["reviewed", "Reviewed"],
+  ["unreviewed", "Unreviewed"],
+] as const;
+
+function CorpusFilterChips({
+  search,
+  onSelect,
+}: {
+  search: string;
+  onSelect: (value: string) => void;
+}) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {CORPUS_QUICK_FILTERS.map(([keyword, labelText]) => {
+        const active = search === keyword;
+        return (
+          <Button
+            key={keyword}
+            type="button"
+            size="xs"
+            variant={active ? "secondary" : "outline"}
+            aria-pressed={active}
+            onClick={() => onSelect(active ? "" : keyword)}
+          >
+            {labelText}
+          </Button>
+        );
+      })}
+    </div>
+  );
 }
 
 export function CorpusPage() {
@@ -77,9 +113,9 @@ export function CorpusPage() {
       bodyGutter="standard"
     >
       {index.error ? (
-        <p role="alert">{index.error.message}</p>
+        <QueryError query={index} title="private corpus" />
       ) : !cases ? (
-        <p>Loading cases…</p>
+        <LoadingLine label="Loading cases…" />
       ) : (
         <div className="grid min-w-0 gap-6 md:grid-cols-[minmax(15rem,19rem)_minmax(0,1fr)]">
           <section aria-label="Cases" className="min-w-0">
@@ -90,6 +126,7 @@ export function CorpusPage() {
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
+            <CorpusFilterChips search={search} onSelect={setFilter} />
             <p className="py-2 text-xs text-muted-foreground">
               {cases.length} cases · Revision{" "}
               <code title={revision}>{revision?.slice(0, 8)}</code>
@@ -123,9 +160,9 @@ export function CorpusPage() {
           {!current ? (
             <p>No matching cases.</p>
           ) : detail.error ? (
-            <p role="alert">{detail.error.message}</p>
+            <QueryError query={detail} title="corpus case" />
           ) : !entry ? (
-            <p>Loading case…</p>
+            <LoadingLine label="Loading case…" />
           ) : (
             <article className="min-w-0 space-y-4">
               <header>
@@ -142,7 +179,7 @@ export function CorpusPage() {
               <section>
                 <h3 className="font-medium">Expected results</h3>
                 {entry.expected ? (
-                  <pre className="max-h-72 overflow-auto bg-well p-3 text-xs">
+                  <pre className="max-h-72 overflow-auto rounded-well bg-well p-3 font-mono text-xs">
                     {JSON.stringify(entry.expected, null, 2)}
                   </pre>
                 ) : (
@@ -156,7 +193,7 @@ export function CorpusPage() {
               </section>
               <section>
                 <h3 className="font-medium">Captured text</h3>
-                <pre className="max-h-96 overflow-auto text-sm break-words whitespace-pre-wrap">
+                <pre className="max-h-96 overflow-auto rounded-well bg-well p-3 font-mono text-xs break-words whitespace-pre-wrap">
                   {entry.observation?.text ?? "No page text was recorded."}
                 </pre>
               </section>
@@ -171,7 +208,7 @@ export function CorpusPage() {
               />
               {entry.html && (
                 <Disclosure summary="Rendered HTML">
-                  <pre className="max-h-96 overflow-auto text-xs">
+                  <pre className="max-h-96 overflow-auto rounded-well bg-well p-3 font-mono text-xs">
                     {entry.html}
                   </pre>
                 </Disclosure>

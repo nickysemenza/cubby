@@ -16,7 +16,10 @@ private struct AppActivationTask: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task(id: scenePhase) { await action() }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                await action()
+            }
             #if os(macOS)
                 .onReceive(
                     NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -81,6 +84,12 @@ package enum NotificationSystemPermission {
         #if os(iOS)
             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         #else
+            if let notificationsURL = URL(
+                string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension"),
+                NSWorkspace.shared.open(notificationsURL)
+            {
+                return
+            }
             if let url = NSWorkspace.shared.urlForApplication(
                 withBundleIdentifier: "com.apple.systempreferences")
             {

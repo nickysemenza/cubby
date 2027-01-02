@@ -17,9 +17,10 @@ import { FileDropField } from "~/ui/forms/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { DocumentIcon } from "~/ui/icons/document.gen";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Label } from "~/ui/primitives/label";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -57,10 +58,16 @@ function DocumentRow({
     <Row
       align="center"
       gap="sm"
-      className="min-w-0 border border-[var(--border)] px-2 py-1"
+      className="min-w-0 rounded-well border border-border px-2 py-1"
     >
-      <DocumentIcon className="size-4 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate text-sm">
+      <DocumentIcon
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      <span
+        className="min-w-0 flex-1 truncate text-sm"
+        title={document.filename}
+      >
         {document.filename}
       </span>
       {document.size != null && document.size > 0 && (
@@ -69,7 +76,7 @@ function DocumentRow({
         </span>
       )}
       <RemoveButton
-        aria-label="Remove document"
+        aria-label={`Remove ${document.filename}`}
         className="size-6 shrink-0 text-muted-foreground"
         onClick={onRemove}
       />
@@ -92,8 +99,11 @@ export function PendingDocumentUpload({
   onExistingDocumentsRemove,
 }: PendingDocumentUploadProps) {
   const [uploading, setUploading] = useState(false);
-  const [failedFile, setFailedFile] = useState<File | null>(null);
-  const pending = uploading || failedFile !== null;
+  const [failedUpload, setFailedUpload] = useState<{
+    file: File;
+    error: unknown;
+  } | null>(null);
+  const pending = uploading || failedUpload !== null;
   useLayoutEffect(() => {
     onPendingChange?.(pending);
   }, [onPendingChange, pending]);
@@ -168,12 +178,12 @@ export function PendingDocumentUpload({
           key: initResult.key,
           size: file.size,
         };
-        setFailedFile(null);
+        setFailedUpload(null);
         replacePendingDocuments((current) => [...current, newDocument]);
         toast.success("Manual added.");
       } catch (error) {
         if (!controller.signal.aborted) {
-          setFailedFile(file);
+          setFailedUpload({ file, error });
           showErrorToast(error, "Upload failed");
         }
       } finally {
@@ -222,29 +232,24 @@ export function PendingDocumentUpload({
         onFilesAdded={handleFilesAdded}
         disabled={pending}
       />
-      {uploading && <Description size="xs">Uploading…</Description>}
-      {failedFile && !uploading ? (
-        <Row align="center" gap="sm">
-          <Description size="xs">
-            Upload failed for {failedFile.name}
-          </Description>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void uploadFile(failedFile)}
-          >
-            Retry
-          </Button>
+      {uploading && <LoadingLine label="Uploading…" />}
+      {failedUpload && !uploading ? (
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <ActionFailureNotice
+            title={`Upload failed for ${failedUpload.file.name}`}
+            error={failedUpload.error}
+            onRetry={() => void uploadFile(failedUpload.file)}
+            className="min-w-0 flex-auto"
+          />
           <Button
             type="button"
             variant="ghost"
-            size="sm"
-            onClick={() => setFailedFile(null)}
+            size="xs"
+            onClick={() => setFailedUpload(null)}
           >
             Remove
           </Button>
-        </Row>
+        </div>
       ) : null}
       {(pendingDocuments.length > 0 || currentExistingDocuments.length > 0) && (
         <Stack gap="xs">

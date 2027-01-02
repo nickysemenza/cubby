@@ -53,26 +53,48 @@ struct ImageSuggestionSnapshotRows: View {
     }
 
     private struct CandidateRow: View {
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
         let candidate: ImageSuggestionCandidate
 
         var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    Text("\(candidate.rank)").foregroundStyle(.secondary).monospacedDigit()
-                    if let entity = EntityKey(rawValue: candidate.entity) {
-                        RecordReferenceLink(
-                            ref: RecordReference(entity: entity, id: candidate.id, title: candidate.title),
-                            showsMark: true)
-                    } else {
-                        Text(candidate.title)
+                if dynamicTypeSize.isAccessibilitySize {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                        rankAndTitle
                     }
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    if candidate.assigned {
-                        Image(.verified).foregroundStyle(.tint).accessibilityLabel("Assigned")
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        scoreMetadata
                     }
-                    Text(Self.score(candidate.combined)).monospacedDigit()
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                        rankAndTitle
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        scoreMetadata
+                    }
                 }
                 Text(evidence).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+
+        @ViewBuilder private var rankAndTitle: some View {
+            Text("\(candidate.rank)").foregroundStyle(.secondary).monospacedDigit()
+            titleView
+        }
+
+        @ViewBuilder private var scoreMetadata: some View {
+            if candidate.assigned {
+                Image(.verified).foregroundStyle(.tint).accessibilityLabel("Assigned")
+            }
+            Text(Self.score(candidate.combined)).monospacedDigit()
+        }
+
+        @ViewBuilder private var titleView: some View {
+            if let entity = EntityKey(rawValue: candidate.entity) {
+                RecordReferenceLink(
+                    ref: RecordReference(entity: entity, id: candidate.id, title: candidate.title),
+                    showsMark: true)
+            } else {
+                Text(candidate.title)
             }
         }
 

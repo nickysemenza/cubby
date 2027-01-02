@@ -663,7 +663,7 @@ export const RecipeIngredientList: React.FC<{
               title={hoverTitle}
             >
               <div className="flex min-w-0 items-center gap-1.5">
-                <div className="min-w-0 flex-1 overflow-hidden whitespace-nowrap">
+                <div className="min-w-0 flex-1 whitespace-normal">
                   {renderChoice(row)}
                 </div>
                 {rawLine && (
@@ -1069,7 +1069,10 @@ export const RecipeIngredientList: React.FC<{
                 <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                   <span className="font-mono tabular-nums">100%</span>
                   <span>=</span>
-                  <span className="max-w-40 truncate text-foreground">
+                  <span
+                    title={baseRowName}
+                    className="max-w-40 truncate text-foreground"
+                  >
                     {baseRowName}
                   </span>
                   {pickedBaseId !== null && pickedBaseId !== defaultBaseId ? (
@@ -1091,7 +1094,7 @@ export const RecipeIngredientList: React.FC<{
           }
           getRowClassName={(row) =>
             row.original.resolved.excluded
-              ? "opacity-55"
+              ? "bg-well/40 text-muted-foreground"
               : // Wash estimated rows in a soft honey tint so usage-adjusted numbers
                 // read as approximate at a glance, not just via the "est." markers.
                 row.original.estimatedUsage != null
@@ -1137,7 +1140,7 @@ export const RecipeIngredientList: React.FC<{
                   key={row.treeRowId}
                   className={cn(
                     "flex items-center justify-between gap-3 border-t border-border/60 py-2",
-                    row.resolved.excluded && "opacity-55",
+                    row.resolved.excluded && "bg-well/40 text-muted-foreground",
                   )}
                 >
                   <span

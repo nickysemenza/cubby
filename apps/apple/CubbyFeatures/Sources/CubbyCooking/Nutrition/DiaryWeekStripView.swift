@@ -215,14 +215,13 @@ private struct DiaryWeekDayCell: View {
     @ViewBuilder private var statusMark: some View {
         if summary?.isReviewedIncomplete == true {
             Image(.partial)
-                .font(.system(size: 8, weight: .bold))
+                .font(.caption2.weight(.bold))
+                .imageScale(.small)
                 .foregroundStyle(CubbyTokens.warningInk)
-                .frame(height: 8)
         } else if hasUnknownCalories {
             Text("+")
-                .font(.system(size: 9, weight: .bold))
+                .font(.caption2.weight(.bold))
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .frame(height: 8)
         } else if summary?.status == .planned || summary?.status == .partial {
             Circle()
                 .strokeBorder(CubbyTokens.graphiteSecondary, lineWidth: 1)
@@ -356,9 +355,7 @@ struct DiaryDayReviewSheet: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(message: errorMessage)
                     }
                 }
                 Section {
@@ -417,12 +414,14 @@ struct DiaryDayReviewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
                         .disabled(choice == nil || isSaving)
                 }
             }
+            .interactiveDismissDisabled(isSaving)
         }
     }
 

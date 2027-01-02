@@ -27,7 +27,7 @@ import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
  * classNames use `[&_button]:…` to reach the button inside.
  */
 const NAV_BUTTON_CLASS =
-  "inline-flex size-6 items-center justify-center text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+  "relative inline-flex size-6 items-center justify-center rounded-chip text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2";
 
 function Calendar({
   className,
@@ -57,7 +57,7 @@ function Calendar({
         week: "",
         day: "p-0 text-center align-middle",
         day_button:
-          "inline-flex size-8 items-center justify-center bg-transparent font-mono text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-[2px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-30",
+          "inline-flex size-8 items-center justify-center bg-transparent font-mono text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-[2px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-30 pointer-coarse:size-10",
         selected:
           "[&_button]:bg-primary [&_button]:text-primary-foreground [&_button]:hover:bg-primary [&_button]:hover:text-primary-foreground",
         today:

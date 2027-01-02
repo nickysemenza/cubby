@@ -56,13 +56,13 @@ function cellVisual(cell: PlotHeadToHeadCell): {
     case "self":
       return {
         label: "—",
-        className: "bg-well/50 text-muted-foreground/50",
+        className: "bg-well/50 text-muted-foreground",
         description: "Same item",
       };
     case "unplayed":
       return {
         label: "·",
-        className: "text-muted-foreground/60 hover:bg-well/60",
+        className: "text-muted-foreground hover:bg-well/60",
         description:
           cell.skips > 0 || cell.voids > 0
             ? `Unplayed (${cell.skips} skipped, ${cell.voids} voided)`

@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/external-id";
 
 import { wasm } from "~/lib/wasm";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 
 export function ProductExternalIds({
   identifiers,
@@ -53,9 +54,14 @@ export function ProductExternalIds({
                 href={shown.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-primary underline-offset-2 hover:underline"
+                className="text-link underline-offset-2 hover:underline"
               >
                 {content}
+                <ExternalLinkIcon
+                  aria-hidden="true"
+                  className="ml-1 inline size-3 shrink-0 align-[-0.125em]"
+                />
+                <span className="sr-only"> (opens in new tab)</span>
               </a>
             ) : (
               <span key={key}>{content}</span>

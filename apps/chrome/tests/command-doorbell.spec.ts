@@ -404,6 +404,7 @@ test("guards stale socket callbacks and cleans up promptly on pause, grant switc
     const conn3 = mock.doorbell.connections[0]!;
     await openSettings(options);
     await options.getByRole("button", { name: "Disable this browser" }).click();
+    await options.getByRole("button", { name: "Yes, disable" }).click();
     await expect.poll(() => conn3.closed).toBe(true);
     const attemptsAfterRefusal = mock.doorbell.attempts.length;
     await quiet(1_200);

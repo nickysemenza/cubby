@@ -2,10 +2,10 @@ import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-compan
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { ChromeBridgeStatus } from "@cubby/schemas/values/browser-bridge";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { browserCompanion } from "~/integrations/tanstack-query/generated/domains/browserCompanion.gen";
-import { copyText } from "~/lib/clipboard";
+import { copyTextWithToast } from "~/lib/clipboard";
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { Badge } from "~/ui/primitives/badge";
@@ -13,6 +13,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ActionFailureNotice } from "~/ui/primitives/error-display";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -54,6 +55,14 @@ export function BrowserInstallDetails({
   status: ChromeBridgeStatus | null;
 }) {
   const [copied, setCopied] = useState(false);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (resetTimerRef.current !== null) clearTimeout(resetTimerRef.current);
+    },
+    [],
+  );
 
   if (status?.installed) {
     return (
@@ -77,7 +86,7 @@ export function BrowserInstallDetails({
   const instructions = (
     <Stack
       gap="xs"
-      className="rounded-sm border border-border bg-well/40 p-3 text-xs"
+      className="rounded-well border border-border bg-well p-3 text-xs"
     >
       <p className="font-medium text-foreground">
         Install Cubby Capture on macOS
@@ -104,7 +113,17 @@ export function BrowserInstallDetails({
           size="sm"
           variant="outline"
           onClick={() => {
-            void copyText(INSTALL_COMMAND).then(setCopied);
+            void copyTextWithToast(
+              INSTALL_COMMAND,
+              "Setup command copied",
+            ).then((ok) => {
+              if (!ok) return;
+              setCopied(true);
+              if (resetTimerRef.current !== null) {
+                clearTimeout(resetTimerRef.current);
+              }
+              resetTimerRef.current = setTimeout(() => setCopied(false), 2_000);
+            });
           }}
         >
           {copied ? "Copied command" : "Copy setup command"}
@@ -235,6 +254,8 @@ export function ConnectedBrowserList({
   currentGrantId: string | null;
   member?: LedgerPartyShortcode;
 }) {
+  const [pendingDisable, setPendingDisable] =
+    useState<BrowserCompanionGrantSummary | null>(null);
   const revokeSelf = useMutation(
     browserCompanion.revokeGrant.mutationOptions(),
   );
@@ -247,9 +268,12 @@ export function ConnectedBrowserList({
     : revokeSelf.variables?.grantId;
   const revokeError = member ? revokeMember.error : revokeSelf.error;
   const isRevokeError = member ? revokeMember.isError : revokeSelf.isError;
-  const handleRevoke = (grantId: string) => {
-    if (member) revokeMember.mutate({ grantId, member });
-    else revokeSelf.mutate({ grantId });
+  const confirmDisable = () => {
+    if (!pendingDisable) return;
+    const grantId = pendingDisable.id;
+    const onSettled = () => setPendingDisable(null);
+    if (member) revokeMember.mutate({ grantId, member }, { onSettled });
+    else revokeSelf.mutate({ grantId }, { onSettled });
   };
 
   const sortRecent = (
@@ -284,40 +308,29 @@ export function ConnectedBrowserList({
           No recently active browser yet. Open Cubby Capture in Chrome to sync.
         </EmptyState>
       ) : (
-        <ul
-          aria-label="Connected browsers"
-          className="flex flex-col divide-y divide-border"
-        >
-          {active.map((grant) => (
-            <GrantRow
-              key={grant.id}
-              grant={grant}
-              isCurrent={grant.id === currentGrantId}
-              revoking={revokePending && revokingGrantId === grant.id}
-              onRevoke={handleRevoke}
-            />
-          ))}
-        </ul>
+        <GrantList
+          ariaLabel="Connected browsers"
+          grants={active}
+          currentGrantId={currentGrantId}
+          revokePending={revokePending}
+          revokingGrantId={revokingGrantId}
+          onRequestDisable={setPendingDisable}
+        />
       )}
       {history.length > 0 ? (
         <Disclosure
           summary={`Inactive & history (${history.length})`}
           keepFolded
         >
-          <ul
-            aria-label="Inactive and disabled browsers"
-            className="mt-1 flex flex-col divide-y divide-border"
-          >
-            {history.map((grant) => (
-              <GrantRow
-                key={grant.id}
-                grant={grant}
-                isCurrent={grant.id === currentGrantId}
-                revoking={revokePending && revokingGrantId === grant.id}
-                onRevoke={handleRevoke}
-              />
-            ))}
-          </ul>
+          <GrantList
+            ariaLabel="Inactive and disabled browsers"
+            className="mt-1"
+            grants={history}
+            currentGrantId={currentGrantId}
+            revokePending={revokePending}
+            revokingGrantId={revokingGrantId}
+            onRequestDisable={setPendingDisable}
+          />
         </Disclosure>
       ) : null}
       {isRevokeError ? (
@@ -326,6 +339,58 @@ export function ConnectedBrowserList({
           error={revokeError}
         />
       ) : null}
+      <ConfirmDialog
+        open={pendingDisable !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDisable(null);
+        }}
+        title={`Disable ${pendingDisable?.deviceLabel ?? "this browser"}?`}
+        description="Cubby Capture in this browser will stop syncing and capturing until signed in again."
+        action="Disable browser"
+        pendingAction="Disabling…"
+        pending={revokePending}
+        irreversible
+        onConfirm={confirmDisable}
+      />
     </Stack>
+  );
+}
+
+function GrantList({
+  ariaLabel,
+  className,
+  grants,
+  currentGrantId,
+  revokePending,
+  revokingGrantId,
+  onRequestDisable,
+}: {
+  ariaLabel: string;
+  className?: string;
+  grants: readonly BrowserCompanionGrantSummary[];
+  currentGrantId: string | null;
+  revokePending: boolean;
+  revokingGrantId: string | undefined;
+  onRequestDisable: (grant: BrowserCompanionGrantSummary) => void;
+}) {
+  return (
+    <ul
+      aria-label={ariaLabel}
+      className={
+        className
+          ? `${className} flex flex-col divide-y divide-border`
+          : "flex flex-col divide-y divide-border"
+      }
+    >
+      {grants.map((grant) => (
+        <GrantRow
+          key={grant.id}
+          grant={grant}
+          isCurrent={grant.id === currentGrantId}
+          revoking={revokePending && revokingGrantId === grant.id}
+          onRevoke={() => onRequestDisable(grant)}
+        />
+      ))}
+    </ul>
   );
 }

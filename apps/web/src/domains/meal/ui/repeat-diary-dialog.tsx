@@ -112,6 +112,7 @@ function RepeatDiaryContent({
               type="button"
               size="xs"
               variant={sourceDate === preset.date ? "default" : "outline"}
+              aria-pressed={sourceDate === preset.date}
               onClick={() => setSourceDate(preset.date)}
             >
               {preset.label}

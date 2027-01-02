@@ -33,7 +33,7 @@ it("keeps both cell amounts visible when used exceeds checkout and never prints 
   fireEvent.pointerEnter(screen.getByText("~$9.60").parentElement!);
   const tooltip = screen.getByRole("tooltip");
   expect(tooltip.textContent).toContain("Difference");
-  expect(tooltip.textContent).toContain("-$0.40");
+  expect(tooltip.textContent).toContain("\u2212$0.40");
   expect(tooltip.textContent).not.toMatch(/overage/i);
 });
 
@@ -50,6 +50,6 @@ it("shows neutral Difference in summary tooltip when used exceeds checkout", () 
   );
   const tooltip = screen.getByRole("tooltip");
   expect(tooltip.textContent).toContain("Difference");
-  expect(tooltip.textContent).toContain("-$2");
+  expect(tooltip.textContent).toContain("\u2212$2");
   expect(tooltip.textContent).not.toMatch(/overage/i);
 });

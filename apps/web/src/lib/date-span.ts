@@ -76,8 +76,8 @@ type StackedDate = { primary: string; secondary: string | null };
 /**
  * The stacked table-cell form of `formatDateSpan`: the day ("Sep 3",
  * "Sep 30 – Oct 2") over its compact distance ("5d ago", "in 7 mo"). A year
- * other than the household's current one leads the distance line ("’25 ·
- * 1y ago") so the day line, which sets the column's width, stays short.
+ * other than the household's current one stays attached to the day line
+ * ("Dec 25 ’26" over "1w overdue") so the distance line stays purely relative.
  */
 export function stackedDateSpan(
   start: string | null,
@@ -89,20 +89,25 @@ export function stackedDateSpan(
   const parts = dateSpanParts(start, end, today, "compact");
   if (first === null || parts.relative === null)
     return { primary: parts.label, secondary: parts.relative };
-  const years = [
-    ...new Set([first, last ?? first].map((day) => day.slice(0, 4))),
-  ];
-  const primary =
-    last === null
-      ? formatCalendarDay(first, "monthDay")
-      : monthDayRange(first, last);
-  const shown =
-    years.length === 1 && years[0] === today.slice(0, 4) ? [] : years;
+  const currentYear = today.slice(0, 4);
+  const firstYear = first.slice(0, 4);
+  let primary: string;
+  if (last === null) {
+    const day = formatCalendarDay(first, "monthDay");
+    primary = firstYear === currentYear ? day : `${day} ${yearMark(firstYear)}`;
+  } else {
+    const lastYear = last.slice(0, 4);
+    if (firstYear !== lastYear) {
+      primary = `${formatCalendarDay(first, "monthDay")} ${yearMark(firstYear)} – ${formatCalendarDay(last, "monthDay")} ${yearMark(lastYear)}`;
+    } else {
+      const range = monthDayRange(first, last);
+      primary =
+        firstYear === currentYear ? range : `${range} ${yearMark(firstYear)}`;
+    }
+  }
   return {
     primary,
-    secondary: [shown.map(yearMark).join("–"), parts.relative]
-      .filter(Boolean)
-      .join(" · "),
+    secondary: parts.relative,
   };
 }
 

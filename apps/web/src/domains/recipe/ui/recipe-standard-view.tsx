@@ -59,7 +59,7 @@ export function RecipeStandardView({
         isMutating={model.isMutating}
         unitPreference={unitPreference}
       />
-      <Section headingAs="h3" title="Method">
+      <Section headingAs="h2" title="Method">
         <RecipeInstructions recipe={model.scaledRecipe} />
       </Section>
       {hasIngredients ? (

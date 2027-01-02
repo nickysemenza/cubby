@@ -13,6 +13,7 @@ import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { SearchField } from "~/ui/forms/search-field";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { Label } from "~/ui/primitives/label";
 import { Row } from "~/ui/surfaces/row";
 
@@ -106,16 +107,29 @@ function LocationTree({ data }: { data: LocationTreeNode[] }) {
           label="Household locations"
         />
       ) : (
-        <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-          <p className="font-medium text-foreground">
-            {searching ? "No matching locations" : "No locations yet"}
-          </p>
-          <p className="mt-1">
-            {searching
+        <EmptyState
+          size="inline"
+          className="px-2 py-6"
+          description={
+            searching
               ? "Try a shorter name or clear the search."
-              : "Create a location to start the household tree."}
-          </p>
-        </div>
+              : "Create a location to start the household tree."
+          }
+          action={
+            searching ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setQuery("")}
+              >
+                Clear search
+              </Button>
+            ) : undefined
+          }
+        >
+          {searching ? "No matching locations" : "No locations yet"}
+        </EmptyState>
       )}
     </div>
   );

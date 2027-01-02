@@ -44,6 +44,7 @@ import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -183,7 +184,7 @@ function WorkTitleCell({
       type="button"
       aria-pressed={selected}
       onClick={onSelect}
-      className="flex min-h-11 w-full min-w-0 items-center gap-3 py-2 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+      className="flex min-h-11 w-full min-w-0 items-center gap-3 py-2 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset lg:min-h-0"
     >
       <WorkEntryMark entry={entry} />
       <span className="grid min-w-0 flex-1 content-center gap-0.5">
@@ -223,12 +224,7 @@ function LedgerCoverage({ warnings }: { warnings: readonly string[] }) {
 function LedgerDiagnostics() {
   const read = useQuery(workQueue.diagnostics.queryOptions({}));
   if (read.isError) return <QueryError query={read} title="Work diagnostics" />;
-  if (!read.data)
-    return (
-      <output className="text-sm text-muted-foreground">
-        Reading diagnostics…
-      </output>
-    );
+  if (!read.data) return <LoadingLine label="Reading diagnostics…" />;
   return (
     <div className="grid gap-2 text-sm">
       <p className="text-xs text-muted-foreground">
@@ -637,7 +633,7 @@ function LedgerToolbar({
         </div>
         <nav
           aria-label="Work tools"
-          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground pointer-coarse:gap-3"
         >
           <Link
             to="/system/background"
@@ -746,8 +742,8 @@ function LedgerEmpty({
 }) {
   if (isPending)
     return (
-      <div className="grid gap-2 p-4">
-        <output className="sr-only">Reading Work</output>
+      <div className="grid gap-2 p-4" aria-busy="true">
+        <span className="sr-only">Reading Work…</span>
         <Skeleton className="h-8 w-full" />
         <Skeleton className="h-8 w-full" />
         <Skeleton className="h-8 w-full" />
@@ -796,7 +792,7 @@ function LedgerRows({
         aria-label={
           key === "rank" ? "Rank" : `Sort by ${column.label.toLowerCase()}`
         }
-        className="min-h-6 hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+        className="min-h-6 rounded-chip outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         onClick={() =>
           selection.updateFilters({
             sort: key,
@@ -879,7 +875,7 @@ function LedgerRows({
       cell: (entry) => {
         const score =
           entry.kind === "record" ? entry.row.dataQuality?.score : null;
-        return score == null ? "—" : score;
+        return score == null ? "—" : formatCount(score);
       },
     },
     {
@@ -916,7 +912,7 @@ function LedgerRows({
       cell: (entry) => {
         const waitingDays =
           entry.kind === "record" ? entry.row.waitingDays : undefined;
-        return waitingDays == null ? "—" : `${waitingDays}d`;
+        return waitingDays == null ? "—" : `${formatCount(waitingDays)}d`;
       },
     },
     {
@@ -967,7 +963,6 @@ function LedgerRows({
         columns={columns}
         rowKey={(entry) => entry.key}
         className="[overflow-wrap:anywhere]"
-        containerClassName="overflow-x-visible"
         headClassName="h-auto bg-fill-1 px-2 py-2 font-medium"
         rowClassName={(entry) =>
           cn(
@@ -1060,9 +1055,7 @@ function UnrankedRecordCase({
       {scoped.isError ? (
         <QueryError query={scoped} title="record work" />
       ) : !scoped.data ? (
-        <output className="text-sm text-muted-foreground">
-          Reading record work…
-        </output>
+        <LoadingLine label="Reading record work…" />
       ) : (
         <p className="text-sm text-muted-foreground">
           {scoped.data.partial.length

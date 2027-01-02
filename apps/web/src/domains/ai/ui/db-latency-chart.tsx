@@ -8,6 +8,7 @@ import {
   splitPartialLineSeries,
   useChartTokens,
 } from "~/lib/chart-theme";
+import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import {
@@ -15,6 +16,7 @@ import {
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
 import { PeriodChart, periodDelta } from "~/ui/data-ink/period-chart";
+import { Visualization } from "~/ui/data-ink/visualization";
 
 type Bucket = z.infer<typeof dbMetricsBucketSchema>;
 const HOUR = 60 * 60 * 1000;
@@ -55,9 +57,11 @@ export function DbLatencyChart({
   const tokens = useChartTokens();
   if (!buckets)
     return (
-      <p className="text-xs text-muted-foreground">
-        Hourly database telemetry is unavailable.
-      </p>
+      <Visualization
+        state={{ status: "empty" }}
+        title="Database operation latency · PT hours"
+        message="Hourly database telemetry is unavailable."
+      />
     );
   const byHour = new Map(
     buckets.map((bucket) => [Date.parse(bucket.bucketStart), bucket]),
@@ -70,9 +74,11 @@ export function DbLatencyChart({
     : Math.max(...byHour.keys()) + HOUR;
   if (!(start < end))
     return (
-      <p className="text-xs text-muted-foreground">
-        No database operations recorded in this window.
-      </p>
+      <Visualization
+        state={{ status: "empty" }}
+        title="Database operation latency · PT hours"
+        message="No database operations recorded in this window."
+      />
     );
   const first = Math.floor(start / HOUR) * HOUR;
   const last = Math.floor((end - 1) / HOUR) * HOUR;
@@ -80,8 +86,9 @@ export function DbLatencyChart({
     { length: (last - first) / HOUR + 1 },
     (_, i) => first + i * HOUR,
   );
-  const periods = hours.map((hour) =>
-    new Date(hour).toISOString().slice(0, 16).replace("T", " "),
+  const periods = hours.map((hour) => formatInstant(hour, "monthDayTime"));
+  const axisLabels = new Map(
+    hours.map((hour, index) => [periods[index]!, formatInstant(hour, "clock")]),
   );
   const partialStart = start > first;
   const partialEnd = end < last + HOUR ? hours.length - 1 : undefined;
@@ -171,8 +178,8 @@ export function DbLatencyChart({
   });
   return (
     <PeriodChart
-      title="Database operation latency · UTC hours"
-      ariaLabel="Database operation latency · UTC hours"
+      title="Database operation latency · PT hours"
+      ariaLabel="Database operation latency · PT hours"
       chartClassName="h-72"
       delta={(i) =>
         i > 0 && !partialIndexes.includes(i) && !partialIndexes.includes(i - 1)
@@ -185,7 +192,7 @@ export function DbLatencyChart({
       }
       periods={periods}
       partialIndexes={partialIndexes}
-      formatAxisLabel={(label) => label.slice(-5)}
+      formatAxisLabel={(label) => axisLabels.get(label) ?? label}
       caption="Hourly outcomes show errors and HTTP 429. Route totals include HTTP 503 refusals. A 503 counts as an error only when the operation logged an error."
       summary={`${total("invocations")} operations · ${total("errorCount")} errors · ${total("rateLimitedCount")} HTTP 429`}
       describe={(i) => {

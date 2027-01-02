@@ -24,10 +24,10 @@ export function CoreNutrientCoverage({
             key={n.code}
             title={`${n.name}: ${present ? "has data" : "no data"}`}
             className={cn(
-              "border px-1.5 py-0.5 font-mono text-2xs" /* tight: dense nutrient-coverage badge */,
+              "rounded-chip border px-1.5 py-0.5 font-mono text-2xs" /* tight: dense nutrient-coverage badge */,
               present
                 ? "border-border text-foreground"
-                : "border-dashed border-border/40 text-muted-foreground/40",
+                : "border-dashed border-border text-muted-foreground",
             )}
           >
             {n.short}

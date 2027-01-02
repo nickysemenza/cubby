@@ -45,8 +45,10 @@ struct LedgerAttributionsControl: View {
                 }
             }
 
-            ForEach(attributions.indices, id: \.self) { index in
-                attributionRow(index)
+            ForEach(
+                attributions.stableKeyed { $0["partyId"]?.stringValue ?? "unattributed" }
+            ) { entry in
+                attributionRow(entry.position)
             }
 
             Menu {
@@ -91,10 +93,14 @@ struct LedgerAttributionsControl: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Button("Remove", systemImage: CubbyIcon.remove.systemName) {
+                Button {
                     remove(at: index)
+                } label: {
+                    Label("Remove", icon: .remove)
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                 }
-                .labelStyle(.iconOnly)
                 .foregroundStyle(CubbyTokens.destructive)
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Remove \(partyLabel(at: index))")

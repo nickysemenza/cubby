@@ -139,13 +139,11 @@ function formatPurchaseSummary(state: PurchasePaymentStateOut): string {
   const parts: string[] = [];
   if (state.date) parts.push(`Date ${state.date}`);
   if (state.statedTotal !== null) {
-    parts.push(
-      `Stated total ${formatCurrency(state.statedTotal, 2, { fixedCents: true })}`,
-    );
+    parts.push(`Stated total ${formatCurrency(state.statedTotal)}`);
   }
   parts.push(
-    `${countLabel(state.expenseCount, "expense")} (${formatCurrency(state.expenseTotal, 2, { fixedCents: true })})`,
-    `${countLabel(state.paymentCount, "payment")} (${formatCurrency(state.paymentTotal, 2, { fixedCents: true })})`,
+    `${countLabel(state.expenseCount, "expense")} (${formatCurrency(state.expenseTotal)})`,
+    `${countLabel(state.paymentCount, "payment")} (${formatCurrency(state.paymentTotal)})`,
   );
   return parts.join(" · ");
 }
@@ -338,7 +336,7 @@ function StalePurchaseConflictBanner({
     <section
       role="alert"
       aria-label="Purchase changed"
-      className="mb-4 space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
+      className="mb-4 space-y-2 rounded-well border border-warning/40 bg-warning/10 p-3 text-sm"
     >
       <p className="font-medium text-foreground">
         Purchase changed since this form opened
@@ -392,7 +390,7 @@ function PurchaseGuardStatus({
       <section
         role="alert"
         aria-label="Purchase unavailable"
-        className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5 text-xs"
+        className="space-y-2 rounded-well border border-border bg-muted/40 p-2.5 text-xs"
       >
         <p className="text-foreground">
           Couldn’t load current Purchase state: {purchaseGuard.message}
@@ -405,7 +403,7 @@ function PurchaseGuardStatus({
   }
   if (!purchaseGuard.reloaded) return null;
   return (
-    <output className="block space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+    <output className="block space-y-1 rounded-well border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
       <p className="font-medium text-foreground">
         Reloaded{" "}
         <EntityRefLink entity="purchase" id={purchaseGuard.state.purchaseId} />
@@ -595,7 +593,9 @@ export function FinancialTransactionFormFields({
             aria-label="Statement"
             className="min-w-0 space-y-3 border-t border-border pt-4 @2xl:border-t-0 @2xl:border-l @2xl:pt-0 @2xl:pl-5"
           >
-            <h3 className="eyebrow">Statement</h3>
+            <h3 className="text-sm font-semibold text-foreground-strong">
+              Statement
+            </h3>
             <EntityPrimitiveFields
               entity="financialTransaction"
               mode={mode}

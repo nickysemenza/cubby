@@ -25,7 +25,7 @@ import {
   type InventoryReceivingContextOut,
 } from "@cubby/schemas/inventory";
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useState, type FC } from "react";
+import { Fragment, useId, useState, type FC } from "react";
 import { FormProvider, useForm, useWatch } from "react-hook-form";
 
 import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
@@ -40,6 +40,7 @@ import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
@@ -160,6 +161,7 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
   // Every receiving default (counted?, prefill, unit, move/add/create) is the
   // server's; this dialog only renders it.
   const { alreadyCounted, defaultQuantity, defaultUnit } = context;
+  const addQuantityId = useId();
   const [unitsConfirmed, setUnitsConfirmed] = useState(!alreadyCounted);
 
   const form = useForm<ReceiveValues>({
@@ -312,12 +314,14 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
               . Receiving adds to that count.
             </Description>
             <Row gap="sm" align="center" wrap>
-              <span className="text-sm">Quantity to add</span>
+              <Label htmlFor={`${addQuantityId}-input`} className="text-sm">
+                Quantity to add
+              </Label>
               <NumberInput
+                id={`${addQuantityId}-input`}
                 step="any"
                 min={0}
                 className="w-24"
-                aria-label="Quantity to add"
                 value={addQuantity ?? null}
                 onValueChange={(next) => form.setValue("addQuantity", next)}
               />

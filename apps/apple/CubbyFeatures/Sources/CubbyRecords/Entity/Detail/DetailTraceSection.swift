@@ -15,7 +15,11 @@ struct DetailTraceSection: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text("Trace")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.foreground)
+                .accessibilityAddTraits(.isHeader)
             if let model {
                 if !model.hasLoaded, model.errorMessage == nil {
                     LoadingIndicator(label: "Tracing…")
@@ -33,8 +37,6 @@ struct DetailTraceSection: View {
             } else {
                 LoadingIndicator(label: "Tracing…")
             }
-        } header: {
-            Text("Trace").detailContentsHeader()
         }
         .accessibilityIdentifier("detail.trace")
         .onChange(of: model?.subject) { _, _ in
@@ -182,8 +184,7 @@ private struct PurchaseTraceEvidenceView: View {
     private func timestamp(_ label: String, at date: Date) -> some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
             Text(label)
-            Text(DatePresentation.timestamp(date, locale: locale).exact)
-                .monospacedDigit()
+            DateDisplay(date: date, compact: true)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
         .font(.caption)
@@ -370,29 +371,20 @@ private struct TraceStepLinkAccessibilityActions: ViewModifier {
         }
     }
 
-    func body(content: Content) -> some View {
-        let targets = routable
-        content
-            .modifier(OptionalTraceOpenAction(target: targets.first, appModel: appModel))
-            .modifier(
-                OptionalTraceOpenAction(
-                    target: targets.count > 1 ? targets[1] : nil, appModel: appModel))
-    }
-}
-
-private struct OptionalTraceOpenAction: ViewModifier {
-    let target: (entity: EntityKey, item: RecordTraceLinkedItem)?
-    let appModel: AppModel?
-
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let target {
-            content.accessibilityAction(named: "Open \(target.item.displayLabel)") {
-                appModel?.navigator.openRecord(
-                    RecordSelection(key: target.entity, id: target.item.shortcode))
-            }
-        } else {
+        let targets = routable
+        if targets.isEmpty {
             content
+        } else {
+            content.accessibilityActions {
+                ForEach(targets, id: \.item.id) { target in
+                    Button("Open \(target.item.displayLabel)") {
+                        appModel?.navigator.openRecord(
+                            RecordSelection(key: target.entity, id: target.item.shortcode))
+                    }
+                }
+            }
         }
     }
 }

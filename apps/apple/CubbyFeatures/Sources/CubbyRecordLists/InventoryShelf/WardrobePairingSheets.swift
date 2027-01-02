@@ -176,10 +176,12 @@
                     }
                 }
                 if saving {
-                    Section { ProgressView("Saving look…").sunroomRow() }
+                    Section { LoadingIndicator(label: "Saving look…").sunroomRow() }
                 }
                 if let failure {
-                    Section { Label(failure, icon: .error).sunroomRow() }
+                    Section {
+                        ActionFailureNotice(title: "Couldn’t save look", message: failure).sunroomRow()
+                    }
                 }
             }
             .sunroomListCanvas()
@@ -209,7 +211,7 @@
                 try await onSave(draft)
                 dismiss()
             } catch {
-                failure = "Couldn’t save this look. \(error.userMessage)"
+                failure = error.userMessage
             }
         }
     }
@@ -252,10 +254,12 @@
                     Text("Wear entries appear under your name and are visible to the household.")
                 }
                 if logging {
-                    Section { ProgressView("Logging wear…").sunroomRow() }
+                    Section { LoadingIndicator(label: "Logging wear…").sunroomRow() }
                 }
                 if let failure {
-                    Section { Label(failure, icon: .error).sunroomRow() }
+                    Section {
+                        ActionFailureNotice(title: "Couldn’t log wear", message: failure).sunroomRow()
+                    }
                 }
             }
             .sunroomListCanvas()
@@ -283,7 +287,7 @@
                 try await onWear(ids)
                 dismiss()
             } catch {
-                failure = "Couldn’t log these pieces. \(error.userMessage)"
+                failure = error.userMessage
             }
         }
     }

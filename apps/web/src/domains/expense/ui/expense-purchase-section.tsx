@@ -342,7 +342,7 @@ function SiblingExpenses({
 }
 
 const SummaryLine: FC<{ children: string }> = ({ children }) => (
-  <p className="border-t border-[var(--border)] pt-2 text-sm text-muted-foreground">
+  <p className="border-t border-border pt-2 text-sm text-muted-foreground">
     {children}
   </p>
 );
@@ -364,7 +364,7 @@ function LineAmount({ line }: { line: ExpenseOut }) {
   return (
     <span className="inline-flex flex-col items-end gap-0.5 font-mono tabular-nums">
       <span className={line.cost < 0 ? "text-positive" : undefined}>
-        {formatCurrency(line.cost)}
+        {formatCurrency(line.cost, 2, { fixedCents: true })}
       </span>
       {source}
     </span>

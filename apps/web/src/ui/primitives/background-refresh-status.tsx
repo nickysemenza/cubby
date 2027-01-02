@@ -60,9 +60,12 @@ export function BackgroundRefreshStatus() {
     <output
       aria-label="Syncing"
       title="Syncing…"
-      className="flex items-center text-muted-foreground"
+      className="flex items-center gap-1 text-muted-foreground"
     >
-      <Spinner size="sm" aria-hidden="true" />
+      <Spinner size="sm" aria-hidden="true" className="motion-reduce:hidden" />
+      <span className="hidden motion-reduce:inline text-2xs text-muted-foreground">
+        Syncing…
+      </span>
     </output>
   );
 }

@@ -9,6 +9,7 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -64,9 +65,15 @@ function ImportMailHistory({ scope }: { scope: ImportMailHistoryScope }) {
       }
     >
       {mail.isLoading ? (
-        <StatusText>Loading connected mailboxes…</StatusText>
+        <LoadingLine label="Loading connected mailboxes…" />
       ) : null}
-      {mail.error ? <InlineLoadFailure error={mail.error} /> : null}
+      {mail.error ? (
+        <InlineLoadFailure
+          title="connected mailboxes"
+          error={mail.error}
+          onRetry={() => void mail.refetch()}
+        />
+      ) : null}
       {mail.data && !mailboxes.length ? (
         <StatusText>
           Connect Gmail in Settings to import mail history.

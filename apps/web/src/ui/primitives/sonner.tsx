@@ -50,6 +50,7 @@ const Toaster = ({
         ...toastOptions,
         classNames: {
           toast: "cn-toast",
+          closeButton: "cn-toast-close",
           ...toastOptions?.classNames,
         },
       }}

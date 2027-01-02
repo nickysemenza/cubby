@@ -1,5 +1,6 @@
 import CubbyAppCore
 import CubbyAppServices
+import CubbyDesignSystem
 import CubbyKit
 import CubbyPhotoServices
 import SwiftUI
@@ -45,8 +46,10 @@ struct ImageAssignmentButton: View {
             .sheet(item: $batch) { selection in
                 PhotoAssignSheet(manifest: selection.manifest, onConfirmed: { _ in onChanged() })
             }
-            if preparing { ProgressView("Loading original photo…") }
-            if let failure { Text(failure).foregroundStyle(.secondary) }
+            if preparing { LoadingIndicator(label: "Loading original photo…") }
+            if let failure {
+                InlineLoadFailure(message: failure, isRetrying: preparing) { preparing = true }
+            }
         }
     }
 

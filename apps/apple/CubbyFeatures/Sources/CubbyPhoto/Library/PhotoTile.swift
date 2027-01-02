@@ -20,7 +20,9 @@ struct PhotoTile: View, Equatable {
     let developerOverlays: Bool
 
     @Environment(\.photoGridActions) private var actions
+    @ScaledMetric(relativeTo: .caption) private var selectionSize = 22.0
     @State private var image: CGImage?
+    @State private var failedLocal = false
 
     init(
         item: PhotoGridAssetItem, box: PhotoGridCellStateBox, library: PhotoLibraryStore, pixelSize: Int,
@@ -72,6 +74,11 @@ struct PhotoTile: View, Equatable {
                             .scaledToFill()
                             .saturation(dimmed ? 0.15 : 1)
                             .opacity(dimmed ? 0.55 : 1)
+                    } else if failedLocal {
+                        Image(.image)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                            .accessibilityHidden(true)
                     }
                 }
                 .clipped()
@@ -104,7 +111,9 @@ struct PhotoTile: View, Equatable {
                             .padding(.vertical, CubbyTokens.Space.xs)
                             .background(.black.opacity(0.68), in: .capsule)
                             .padding(CubbyTokens.Space.xs)
-                            .padding(.trailing, selection == nil ? 0 : 24)
+                            .padding(
+                                .trailing,
+                                selection == nil ? 0 : min(selectionSize, 36) + CubbyTokens.Space.xs)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -129,13 +138,16 @@ struct PhotoTile: View, Equatable {
         .onDisappear { actions?.disappeared(item.id) }
         .task(id: ThumbnailKey(id: item.id, stamp: item.modificationStamp, pixelSize: pixelSize)) {
             // Keep the current frame while a sharper one loads; never blank a tile on reuse.
+            failedLocal = false
             do {
                 let frame = try await library.gridThumbnail(for: item, pixelSize: pixelSize) { degraded in
                     if image == nil { image = degraded }
                 }
                 image = frame
+                failedLocal = false
             } catch {
                 // Grid requests stay local; iCloud-only photos load when chosen or previewed.
+                if !Task.isCancelled && image == nil { failedLocal = true }
             }
         }
     }
@@ -184,11 +196,12 @@ struct PhotoSelectionNumber: View {
     @ScaledMetric(relativeTo: .caption) private var size = 22.0
 
     var body: some View {
+        let clampedSize = min(size, 36)
         Text(number, format: .number)
             .font(.caption.weight(.bold).monospacedDigit())
             .foregroundStyle(CubbyTokens.onInteraction)
             .minimumScaleFactor(0.6)
-            .frame(width: size, height: size)
+            .frame(width: clampedSize, height: clampedSize)
             .background(CubbyTokens.interaction, in: .circle)
             .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
             .accessibilityHidden(true)
@@ -214,36 +227,47 @@ struct PhotoTileBadge: View {
                 .padding(CubbyTokens.Space.xs)
                 .accessibilityHidden(true)
         case .imported(let ownerCount):
-            capsule(fill: CubbyTokens.positive) {
+            capsule(fill: CubbyTokens.positive, foreground: CubbyTokens.onPositive) {
                 Image(.check)
                 if ownerCount > 1 { Text(ownerCount, format: .number).monospacedDigit() }
             }
         case .suggested:
-            capsule(fill: CubbyTokens.proposalBorder) { Image(.unknown) }
+            proposalCapsule { Image(.unknown) }
         case .uploading:
-            capsule(fill: .black.opacity(0.55)) {
+            capsule(fill: .black.opacity(0.55), foreground: .white) {
                 LoadingIndicator.spinner(label: "Uploading photo", controlSize: .regular)
                     .progressViewStyle(.circular)
             }
             .controlSize(.mini)
             .tint(.white)
         case .possibleOnTarget:
-            capsule(fill: CubbyTokens.proposalBorder) {
+            proposalCapsule {
                 Image(.attachment)
                 Image(.unknown)
             }
         case .fitsMeal:
-            capsule(fill: CubbyTokens.proposalBorder) { Image(entitySymbol(for: .meal)) }
+            proposalCapsule { Image(entitySymbol(for: .meal)) }
         }
     }
 
-    private func capsule(fill: Color, @ViewBuilder content: () -> some View) -> some View {
+    private func capsule(fill: Color, foreground: Color, @ViewBuilder content: () -> some View) -> some View {
         HStack(spacing: CubbyTokens.Space.xs) { content() }
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(foreground)
             .padding(.horizontal, CubbyTokens.Space.xs)
             .frame(minHeight: 18)
             .background(fill, in: .capsule)
+            .accessibilityHidden(true)
+    }
+
+    private func proposalCapsule(@ViewBuilder content: () -> some View) -> some View {
+        HStack(spacing: CubbyTokens.Space.xs) { content() }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(CubbyTokens.foreground)
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            .frame(minHeight: 18)
+            .background(CubbyTokens.proposalSurface, in: .capsule)
+            .overlay(Capsule().strokeBorder(CubbyTokens.proposalBorder, lineWidth: 1))
             .accessibilityHidden(true)
     }
 }

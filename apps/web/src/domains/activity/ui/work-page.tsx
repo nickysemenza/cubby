@@ -38,6 +38,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
@@ -327,9 +328,9 @@ function NeedsYouInbox({
           <span className="flex items-center gap-2">
             <span aria-hidden className="size-1.5 rounded-full bg-primary" />
             <span className="text-muted-foreground">
-              <h2 className="inline font-medium text-foreground">
+              <strong className="font-medium text-foreground">
                 Nothing needs you.
-              </h2>{" "}
+              </strong>{" "}
               Cubby will ask here when it does.
             </span>
           </span>
@@ -355,9 +356,7 @@ function NeedsYouInbox({
       onRetry={() => void needs.fetchNextPage()}
     />
   ) : needs.isFetchingNextPage ? (
-    <output className="text-xs text-muted-foreground">
-      Loading more questions…
-    </output>
+    <LoadingLine label="Loading more questions…" />
   ) : null;
 
   return (
@@ -375,55 +374,59 @@ function NeedsYouInbox({
       )}
     >
       <div className="flex min-w-0 flex-col gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2
-            id="work-needs-you"
-            className="text-sm font-semibold tracking-[-0.01em] text-foreground-strong"
-          >
-            Needs you
-          </h2>
-          {hydrated && alerts ? (
-            <Badge
-              variant="signal"
-              size="sm"
-              radius="full"
-              className="font-mono tabular-nums"
-              aria-label={countLabel(alerts, "alert", { formatted: true })}
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h2
+              id="work-needs-you"
+              className="text-base font-semibold tracking-[-0.01em] text-foreground-strong"
             >
-              {countLabel(alerts, "alert", { formatted: true })}
-            </Badge>
-          ) : null}
-          {skippedCount > 0 ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              className="ml-auto"
-              onClick={showSkipped}
-            >
-              Show {formatCount(skippedCount)} skipped
-            </Button>
-          ) : null}
-          <Picker
-            mode="segmented"
-            compact
-            label="Needs you scope"
-            value={domain ?? "all"}
-            options={DOMAIN_FILTER_OPTIONS}
-            onValueChange={(next) => {
-              const nextDomain = next === "finance" ? "finance" : undefined;
-              if (nextDomain === domain) return;
-              setDomain(nextDomain);
-              restart();
-            }}
-          />
-          <NeedsYouBandFilter
-            value={band}
-            counts={hydrated ? first : undefined}
-            onValueChange={(next) => {
-              setBand(next);
-              restart();
-            }}
-          />
+              Needs you
+            </h2>
+            {hydrated && alerts ? (
+              <Badge
+                variant="signal"
+                size="sm"
+                radius="full"
+                className="font-mono tabular-nums"
+                aria-label={countLabel(alerts, "alert", { formatted: true })}
+              >
+                {countLabel(alerts, "alert", { formatted: true })}
+              </Badge>
+            ) : null}
+            {skippedCount > 0 ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="ml-auto"
+                onClick={showSkipped}
+              >
+                Show {formatCount(skippedCount)} skipped
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Picker
+              mode="segmented"
+              compact
+              label="Needs you scope"
+              value={domain ?? "all"}
+              options={DOMAIN_FILTER_OPTIONS}
+              onValueChange={(next) => {
+                const nextDomain = next === "finance" ? "finance" : undefined;
+                if (nextDomain === domain) return;
+                setDomain(nextDomain);
+                restart();
+              }}
+            />
+            <NeedsYouBandFilter
+              value={band}
+              counts={hydrated ? first : undefined}
+              onValueChange={(next) => {
+                setBand(next);
+                restart();
+              }}
+            />
+          </div>
         </div>
         {shipmentChecks &&
           hydrated &&
@@ -446,6 +449,7 @@ function NeedsYouInbox({
             className="grid gap-px p-1"
             aria-busy="true"
           >
+            <span className="sr-only">Loading questions…</span>
             {Array.from({ length: compact ? 1 : 5 }, (_, row) => (
               <Skeleton
                 key={row}
@@ -496,7 +500,7 @@ function NeedsYouInbox({
               activeIndex={index}
               now={now}
               shipmentChecks={shipmentChecks}
-              className="max-h-[70vh] overflow-y-auto"
+              className="max-h-[70dvh] overflow-y-auto overscroll-contain"
               onPick={select}
             />
           </Panel>
@@ -559,6 +563,7 @@ export function WorkQuestion({
         domain={domain}
         now={now}
         decision={decision}
+        headingAs="h2"
         onOpenRecord={() =>
           sheet.current
             ?.querySelector<HTMLAnchorElement>("[data-work-record] a[href]")

@@ -7,6 +7,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { ImageIcon } from "~/ui/icons/image.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -42,7 +43,7 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
       <div className="text-center">
         <ImageIcon className="mx-auto size-12 text-muted-foreground/50" />
         <Description className="mt-2">
-          {image.status === "PENDING" ? "Upload pending..." : "Upload failed"}
+          {image.status === "PENDING" ? "Upload pending…" : "Upload failed"}
         </Description>
       </div>
     </div>
@@ -127,9 +128,11 @@ function DocumentPreview({ image }: ImageDetailProps) {
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="block text-sm underline"
+          className="inline-flex items-center gap-1 text-sm text-link underline"
         >
           Open {image.filename}
+          <ExternalLinkIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="sr-only"> (opens in a new tab)</span>
         </a>
       )}
       <Button
@@ -144,9 +147,16 @@ function DocumentPreview({ image }: ImageDetailProps) {
         (text.isError ? (
           <QueryError query={text} title="document text" />
         ) : text.data ? (
-          <pre className="max-h-96 overflow-auto text-sm whitespace-pre-wrap">
-            {text.data.markdown}
-          </pre>
+          <section
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Scrollable extracted document text must be keyboard-reachable.
+            tabIndex={0}
+            aria-label="Extracted document text"
+            className="max-h-96 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <pre className="text-sm whitespace-pre-wrap">
+              {text.data.markdown}
+            </pre>
+          </section>
         ) : (
           <LoadingLine label="Extracting text…" />
         ))}

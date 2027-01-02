@@ -40,6 +40,7 @@ import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { clickEditsValue } from "~/ui/data-ink/table/cell-edit-trigger";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { readPathValue } from "../read-path";
@@ -333,6 +334,34 @@ function pickOverrides<T>(
   );
 }
 
+function MarkedFactValue({
+  value,
+  reason,
+  absent,
+  hasEditor,
+}: {
+  value: ReactNode;
+  reason: string | undefined;
+  absent: boolean;
+  hasEditor: boolean;
+}) {
+  const node = (
+    <span
+      data-unconfirmed-value={reason ? "" : undefined}
+      title={reason && hasEditor ? reason : undefined}
+      className={cn(!reason && "contents", absent && "text-muted-foreground")}
+    >
+      {value}
+      {reason ? <span className="sr-only">, unconfirmed: {reason}</span> : null}
+    </span>
+  );
+  return reason && !hasEditor ? (
+    <LazyTooltip content={reason}>{node}</LazyTooltip>
+  ) : (
+    node
+  );
+}
+
 /**
  * A fact group: every recorded field as a row, so the same facts keep the
  * same place on every record of the type. Unrecorded fields fold into one
@@ -457,19 +486,12 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
       return {
         ...fact,
         value: (
-          <span
-            data-unconfirmed-value={reason ? "" : undefined}
-            title={reason}
-            className={cn(
-              !reason && "contents",
-              absent && "text-muted-foreground",
-            )}
-          >
-            {fact.value}
-            {reason ? (
-              <span className="sr-only">, unconfirmed: {reason}</span>
-            ) : null}
-          </span>
+          <MarkedFactValue
+            value={fact.value}
+            reason={reason}
+            absent={absent}
+            hasEditor={Boolean(fact.editor)}
+          />
         ),
       };
     };

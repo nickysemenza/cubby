@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import type { FC } from "react";
 
+import { formatCount } from "~/lib/number-format";
 import { TimeIcon } from "~/ui/icons/time.gen";
 
 export interface QueryTiming {
@@ -22,13 +23,13 @@ export const QueryTimingIndicator: FC<QueryTimingIndicatorProps> = ({
   }
 
   const displayText = timing.isFresh
-    ? `Loaded in ${timing.durationMs}ms`
+    ? `Loaded in ${formatCount(timing.durationMs)}ms`
     : "From cache";
 
   return (
     <span
       className={cn(
-        "flex items-center gap-1 text-xs text-muted-foreground",
+        "flex items-center gap-1 text-xs text-muted-foreground tabular-nums",
         className,
       )}
     >

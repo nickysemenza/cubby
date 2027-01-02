@@ -103,10 +103,10 @@ export function MoveInventoryDialog({
       items={items}
       action="Move"
       outcome="change"
-      pendingLabel="Moving..."
+      pendingLabel="Moving…"
       description={`Select a destination location for the selected inventory ${pluralize("item", items.length)}.`}
       renderItem={(item) =>
-        `${item.product.name} - ${tryFormatAmount(item.amount)}`
+        `${item.product.name} · ${tryFormatAmount(item.amount)}`
       }
       // No blocked/unchanged arm: `LocationDestinationPicker` disables every
       // source location in the picker, so a row cannot be asked to move

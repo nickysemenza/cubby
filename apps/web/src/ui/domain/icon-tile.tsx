@@ -105,10 +105,10 @@ const DOMAIN_TINTED_ICON_CLASS: Record<SunroomDomainTone, string> = {
 
 const DOMAIN_SOLID_TILE_CLASS: Record<SunroomDomainTone, string> = {
   plan: "border-transparent bg-series-3 text-primary-foreground",
-  cook: "border-transparent bg-series-2 text-primary-foreground",
+  cook: "border-transparent bg-domain-cook text-primary-foreground",
   pantry: "border-transparent bg-domain-pantry text-primary-foreground",
   garden: "border-transparent bg-series-4 text-primary-foreground",
-  house: "border-transparent bg-series-6 text-primary-foreground",
+  house: "border-transparent bg-domain-house text-primary-foreground",
   purchases: "border-transparent bg-series-5 text-primary-foreground",
   finance: "border-transparent bg-series-1 text-primary-foreground",
 };

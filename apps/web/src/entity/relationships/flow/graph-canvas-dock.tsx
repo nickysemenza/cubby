@@ -1,6 +1,6 @@
 import { Panel, useViewportStore } from "@xyflow/react";
 
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
 import { GraphDockButton } from "~/ui/data-ink/graph-flow-primitives";
 import { AppearanceIcon } from "~/ui/icons/appearance.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
@@ -137,7 +137,7 @@ function ZoomPresetMenu({
   onCenterSelection: () => void;
 }) {
   const displayZoom = useViewportStore((state) =>
-    Math.round(state.transform[2] * 100),
+    formatPercent(state.transform[2], { maximumFractionDigits: 0 }),
   );
 
   return (
@@ -147,13 +147,12 @@ function ZoomPresetMenu({
           <Button
             variant="ghost"
             size="sm"
-            mobileSize="compact"
-            aria-label={`Zoom level ${displayZoom}%`}
+            aria-label={`Zoom level ${displayZoom}`}
             className="min-w-13 gap-0.5 px-1.5 font-mono text-2xs tabular-nums"
           />
         }
       >
-        <span>{displayZoom}%</span>
+        <span>{displayZoom}</span>
         <ChevronDownIcon
           className="size-2.5 text-muted-foreground"
           aria-hidden
@@ -223,7 +222,6 @@ function DockLayoutMenu({
           <Button
             variant="ghost"
             size="sm"
-            mobileSize="compact"
             aria-label="Layout options"
             className="gap-1 px-2 text-xs"
           />
@@ -318,7 +316,6 @@ function DockLensMenu({
           <Button
             variant={lensMode === "domain" ? "ghost" : "secondary"}
             size="sm"
-            mobileSize="compact"
             aria-label="Lens mode"
             className="gap-1 px-2 text-xs"
           />
@@ -380,12 +377,7 @@ function DockMapOptionsMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            mobileSize="compact"
-            aria-label="Map options"
-          />
+          <Button variant="ghost" size="icon-sm" aria-label="Map options" />
         }
       >
         <MoreIcon aria-hidden />

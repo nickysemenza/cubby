@@ -90,16 +90,20 @@ export function DumbbellChart({
         max,
         axisLine: style.axisLine,
       }),
-      yAxis: style.categoryAxis(categories, {
-        axisLine: { show: false },
-        axisTick: { show: false },
-        label: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          width: 128,
-          overflow: "truncate",
-        },
-      }),
+      yAxis: {
+        ...style.categoryAxis(categories, {
+          axisLine: { show: false },
+          axisTick: { show: false },
+          label: {
+            color: tokens.foreground,
+            fontFamily: tokens.fontSans,
+            width: 128,
+            overflow: "truncate",
+          },
+        }),
+        triggerEvent: true,
+        tooltip: { show: true },
+      },
       series: [
         {
           name: "Gap",

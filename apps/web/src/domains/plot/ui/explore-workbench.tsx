@@ -61,6 +61,7 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -536,6 +537,7 @@ function ExplorePanelCard({
   onUpdatePanelAt,
   onBrushWindow,
   onInspectPair,
+  onResetToStarter,
 }: {
   panel: ExplorePanelState;
   index: number;
@@ -570,6 +572,7 @@ function ExplorePanelCard({
   ) => void;
   onBrushWindow: (start: PlotBucket, end: PlotBucket) => void;
   onInspectPair: (pair: InspectedRelationshipPair) => void;
+  onResetToStarter: () => void;
 }) {
   const isActive = panel.id === activePanelId;
   const panelGranularity = panel.granularity ?? deskState.granularity;
@@ -676,11 +679,15 @@ function ExplorePanelCard({
         if (isMulti && !isActive) onSetActivePanelId(panel.id);
       }}
       className={cn(
-        "min-w-0 rounded-sheet transition-shadow",
+        "min-w-0 rounded-sheet",
         isMulti && isActive ? "ring-1 ring-foreground-strong/25" : "",
       )}
     >
-      <PanelScope resolution={resolution} metrics={metricById} />
+      <PanelScope
+        resolution={resolution}
+        metrics={metricById}
+        onResetToStarter={onResetToStarter}
+      />
       <ExplorePanelBody
         title={title}
         query={query}
@@ -1103,12 +1110,17 @@ function ExploreStatusBanners({
 }) {
   return (
     <>
-      <output className="text-sm text-warning-ink">{editNotice}</output>
+      <output className={editNotice ? "text-sm text-warning-ink" : "sr-only"}>
+        {editNotice}
+      </output>
       {repairs.length > 0 && !repairsDismissed ? (
         <output className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-ink">
-          <div className="flex min-w-0 items-center gap-2">
-            <WarningIcon className="size-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">
+          <div className="flex min-w-0 flex-1 basis-56 items-start gap-2">
+            <WarningIcon
+              className="mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">
               {repairs.map((r) => r.message).join(" ")}
             </span>
           </div>
@@ -1146,17 +1158,20 @@ function ExploreStatusBanners({
           {filters.map((filter) => (
             <span
               key={filter.id}
-              className="inline-flex h-6 items-center gap-1 rounded-chip border border-hairline bg-well px-2 text-xs text-foreground-strong"
+              className="inline-flex min-h-6 items-center gap-1 rounded-chip border border-hairline bg-well ps-2 pe-0.5 text-xs text-foreground-strong"
             >
               <span>{filter.label}</span>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-xs"
+                mobileSize="touch"
                 onClick={() => onRemoveFilter(filter.id)}
                 aria-label={`Remove filter ${filter.label}`}
-                className="inline-flex size-4 items-center justify-center rounded-chip text-muted-foreground hover:bg-sheet hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                className="size-6 text-muted-foreground hover:bg-sheet hover:text-destructive"
               >
-                <CloseIcon className="size-2.5" aria-hidden="true" />
-              </button>
+                <CloseIcon className="size-3" aria-hidden="true" />
+              </Button>
             </span>
           ))}
           <Button
@@ -2176,6 +2191,7 @@ function ResolvedWorkbench({
                     onUpdatePanelAt={updatePanelAt}
                     onBrushWindow={handleBrushWindow}
                     onInspectPair={setInspectedPair}
+                    onResetToStarter={resetToStarter}
                   />
                 )}
               />
@@ -2280,7 +2296,10 @@ function StarterPicker({
       <PopoverTrigger
         render={<Button size="sm" variant="outline" className="gap-1" />}
       >
-        <span className="max-w-[14rem] truncate">
+        <span
+          title={active ? active.preset.title : undefined}
+          className="max-w-[14rem] truncate"
+        >
           {active ? active.preset.title : "Starter"}
         </span>
         <ChevronDownIcon className="size-3" aria-hidden="true" />
@@ -2354,14 +2373,25 @@ function StarterPicker({
                       aria-hidden="true"
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs font-medium text-foreground-strong">
+                      <span
+                        title={item.preset.title}
+                        className="block truncate text-xs font-medium text-foreground-strong"
+                      >
                         {item.preset.title}
                       </span>
-                      <span className="block truncate text-2xs text-muted-foreground">
+                      <span
+                        title={item.preset.subtitle}
+                        className="block truncate text-2xs text-muted-foreground"
+                      >
                         {item.preset.subtitle}
                       </span>
                       {item.unitSummary || item.groupingSummary ? (
-                        <span className="mt-0.5 block truncate text-2xs text-muted-foreground">
+                        <span
+                          title={[item.unitSummary, item.groupingSummary]
+                            .filter(Boolean)
+                            .join(" · ")}
+                          className="mt-0.5 block truncate text-2xs text-muted-foreground"
+                        >
                           {[item.unitSummary, item.groupingSummary]
                             .filter(Boolean)
                             .join(" · ")}
@@ -2403,15 +2433,18 @@ function BreakdownPicker({
 
   if (supported.length === 0) {
     return (
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        disabled
-        title="This measure has no breakdown dimensions"
-      >
-        <span>Break down</span>
-      </Button>
+      <LazyTooltip content="This measure has no breakdown dimensions">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-disabled="true"
+          onClick={(event) => event.preventDefault()}
+          className="cursor-not-allowed opacity-50"
+        >
+          <span>Break down</span>
+        </Button>
+      </LazyTooltip>
     );
   }
 
@@ -2440,7 +2473,7 @@ function BreakdownPicker({
             <button
               type="button"
               onClick={() => onChange([])}
-              className="text-2xs text-muted-foreground hover:text-foreground"
+              className="text-2xs text-muted-foreground hover:text-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               Clear
             </button>
@@ -2580,7 +2613,9 @@ function MeasurePicker({
                             className="size-3 shrink-0 text-muted-foreground"
                             aria-hidden="true"
                           />
-                          <span className="truncate">{m.shortLabel}</span>
+                          <span title={m.shortLabel} className="truncate">
+                            {m.shortLabel}
+                          </span>
                         </span>
                         <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
                           {formatMetricMeta(m)}
@@ -2797,15 +2832,28 @@ function initialPanelDays(
 function PanelScope({
   resolution,
   metrics,
+  onResetToStarter,
 }: {
   resolution: ReturnType<typeof evaluatePanelFilters>;
   metrics: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+  onResetToStarter: () => void;
 }) {
   if (!resolution.effectiveSeries.length)
     return (
-      <p role="alert">
-        No valid measures. Repair the link or choose a starter.
-      </p>
+      <div
+        role="alert"
+        className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-ink"
+      >
+        <span>No valid measures. Repair the link or choose a starter.</span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={onResetToStarter}
+        >
+          Reset to starter
+        </Button>
+      </div>
     );
   if (
     !resolution.conflicts.length &&

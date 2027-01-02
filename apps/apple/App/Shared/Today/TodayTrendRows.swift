@@ -62,7 +62,7 @@ struct TodayTrendRows: View {
 
     private var rowHeight: CGFloat {
         #if os(macOS)
-            24
+            CubbyTokens.controlHeight
         #else
             CubbyTokens.touchTarget
         #endif
@@ -76,36 +76,63 @@ private struct TodayTrendRow: View {
     let frame: PlotFrame
     let label: String
     @Binding var selection: MarkSelection
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    private var stacksVertically: Bool {
+        if dynamicTypeSize.isAccessibilitySize { return true }
+        #if os(iOS)
+            if selection.isLocked && horizontalSizeClass == .compact { return true }
+        #endif
+        return false
+    }
 
     var body: some View {
-        HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(label)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(CubbyTokens.foreground)
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Text(figure)
-                        .font(.callout.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(CubbyTokens.foreground)
-                    Text(detail)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+        Group {
+            if stacksVertically {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    metricsBlock
+                    chartCluster(maxChartWidth: .infinity)
                 }
-                .lineLimit(2)
-                .minimumScaleFactor(0.85)
-                .accessibilityElement(children: .combine)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 0) {
-                PeriodSeriesChart(lane: lane, selection: $selection, height: 20)
-                    .frame(maxWidth: 128)
-                if selection.isLocked {
-                    PlotDrillLink(lane: lane, frame: frame, bucket: frame.bucket(selection.locked))
+            } else {
+                HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
+                    metricsBlock
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    chartCluster(maxChartWidth: 128)
                 }
             }
         }
         .padding(.vertical, CubbyTokens.Space.xs)
         .accessibilityElement(children: .contain)
+    }
+
+    private var metricsBlock: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(CubbyTokens.foreground)
+            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                Text(figure)
+                    .font(.callout.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
+                Text(detail)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func chartCluster(maxChartWidth: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            PeriodSeriesChart(lane: lane, selection: $selection, height: 20)
+                .frame(maxWidth: maxChartWidth)
+            if selection.isLocked {
+                PlotDrillLink(lane: lane, frame: frame, bucket: frame.bucket(selection.locked))
+            }
+        }
     }
 
     private var active: PeriodPoint? {

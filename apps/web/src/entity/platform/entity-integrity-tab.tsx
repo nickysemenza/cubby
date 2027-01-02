@@ -18,6 +18,7 @@ import {
 } from "~/entity/entities";
 import { entityIntegrity } from "~/integrations/tanstack-query/generated/domains/entityIntegrity.gen";
 import { integrityProblems } from "~/integrations/tanstack-query/generated/domains/integrityProblems.gen";
+import { formatCount } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -80,6 +81,14 @@ const EFFECT_VARIANT = {
  * graph (`entityIntegrity.catalog`) cross-referenced with live referential
  * liveness findings.
  */
+function scrollElementIntoView(element: HTMLElement | null) {
+  if (!element) return;
+  const reduced =
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  element.scrollIntoView({ behavior: reduced ? "auto" : "smooth" });
+}
+
 export function EntityIntegrityTab() {
   const catalogQuery = useQuery(entityIntegrity.catalog.queryOptions(null));
   const catalog = catalogQuery.data;
@@ -105,7 +114,7 @@ export function EntityIntegrityTab() {
     setLens("health");
     const firstViolation = violations[0];
     if (firstViolation) setSelected(firstViolation.targetEntity);
-    graphSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+    scrollElementIntoView(graphSectionRef.current);
   }, [violations]);
 
   const { refetch: refetchLiveness } = referentialLivenessQuery;
@@ -244,7 +253,7 @@ export function EntityIntegrityTab() {
  */
 function HairlineRow({ children }: { children: ReactNode }) {
   return (
-    <div className="border-b border-[var(--border)] py-1 last:border-b-0">
+    <div className="border-b border-border py-1 last:border-b-0">
       {children}
     </div>
   );
@@ -255,11 +264,11 @@ function PhysicalRelationshipGraph({ catalog }: { catalog: IntegrityCatalog }) {
     entity.incomingEdges.map((edge) => ({ entity: entity.entity, edge })),
   );
   return (
-    <div className="h-[420px] overflow-y-auto border border-[var(--border)] p-3">
+    <div className="h-104 overflow-y-auto overscroll-contain rounded-sheet border border-border p-3">
       <Stack gap="tight">
         <Description size="xs">
-          Physical FK/join edges → target entity · operation-specific lifecycle
-          effects
+          Physical FK/join edges <span aria-hidden="true">→</span> target entity
+          · operation-specific lifecycle effects
         </Description>
         {rows.map(({ entity, edge }) => {
           const dispositions = catalog.operations.flatMap((operation) =>
@@ -277,7 +286,8 @@ function PhysicalRelationshipGraph({ catalog }: { catalog: IntegrityCatalog }) {
             <HairlineRow key={edge.edgeKey}>
               <Row justify="between" align="center" gap="sm" wrap>
                 <span className="font-mono text-2xs">
-                  {edge.sourceTable}.{edge.sourceColumn} → {entity}
+                  {edge.sourceTable}.{edge.sourceColumn}{" "}
+                  <span aria-hidden="true">→</span> {entity}
                 </span>
                 <Row gap="xs" align="center" wrap>
                   <Badge variant="secondary">{edge.semantics.role}</Badge>
@@ -302,7 +312,7 @@ function PhysicalRelationshipGraph({ catalog }: { catalog: IntegrityCatalog }) {
 /** One step of an FK path (column plus direction) — a dense inline token. */
 function PathStepChip({ children }: { children: ReactNode }) {
   return (
-    <span className="border border-[var(--border)] px-1 py-0 font-mono text-2xs">
+    <span className="rounded-chip border border-border px-1 py-0.5 font-mono text-2xs">
       {children}
     </span>
   );
@@ -325,12 +335,12 @@ function EntityChip({
       render={
         <button
           type="button"
-          aria-label={`Filter to ${label}`}
+          aria-label={`${label}, filter graph`}
           onClick={onClick}
         />
       }
     >
-      <Icon className="size-3" />
+      <Icon aria-hidden="true" className="size-3" />
       {label}
     </Badge>
   );
@@ -346,7 +356,11 @@ function RelationshipProvenanceView({
       <Row gap="xs" wrap align="center">
         {provenance.steps.map((step, i) => (
           <Row key={step.edge} gap="xs" align="center">
-            {i > 0 && <span className="text-muted-foreground">→</span>}
+            {i > 0 && (
+              <span aria-hidden="true" className="text-muted-foreground">
+                →
+              </span>
+            )}
             <PathStepChip>
               {step.edge}
               <span className="text-muted-foreground"> ({step.direction})</span>
@@ -409,7 +423,7 @@ function RelationshipRow({
   onSelect: (entity: Entity) => void;
 }) {
   return (
-    <div className="border-b border-[var(--border)] py-2 last:border-b-0">
+    <div className="border-b border-border py-2 last:border-b-0">
       <Row justify="between" align="center" gap="sm" wrap>
         <span className="text-xs font-medium">{relationship.label}</span>
         <Row gap="xs" align="center">
@@ -507,7 +521,8 @@ function ViolationRow({
       <Row gap="xs" align="center" wrap>
         <Badge variant="destructive">{violation.role}</Badge>
         <span className="font-mono text-2xs">
-          {violation.sourceTable} → {violation.edgeKey}
+          {violation.sourceTable} <span aria-hidden="true">→</span>{" "}
+          {violation.edgeKey}
         </span>
       </Row>
       <p className="text-xs">{violation.description}</p>
@@ -528,10 +543,7 @@ function EntityDetailPanel({
 }) {
   if (!row) {
     return (
-      <Panel
-        tone="default"
-        className="flex h-[420px] items-center justify-center"
-      >
+      <Panel tone="default" className="flex h-104 items-center justify-center">
         <Description>Select an entity in the graph to inspect it.</Description>
       </Panel>
     );
@@ -557,12 +569,14 @@ function EntityDetailPanel({
           {row.lifecycle.merge ? " · mergeable" : ""}
         </>
       }
-      className="h-[420px] overflow-y-auto"
+      className="h-104 overflow-y-auto overscroll-contain"
     >
       <Stack gap="lg">
         {violations.length > 0 && (
           <Stack gap="sm">
-            <Eyebrow>Live findings ({violations.length})</Eyebrow>
+            <Eyebrow className="tabular-nums">
+              Live findings ({formatCount(violations.length)})
+            </Eyebrow>
             <Stack gap="tight">
               {violations.map((v) => (
                 <ViolationRow
@@ -575,7 +589,9 @@ function EntityDetailPanel({
         )}
 
         <Stack gap="sm">
-          <Eyebrow>Relationships ({row.relationships.length})</Eyebrow>
+          <Eyebrow className="tabular-nums">
+            Relationships ({formatCount(row.relationships.length)})
+          </Eyebrow>
           {row.relationships.length === 0 ? (
             <EmptyState size="inline">No outgoing relationships.</EmptyState>
           ) : (
@@ -592,7 +608,9 @@ function EntityDetailPanel({
         </Stack>
 
         <Stack gap="sm">
-          <Eyebrow>Incoming edges ({row.incomingEdges.length})</Eyebrow>
+          <Eyebrow className="tabular-nums">
+            Incoming edges ({formatCount(row.incomingEdges.length)})
+          </Eyebrow>
           {row.incomingEdges.length === 0 ? (
             <Description size="xs">Nothing points at this entity.</Description>
           ) : (

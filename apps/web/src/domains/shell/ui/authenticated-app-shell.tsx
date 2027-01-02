@@ -139,7 +139,7 @@ export function AuthenticatedAppShell({
         <main
           id={mainContentId}
           tabIndex={-1}
-          className="min-w-0 flex-1 pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0"
+          className="min-w-0 flex-1 scroll-pt-(--app-chrome-top) pb-[calc(var(--app-chrome-bottom)+1rem)] md:scroll-pt-0 md:pb-0"
         >
           <HubRow />
           {children}
@@ -197,7 +197,7 @@ function MobileRouteBar({ pathname }: { pathname: string }) {
                 domain={domain}
                 variant="solid"
                 aria-hidden="true"
-                className="size-6 rounded-[6px] [&>svg]:size-3.5"
+                className="size-6 rounded-inner-control [&>svg]:size-3.5"
               >
                 <RouteIcon weight="bold" />
               </IconTile>

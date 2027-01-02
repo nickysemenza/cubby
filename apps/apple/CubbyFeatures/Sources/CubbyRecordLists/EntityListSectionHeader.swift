@@ -36,30 +36,43 @@ package struct EntityListSectionHeader: View {
     package var totals: [RecordRailCell] = []
     /// Wide enough for either chevron, so labels stay aligned as sections toggle.
     @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var identifier: String { "browse.\(entity.rawValue).section.\(section.id)" }
 
     package var body: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            if let toggle = actions.toggle {
-                Button(action: toggle) {
-                    title.frame(minHeight: minHeight).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityValue(actions.collapsed ? "Collapsed" : "Expanded")
-                .accessibilityHint(actions.collapsed ? "Expands the section" : "Collapses the section")
-                .accessibilityIdentifier(identifier)
-            } else {
-                title
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                if let toggle = actions.toggle {
+                    Button(action: toggle) {
+                        title.frame(minHeight: minHeight).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityValue(actions.collapsed ? "Collapsed" : "Expanded")
+                    .accessibilityHint(actions.collapsed ? "Expands the section" : "Collapses the section")
                     .accessibilityIdentifier(identifier)
+                } else {
+                    title
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier(identifier)
+                }
+                if actions.hasMenu { menu }
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    Spacer(minLength: 0)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        RecordRailTotals(cells: totals)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: minHeight)
+                .contentShape(Rectangle())
+                .onTapGesture { actions.toggle?() }
             }
-            if actions.hasMenu { menu }
-            Spacer(minLength: 0)
-            RecordRailTotals(cells: totals)
+            if dynamicTypeSize.isAccessibilitySize, totals.contains(where: { $0.value != nil }) {
+                RecordRailTotals(cells: totals)
+            }
         }
         // A list section header dims its content's hierarchical styles, and a Menu label (unlike
         // a Button's) does not reset them; anchor the hierarchy so the label reads as primary.
@@ -80,9 +93,6 @@ package struct EntityListSectionHeader: View {
                 CubbyTokens.hairline.frame(height: CubbyTokens.hairlineWidth)
             }
         }
-        // The rest of the band toggles too; its buttons keep their own taps.
-        .contentShape(Rectangle())
-        .onTapGesture { actions.toggle?() }
     }
 
     private var title: some View {
@@ -154,19 +164,20 @@ package struct EntityListSectionHeader: View {
 /// Available rail totals in a compact row at the trailing edge.
 struct RecordRailTotals: View {
     let cells: [RecordRailCell]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var visible: [RecordRailCell] { cells.filter { $0.value != nil } }
 
     var body: some View {
         if !visible.isEmpty {
-            HStack(spacing: CubbyTokens.Space.sm) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 ForEach(visible) { cell in
                     if let value = cell.value {
                         Text(value)
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.85)
                             .accessibilityLabel("\(cell.label) total \(value)")
                     }
                 }

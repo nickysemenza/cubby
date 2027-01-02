@@ -15,11 +15,17 @@ package struct FoodHistoryButton: View {
     }
 
     package var body: some View {
-        Button("Food history") { showingHistory = true }
-            .buttonStyle(.borderless)
-            .sheet(isPresented: $showingHistory) {
-                FoodHistorySheet(subject: subject)
-            }
+        Button {
+            showingHistory = true
+        } label: {
+            Text("Food history")
+                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .sheet(isPresented: $showingHistory) {
+            FoodHistorySheet(subject: subject)
+        }
     }
 }
 
@@ -49,9 +55,15 @@ private struct FoodHistorySheet: View {
                     }
                     ForEach(history.people, id: \.eater.id) { person in
                         Section(person.eater.name) {
-                            LabeledContent("Times eaten", value: String(person.timesEaten))
+                            LabeledContent("Times eaten") {
+                                Text(ValueFormat.count(Double(person.timesEaten), maxFractionDigits: 0))
+                                    .monospacedDigit()
+                            }
                             if person.timesPlanned > 0 {
-                                LabeledContent("Planned", value: String(person.timesPlanned))
+                                LabeledContent("Planned") {
+                                    Text(ValueFormat.count(Double(person.timesPlanned), maxFractionDigits: 0))
+                                        .monospacedDigit()
+                                }
                             }
                             if let amount = person.typicalAmount {
                                 LabeledContent(
@@ -114,7 +126,7 @@ private struct FoodHistorySheet: View {
                         }
                     }
                 } else {
-                    ProgressView("Loading food history")
+                    LoadingIndicator(label: "Loading food history")
                 }
             }
             .sunroomListCanvas()
@@ -178,7 +190,7 @@ private struct RepeatServing: View {
                         .keyboardType(.decimalPad)
                     #endif
             }
-            if let failure { Text(failure).foregroundStyle(CubbyTokens.destructive) }
+            if let failure { ActionFailureNotice(message: failure) }
             Button("Log serving") {
                 guard let value, !saving else { return }
                 saving = true

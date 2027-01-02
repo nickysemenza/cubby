@@ -13,10 +13,10 @@ import { Button } from "~/ui/primitives/button";
  */
 export function RouteNotFound() {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center space-y-6 p-4">
+    <div className="flex min-h-64 flex-col items-center justify-center space-y-6 p-4">
       <Row align="center" gap="sm">
         <img src="/favicon.svg" alt="" className="size-12" />
-        <h1 className="text-4xl font-bold">404</h1>
+        <h1 className="font-mono text-hero font-normal tabular-nums">404</h1>
       </Row>
       <Stack gap="sm" className="text-center">
         <h2 className="text-2xl font-semibold">Page not found</h2>

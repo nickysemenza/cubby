@@ -208,9 +208,7 @@ struct HealthBodyCompositionSection: View {
                     VStack(spacing: CubbyTokens.Space.sm) {
                         ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
                             if index > 0 {
-                                Rectangle()
-                                    .fill(CubbyTokens.hairline)
-                                    .frame(height: CubbyTokens.hairlineWidth)
+                                Separator()
                             }
                             BodyCompositionLaneRow(
                                 lane: lane,
@@ -247,7 +245,8 @@ private struct BodyCompositionLaneRow: View {
                 Text(lane.label)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: CubbyTokens.Space.xs)
                 if selection.isLocked {
                     Image(.lock)
@@ -264,8 +263,7 @@ private struct BodyCompositionLaneRow: View {
             Text(detail)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
 
             PeriodSeriesChart(lane: lane, selection: $selection, mark: .line, height: 42)
         }

@@ -14,10 +14,13 @@ import {
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { ForwardIcon } from "~/ui/icons/forward.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -72,7 +75,12 @@ function BlockedReasonChips({
     <Row gap="xs" align="center" wrap>
       {reason.chain.map((node, i) => (
         <Row key={`${node.type}:${node.id}`} gap="xs" align="center">
-          {i > 0 && <span className="text-muted-foreground">→</span>}
+          {i > 0 && (
+            <ForwardIcon
+              aria-hidden
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          )}
           <ChainNodeLink node={node} displayImages={displayImages} />
         </Row>
       ))}
@@ -140,7 +148,7 @@ function TaskRows({
                 }}
               />
             ) : (
-              <span className="text-muted-foreground">—</span>
+              <NoneValue />
             );
           },
         },
@@ -224,9 +232,10 @@ function NextTasksBody({ data }: { data: ActionableTasksOut }) {
         caption="Unblocked tasks you can act on now."
       >
         {data.next.length === 0 ? (
-          <Description>
+          <EmptyState size="inline">
             Nothing next right now — everything open is blocked or set aside.
-          </Description>
+            Clear active filters or unblock a task below.
+          </EmptyState>
         ) : (
           <TaskRows rows={data.next} displayImages={displayImages} />
         )}
@@ -244,7 +253,7 @@ function NextTasksBody({ data }: { data: ActionableTasksOut }) {
         caption="Open tasks waiting on something else, with the chain of why."
       >
         {data.blocked.length === 0 ? (
-          <Description>Nothing is blocked.</Description>
+          <EmptyState size="inline">Nothing is blocked.</EmptyState>
         ) : (
           <Stack gap="md">
             {data.blocked.map((bt) => (

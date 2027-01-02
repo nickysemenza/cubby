@@ -385,7 +385,7 @@ describe("NutritionRepair", () => {
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This proposal could not be verified.",
+      "Couldn't load nutrition repair proposal.",
     );
     expect(
       screen.getByRole("button", { name: "Dismiss proposal" }),

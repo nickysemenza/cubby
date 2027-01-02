@@ -5,10 +5,13 @@ import LocationTreeView from "~/domains/inventory/ui/location-tree-view";
 import { LocationGallery } from "~/domains/location/ui/location-gallery";
 import { LocationHierarchyView } from "~/domains/product-category/ui/hierarchy-view";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 const LocationGallerySlot: ListSlotComponent = () => (
-  <Suspense>
+  <Suspense
+    fallback={<LoadingLine align="center" label="Loading locations…" />}
+  >
     <LocationGallery />
   </Suspense>
 );

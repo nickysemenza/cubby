@@ -201,7 +201,6 @@ export function GraphDockButton({
       <Button
         variant={pressed ? "secondary" : "ghost"}
         size="icon-sm"
-        mobileSize="compact"
         aria-label={label}
         aria-pressed={pressed}
         disabled={disabled}
@@ -229,7 +228,6 @@ export function GraphZoomReadout({
       <Button
         variant="ghost"
         size="sm"
-        mobileSize="compact"
         aria-label={`Zoom ${zoomPercent}%, reset to 100%`}
         className={cn(
           "min-w-11 px-1.5 font-mono text-2xs tabular-nums",

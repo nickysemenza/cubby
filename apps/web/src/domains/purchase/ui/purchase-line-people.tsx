@@ -54,7 +54,7 @@ function LineRow({
             name={person.name}
           />
         ))}
-        <span className="tabular-nums">{cost}</span>
+        <span className="font-mono tabular-nums">{cost}</span>
       </li>
     );
   return (
@@ -63,7 +63,7 @@ function LineRow({
         <Checkbox checked={checked} onCheckedChange={onChecked} />
         <span className="min-w-0 flex-auto">{line.name}</span>
         <span className="text-muted-foreground">Unassigned</span>
-        <span className="tabular-nums">{cost}</span>
+        <span className="font-mono tabular-nums">{cost}</span>
       </label>
     </li>
   );

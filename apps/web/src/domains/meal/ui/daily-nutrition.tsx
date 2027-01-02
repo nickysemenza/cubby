@@ -16,7 +16,6 @@ import {
   useQueries,
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
@@ -30,6 +29,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -37,9 +37,11 @@ import { CaloriesIcon } from "~/ui/icons/calories.gen";
 import { CameraIcon } from "~/ui/icons/camera.gen";
 import { CookIcon } from "~/ui/icons/cook.gen";
 import { CopyIcon } from "~/ui/icons/copy.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { LabelsIcon } from "~/ui/icons/labels.gen";
 import { MoreIcon } from "~/ui/icons/more.gen";
 import { PeopleIcon } from "~/ui/icons/people.gen";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -120,15 +122,20 @@ export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
         <TabsTrigger value="trend">Trend</TabsTrigger>
         <Link
           to="/health"
-          className="px-3 text-sm font-medium text-primary hover:underline"
+          className="inline-flex items-center gap-1 px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-control focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           Health
+          <ExternalLinkIcon className="size-3" aria-hidden />
         </Link>
       </TabsList>
       {!online && (
-        <output className="block text-sm text-warning-ink">
-          Offline. Saved totals and measurements may be out of date. Reconnect
-          to refresh or save changes.
+        <output className="block">
+          <Alert variant="warning" className="mt-2">
+            <AlertDescription>
+              Offline. Saved totals and measurements may be out of date.
+              Reconnect to refresh or save changes.
+            </AlertDescription>
+          </Alert>
         </output>
       )}
       <TabsContent value="diary">
@@ -443,41 +450,25 @@ function Diary({
 
         <Row gap="xs" align="center" wrap>
           {householdMembers.length > 1 ? (
-            <fieldset
-              aria-label="Household member view"
-              className="m-0 inline-flex rounded-control border border-border bg-well p-0.5"
-            >
-              {householdMembers.map((member) => (
-                <button
-                  key={member.id}
-                  type="button"
-                  aria-pressed={activeView === member.id}
-                  onClick={() => setSelectedView(member.id)}
-                  className={cn(
-                    "min-h-11 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-8",
-                    activeView === member.id
-                      ? "bg-sheet text-foreground-strong shadow-[var(--shadow-sheet)]"
-                      : "text-foreground-secondary hover:text-foreground",
-                  )}
-                >
-                  {member.name}
-                </button>
-              ))}
-              <button
-                type="button"
-                aria-pressed={activeView === "both"}
-                onClick={() => setSelectedView("both")}
-                className={cn(
-                  "inline-flex min-h-11 items-center gap-1 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-8",
-                  activeView === "both"
-                    ? "bg-sheet text-foreground-strong shadow-[var(--shadow-sheet)]"
-                    : "text-foreground-secondary hover:text-foreground",
-                )}
-              >
-                <PeopleIcon className="size-3.5" />
-                Both
-              </button>
-            </fieldset>
+            <Picker
+              mode="segmented"
+              label="Household member view"
+              options={[
+                ...householdMembers.map((member) => ({
+                  value: member.id,
+                  label: member.name,
+                })),
+                {
+                  value: "both",
+                  label: "Both",
+                  icon: <PeopleIcon className="size-3.5" aria-hidden />,
+                },
+              ]}
+              value={activeView}
+              onValueChange={(next) => {
+                if (next) setSelectedView(next as MemberView);
+              }}
+            />
           ) : null}
         </Row>
       </Row>
@@ -492,6 +483,7 @@ function Diary({
               isError: false,
             },
         )}
+        loggedSelectedDate={dayMeals.length > 0}
         from={weekStart}
         onSelect={onDateChange}
       />
@@ -501,7 +493,7 @@ function Diary({
         align="center"
         as="fieldset"
         aria-label="Food logging"
-        className="sticky top-0 z-10 m-0 min-w-0 bg-canvas py-1"
+        className="sticky top-0 z-10 m-0 min-w-0 border-b border-border/60 bg-canvas py-1"
       >
         <Button
           type="button"
@@ -598,7 +590,7 @@ function Diary({
         <section aria-label="Meals" className="min-w-0">
           {dayMeals.length === 0 ? (
             <p className="m-0 text-sm font-medium text-foreground-strong">
-              No meals yet.
+              No meals logged yet. Add a food above or start a meal slot below.
             </p>
           ) : (
             dayMeals.map((entry) => {

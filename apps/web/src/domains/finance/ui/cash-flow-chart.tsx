@@ -551,7 +551,7 @@ export function CashFlowChart({
         },
         data: [
           ...historySlice.map((h) => ({
-            value: h.hasRecordedAmounts ? h.recorded : 0,
+            value: h.hasRecordedAmounts ? h.recorded : null,
             ...(h.hasUnpricedExpenses
               ? {
                   itemStyle: {
@@ -643,7 +643,8 @@ export function CashFlowChart({
             label: "Recorded net spend",
             provenance:
               "Observed household expenses (excludes project envelopes)",
-            amount: h.recorded,
+            amount: h.hasRecordedAmounts ? h.recorded : null,
+            missingLabel: h.hasUnpricedExpenses ? "Unpriced" : "—",
             color: HISTORY_COLOR,
             pattern: h.hasUnpricedExpenses ? "hatch" : undefined,
             open: openLedger,
@@ -707,6 +708,7 @@ export function CashFlowChart({
                   label: "Scenario delta",
                   provenance: "Change vs current plan",
                   amount: scenarioDelta,
+                  signed: true,
                   tone:
                     scenarioDelta > 0
                       ? ("destructive" as const)
@@ -832,34 +834,42 @@ export function CashFlowChart({
   return (
     <ChartCard
       bare
-      eyebrow={
-        (showNet ? "Monthly what-if cash flow" : "Monthly current plan") +
-        (horizonRange ? ` · ${horizonRange}` : "")
-      }
+      eyebrow={horizonRange ?? undefined}
       meta={
         showNet
-          ? "Recorded history left of boundary · forecast right · inflows & credits plot below $0"
-          : "Recorded history left of boundary · projected outflow right · credits plot below $0"
+          ? "History left of boundary · forecast right · inflows & credits plot below $0"
+          : "History left of boundary · projected outflow right · credits plot below $0"
       }
       controls={
-        data.history.months.length > 0 ? (
-          <Picker
-            mode="segmented"
-            compact
-            label="Recorded history shown"
-            value={historySpan}
-            onValueChange={(next) => {
-              if (next === "6" || next === "12" || next === "0") {
-                setHistorySpan(next);
-              }
-            }}
-            options={[
-              { value: "6", label: "6M hist" },
-              { value: "12", label: "12M hist" },
-              { value: "0", label: "Forecast only" },
-            ]}
-          />
-        ) : undefined
+        data.history.months.length > 0
+          ? (() => {
+              const historyPickerProps = {
+                compact: true,
+                label: "Recorded history shown",
+                value: historySpan,
+                onValueChange: (next: string | null) => {
+                  if (next === "6" || next === "12" || next === "0") {
+                    setHistorySpan(next);
+                  }
+                },
+                options: [
+                  { value: "6", label: "6M hist" },
+                  { value: "12", label: "12M hist" },
+                  { value: "0", label: "Forecast only" },
+                ],
+              };
+              return (
+                <>
+                  <div className="sm:hidden">
+                    <Picker mode="choose" {...historyPickerProps} />
+                  </div>
+                  <div className="hidden sm:block">
+                    <Picker mode="segmented" {...historyPickerProps} />
+                  </div>
+                </>
+              );
+            })()
+          : undefined
       }
       legend={defaultLegend}
       rows={view.prepared.detailRows.map(({ segment, value }) => ({

@@ -12,7 +12,13 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import { StatusText } from "~/ui/primitives/status-text";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { Button } from "~/ui/primitives/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 
 import { OwnedValue } from "./paged-table";
 import { createSyncReceiptsSection } from "./sync-receipts-section";
@@ -38,19 +44,45 @@ function LastSuccess({ at }: { at: string | null }) {
 }
 
 function ReceiptStatus({ row }: { row: Receipt }) {
-  if (row.status === "auth_required")
-    return (
-      <StatusText tone="warning" title={row.errorMessage ?? undefined}>
-        Reconnect
-      </StatusText>
+  const badge =
+    row.status === "auth_required" ? (
+      <StateBadge
+        option={{ label: "Reconnect", stage: "needs_you" }}
+        phase="needs"
+      />
+    ) : row.status === "error" ? (
+      <StateBadge option={{ label: "Error", stage: "stuck" }} phase="needs" />
+    ) : (
+      <StateBadge option={{ label: "OK", stage: "done" }} phase="finished" />
     );
-  if (row.status === "error")
-    return (
-      <StatusText tone="destructive" title={row.errorMessage ?? undefined}>
-        Error
-      </StatusText>
-    );
-  return <StatusText tone="positive">OK</StatusText>;
+  if (!row.errorMessage) return badge;
+  const tone = row.status === "error" ? "text-destructive" : "text-warning-ink";
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {badge}
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className={tone}
+              aria-label="View sync error details"
+            />
+          }
+        >
+          Details
+        </PopoverTrigger>
+        <PopoverContent className="w-80 text-xs">
+          <p className={`font-medium ${tone}`}>Sync detail</p>
+          <p className="break-words whitespace-pre-wrap text-foreground">
+            {row.errorMessage}
+          </p>
+        </PopoverContent>
+      </Popover>
+    </span>
+  );
 }
 
 const helper = createCubbyColumnHelper<Receipt>();

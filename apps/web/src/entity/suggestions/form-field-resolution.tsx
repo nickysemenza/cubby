@@ -44,6 +44,8 @@ import { useEntityMetadata } from "~/entity/metadata";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   Popover,
   PopoverContent,
@@ -262,7 +264,7 @@ function BoundFormFieldResolution<TValues extends FieldValues>({
         >
           Why this value
         </PopoverTrigger>
-        <PopoverContent className="max-h-[85dvh] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto">
+        <PopoverContent className="max-h-[85dvh] w-[min(25rem,calc(100dvw-1rem))] overflow-y-auto">
           <PopoverTitle>Why this value</PopoverTitle>
           <div className="grid gap-2 pt-2">
             <h3 className="text-xs font-medium">
@@ -316,12 +318,15 @@ function BoundFormFieldResolution<TValues extends FieldValues>({
               </Description>
             )}
             {explanation.isFetching && (
-              <Description size="xs">Loading saved evidence…</Description>
+              <LoadingLine label="Loading saved evidence…" />
             )}
             {explanation.error && (
-              <p role="alert" className="text-xs text-destructive">
-                {explanation.error.message}
-              </p>
+              <InlineLoadFailure
+                error={explanation.error}
+                title="saved evidence"
+                isRetrying={explanation.isFetching}
+                onRetry={() => void explanation.refetch()}
+              />
             )}
           </div>
         </PopoverContent>
@@ -383,6 +388,7 @@ function useSavedExplanation(
       data: results[0]?.data,
       isFetching: results[0]?.isFetching ?? false,
       error: results[0]?.error ?? null,
+      refetch: () => results[0]?.refetch(),
     }),
   });
 }
@@ -497,7 +503,7 @@ function ProjectSites({
   const fromParent = !parentId ? (
     "No parent project"
   ) : parent.isPending ? (
-    "Loading parent sites…"
+    <LoadingLine label="Loading parent sites…" />
   ) : !parent.data ? (
     "Parent sites unavailable"
   ) : names?.length ? (

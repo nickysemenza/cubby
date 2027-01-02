@@ -73,19 +73,19 @@ describe("PurchasePaymentFacts", () => {
     expect(screen.getAllByText("$110.79")).toHaveLength(2);
   });
 
-  it("shows Order total and No payment found when no bank payment matched", () => {
+  it("shows whole-dollar Order total and omits duplicate No payment found row", () => {
     render(
       <PurchasePaymentFacts
         record={{
-          statedTotal: 42.5,
+          statedTotal: 23,
           financialReconciliation: {
             status: "unknown",
             postedTotal: 0,
             pendingTotal: 0,
             projectedTotal: 0,
             postedRefundTotal: 0,
-            expectedRemainder: 42.5,
-            delta: -42.5,
+            expectedRemainder: 23,
+            delta: -23,
             transactionCount: 0,
             postedTransactionCount: 0,
             pendingTransactionCount: 0,
@@ -95,8 +95,8 @@ describe("PurchasePaymentFacts", () => {
       />,
     );
     expect(screen.getByText("Order total")).toBeVisible();
-    expect(screen.getByText("$42.50")).toBeVisible();
-    expect(screen.getByText("No payment found")).toBeVisible();
+    expect(screen.getByText("$23")).toBeVisible();
+    expect(screen.queryByText("No payment found")).toBeNull();
   });
 });
 

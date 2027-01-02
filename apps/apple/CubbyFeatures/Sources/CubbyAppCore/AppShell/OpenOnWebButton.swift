@@ -9,6 +9,7 @@ package struct OpenOnWebButton<Content: View>: View {
     package let target: WebHandoff.Target
     /// Optional intercept for preview sandboxes so synthetic targets don't open Safari.
     package var onOpenOverride: ((URL) -> Void)?
+    private let accessibilityLabelText: String?
     @ViewBuilder package let content: () -> Content
 
     @Environment(AppModel.self) private var appModel
@@ -23,29 +24,51 @@ package struct OpenOnWebButton<Content: View>: View {
     ) {
         self.target = target
         self.onOpenOverride = onOpenOverride
+        self.accessibilityLabelText = nil
+        self.content = content
+    }
+
+    private init(
+        target: WebHandoff.Target,
+        onOpenOverride: ((URL) -> Void)? = nil,
+        accessibilityLabelText: String?,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.target = target
+        self.onOpenOverride = onOpenOverride
+        self.accessibilityLabelText = accessibilityLabelText
         self.content = content
     }
 
     package var body: some View {
         let url = appModel.webHandoff.url(target)
-        Group {
-            if let onOpenOverride {
-                Button(action: { onOpenOverride(url) }, label: content)
-                    .buttonStyle(.plain)
-            } else {
-                #if os(iOS)
-                    Link(destination: url, label: content)
-                #else
-                    // Plain, like the iOS `Link`: a default Mac push button drew a bezel around a
-                    // link in List rows and section footers.
-                    Button(action: { openURL(url) }, label: content)
+        let control =
+            Group {
+                if let onOpenOverride {
+                    Button(action: { onOpenOverride(url) }, label: content)
                         .buttonStyle(.plain)
-                #endif
+                } else {
+                    #if os(iOS)
+                        Link(destination: url, label: content)
+                    #else
+                        // Plain, like the iOS `Link`: a default Mac push button drew a bezel around a
+                        // link in List rows and section footers.
+                        Button(action: { openURL(url) }, label: content)
+                            .buttonStyle(.plain)
+                    #endif
+                }
             }
-        }
-        .accessibilityHint("Opens in your browser")
-        .contextMenu {
-            Button("Copy link", systemImage: CubbyIcon.link.systemName) { Clipboard.copy(url.absoluteString) }
+            .contentShape(Rectangle())
+            .accessibilityHint("Opens in your browser")
+            .contextMenu {
+                Button("Copy link", systemImage: CubbyIcon.link.systemName) {
+                    Clipboard.copy(url.absoluteString)
+                }
+            }
+        if let accessibilityLabelText {
+            control.accessibilityLabel(accessibilityLabelText)
+        } else {
+            control
         }
     }
 }
@@ -57,7 +80,9 @@ package extension OpenOnWebButton where Content == Label<Text, Image> {
         label: String,
         onOpenOverride: ((URL) -> Void)? = nil
     ) {
-        self.init(target: target, onOpenOverride: onOpenOverride) {
+        self.init(
+            target: target, onOpenOverride: onOpenOverride, accessibilityLabelText: label
+        ) {
             Label {
                 Text("\(label) \(Image(.open))")
             } icon: {

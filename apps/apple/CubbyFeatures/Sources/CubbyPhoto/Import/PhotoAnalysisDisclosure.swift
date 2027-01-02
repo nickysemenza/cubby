@@ -64,11 +64,12 @@ struct PhotoAnalysisDisclosure: View {
                     .foregroundStyle(.secondary)
                 }
             }
+            .font(.footnote)
             .padding(.top, CubbyTokens.Space.sm)
         } label: {
             Text(manifest.items.count == 1 ? "How this photo was sorted" : "How these photos were sorted")
+                .font(.caption)
         }
-        .font(.caption)
     }
 
     private var outcome: String? {
@@ -103,7 +104,7 @@ private struct PhotoAnalysisLogRow: View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
             Image(symbol)
                 .foregroundStyle(color)
-                .frame(width: 16)
+                .cubbyIconSlot(width: 16, relativeTo: .caption)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(entry.title).fontWeight(.medium)

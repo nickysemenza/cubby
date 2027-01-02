@@ -231,7 +231,7 @@ export function SeriesDisplayControls({
           <ChevronDownIcon
             aria-hidden="true"
             className={cn(
-              "size-2.5 transition-transform",
+              "size-2.5 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
               open && "rotate-180",
             )}
           />

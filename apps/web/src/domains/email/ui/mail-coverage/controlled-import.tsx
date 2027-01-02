@@ -99,6 +99,7 @@ function MatchPreviewResult({
   enabled,
   data,
   error,
+  onRetry,
 }: {
   isFetching: boolean;
   enabled: boolean;
@@ -111,6 +112,7 @@ function MatchPreviewResult({
       }
     | undefined;
   error: unknown;
+  onRetry?: () => void;
 }) {
   return (
     <>
@@ -135,7 +137,13 @@ function MatchPreviewResult({
           </div>
         ) : null}
       </div>
-      {enabled && error ? <InlineLoadFailure error={error} /> : null}
+      {enabled && error ? (
+        <InlineLoadFailure
+          title="Gmail match preview"
+          error={error}
+          onRetry={onRetry}
+        />
+      ) : null}
     </>
   );
 }
@@ -455,6 +463,7 @@ function ControlledImportActions({
           enabled={previewEnabled}
           data={preview.data}
           error={preview.error}
+          onRetry={() => void preview.refetch()}
         />
       </div>
 
@@ -798,6 +807,7 @@ export function BatchControlledMailImport({
             enabled={previewEnabled}
             data={preview.data}
             error={preview.error}
+            onRetry={() => void preview.refetch()}
           />
 
           <p className="max-w-prose text-xs text-muted-foreground">

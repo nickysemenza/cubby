@@ -72,7 +72,7 @@ enum CoachingFormat {
     static func signedKcal(_ value: Int?) -> String {
         guard let value else { return "—" }
         if value == 0 { return "0 kcal" }
-        return "\(value > 0 ? "+" : "-")\(ValueFormat.kcal(Double(abs(value))))"
+        return "\(value > 0 ? "+" : "\u{2212}")\(ValueFormat.kcal(Double(abs(value))))"
     }
 
     static func signedKcal(_ value: Double?) -> String {

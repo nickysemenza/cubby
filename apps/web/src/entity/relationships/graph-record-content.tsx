@@ -79,7 +79,9 @@ function LoadedGraphRecordFacts({
         <div key={fact.label}>
           <dt className="flex items-center gap-1">
             {fact.icon}
-            <span className="truncate">{fact.label}</span>
+            <span className="truncate" title={fact.label}>
+              {fact.label}
+            </span>
           </dt>
           <dd>{fact.value}</dd>
         </div>
@@ -102,7 +104,7 @@ function LoadedGraphRecordContent({ node }: { node: EntityGraphNode }) {
             src={node.image.url}
             alt=""
             displayWidth={56}
-            className="size-14 shrink-0 rounded object-contain"
+            className="thumbnail-ring size-14 shrink-0 rounded-chip object-contain"
           />
         ) : null}
         <div className="min-w-0">

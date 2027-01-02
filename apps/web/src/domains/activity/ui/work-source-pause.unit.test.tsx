@@ -63,7 +63,7 @@ it("refreshes a stale Shop review and waits for the member to apply the new revi
   fireEvent.change(await screen.findByRole("textbox", { name: "Reason" }), {
     target: { value: reason },
   });
-  const apply = screen.getByRole("button", { name: "Confirm pause" });
+  const apply = screen.getByRole("button", { name: "Pause Shop" });
   await waitFor(() => expect(apply).toBeEnabled());
   fireEvent.click(apply);
   expect(await screen.findByText("Newly admitted package scan")).toBeVisible();

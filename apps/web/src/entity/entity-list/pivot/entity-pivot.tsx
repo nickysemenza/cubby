@@ -248,7 +248,7 @@ export function EntityPivot({
         aria-hidden
         className={cn(
           "inline size-3 shrink-0",
-          sorted ? "text-foreground" : "text-muted-foreground/40",
+          sorted ? "text-foreground" : "text-muted-foreground",
         )}
       />
     );

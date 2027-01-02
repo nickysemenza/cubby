@@ -243,7 +243,7 @@ package struct ProductGroupDetailSlot: View {
                             .foregroundStyle(CubbyTokens.interaction)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

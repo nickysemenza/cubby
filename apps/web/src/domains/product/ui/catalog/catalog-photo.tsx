@@ -7,7 +7,7 @@ import {
   ImagePreviewCard,
 } from "~/ui/domain/image";
 import { ImageIcon } from "~/ui/icons/image.gen";
-import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { LazyPopover } from "~/ui/primitives/popover";
 
 import type { CatalogPhotoSize } from "./catalog-table-model";
 
@@ -68,11 +68,34 @@ export function CatalogPhoto({ src, alt, size, subtitle }: CatalogPhotoProps) {
   );
 
   return (
-    <LazyTooltip
+    <LazyPopover
+      stopPropagation
       side="right"
       sideOffset={8}
-      hideArrow
-      className={IMAGE_PREVIEW_POPUP_CLASS}
+      contentClassName={IMAGE_PREVIEW_POPUP_CLASS}
+      trigger={
+        <button
+          type="button"
+          data-slot="catalog-photo-trigger"
+          aria-label={`Zoom photo of ${alt}`}
+          style={boxStyle}
+          className={cn(
+            "relative inline-flex shrink-0 cursor-zoom-in overflow-hidden bg-logo-plate p-0.5 align-middle outline-1 -outline-offset-1 outline-(--thumbnail-ring-color) focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+            radiusClass,
+          )}
+        >
+          <Image
+            src={thumbSrc}
+            alt={alt}
+            displayWidth={dimension}
+            preview={false}
+            fit="contain"
+            fallback={fallbackTile}
+            loadingFallback={fallbackTile}
+            className="h-full w-full outline-none"
+          />
+        </button>
+      }
       content={() => (
         <ImagePreviewCard
           src={zoomSrc}
@@ -84,28 +107,6 @@ export function CatalogPhoto({ src, alt, size, subtitle }: CatalogPhotoProps) {
           }}
         />
       )}
-    >
-      <button
-        type="button"
-        data-slot="catalog-photo-trigger"
-        aria-label={`Zoom photo of ${alt}`}
-        style={boxStyle}
-        className={cn(
-          "relative inline-flex shrink-0 cursor-zoom-in overflow-hidden bg-logo-plate p-0.5 align-middle outline-1 -outline-offset-1 outline-(--thumbnail-ring-color) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card focus-visible:outline-none",
-          radiusClass,
-        )}
-      >
-        <Image
-          src={thumbSrc}
-          alt={alt}
-          displayWidth={dimension}
-          preview={false}
-          fit="contain"
-          fallback={fallbackTile}
-          loadingFallback={fallbackTile}
-          className="h-full w-full outline-none"
-        />
-      </button>
-    </LazyTooltip>
+    />
   );
 }

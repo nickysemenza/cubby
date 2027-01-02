@@ -251,20 +251,43 @@ struct RatingNotices: View {
     let model: CategoryRatingsModel
 
     var body: some View {
-        if let failure = model.actionError {
-            ActionFailureNotice(message: failure)
-        }
-        if let undo = model.undo {
-            WellInset(padding: CubbyTokens.Space.md) {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    Text(undo.message)
-                        .font(.subheadline)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    CubbyButton("Undo", icon: .undo, role: .secondary) { Task { await model.runUndo() } }
-                        .disabled(model.isSaving)
-                        .accessibilityIdentifier("ratings.undo")
+        Group {
+            if let failure = model.actionError {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    ActionFailureNotice(message: failure)
+                    Button {
+                        model.clearError()
+                    } label: {
+                        Text("Dismiss")
+                            .font(.caption.weight(.medium))
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
+            if let undo = model.undo {
+                WellInset(padding: CubbyTokens.Space.md) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        Text(undo.message)
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        CubbyButton("Undo", icon: .undo, role: .secondary) {
+                            Task { await model.runUndo() }
+                        }
+                        .disabled(model.isSaving)
+                        .accessibilityIdentifier("ratings.undo")
+                    }
+                }
+            }
+        }
+        .onChange(of: model.actionError) { _, failure in
+            guard let failure else { return }
+            AccessibilityNotification.Announcement(failure).post()
+        }
+        .onChange(of: model.undo?.message) { _, message in
+            guard let message else { return }
+            AccessibilityNotification.Announcement("\(message). Undo available.").post()
         }
     }
 }

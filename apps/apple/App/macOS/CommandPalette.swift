@@ -83,6 +83,10 @@ struct CommandPalette: View {
                         }
                     } else if search?.phase == .searching, recordItems.isEmpty {
                         LoadingIndicator(label: "Searching")
+                    } else if goItems.isEmpty, recordItems.isEmpty, search?.phase == .empty,
+                        search?.partialFailures.isEmpty ?? true
+                    {
+                        ContentUnavailableView.search(text: trimmedQuery)
                     }
                     if let partialFailures = search?.partialFailures, !partialFailures.isEmpty {
                         Section("Incomplete results") {

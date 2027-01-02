@@ -17,6 +17,7 @@ import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import type { RecordStage } from "~/ui/primitives/record-stage";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -180,9 +181,7 @@ export function OperatorSection({
         }
       >
         {query.isPending ? (
-          <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
-            Loading…
-          </output>
+          <LoadingLine className="h-(--table-row-height)" />
         ) : query.isError ? (
           <QueryError query={query} title="the operator inspector" />
         ) : (

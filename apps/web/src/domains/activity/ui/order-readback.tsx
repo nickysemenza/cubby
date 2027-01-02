@@ -3,8 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
+import { formatCount } from "~/lib/number-format";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 export function OrderReadback(
   props:
@@ -27,13 +30,13 @@ export function OrderReadback(
   return (
     <div className="grid gap-2 text-sm">
       <div className="flex items-center gap-2">
-        <strong>
-          {order
-            ? read.data
-              ? "Amazon order received"
-              : "Checking Amazon order…"
-            : "Current order outcomes"}
-        </strong>
+        {!read.data && order ? (
+          <LoadingLine label="Checking Amazon order…" />
+        ) : (
+          <strong>
+            {order ? "Amazon order received" : "Current order outcomes"}
+          </strong>
+        )}
         <Button
           type="button"
           variant="outline"
@@ -44,7 +47,11 @@ export function OrderReadback(
           {read.isFetching ? "Checking…" : "Check again"}
         </Button>
       </div>
-      {!read.data ? null : !rows?.length ? (
+      {!read.data ? (
+        order ? null : (
+          <LoadingLine label="Reading order outcomes…" />
+        )
+      ) : !rows?.length ? (
         <p>
           No order observations found for this run. Outcomes are unverified.
         </p>
@@ -64,28 +71,52 @@ export function OrderReadback(
               <span>{row.orderId ?? "Order"}</span>
             )}
             {row.status === "cancelled_zero_net" ? (
-              <span>Cancelled · zero net</span>
+              <StateBadge
+                option={{ label: "Cancelled · zero net", stage: "ended" }}
+                phase="finished"
+              />
             ) : (
               <>
                 {row.status === "needs_review" ? (
-                  <span>Review extraction</span>
+                  <StateBadge
+                    option={{ label: "Review extraction", stage: "needs_you" }}
+                    phase="needs"
+                  />
                 ) : row.status === "pending_reconcile" ? (
-                  <span>Waiting for a Purchase link</span>
+                  <StateBadge
+                    option={{
+                      label: "Waiting for a Purchase link",
+                      stage: "waiting",
+                    }}
+                    phase="active"
+                  />
                 ) : null}
                 {row.purchaseId && (
-                  <span>{row.itemized ? "Itemized" : "Awaiting items"}</span>
+                  <StateBadge
+                    option={{
+                      label: row.itemized ? "Itemized" : "Awaiting items",
+                      stage: row.itemized ? "done" : "waiting",
+                    }}
+                    phase={row.itemized ? "finished" : "active"}
+                  />
                 )}
                 {row.itemLines > 0 ? (
-                  <span>
-                    {row.linkedProductLines} of {row.itemLines} lines linked ·{" "}
-                    {row.identifiedLines} with a verified identifier or model
+                  <span className="tabular-nums">
+                    {formatCount(row.linkedProductLines)} of{" "}
+                    {formatCount(row.itemLines)} lines linked ·{" "}
+                    {formatCount(row.identifiedLines)} with a verified
+                    identifier or model
                   </span>
                 ) : null}
-                <span>
-                  {row.paymentSettled
-                    ? "Payment settled"
-                    : "Payment unconfirmed"}
-                </span>
+                <StateBadge
+                  option={{
+                    label: row.paymentSettled
+                      ? "Payment settled"
+                      : "Payment unconfirmed",
+                    stage: row.paymentSettled ? "done" : "waiting",
+                  }}
+                  phase={row.paymentSettled ? "finished" : "active"}
+                />
               </>
             )}
           </div>

@@ -14,6 +14,7 @@ import { formatCount } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import type { GenericDetailEntity } from "./detail-record";
 
@@ -148,9 +149,10 @@ export function RecordConnectedPills({
       <Link
         to="/graph"
         search={{ source: entity, id: recordId }}
+        aria-label={`View all ${formatCount(total)} connected records`}
         className="w-fit text-xs text-link hover:underline"
       >
-        All {formatCount(total)} →
+        All {formatCount(total)} <span aria-hidden="true">→</span>
       </Link>
     </section>
   );
@@ -165,11 +167,7 @@ function SimilarRecords({
   recordId: string;
 }) {
   return (
-    <Suspense
-      fallback={
-        <output className="text-xs text-muted-foreground">Loading…</output>
-      }
-    >
+    <Suspense fallback={<LoadingLine />}>
       <RelatednessRail entity={entity} id={recordId} />
     </Suspense>
   );

@@ -73,11 +73,11 @@ export const RecipeLivePreview: FC<{
   return (
     <Stack>
       <div>
-        <h3 className="my-0 font-heading text-lg font-bold tracking-tight break-words">
+        <h3 className="my-0 font-editorial text-lg font-bold tracking-tight break-words">
           {values.name?.trim() || "Untitled recipe"}
         </h3>
         {kicker && (
-          <Eyebrow className="mt-1 border-b border-foreground pb-1 tracking-[0.12em]">
+          <Eyebrow className="mt-1 border-b border-foreground pb-1">
             {kicker}
           </Eyebrow>
         )}
@@ -117,7 +117,7 @@ export const RecipeLivePreview: FC<{
                     // oxlint-disable-next-line react/no-array-index-key -- Draft ingredient rows are positional form values without stable ids; content changes while typing.
                     key={ingredientIndex}
                     primary={
-                      <span className="min-w-0 truncate">
+                      <span className="min-w-0 break-words whitespace-normal">
                         {name}
                         {optionNames.length > 0 && (
                           <span className="text-xs text-muted-foreground">
@@ -156,7 +156,7 @@ export const RecipeLivePreview: FC<{
                     key={instructionIndex}
                     gap="sm"
                   >
-                    <span className="w-5 shrink-0 text-right font-heading text-base leading-snug font-medium text-primary italic">
+                    <span className="w-5 shrink-0 text-right font-editorial text-base leading-snug font-medium text-primary italic">
                       {stepNumber}
                     </span>
                     <span className="min-w-0 text-xs/relaxed">

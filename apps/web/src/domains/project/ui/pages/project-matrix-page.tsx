@@ -47,6 +47,7 @@ import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { TreeExpandAllButton } from "~/ui/data-ink/table/tree-node-cell";
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import { Picker } from "~/ui/forms/picker";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -54,6 +55,8 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -208,7 +211,7 @@ function ProjectMatrixSliceExpenses({
         {totalCount != null && rows ? (
           <Description className="text-xs">
             {totalCount > rows.length
-              ? `Showing the latest ${rows.length} of ${formatCount(totalCount)} matching expenses.`
+              ? `Showing the latest ${formatCount(rows.length)} of ${formatCount(totalCount)} matching expenses.`
               : `${formatCount(totalCount)} matching ${totalCount === 1 ? "expense" : "expenses"}`}
           </Description>
         ) : null}
@@ -218,14 +221,14 @@ function ProjectMatrixSliceExpenses({
             search={ledgerSearch}
             className="ml-auto inline-flex items-center gap-1 text-link hover:underline"
           >
-            Open Ledger
+            Open ledger
             <ExternalLinkIcon aria-hidden="true" className="size-3" />
           </Link>
         )}
       </div>
 
       {query.isError && <QueryError query={query} />}
-      {query.isPending && <Description>Loading expenses…</Description>}
+      {query.isPending && <LoadingLine label="Loading expenses…" />}
       {rows && (
         <StaticTable
           rows={rows}
@@ -253,6 +256,27 @@ function ProjectMatrixSliceExpenses({
         />
       )}
     </Stack>
+  );
+}
+
+function OnlyWithSpendToggle({
+  active,
+  onToggle,
+}: {
+  active: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant={active ? "secondary" : "outline"}
+      aria-pressed={active}
+      onClick={onToggle}
+    >
+      {active && <CheckIcon aria-hidden className="size-3" />}
+      Only with spend
+    </Button>
   );
 }
 
@@ -515,8 +539,8 @@ function ProjectMatrixWorkspace() {
                 onClick={() => setShowAllColumns((current) => !current)}
               >
                 {showAllColumns
-                  ? `Top ${DEFAULT_VENDOR_COLUMN_CAP} vendors`
-                  : `Show all ${totalColumnCount} vendors`}
+                  ? `Top ${formatCount(DEFAULT_VENDOR_COLUMN_CAP)} vendors`
+                  : `Show all ${formatCount(totalColumnCount)} vendors`}
               </Button>
             )}
         </div>
@@ -530,18 +554,13 @@ function ProjectMatrixWorkspace() {
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Filter projects…"
-          className="h-8 max-w-64 min-w-44"
+          className="max-w-64 min-w-44"
           aria-label="Filter projects"
         />
-        <Button
-          type="button"
-          size="xs"
-          variant={onlyWithSpend ? "default" : "outline"}
-          aria-pressed={onlyWithSpend}
-          onClick={() => setOnlyWithSpend((current) => !current)}
-        >
-          Only with spend
-        </Button>
+        <OnlyWithSpendToggle
+          active={onlyWithSpend}
+          onToggle={() => setOnlyWithSpend((current) => !current)}
+        />
         <Description className="text-xs">
           Click any cell, project row, or column header to inspect contributing
           expenses below.
@@ -550,6 +569,7 @@ function ProjectMatrixWorkspace() {
 
       {error && (
         <InlineLoadFailure
+          title="project matrix"
           error={error}
           onRetry={() => {
             void projectsQuery.refetch();
@@ -566,7 +586,7 @@ function ProjectMatrixWorkspace() {
       )}
 
       {isLoading ? (
-        <Description>Loading project matrix…</Description>
+        <LoadingLine align="center" label="Loading project matrix…" />
       ) : (
         <RelationalMatrix
           caption="Projects hierarchy crossed with allocated expenses"
@@ -588,9 +608,7 @@ function ProjectMatrixWorkspace() {
               cell: (row) => {
                 const metric = rollup.projectTotals.get(row.id);
                 if (!metric || (metric.netCents === 0 && metric.count === 0)) {
-                  return (
-                    <span className="text-muted-foreground opacity-55">—</span>
-                  );
+                  return <NoneValue />;
                 }
                 return formatCurrency(metric.netCents / 100, 0);
               },

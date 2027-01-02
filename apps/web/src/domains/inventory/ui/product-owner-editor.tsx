@@ -203,14 +203,17 @@ function OwnerForm({
           ))}
         </fieldset>
       ) : null}
-      {picked ? (
-        <p
-          aria-live="polite"
-          className="text-xs leading-5 text-pretty text-muted-foreground"
-        >
+      <p
+        aria-live="polite"
+        className={cn(
+          "text-xs leading-5 text-pretty text-muted-foreground",
+          !picked && "sr-only",
+        )}
+      >
+        {picked ? (
           <Consequence plan={current} pick={picked} target={target} />
-        </p>
-      ) : null}
+        ) : null}
+      </p>
       <Button
         type="submit"
         size="sm"
@@ -303,8 +306,8 @@ export function ProductOwnerEditor({
         <PopoverTrigger
           render={
             row ? (
-              <Button variant="link" size="xs" aria-label="Edit Owner">
-                <EditIcon /> Set owner
+              <Button variant="link" size="xs">
+                <EditIcon aria-hidden /> Set owner
               </Button>
             ) : (
               <Button variant="link" size="xs">

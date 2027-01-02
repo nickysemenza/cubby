@@ -461,7 +461,7 @@ function SparkStripBody({
                 <button
                   type="button"
                   onClick={selection.clear}
-                  className="inline-flex items-center rounded-chip bg-info-surface px-1 py-0.5 font-mono text-2xs leading-none text-info hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="relative inline-flex items-center rounded-chip bg-info-surface px-1 py-0.5 font-mono text-2xs leading-none text-info hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
                 >
                   Locked · Esc
                 </button>
@@ -753,7 +753,7 @@ export function PeriodBars({
         readout="none"
         polarity="expense"
         // A taller target than the 24px bars it draws.
-        className="min-h-7"
+        className="min-h-7 pointer-coarse:min-h-11"
       />
       {active !== null && (
         <span className="font-mono tabular-nums" aria-live="polite">
@@ -813,7 +813,7 @@ export function SparkLine({
         label,
         format: describe,
       })}
-      className="flex h-6 w-11 shrink-0 cursor-crosshair touch-pan-y touch-pinch-zoom items-center rounded-sm text-chart-1 focus-visible:ring-2 focus-visible:ring-ring md:w-16 pointer-coarse:min-h-10"
+      className="flex h-6 w-11 shrink-0 cursor-crosshair touch-pan-y touch-pinch-zoom items-center rounded-sm text-chart-1 focus-visible:ring-2 focus-visible:ring-ring md:w-16 pointer-coarse:min-h-11"
     >
       <span className="pointer-events-none block h-6 w-full" aria-hidden="true">
         <EChart renderer="svg" option={option} />

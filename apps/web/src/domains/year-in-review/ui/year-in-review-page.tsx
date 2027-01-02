@@ -351,7 +351,7 @@ function Overview({ review }: { review: Review }) {
       {highlights.length > 0 && (
         <ul
           aria-label="Highlights"
-          className="mt-5 divide-y divide-hairline border-y border-hairline"
+          className="mt-5 divide-y divide-hairline border-t border-hairline"
         >
           {highlights.map(({ id, name, scope, headline, prior }) => (
             <li key={id}>
@@ -371,7 +371,7 @@ function Overview({ review }: { review: Review }) {
                 <span className="ml-auto flex items-center gap-2.5 text-right font-mono text-sm tabular-nums">
                   {prior?.value != null ? (
                     <>
-                      <span className="font-medium text-link">
+                      <span className="font-medium text-foreground-strong">
                         <span className="block text-xs font-normal text-muted-foreground">
                           {year}
                         </span>
@@ -383,7 +383,7 @@ function Overview({ review }: { review: Review }) {
                       </span>
                     </>
                   ) : (
-                    <span className="font-medium text-link">
+                    <span className="font-medium text-foreground-strong">
                       {formatted(headline.value, headline.unit)}
                     </span>
                   )}
@@ -512,7 +512,7 @@ export function YearInReviewPage() {
               to="/"
               className={cn(
                 buttonVariants({ variant: "ghost", size: "sm" }),
-                "px-0 [@media(pointer:coarse)]:min-h-11",
+                "px-0 max-md:hidden [@media(pointer:coarse)]:min-h-11",
               )}
             >
               ← Today

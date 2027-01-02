@@ -462,10 +462,30 @@ const CONNECTED_RECORD_BATCH_SIZE = 50;
 function combineConnectionBatches(
   results: UseQueryResult<ConnectedRecordsOutput>[],
 ) {
+  const failed = results.filter(({ isError }) => isError);
   return {
     items: results.flatMap(({ data }) => data?.items ?? []),
-    error: results.find(({ isError }) => isError)?.error,
+    error: failed[0]?.error,
+    isRetrying: failed.some(({ isFetching }) => isFetching),
+    refetchFailed: () => {
+      for (const result of failed) void result.refetch();
+    },
   };
+}
+
+function ConnectionEvidenceFailure({
+  batches,
+}: {
+  batches: ReturnType<typeof combineConnectionBatches>;
+}) {
+  return batches.error ? (
+    <InlineLoadFailure
+      title="connection paths"
+      error={batches.error}
+      isRetrying={batches.isRetrying}
+      onRetry={batches.refetchFailed}
+    />
+  ) : null;
 }
 
 function RelationPurchasedCell({
@@ -1034,10 +1054,11 @@ function LiveEntityRelationTable({
       ),
     [connectedRecords, plan.relation, plan.source, recordId, targetBatches],
   );
-  const { items: evidenceItems, error: evidenceError } = useQueries({
+  const evidenceBatches = useQueries({
     queries: connectionQueries,
     combine: combineConnectionBatches,
   });
+  const evidenceItems = evidenceBatches.items;
   const evidence = useMemo(
     () => new Map(evidenceItems.map((item) => [item.target.entityId, item])),
     [evidenceItems],
@@ -1163,11 +1184,7 @@ function LiveEntityRelationTable({
             </ListQueryProvider>
           </EvidenceContext.Provider>
         </EntityDisplayImagesProvider>
-        {evidenceError ? (
-          <p role="alert" className="text-xs text-destructive">
-            Could not load connection paths: {String(evidenceError)}
-          </p>
-        ) : null}
+        <ConnectionEvidenceFailure batches={evidenceBatches} />
         {truncated ? (
           <Description size="xs">
             Showing {plan.limit} of {list.totalCount} ·{" "}

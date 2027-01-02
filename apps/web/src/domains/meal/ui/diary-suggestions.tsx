@@ -119,7 +119,7 @@ export function DiarySuggestions({
                     size="sm"
                     variant={selected.has(food.key) ? "secondary" : "outline"}
                     aria-pressed={selected.has(food.key)}
-                    className="h-auto w-full min-w-0 justify-start py-1 text-left"
+                    className="h-auto w-full min-w-0 justify-start py-1 text-left max-md:min-h-11"
                     disabled={isSubmitting}
                     onClick={() =>
                       toggle({
@@ -180,7 +180,7 @@ export function DiarySuggestions({
               type="button"
               size="sm"
               variant="ghost"
-              className="h-auto justify-start py-1 text-left whitespace-normal"
+              className="h-auto justify-start py-1 text-left whitespace-normal max-md:min-h-11"
               disabled={isSubmitting}
               onClick={() =>
                 setSelection(
@@ -360,7 +360,7 @@ function RecipeSuggestionButton({
       type="button"
       size="sm"
       variant="outline"
-      className="h-auto w-full justify-start py-1 text-left whitespace-normal"
+      className="h-auto w-full justify-start py-1 text-left whitespace-normal max-md:min-h-11"
       disabled={isSubmitting}
       onClick={() => onPickRecipe(recipe)}
     >

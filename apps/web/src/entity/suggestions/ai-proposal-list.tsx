@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useRef, useState } from "react";
 
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
+import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
@@ -145,95 +146,100 @@ export function AiProposalList({
   const rejectAll = () => settleMany(visible, onReject);
 
   return (
-    <Stack gap="sm" className="border border-border bg-muted/30 p-2">
-      <Row align="center" justify="between" gap="sm" wrap>
-        <Stack gap="tight">
-          <span className="text-sm font-medium">
-            {heading} · {visible.length}
-          </span>
-          {description && <Description size="xs">{description}</Description>}
-          {provenance}
-        </Stack>
-        <Row gap="sm" wrap>
-          <Button
-            type="button"
-            size="sm"
-            className="min-h-11 max-sm:min-h-12"
-            disabled={pending || acceptAllDisabled}
-            onClick={() => void acceptAll()}
-          >
-            <CheckIcon className="size-4" />
-            {acceptAllLabel}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="min-h-11 max-sm:min-h-12"
-            disabled={pending}
-            onClick={() => void rejectAll()}
-          >
-            <CloseIcon className="size-4" />
-            {rejectAllLabel}
-          </Button>
-        </Row>
-      </Row>
-
+    <IridescentProposalFrame showLabel innerClassName="p-2">
       <Stack gap="sm">
-        {visible.map((row) => (
-          <Row
-            key={row.id}
-            align="start"
-            gap="sm"
-            wrap
-            className="border border-border bg-background p-2"
-          >
-            {/* `basis-full` below `sm`: with an aside beside it on a 390px
-                phone the text column collapsed to ~130px and truncated the
-                proposal's own name — the one thing the row exists to show. */}
-            <Stack gap="tight" className="min-w-0 flex-1 basis-full sm:basis-0">
-              <span className="truncate text-sm font-medium">{row.title}</span>
-              {(row.meta || row.confidence) && (
-                <Row align="center" gap="sm" wrap>
-                  {row.meta && <Description size="xs">{row.meta}</Description>}
-                  {row.confidence && (
-                    <span className={`text-2xs ${confidenceColor}`}>
-                      {row.confidence} confidence
-                    </span>
-                  )}
-                </Row>
-              )}
-              {row.reasoning && (
-                <Description size="xs">{row.reasoning}</Description>
-              )}
-            </Stack>
-            <Row gap="sm" wrap className="shrink-0">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="min-h-11 max-sm:min-h-12"
-                disabled={pending}
-                onClick={() => void settle(row.id, onAccept)}
-              >
-                <CheckIcon className="size-4" />
-                {acceptLabel}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="min-h-11 max-sm:min-h-12"
-                disabled={pending}
-                onClick={() => void settle(row.id, onReject)}
-              >
-                <CloseIcon className="size-4" />
-                {rejectLabel}
-              </Button>
-            </Row>
+        <Row align="center" justify="between" gap="sm" wrap>
+          <Stack gap="tight">
+            <span className="text-sm font-medium tabular-nums">
+              {heading} · {visible.length}
+            </span>
+            {description && <Description size="xs">{description}</Description>}
+            {provenance}
+          </Stack>
+          <Row gap="sm" wrap>
+            <Button
+              type="button"
+              size="sm"
+              disabled={pending || acceptAllDisabled}
+              onClick={() => void acceptAll()}
+            >
+              <CheckIcon aria-hidden="true" className="size-4" />
+              {acceptAllLabel}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={pending}
+              onClick={() => void rejectAll()}
+            >
+              <CloseIcon aria-hidden="true" className="size-4" />
+              {rejectAllLabel}
+            </Button>
           </Row>
-        ))}
+        </Row>
+
+        <div className="divide-y divide-border border-t border-border">
+          {visible.map((row) => (
+            <Row
+              key={row.id}
+              align="start"
+              gap="sm"
+              wrap
+              className="py-2 first:pt-2 last:pb-0"
+            >
+              {/* `basis-full` below `sm`: with an aside beside it on a 390px
+                  phone the text column collapsed to ~130px and truncated the
+                  proposal's own name — the one thing the row exists to show. */}
+              <Stack
+                gap="tight"
+                className="min-w-0 flex-1 basis-full sm:basis-0"
+              >
+                <span className="min-w-0 text-sm font-medium wrap-anywhere">
+                  {row.title}
+                </span>
+                {(row.meta || row.confidence) && (
+                  <Row align="center" gap="sm" wrap>
+                    {row.meta && (
+                      <Description size="xs">{row.meta}</Description>
+                    )}
+                    {row.confidence && (
+                      <span className={`text-2xs ${confidenceColor}`}>
+                        {row.confidence} confidence
+                      </span>
+                    )}
+                  </Row>
+                )}
+                {row.reasoning && (
+                  <Description size="xs">{row.reasoning}</Description>
+                )}
+              </Stack>
+              <Row gap="sm" wrap className="shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => void settle(row.id, onAccept)}
+                >
+                  <CheckIcon aria-hidden="true" className="size-4" />
+                  {acceptLabel}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => void settle(row.id, onReject)}
+                >
+                  <CloseIcon aria-hidden="true" className="size-4" />
+                  {rejectLabel}
+                </Button>
+              </Row>
+            </Row>
+          ))}
+        </div>
       </Stack>
-    </Stack>
+    </IridescentProposalFrame>
   );
 }

@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/data-quality";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type {
   WorkLedgerPlaceGroup,
   WorkLedgerRow,
@@ -38,9 +39,11 @@ import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
+import { formatCount } from "~/lib/number-format";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
 import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { WorkInlineDecision } from "./work-decision-sheet";
 import { WorkPriorityControls } from "./work-ledger-controls";
@@ -117,7 +120,7 @@ function WorkPlaceGroupSection({ group }: { group: WorkLedgerPlaceGroup }) {
   const remaining = Math.max(0, group.itemCount - group.items.length);
   return (
     <CaseSection
-      title={`Unverified stock in ${group.location.name} (${group.itemCount})`}
+      title={`Unverified stock in ${group.location.name} (${formatCount(group.itemCount)})`}
     >
       <p className="text-xs text-muted-foreground">
         Grouped by place at low priority so initial stock checks do not crowd
@@ -131,8 +134,10 @@ function WorkPlaceGroupSection({ group }: { group: WorkLedgerPlaceGroup }) {
         ))}
       </ul>
       {remaining > 0 ? (
-        <p className="text-xs text-muted-foreground">
-          And {remaining} more unverified items in {group.location.name}.
+        <p className="text-xs text-muted-foreground tabular-nums">
+          And{" "}
+          {countLabel(remaining, "more unverified item", { formatted: true })}{" "}
+          in {group.location.name}.
         </p>
       ) : null}
     </CaseSection>
@@ -266,11 +271,7 @@ function CaseDecisions({
       {open && read.isError && (
         <QueryError query={read} title="record decisions" />
       )}
-      {open && read.isPending && (
-        <output className="text-sm text-muted-foreground">
-          Reading decisions…
-        </output>
-      )}
+      {open && read.isPending && <LoadingLine label="Reading decisions…" />}
       {open && read.data && matching.length === 0 && (
         <p className="text-sm text-muted-foreground">
           {currentQuestion
@@ -308,7 +309,7 @@ function LiveWorkActionControls({
       disabled={start.isPending || start.data?.started}
       onClick={() => start.mutate({ itemId: item.id })}
     >
-      {start.isSuccess
+      {start.data?.started
         ? "Requested"
         : start.isPending
           ? "Requesting…"

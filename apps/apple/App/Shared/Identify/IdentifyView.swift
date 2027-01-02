@@ -18,25 +18,26 @@ struct IdentifyModePanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 status
-                Button(
-                    LiveCamera.isSupported ? "Choose a photo instead" : "Choose a photo",
-                    systemImage: CubbyIcon.photos.systemName
-                ) {
+                Button {
                     camera.identifyPicker = PhotoPickerRequest(
                         mode: .selectOnly(title: "Identify", limit: 1) { items in
                             guard let item = items.first else { return }
                             Task { await identify.identify(item.preview) }
                         })
+                } label: {
+                    Label(
+                        LiveCamera.isSupported ? "Choose a photo instead" : "Choose a photo",
+                        icon: .photos
+                    )
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .tint(CubbyTokens.interaction)
                 .disabled(!identify.canIdentify)
                 .accessibilityIdentifier("identify.choosePhoto")
                 if let error = camera.photoError {
-                    Text(error)
-                        .font(.cubbyLabel)
-                        .foregroundStyle(CubbyTokens.destructive)
-                        .fixedSize(horizontal: false, vertical: true)
+                    ActionFailureNotice(title: "Couldn’t load photo", message: error)
                 }
                 IdentifyResultsSection(
                     matches: identify.candidates,
@@ -70,9 +71,15 @@ struct IdentifyModePanel: View {
                 LoadingIndicator(label: "Indexing photos").controlSize(.small)
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            Button("Rebuild index") { Task { await identify.rebuild() } }
-                .buttonStyle(.borderless)
-                .disabled(identify.isIndexing)
+            Button {
+                Task { await identify.rebuild() }
+            } label: {
+                Text("Rebuild index")
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(identify.isIndexing)
         }
     }
 
@@ -114,7 +121,7 @@ struct IdentifyResultsSection: View {
             if let probe {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     Text("Probe").cubbyEyebrow()
-                    Image(decorative: probe, scale: 1)
+                    Image(probe, scale: 1, label: Text("Probe photo"))
                         .resizable()
                         .scaledToFill()
                         .frame(width: 88, height: 88)

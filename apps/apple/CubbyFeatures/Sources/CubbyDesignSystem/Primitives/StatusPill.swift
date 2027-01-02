@@ -244,7 +244,7 @@ private struct KindPill: View {
         .padding(.vertical, CubbyTokens.Space.xs)
         .background(Capsule().fill(CubbyTokens.well))
         .overlay(Capsule().strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

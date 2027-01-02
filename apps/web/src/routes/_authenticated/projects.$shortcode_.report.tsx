@@ -1,7 +1,5 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { RouteErrorComponent } from "#web/route-chrome";
-
 /**
  * A stable address for the project report, which is now the default Project
  * record page view.
@@ -16,5 +14,4 @@ export const Route = createFileRoute(
       replace: true,
     });
   },
-  errorComponent: RouteErrorComponent,
 });

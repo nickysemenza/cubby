@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { useId, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useImageUpdateMutation } from "~/entity/hooks/use-update-mutation";
@@ -26,7 +27,16 @@ export function ImageEditDialog({
   record: ImageWithEntity;
   onClose: () => void;
 }) {
+  const formId = useId();
+  const filenameId = useId();
+  const filenameErrorId = useId();
+  const sourceId = useId();
+  const sourceNameId = useId();
+  const sourcePageId = useId();
+  const sourceAssetId = useId();
+
   const [filename, setFilename] = useState(record.filename);
+  const [filenameError, setFilenameError] = useState<string | null>(null);
   const [source, setSource] = useState(record.source ?? "unknown");
   const [sourceName, setSourceName] = useState(record.sourceName ?? "");
   const [sourcePageUrl, setSourcePageUrl] = useState(
@@ -40,18 +50,26 @@ export function ImageEditDialog({
   });
   const trimmedFilename = filename.trim();
   const save = async () => {
-    if (!trimmedFilename) return;
-    await update.mutateAsync({
-      id: record.id,
-      data: {
-        filename: trimmedFilename,
-        source,
-        sourceName: sourceName.trim() || null,
-        sourcePageUrl: sourcePageUrl.trim() || null,
-        sourceAssetUrl: sourceAssetUrl.trim() || null,
-      },
-    });
-    onClose();
+    if (!trimmedFilename) {
+      setFilenameError("Enter a filename.");
+      return;
+    }
+    setFilenameError(null);
+    try {
+      await update.mutateAsync({
+        id: record.id,
+        data: {
+          filename: trimmedFilename,
+          source,
+          sourceName: sourceName.trim() || null,
+          sourcePageUrl: sourcePageUrl.trim() || null,
+          sourceAssetUrl: sourceAssetUrl.trim() || null,
+        },
+      });
+      onClose();
+    } catch {
+      // SILENT: Overlay displays update.error directly.
+    }
   };
   return (
     <Overlay
@@ -61,26 +79,49 @@ export function ImageEditDialog({
       }}
       title="Edit image"
       onCancel={onClose}
+      error={update.error ? getErrorMessage(update.error) : null}
       primary={{
         label: "Save changes",
-        disabled: !trimmedFilename,
+        form: formId,
         pending: update.isPending,
-        onClick: save,
       }}
     >
-      <div className="space-y-3">
-        <Label htmlFor="image-filename">Filename</Label>
-        <Input
-          id="image-filename"
-          value={filename}
-          onChange={(event) => setFilename(event.target.value)}
-        />
+      <form
+        id={formId}
+        className="space-y-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
         <div className="space-y-2">
-          <Label htmlFor="image-source">Source</Label>
+          <Label htmlFor={filenameId}>Filename</Label>
+          <Input
+            id={filenameId}
+            value={filename}
+            aria-invalid={filenameError ? true : undefined}
+            aria-describedby={filenameError ? filenameErrorId : undefined}
+            onChange={(event) => {
+              setFilename(event.target.value);
+              if (filenameError) setFilenameError(null);
+            }}
+          />
+          {filenameError ? (
+            <p
+              id={filenameErrorId}
+              role="alert"
+              className="text-xs text-destructive"
+            >
+              {filenameError}
+            </p>
+          ) : null}
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor={sourceId}>Source</Label>
           <Picker
             mode="choose"
             className="w-full"
-            inputId="image-source"
+            inputId={sourceId}
             label="Source"
             options={SOURCE_OPTIONS}
             value={source}
@@ -92,32 +133,32 @@ export function ImageEditDialog({
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="image-source-name">Source name</Label>
+          <Label htmlFor={sourceNameId}>Source name</Label>
           <Input
-            id="image-source-name"
+            id={sourceNameId}
             value={sourceName}
             onChange={(event) => setSourceName(event.target.value)}
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="image-source-page">Source page URL</Label>
+          <Label htmlFor={sourcePageId}>Source page URL</Label>
           <Input
-            id="image-source-page"
+            id={sourcePageId}
             type="url"
             value={sourcePageUrl}
             onChange={(event) => setSourcePageUrl(event.target.value)}
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="image-source-asset">Source asset URL</Label>
+          <Label htmlFor={sourceAssetId}>Source asset URL</Label>
           <Input
-            id="image-source-asset"
+            id={sourceAssetId}
             type="url"
             value={sourceAssetUrl}
             onChange={(event) => setSourceAssetUrl(event.target.value)}
           />
         </div>
-      </div>
+      </form>
     </Overlay>
   );
 }

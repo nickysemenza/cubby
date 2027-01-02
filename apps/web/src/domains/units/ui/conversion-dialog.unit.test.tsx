@@ -43,7 +43,7 @@ it("recalculates zero and clears old results and paths for an incomplete amount"
   fireEvent.click(screen.getByRole("button", { name: "Convert" }));
   const dialog = screen.getByRole("dialog");
   const results = within(dialog).getByRole("heading", {
-    name: "Conversion Results",
+    name: "Conversion results",
   }).parentElement!;
   expect(within(results).getByText(/200\s*g/)).toBeTruthy();
   expect(results.textContent).toContain("→");
@@ -57,18 +57,18 @@ it("recalculates zero and clears old results and paths for an incomplete amount"
   fireEvent.change(value, { target: { value: "" } });
   fireEvent.blur(value);
   expect(
-    within(dialog).queryByRole("heading", { name: "Conversion Results" }),
+    within(dialog).queryByRole("heading", { name: "Conversion results" }),
   ).toBeNull();
   expect(dialog.textContent).not.toContain("→");
 
   fireEvent.change(value, { target: { value: "1" } });
   fireEvent.blur(value);
   expect(
-    within(dialog).getByRole("heading", { name: "Conversion Results" }),
+    within(dialog).getByRole("heading", { name: "Conversion results" }),
   ).toBeTruthy();
   fireEvent.change(unit, { target: { value: "  " } });
   expect(
-    within(dialog).queryByRole("heading", { name: "Conversion Results" }),
+    within(dialog).queryByRole("heading", { name: "Conversion results" }),
   ).toBeNull();
   expect(dialog.textContent).not.toContain("→");
 });
@@ -309,7 +309,7 @@ const openAndEnter = (
   fireEvent.change(within(dialog).getByLabelText("Amount Unit"), {
     target: { value: unit },
   });
-  return within(dialog).getByRole("heading", { name: "Conversion Results" })
+  return within(dialog).getByRole("heading", { name: "Conversion results" })
     .parentElement!;
 };
 
@@ -677,12 +677,12 @@ it("hides the synthetic valuation row while keeping genuine stored money rows in
   expect(panelTable.textContent).not.toContain("$9");
   expect(panelTable.textContent).toContain("$5");
 
-  // Product page conversion panel graph hides "each ↔ dollar" valuation edge, keeps "lb ↔ dollar".
+  // Product page conversion panel graph hides "each ↔ $" valuation edge, keeps "lb ↔ $".
   fireEvent.click(
     await screen.findByRole("button", { name: "Conversion connections" }),
   );
-  expect(screen.queryByText("each ↔ dollar")).toBeNull();
-  expect(screen.getByText("lb ↔ dollar")).toBeTruthy();
+  expect(screen.queryByText("each ↔ $")).toBeNull();
+  expect(screen.getByText("lb ↔ $")).toBeTruthy();
 
   // Open the dialog and verify its table and graph apply the same filter.
   fireEvent.click(screen.getByRole("button", { name: "Convert" }));
@@ -691,10 +691,12 @@ it("hides the synthetic valuation row while keeping genuine stored money rows in
   expect(dialogTable.textContent).not.toContain("$9");
   expect(dialogTable.textContent).toContain("$5");
   fireEvent.click(
-    within(dialog).getByRole("button", { name: "Conversion connections" }),
+    await within(dialog).findByRole("button", {
+      name: "Conversion connections",
+    }),
   );
-  expect(within(dialog).queryByText("each ↔ dollar")).toBeNull();
-  expect(within(dialog).getByText("lb ↔ dollar")).toBeTruthy();
+  expect(within(dialog).queryByText("each ↔ $")).toBeNull();
+  expect(within(dialog).getByText("lb ↔ $")).toBeTruthy();
 });
 
 it("keeps a genuinely stored 1 each = $5 row whose source is 'price'", async () => {

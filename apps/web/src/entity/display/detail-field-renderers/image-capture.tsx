@@ -3,6 +3,7 @@ import type { ImageSightingOut } from "@cubby/schemas/image-sighting";
 
 import { householdLocalDate } from "~/lib/household-date";
 import { formatDecimal } from "~/lib/number-format";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { EntityDetailFieldRenderers } from "./index";
@@ -31,16 +32,21 @@ function renderCoordinates(location: CaptureCoordinates | null) {
   if (location.horizontalAccuracy !== undefined)
     parts.push(`±${formatDecimal(location.horizontalAccuracy, 0)} m`);
   return (
-    <span className="font-mono text-xs">
+    <span className="font-mono text-xs tabular-nums">
       {parts.join(" · ")} ·{" "}
       <a
-        className="font-sans underline"
+        className="font-sans text-link underline"
         href={`https://maps.apple.com/?ll=${location.lat},${location.lng}`}
         target="_blank"
-        rel="noreferrer"
+        rel="noopener noreferrer"
         onClick={(event) => event.stopPropagation()}
       >
         Open in Maps
+        <ExternalLinkIcon
+          aria-hidden="true"
+          className="ml-1 inline size-3 shrink-0 align-[-0.125em]"
+        />
+        <span className="sr-only"> (opens in new tab)</span>
       </a>
     </span>
   );

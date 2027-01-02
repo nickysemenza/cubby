@@ -173,7 +173,7 @@ export function PeekPopover({
         aria-label={label}
         data-peek-popover=""
         style={style}
-        className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2 overflow-hidden rounded-sheet border border-hairline-strong bg-card p-3 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
+        className="fixed start-auto end-4 top-27 z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2 overflow-hidden rounded-sheet border border-hairline-strong bg-card p-3 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none motion-reduce:transition-opacity max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0 motion-reduce:starting:translate-y-0 motion-reduce:starting:scale-100"
       >
         {resizeHandle}
         {activeDrill ? (
@@ -202,11 +202,17 @@ export function PeekPopover({
             <header className="flex min-w-0 items-center gap-2">
               {leading ? <div className="shrink-0">{leading}</div> : null}
               <div className="min-w-0 flex-1">
-                <h2 className="truncate text-sm leading-5 font-bold text-foreground-strong">
+                <h2
+                  title={typeof title === "string" ? title : undefined}
+                  className="truncate text-sm leading-5 font-semibold text-foreground-strong"
+                >
                   {title}
                 </h2>
                 {subtitle ? (
-                  <div className="flex min-w-0 items-center gap-1 truncate font-mono text-2xs text-muted-foreground">
+                  <div
+                    title={typeof subtitle === "string" ? subtitle : undefined}
+                    className="flex min-w-0 items-center gap-1 truncate font-mono text-2xs text-muted-foreground"
+                  >
                     {subtitle}
                   </div>
                 ) : null}

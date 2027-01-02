@@ -69,9 +69,13 @@ export function useReclassifyEmailsAction(): EntityActionHandles {
         action="Reclassify"
         pending={reclassify.isPending}
         irreversible={false}
-        onConfirm={() => {
-          reclassify.mutate({ ids });
-          close();
+        onConfirm={async () => {
+          try {
+            await reclassify.mutateAsync({ ids });
+            close();
+          } catch {
+            // SILENT: useActionMutation surfaces the failure toast.
+          }
         }}
       />
     ),
@@ -205,9 +209,13 @@ export function useLinkEmailToPurchaseAction(): EntityActionHandles {
         action="Link here"
         pending={decide.isPending}
         irreversible={false}
-        onConfirm={() => {
-          decide.mutate(decisionInput(replacing, "linked"));
-          setReplacing(null);
+        onConfirm={async () => {
+          try {
+            await decide.mutateAsync(decisionInput(replacing, "linked"));
+            setReplacing(null);
+          } catch {
+            // SILENT: useActionMutation surfaces the failure toast.
+          }
         }}
       />
     ),

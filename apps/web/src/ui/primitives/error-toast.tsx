@@ -25,24 +25,24 @@ export function showErrorToast(error: UnparsedError, message?: string) {
   const detail = getAppErrorDetails(error);
   const title = message ?? detail.message;
   const id = errorToastId(error, message);
-  if (!hasErrorDetails(error)) {
-    toast.error(title, { id, duration: 8000 });
-    return;
-  }
-  toast.error(
+  const content = (
     <span className="block max-h-32 overflow-y-auto break-words whitespace-pre-wrap">
       {title}
-    </span>,
-    {
-      id,
-      duration: 10000,
-      action: {
-        label: "Details",
-        onClick: () => {
-          toast.dismiss(id);
-          openErrorDetailsDialog(error);
-        },
+    </span>
+  );
+  if (!hasErrorDetails(error)) {
+    toast.error(content, { id, duration: 8000 });
+    return;
+  }
+  toast.error(content, {
+    id,
+    duration: 10000,
+    action: {
+      label: "Details",
+      onClick: () => {
+        toast.dismiss(id);
+        openErrorDetailsDialog(error);
       },
     },
-  );
+  });
 }

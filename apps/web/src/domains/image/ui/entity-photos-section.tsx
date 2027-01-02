@@ -18,6 +18,7 @@ import { AddPhotoIcon } from "~/ui/icons/add-photo.gen";
 import { UploadIcon } from "~/ui/icons/upload.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -159,8 +160,11 @@ export function EntityPhotosSection<E extends GalleryEntity>({
   };
 
   return (
-    <div
-      tabIndex={-1}
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Clipboard paste and file drag-and-drop are handled at the photo dropzone region.
+    <section
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users can focus the dropzone to paste photos from the clipboard.
+      tabIndex={0}
+      aria-label="Photo upload dropzone"
       onPaste={(event) => {
         const files = Array.from(event.clipboardData?.files ?? []).filter(
           (file) => file.type.startsWith("image/"),
@@ -195,8 +199,8 @@ export function EntityPhotosSection<E extends GalleryEntity>({
         }
       }}
       className={cn(
-        "rounded-md transition-colors outline-none",
-        draggingOver && "ring-dashed bg-primary/5 ring-2 ring-primary/40",
+        "rounded-well border border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        draggingOver && "border-dashed border-primary bg-primary/5",
       )}
     >
       <Stack gap="md">
@@ -216,10 +220,14 @@ export function EntityPhotosSection<E extends GalleryEntity>({
             {isCapturing ? "Adding photos…" : "Add photos"}
           </Button>
           <span className="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
-            <UploadIcon className="size-3.5" />
-            {draggingOver
-              ? "Drop photos here"
-              : "Drop or paste photos (⌘V or Ctrl+V)"}
+            <UploadIcon aria-hidden="true" className="size-3.5" />
+            {draggingOver ? (
+              "Drop photos here"
+            ) : (
+              <>
+                Drop or paste photos (<Kbd>⌘V</Kbd> or <Kbd>Ctrl+V</Kbd>)
+              </>
+            )}
           </span>
         </div>
 
@@ -277,6 +285,6 @@ export function EntityPhotosSection<E extends GalleryEntity>({
           }}
         />
       </Stack>
-    </div>
+    </section>
   );
 }

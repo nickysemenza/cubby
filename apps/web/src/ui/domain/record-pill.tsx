@@ -97,6 +97,16 @@ export function useRecordPillSlots(): RecordPillSlots {
   return { ...base, oneLine: wrap !== "words", wrap };
 }
 
+function resolvePillTitle(
+  tooltipAnchor: HTMLElement | null,
+  singleLine: boolean,
+  fullTitle: string,
+  title: string | undefined,
+): string | undefined {
+  if (tooltipAnchor) return undefined;
+  return singleLine ? fullTitle : title;
+}
+
 /**
  * Noninteractive identity shared by record links and selectable record rows.
  * Slots draw in one order: mark, type, title, qualifier, fact. The title leads
@@ -220,7 +230,7 @@ export function RecordPill({
         data-tight-form={markOnly ? "" : undefined}
         data-state={state}
         data-wrap={singleLine ? "truncate" : "words"}
-        title={singleLine ? fullTitle : title}
+        title={resolvePillTitle(tooltipAnchor, singleLine, fullTitle, title)}
         aria-describedby={tooltipAnchor ? tooltipId : undefined}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}

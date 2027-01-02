@@ -225,7 +225,9 @@ it("shows durable backoff even before the first reply and clears it on completio
   };
   const { rerender } = render(<AgentTranscript {...props} live now={5000} />);
   expect(screen.getByText("Model retry in 6s")).toBeTruthy();
-  expect(screen.getByRole("progressbar").getAttribute("value")).toBe("4000");
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
+    "4000",
+  );
   rerender(<AgentTranscript {...props} live now={12000} />);
   expect(screen.getByText("Retry due · Waiting for Pi")).toBeTruthy();
   rerender(<AgentTranscript {...props} live={false} now={12000} />);

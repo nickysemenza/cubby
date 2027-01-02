@@ -56,7 +56,12 @@ export function CategoryLabelById({
   const category = categories.find((row) => row.id === id);
   if (category) return <CategoryLabel category={category} />;
   if (!error && (isLoading || !isComplete)) {
-    if (name) return <span className="min-w-0 truncate">{name}</span>;
+    if (name)
+      return (
+        <span className="min-w-0 truncate" title={name}>
+          {name}
+        </span>
+      );
     return <Spinner className="size-3" aria-label="Loading category" />;
   }
   // A deleted category or a failed vocabulary read keeps its record link.

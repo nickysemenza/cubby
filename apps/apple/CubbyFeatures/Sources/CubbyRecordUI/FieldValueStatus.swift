@@ -54,6 +54,27 @@ package struct FieldProvenanceCaption: View {
         self.field = field
     }
 
+    package static func spokenText(raw: JSONValue, field: FieldDescriptor) -> String? {
+        guard let envelope = FieldEnvelope.of(raw, field: field) else { return nil }
+        switch envelope.decision?.provenance {
+        case .inherited(let source)?:
+            return "Inherited from \(spokenSourceName(source))"
+        case .default(let source)?:
+            if let source {
+                return "Default from \(spokenSourceName(source))"
+            }
+            return FieldEnvelope.defaultLabel(field: field)
+        default:
+            return nil
+        }
+    }
+
+    private static func spokenSourceName(_ source: FieldEnvelope.Source) -> String {
+        if let name = source.name, !name.isEmpty { return name }
+        if let entity = source.entity { return "Linked \(EntityCatalog[entity].singular.lowercased())" }
+        return "another record"
+    }
+
     package var body: some View {
         if let envelope = FieldEnvelope.of(raw, field: field) {
             switch envelope.decision?.provenance {

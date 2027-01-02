@@ -146,7 +146,7 @@ function WorkersAiFreePoolStrip({ overview }: { overview: AiLadderOverview }) {
     workersAi.neuronsUsed > workersAi.dailyIncludedNeurons;
 
   return (
-    <div className="bg-surface-sunken flex flex-wrap items-center justify-between gap-3 rounded-sm border border-hairline-soft px-3 py-2 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-well border border-hairline-soft bg-well px-3 py-2 text-xs">
       <div className="flex min-w-0 flex-wrap items-center gap-2.5">
         <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
           <ProviderCloudflareIcon
@@ -283,7 +283,7 @@ function renderStandardSavedCell(totals: UsageTotals, isFooter: boolean) {
         {std.display}
       </span>
       {totals.comparedCalls > 0 && totals.savings > 0 ? (
-        <span className="text-positive-ink">
+        <span className="text-positive">
           {" "}
           · −{formatCurrency(totals.savings, 2, { fixedCents: true })}
         </span>
@@ -408,7 +408,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
       return <RungStatusPill leaf={leaf} compact />;
     }
     return (
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 pointer-coarse:gap-3">
         <RungStatusPill leaf={leaf} compact />
         <RungRefusalAction
           leaf={leaf}
@@ -439,7 +439,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
               type="button"
               aria-expanded={isOpen}
               onClick={() => toggleGroup(row.group.id)}
-              className="flex w-full min-w-0 items-start gap-1.5 text-left"
+              className="flex w-full min-w-0 items-start gap-1.5 rounded-chip text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11 pointer-coarse:items-center"
             >
               <Chevron
                 aria-hidden="true"
@@ -474,7 +474,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
             onClick={() =>
               setSelectedRungId((cur) => (cur === leaf.id ? null : leaf.id))
             }
-            className="flex w-full min-w-0 items-center gap-2 pl-4 text-left"
+            className="flex w-full min-w-0 items-center gap-2 rounded-chip pl-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11"
           >
             {groupMode === "ladder" && leaf.position !== null ? (
               <span className="w-5 shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
@@ -598,7 +598,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
           target.failedCalls === 0
             ? "text-muted-foreground"
             : (target.errorRate ?? 0) >= 0.05
-              ? "text-destructive-ink"
+              ? "text-destructive"
               : "text-warning-ink";
         return (
           <span
@@ -784,10 +784,10 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
         <WorkersAiFreePoolStrip overview={overview} />
 
         {!overview.pricing.catalogAvailable ? (
-          <output className="text-xs text-warning-ink">
+          <div role="note" className="text-xs text-warning-ink">
             The live price catalog is unavailable. Missing rates are marked
             unpriced.
-          </output>
+          </div>
         ) : null}
 
         <Row align="center" justify="between" wrap gap="sm">
@@ -844,10 +844,10 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
             }
             rowClassName={(row) =>
               row.kind === "group"
-                ? "bg-surface-sunken/70 font-medium"
+                ? "bg-well/70 font-medium"
                 : selectedRungId === row.leaf.id
-                  ? "bg-accent/50"
-                  : undefined
+                  ? "bg-row-current"
+                  : "hover:bg-row-hover"
             }
             columns={columns}
             emptyMessage="No AI routing ladders configured"

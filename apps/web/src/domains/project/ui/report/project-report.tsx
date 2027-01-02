@@ -8,7 +8,7 @@ import type {
 } from "@cubby/schemas/project-report";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { MarkdownText } from "~/entity/prose/markdown";
@@ -58,6 +58,8 @@ interface ProjectReportProps {
   budgetNotes: ReactNode;
   /** Sub-projects or dated tasks, shown while no phases are saved. */
   recordedRows: readonly TimelineRow[];
+  /** Held-rows footnote shown under recordedRows when dated tasks are capped. */
+  timelineFootnote?: ReactNode;
   photos: readonly ReportPhoto[];
   notes: ReturnType<typeof parseProjectNotes>;
   decisionDelta: (value: number) => ReactNode;
@@ -74,6 +76,56 @@ interface Chapter {
   lead?: ReactNode;
   aside?: ReactNode;
   body: ReactNode;
+}
+
+function ReportContentsNav({
+  chapters,
+  onSelect,
+}: {
+  chapters: readonly Chapter[];
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <nav
+      aria-label="Report contents"
+      className="hidden pt-2 @5xl:block print:hidden"
+    >
+      <ul className="sticky top-[calc(var(--app-chrome-top)+1.5rem)] m-0 flex list-none flex-col gap-0.5 p-0 text-sm">
+        {chapters.map((chapter) => (
+          <li key={chapter.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(chapter.id)}
+              className="rounded-chip py-1 text-left text-foreground-secondary outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {chapter.title}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+function TimelineChapter({
+  report,
+  buckets,
+  rows,
+  showFootnote,
+  footnote,
+}: {
+  report: ProjectReportOut;
+  buckets: ReturnType<typeof reportBuckets>;
+  rows: readonly TimelineRow[];
+  showFootnote: boolean;
+  footnote: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <ReportTimeline report={report} buckets={buckets} rows={rows} />
+      {showFootnote ? footnote : null}
+    </div>
+  );
 }
 
 /**
@@ -204,7 +256,13 @@ export function ProjectReport(props: ProjectReportProps) {
           },
         ]
       : []),
-    ...beforeAfterChapter(outline, photoById, photos, props.onOpenPhotos),
+    ...beforeAfterChapter(
+      props.name,
+      outline,
+      photoById,
+      photos,
+      props.onOpenPhotos,
+    ),
     ...(comparison
       ? [
           {
@@ -223,7 +281,13 @@ export function ProjectReport(props: ProjectReportProps) {
               ? "Select a phase to go to it. Cubby assigns costs to phases by trade and date."
               : undefined,
             body: (
-              <ReportTimeline report={report} buckets={buckets} rows={rows} />
+              <TimelineChapter
+                report={report}
+                buckets={buckets}
+                rows={rows}
+                showFootnote={!outline}
+                footnote={props.timelineFootnote}
+              />
             ),
           },
         ]
@@ -322,6 +386,7 @@ export function ProjectReport(props: ProjectReportProps) {
               expenseCount={props.expenseCount}
               taskCount={props.taskCount}
               actions={actions}
+              pendingUndoKind={drafts.pendingUndoKind}
               onUndo={(kind, revision) =>
                 void drafts.undo(kind, revision).catch(() => {
                   // SILENT: the global MutationCache toasts the refusal.
@@ -370,26 +435,10 @@ export function ProjectReport(props: ProjectReportProps) {
         </Alert>
       ) : null}
       <div className="grid min-w-0 gap-x-10 @5xl:grid-cols-[10.5rem_minmax(0,1fr)]">
-        <nav
-          aria-label="Report contents"
-          className="hidden pt-2 @5xl:block print:hidden"
-        >
-          <ul className="sticky top-[calc(var(--app-chrome-top)+1.5rem)] m-0 flex list-none flex-col gap-0.5 p-0 text-sm">
-            {chapters.map((chapter) => (
-              <li key={chapter.id}>
-                <button
-                  type="button"
-                  onClick={() =>
-                    reveal(`[data-report-section="${chapter.id}"]`)
-                  }
-                  className="rounded-chip py-1 text-left text-foreground-secondary outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {chapter.title}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
+        <ReportContentsNav
+          chapters={chapters}
+          onSelect={(id) => reveal(`[data-report-section="${id}"]`)}
+        />
         <div className="flex max-w-[66rem] min-w-0 flex-col gap-12 print:block print:space-y-10">
           {chapters.map(({ body, ...chapter }) => (
             <ReportSection key={chapter.id} {...chapter}>
@@ -463,6 +512,7 @@ function useReportDrafts(projectId: ProjectShortcode) {
   };
   return {
     undo,
+    pendingUndoKind: revert.isPending ? (revert.variables?.kind ?? null) : null,
     saveOutline: async (
       replacesRevision: number,
       content: ProjectReportOutline,
@@ -491,37 +541,65 @@ function useReportDrafts(projectId: ProjectShortcode) {
 function CopyForClaude({ projectId }: { projectId: ProjectShortcode }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<unknown>(null);
+  const [copying, setCopying] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const resetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (resetRef.current) clearTimeout(resetRef.current);
+    },
+    [],
+  );
   const packet = {
     ...project.projectReportPacket.queryOptions({ projectId }),
     staleTime: 60_000,
   };
   const warm = () => void queryClient.prefetchQuery(packet);
+  const copyPacket = async () => {
+    if (copying) return;
+    setError(null);
+    setCopying(true);
+    try {
+      const { markdown } = await queryClient.fetchQuery(packet);
+      const ok = await copyTextWithToast(
+        markdown,
+        `Copied ${formatCount(Math.ceil(markdown.length / 1_000))}k characters for Claude`,
+      );
+      if (ok) {
+        setCopied(true);
+        if (resetRef.current) clearTimeout(resetRef.current);
+        resetRef.current = setTimeout(() => setCopied(false), 2_000);
+      }
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setCopying(false);
+    }
+  };
   return (
     <>
       <Button
+        disabled={copying}
         onPointerEnter={warm}
         onFocus={warm}
-        onClick={async () => {
-          setError(null);
-          try {
-            const { markdown } = await queryClient.fetchQuery(packet);
-            await copyTextWithToast(
-              markdown,
-              `Copied ${formatCount(Math.ceil(markdown.length / 1_000))}k characters for Claude`,
-            );
-          } catch (failure) {
-            setError(failure);
-          }
-        }}
+        onClick={() => void copyPacket()}
       >
-        Copy for Claude
+        {copying ? "Copying…" : copied ? "Copied" : "Copy for Claude"}
       </Button>
-      {error ? <InlineLoadFailure error={error} /> : null}
+      {error ? (
+        <InlineLoadFailure
+          title="project report packet"
+          error={error}
+          isRetrying={copying}
+          onRetry={() => void copyPacket()}
+        />
+      ) : null}
     </>
   );
 }
 
 function beforeAfterChapter(
+  projectName: string,
   outline: ProjectReportOutline | null,
   photoById: ReadonlyMap<string, ReportPhoto>,
   photos: readonly ReportPhoto[],
@@ -567,11 +645,15 @@ function beforeAfterChapter(
             gridTemplateColumns: `repeat(${chosen.length}, minmax(0, 1fr))`,
           }}
         >
-          {chosen.map(({ photo, caption, key }) => (
+          {chosen.map(({ photo, caption, key }, index) => (
             <figure key={key} className="m-0 min-w-0">
               <Image
                 src={publicImageUrl(photo)}
-                alt={caption ? `${caption}: ${photo.filename}` : photo.filename}
+                alt={
+                  caption
+                    ? `${caption} photo of ${projectName}`
+                    : `Photo ${index + 1} of ${projectName}`
+                }
                 displayWidth={800}
                 preview={false}
                 fit="cover"

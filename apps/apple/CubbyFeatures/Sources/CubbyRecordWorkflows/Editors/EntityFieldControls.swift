@@ -722,7 +722,7 @@ package struct EntityFieldControl: View {
         labeledField {
             HStack {
                 TextField(
-                    "0",
+                    field.label,
                     value: Binding(
                         get: { value["value"]?.doubleValue },
                         set: { quantity in
@@ -731,8 +731,10 @@ package struct EntityFieldControl: View {
                             model.draft[key] =
                                 quantity == nil && object["unit"] == nil ? .null : .object(object)
                         }),
-                    format: .number
+                    format: .number,
+                    prompt: Text(model.isRequired(field) ? "Required" : "None")
                 )
+                .labelsHidden()
                 .multilineTextAlignment(.trailing)
                 #if os(iOS)
                     .keyboardType(.decimalPad)
@@ -771,7 +773,7 @@ package struct EntityFieldControl: View {
             RedundantTokens.matches(values: tokens, restating: productTagRestating).map { ($0.value, $0) },
             uniquingKeysWith: { first, _ in first })
         return TokenListRow(
-            title: "Tags", icon: field.icon, singular: "tag",
+            title: label, icon: field.icon, singular: "tag",
             entryID: "editor.\(model.descriptor.key.rawValue).\(key).add",
             tokens: tokens, draft: $newToken,
             warning: { redundant[$0].map(RedundantTokens.warning) }
@@ -985,13 +987,9 @@ private struct TokenListRow: View {
                         Text(token)
                     }
                     Spacer()
-                    Button("Remove", systemImage: CubbyIcon.clear.systemName) {
+                    EditorRemoveIconButton(accessibilityLabel: "Remove \(token)") {
                         commit(tokens.filter { $0 != token })
                     }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove \(token)")
                     .accessibilityHint(note ?? "")
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
@@ -1020,5 +1018,23 @@ private struct TokenListRow: View {
                 AttributeLabel(title, icon: icon)
             }
         }
+    }
+}
+
+/// Icon-only remove control used in editor rows with a full 44pt hit target.
+struct EditorRemoveIconButton: View {
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Remove", icon: .clear)
+                .labelStyle(.iconOnly)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(.secondary)
+        .buttonStyle(.borderless)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
