@@ -36,7 +36,7 @@ import {
 import { EntityEditDialog } from "./entity-edit-dialog";
 import { EntityEditorImages } from "./entity-editor-images";
 import { usePhotoIdOwners } from "./media-draft";
-import { createTestEntityMutationPort } from "./mutation-port.test-helper";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 import type { EntityEditRequest } from "./types";
 import { useEntityEditSession } from "./use-entity-edit-session";
 

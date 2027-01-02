@@ -17,7 +17,7 @@ import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
 import { EntityEditDialogContent } from "./entity-edit-dialog-content";
-import { createTestEntityMutationPort } from "./mutation-port.test-helper";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 
 const gardenEntryOut = gardenEntryFieldEnvelopeSchemas.output;
 

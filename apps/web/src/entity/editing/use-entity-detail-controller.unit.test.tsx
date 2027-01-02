@@ -10,7 +10,7 @@ import { OperationError } from "~/lib/operation-error";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
-import { createTestEntityMutationPort } from "./mutation-port.test-helper";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 import { useEntityDetailController } from "./use-entity-detail-controller";
 
 const productTopLevelOut = productFieldEnvelopeSchemas.output;

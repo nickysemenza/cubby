@@ -31,7 +31,7 @@ import {
   useCreateDockedEditorHost,
 } from "./docked-editor-guard";
 import { EntityEditDialog } from "./entity-edit-dialog";
-import { createTestEntityMutationPort } from "./mutation-port.test-helper";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 import type { EntityMutationPort } from "./types";
 
 const expenseOut = expenseFieldEnvelopeSchemas.output;

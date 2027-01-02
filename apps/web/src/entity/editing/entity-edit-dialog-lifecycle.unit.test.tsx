@@ -27,7 +27,7 @@ import {
   isResolvedEntityEdit,
   resolveEntityEdit,
 } from "./kernel";
-import { createTestEntityMutationPort } from "./mutation-port.test-helper";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 
 const financialTransactionDetailOut =
   financialTransactionFieldEnvelopeSchemas.detail;

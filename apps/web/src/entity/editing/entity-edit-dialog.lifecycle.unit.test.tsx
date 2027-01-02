@@ -33,7 +33,7 @@ import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contra
 import { EntityEditDialog } from "./entity-edit-dialog";
 import { lazyEntityFieldExtensions } from "./entity-field-extensions";
 import { unsupportedSpecializedFields } from "./entity-primitive-fields-core";
-import { createTestEntityMutationPort } from "./mutation-port.test-helper";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 import type { EntityMutationPort } from "./types";
 
 const vendorOut = vendorFieldEnvelopeSchemas.output;

@@ -509,7 +509,7 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
     options.snapshotMaxAgeMs ?? DEFAULT_AI_MODEL_PRICING_SNAPSHOT_MAX_AGE_MS;
   const modelSetHash = options.modelSetHash ?? AI_MODEL_PRICING_SET_HASH;
   const snapshotStore = options.snapshotStore;
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => Date.now());
   let cached: { pricing: AiModelPricing | null; until: number } | undefined;
   let inFlightLoad: ReturnType<typeof load> | undefined;
   let inFlightRefresh: Promise<AiModelPricing | null> | undefined;
