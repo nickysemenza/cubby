@@ -644,10 +644,9 @@ const entity = defineEntity(
           },
           validation: requiredVal(financialTransactionNonZeroAmount),
         },
-        {
-          key: "transactionDate",
-          column: true,
-          control: true,
+        readField("effectiveDate", plainDate.nullable(), {
+          label: "Date",
+          provenance: "Posted date, falling back to transaction date",
           display: {
             columnGroup: "Transaction",
             detail: false,
@@ -655,6 +654,26 @@ const entity = defineEntity(
             listOrder: 3,
             format: "plainDate",
             mobile: { slot: "meta", priority: 25 },
+          },
+          explanation: {
+            ruleId: "financialTransaction.effective-date",
+            description:
+              "Posted date when recorded, falling back to transaction date for pending or observed charges.",
+            readPath: "effectiveDate",
+            sourceDependencies: [
+              { path: "postedDate", label: "Posted date" },
+              { path: "transactionDate", label: "Transaction date" },
+            ],
+          },
+        }),
+        {
+          key: "transactionDate",
+          column: true,
+          control: true,
+          display: {
+            columnGroup: "Transaction",
+            listHidden: true,
+            format: "plainDate",
           },
           validation: defaultVal(plainDate.nullable(), null),
         },
@@ -666,7 +685,6 @@ const entity = defineEntity(
             columnGroup: "Transaction",
             listHidden: true,
             format: "plainDate",
-            mobile: { slot: "meta", priority: 30 },
           },
           validation: defaultVal(plainDate.nullable(), null),
         },

@@ -32,7 +32,7 @@ export const expensePresentation = defineEntityPresentation({
       weight: "answer",
       relation: "transactions",
       filter: { descriptor: "expenseId" },
-      sort: { field: "transactionDate", direction: "desc" },
+      sort: { field: "effectiveDate", direction: "desc" },
     },
     {
       kind: "report",

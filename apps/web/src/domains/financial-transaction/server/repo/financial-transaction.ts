@@ -171,7 +171,7 @@ const descriptorProcessorSql = sql`CASE ${sql.join(
 // Partial bindings retain field validators; full reads retain settlement refinements.
 const transactionFields = z.object(rawFinancialTransactionOut.shape);
 
-const effectiveDate = sql`coalesce(${financialTransaction.postedDate}, ${financialTransaction.transactionDate})`;
+const effectiveDate = sql`coalesce(${outer(financialTransaction.postedDate)}, ${outer(financialTransaction.transactionDate)})`;
 
 // A split settlement has no single purchaseId. Use the list's live-allocation
 // predicate so it disappears from unmatched spending on the first link.
@@ -247,6 +247,7 @@ export const financialTransactionScaffold = listScaffold(
           NULLIF(${trimTextSql(outer(financialTransaction.rawDescription))}, ''),
           upper(left(${outer(financialTransaction.kind)}::text, 1)) || replace(substr(${outer(financialTransaction.kind)}::text, 2), '_', ' ')
         )`,
+        effectiveDate: sql<string | null>`(${effectiveDate})::text`,
         spendingCategoryName: sql<
           string | null
         >`(SELECT name FROM "SpendingCategory" WHERE id = "FinancialTransaction"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
