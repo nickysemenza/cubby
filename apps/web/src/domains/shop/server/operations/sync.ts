@@ -37,6 +37,7 @@ import {
 } from "~/server/worker/background-jobs";
 
 import type { ShopSyncMode } from "../policy/read";
+import { lockShopSource, readShopSourceControl } from "../repo/source-pause";
 import { relinkUnlinkedShopOrdersPage } from "./order-relink";
 
 const STRANDED_HEARTBEAT_STALE_MS = 2 * 60_000;
@@ -340,6 +341,22 @@ export async function recoverStrandedShopBackfills(
   return woken;
 }
 
+export function startShopSync(
+  db: Database,
+  actor: ActorContext,
+  party: LedgerPartyId,
+  mode: ShopSyncMode,
+  scheduled?: false,
+  from?: string,
+): Promise<RunId>;
+export function startShopSync(
+  db: Database,
+  actor: ActorContext,
+  party: LedgerPartyId,
+  mode: ShopSyncMode,
+  scheduled: true,
+  from?: string,
+): Promise<RunId | null>;
 export async function startShopSync(
   db: Database,
   actor: ActorContext,
@@ -415,6 +432,7 @@ export async function startShopSync(
       ? { from: from!, includePaused: !scheduled }
       : { includePaused: !scheduled };
   return withTransactionDatabase(db, async (tx) => {
+    if (scheduled) await lockShopSource(tx, party);
     const existing = await findActiveShopSync(tx, party, mode, matchOptions);
     if (existing) {
       if (existing.status === "paused" || existing.status === "paused_auth") {
@@ -435,6 +453,10 @@ export async function startShopSync(
       });
       return existing.id;
     }
+    // A source pause holds new scheduled scans at admission. Existing Runs
+    // keep their generation, saved pages, retry dates, and recovery path.
+    if (scheduled && (await readShopSourceControl(tx, party))?.pauseReason)
+      return null;
     const createdId = await ensureRun(tx, actor, {
       ...ensureInput,
       ledgerPartyId: party,

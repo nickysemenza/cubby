@@ -731,6 +731,7 @@ describe("MCP catalog schemas", () => {
       "purchase_import.controlled_mail_import.mailboxId",
       "purchase_import_read.mail_coverage.mailboxId",
       "purchase_import_read.mail_match_preview.mailboxId",
+      "purchase_import_read.mail_source_pause_review.mailboxId",
       "purchase_import.set_household_receipt_lookup.mailboxId",
       "purchase_import.set_mail_import.mailboxId",
       "shipments.edit_observation.observationId",

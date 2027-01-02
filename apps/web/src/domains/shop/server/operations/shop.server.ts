@@ -13,6 +13,7 @@ import {
   memberShopConnectionStatus,
 } from "./member-account";
 import { linkShopOrderPurchase } from "./order-relink";
+import { setShopSourcePause, shopSourcePauseReview } from "./source-pause";
 import {
   pauseShopSyncsForDisconnect,
   recoverStrandedShopBackfills,
@@ -47,6 +48,8 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     const { account } = await memberShopAccount(context);
     return liveResult(account.getOrder(id));
   },
+  sourcePauseReview: shopSourcePauseReview,
+  setSourcePause: setShopSourcePause,
   syncNow: async (context, input) => {
     const { party, userId, account } = await memberShopAccount(
       context,

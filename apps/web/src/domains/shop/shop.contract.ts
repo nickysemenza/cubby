@@ -11,6 +11,10 @@ import {
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+import {
+  sourcePauseReview,
+  sourcePauseReviewRevision,
+} from "~/contracts/source-pause-schemas";
 
 const shopDevicePrompt = z.object({
   verificationUrl: z.url({ protocol: /^https$/u }),
@@ -96,6 +100,30 @@ const targetMemberInput = z
   .strictObject({ member: ledgerPartyShortcode.optional() })
   .optional();
 
+const shopSourcePauseInput = z.strictObject({
+  member: ledgerPartyShortcode.optional(),
+});
+export type ShopSourcePauseInput = z.infer<typeof shopSourcePauseInput>;
+
+const shopSourcePauseChange = z.discriminatedUnion("intent", [
+  shopSourcePauseInput.extend({
+    intent: z.literal("pause"),
+    revision: sourcePauseReviewRevision,
+    reason: z.string().trim().min(1).max(280),
+  }),
+  shopSourcePauseInput.extend({
+    intent: z.literal("resume"),
+    revision: sourcePauseReviewRevision,
+  }),
+]);
+export type ShopSourcePauseChange = z.infer<typeof shopSourcePauseChange>;
+
+const shopSourcePauseStatus = sourcePauseReview.extend({
+  connection: z.enum(["connected", "disconnected"]),
+  paused: z.boolean(),
+  pauseReason: z.string().nullable(),
+});
+
 const change = (note: string) =>
   mutation({ input: targetMemberInput, output: shopConnectionStatus, note });
 export const shopContract = defineContract(
@@ -173,6 +201,21 @@ export const shopContract = defineContract(
       input: targetMemberInput,
       output: shopConnectionStatus,
       cache: { profile: "live-status" },
+    }),
+    sourcePauseReview: query({
+      exposure: "capability",
+      description:
+        "Review which scheduled scans Pause affects for this Shop account and get the revision required to pause or resume it.",
+      input: shopSourcePauseInput,
+      output: shopSourcePauseStatus,
+      cache: { profile: "live-status", tags: [] },
+    }),
+    setSourcePause: mutation({
+      exposure: "capability",
+      description:
+        "Pause or resume new scheduled Shop scans using a fresh source_pause_review revision. Existing scans and retry deadlines are preserved.",
+      input: shopSourcePauseChange,
+      output: shopSourcePauseStatus,
     }),
     syncNow: mutation({
       exposure: "capability",

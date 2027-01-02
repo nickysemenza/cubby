@@ -6,14 +6,20 @@ import {
 import type { ControlledMailImportInput } from "@cubby/schemas/mail-coverage-control";
 import type {
   historicalMailImportInput,
+  MailImportSettings,
   MailImportStatus,
+  MailSourceChange,
   SetHouseholdReceiptLookupInput,
   SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
 import { runStatus } from "@cubby/schemas/run-fields";
 import type { z } from "zod";
 
-import { resolveTargetMemberLogin } from "~/domains/ledger-party/server/repo/target-member";
+import {
+  assertDirectMember,
+  resolveTargetMemberLogin,
+} from "~/domains/ledger-party/server/repo/target-member";
+import type { mailSourcePauseInput } from "~/domains/purchase-import/purchase-import.contract";
 import {
   previewControlledMailMatches,
   startControlledMailImport,
@@ -31,8 +37,11 @@ import {
   setHouseholdReceiptLookup,
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { reviewMailSource } from "~/domains/purchase-import/server/repo/mail-source-pause";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
+import type { Database } from "~/server/db/database";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { promoteMailDiscovery } from "~/server/workflows/runs/control";
@@ -111,17 +120,97 @@ async function resolveMailboxTargetMember(
   );
 }
 
+async function reviewMemberMailSource(
+  db: Database,
+  target: Awaited<ReturnType<typeof resolveTargetMemberLogin>>,
+  settings: MailImportSettings,
+  mailboxId: string | null,
+  lock = false,
+) {
+  const members = await receiptLookupConnections(db, mailboxId ?? undefined, {
+    lock,
+    lockParty: false,
+  });
+  const connections = members
+    .filter(
+      (row) =>
+        row.ledgerPartyId === target.party.id && row.userId === target.userId,
+    )
+    .map(({ mailboxId, connectionId }) => ({ mailboxId, connectionId }));
+  if (mailboxId !== null && (connections.length !== 1 || members.length !== 1))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The Gmail connection could not be verified. Refresh it and try again.",
+    );
+  return reviewMailSource(
+    db,
+    target.party.id,
+    settings,
+    connections,
+    mailboxId,
+  );
+}
+
+export async function mailSourcePauseReview(
+  context: AuthenticatedRequestContext,
+  { mailboxId, member }: z.output<typeof mailSourcePauseInput>,
+) {
+  assertDirectMember(context.actorContext);
+  const target = await resolveTargetMemberLogin(
+    context,
+    mailboxId === null ? undefined : member,
+  );
+  const settings = await readMailImportSettings(context.db);
+  return reviewMemberMailSource(context.db, target, settings, mailboxId);
+}
+
+function checkMailPauseReview(
+  target: Awaited<ReturnType<typeof resolveTargetMemberLogin>>,
+  mailboxId: string | null,
+  sourceControl?: MailSourceChange,
+) {
+  if (sourceControl?.intent !== "pause") return undefined;
+  return async (tx: Database, settings: MailImportSettings) => {
+    const current = await reviewMemberMailSource(
+      tx,
+      target,
+      settings,
+      mailboxId,
+      true,
+    );
+    if (current.revision !== sourceControl.reviewRevision)
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "The Mail source changed. Refresh the review and try again.",
+      );
+  };
+}
+
 export async function changeMailImport(
   context: AuthenticatedRequestContext,
   change: SetMailImportInput,
 ): Promise<MailImportStatus> {
-  const { mailboxes } = await mailImportStatusFor(context, change.member);
-  if (!mailboxes.some((mailbox) => mailbox.mailboxId === change.mailboxId))
+  if (change.sourceControl) assertDirectMember(context.actorContext);
+  const target = await resolveTargetMemberLogin(context, change.member);
+  const connections = await receiptLookupConnections(
+    context.db,
+    change.mailboxId,
+  );
+  if (
+    !connections.some(
+      (row) =>
+        row.userId === target.userId && row.ledgerPartyId === target.party.id,
+    )
+  )
     throw new Error(
       `Mailbox ${change.mailboxId} is not connected to this member.`,
     );
   await withTransactionDatabase(context.db, async (tx) => {
-    await setMailImport(tx, change);
+    await setMailImport(
+      tx,
+      change,
+      checkMailPauseReview(target, change.mailboxId, change.sourceControl),
+    );
     await publishBackgroundTasks(tx, [
       {
         kind: "maintenance.purchase-discovery",
@@ -185,9 +274,15 @@ export async function setMailHistory(
   { enabled, sourceControl }: z.output<typeof historicalMailImportInput>,
 ): Promise<MailImportStatus> {
   requireMemberControl(context.actorContext);
-  await memberParty(context);
+  if (sourceControl) assertDirectMember(context.actorContext);
+  const target = await resolveTargetMemberLogin(context);
   await withTransactionDatabase(context.db, async (tx) => {
-    await setHistoricalMailImport(tx, enabled, sourceControl);
+    await setHistoricalMailImport(
+      tx,
+      enabled,
+      sourceControl,
+      checkMailPauseReview(target, null, sourceControl),
+    );
   });
   return mailImportStatusFor(context);
 }

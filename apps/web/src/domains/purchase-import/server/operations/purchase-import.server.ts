@@ -10,6 +10,7 @@ import {
   changeHouseholdReceiptLookup,
   changeMailImport,
   mailImportStatusFor,
+  mailSourcePauseReview,
   previewMemberControlledMailMatches,
   promoteMemberMailDiscovery,
   setMailHistory,
@@ -169,6 +170,7 @@ export const purchaseImportHandlers = implementOperationDomain(
     controlledMailImport: (context, input) =>
       startMemberControlledMailImport(context, input),
     mailImport: (context, input) => mailImportStatusFor(context, input.member),
+    mailSourcePauseReview,
     setMailImport: (context, input) => changeMailImport(context, input),
     setHouseholdReceiptLookup: (context, input) =>
       changeHouseholdReceiptLookup(context, input),
