@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyKit
 import Foundation
 import HealthKit
@@ -46,15 +47,132 @@ struct HealthSyncPresentationTests {
         #expect(story.runLine == "This check: 23 of 212 types")
     }
 
+    @Test func serverPresentationDrivesArchiveSummaryAndNarrativeWhenNotLive() throws {
+        let json = """
+            {
+              "member": "LPY-2222", "owner": true, "members": [], "connected": true,
+              "generation": null, "types": ["HKQuantityTypeIdentifierBodyMass"],
+              "checks": [], "run": null, "reportedAt": null, "coverage": [],
+              "presentation": {
+                "summary": {
+                  "connected": true, "isSyncing": false, "isStale": true, "hasIssues": true,
+                  "hasUncheckedTypes": true, "isAllChecked": false, "totalTypes": 2,
+                  "checkedTypes": 1, "incompleteTypes": 1, "failedTypes": 1,
+                  "failedTitle": "Steps", "waitingForUnlockTypes": 0,
+                  "needsAuthorizationTypes": 0, "unavailableTypes": 0, "limitedHistoryTypes": 0,
+                  "totalSamples": 42, "measurementsWithSamples": 1,
+                  "oldestSample": "2025-01-01T00:00:00.000Z",
+                  "lastCheckedAt": "2026-06-01T11:55:00.000Z",
+                  "statusBadge": { "text": "Waiting for iPhone", "tone": "warning", "icon": "offline" },
+                  "progressFraction": 0.5,
+                  "progressHeadline": "History imported · 1 of 2 types",
+                  "attentionSummary": "Steps couldn’t sync · 1 still missing older history"
+                },
+                "narrative": {
+                  "title": "Waiting for iPhone", "tone": "warning", "syncing": false,
+                  "historyDone": 1, "historyTotal": 2,
+                  "runLine": "Last progress 5m ago. Open Cubby on your iPhone to continue.",
+                  "etaLine": null, "nowLine": null, "nextLine": null, "keepOpenLine": null,
+                  "freshnessLine": "Last checked 5m ago",
+                  "lastCheckedAt": "2026-06-01T11:55:00.000Z",
+                  "stalledSince": null, "retryAt": null
+                },
+                "measurements": [
+                  {
+                    "type": "HKQuantityTypeIdentifierBodyMass", "title": "Weight",
+                    "icon": "weight", "supportsSeriesChart": true,
+                    "stateLabel": "Checked", "tone": "positive", "isSyncing": false,
+                    "dateSpan": "Jan 1, 2025 – Jun 1, 2026",
+                    "checkedAt": "2026-06-01T11:55:00.000Z", "earliestAuthorized": null,
+                    "count": 42, "complete": true
+                  }
+                ]
+              }
+            }
+            """
+        let decoded = try JSONDecoder.cubby().decode(HealthStatus.self, from: Data(json.utf8))
+        let summary = HealthArchiveSummary(status: decoded, live: nil)
+        #expect(!summary.isUsingLiveSession)
+        #expect(summary.statusBadge.text == "Waiting for iPhone")
+        #expect(summary.progressHeadline == "History imported · 1 of 2 types")
+        #expect(summary.attentionSummary == "Steps couldn’t sync · 1 still missing older history")
+        #expect(summary.totalSamples == 42)
+
+        let story = HealthSyncNarrative(
+            summary: summary, serverNarrative: decoded.presentation?.narrative, now: .now)
+        #expect(story.title == "Waiting for iPhone")
+        #expect(story.runLine == "Last progress 5m ago. Open Cubby on your iPhone to continue.")
+
+        let rowState = HealthMeasurementRowState(
+            presentation: decoded.presentation?.measurements.first, liveType: nil)
+        #expect(rowState.label == "Checked")
+        #expect(rowState.tone == .positive)
+        #expect(rowState.dateSpan == "Jan 1, 2025 – Jun 1, 2026")
+    }
+
+    @Test func liveUpToDateAndPossiblyStaleOverrideStaleServerPresentation() throws {
+        let staleSyncing = try JSONDecoder.cubby().decode(
+            HealthMeasurementPresentation.self,
+            from: Data(
+                """
+                {
+                  "type": "HKQuantityTypeIdentifierBodyMass", "title": "Weight",
+                  "icon": "weight", "supportsSeriesChart": true,
+                  "stateLabel": "Syncing", "tone": "neutral", "isSyncing": true,
+                  "dateSpan": "Jan 1, 2025 – Jun 1, 2026",
+                  "checkedAt": "2026-06-01T11:55:00.000Z", "earliestAuthorized": null,
+                  "count": 42, "complete": false
+                }
+                """.utf8))
+
+        let liveUpToDate = HealthLiveTypeSnapshot(
+            identifier: "HKQuantityTypeIdentifierBodyMass",
+            state: .upToDate,
+            backfillComplete: true,
+            recentPassComplete: true,
+            earliestAuthorizedDate: nil,
+            lastSuccessAt: .now)
+        let syncedRow = HealthMeasurementRowState(
+            presentation: staleSyncing, liveType: liveUpToDate)
+        #expect(!syncedRow.isSyncing)
+        #expect(syncedRow.label == "Checked")
+        #expect(syncedRow.tone == .positive)
+
+        let liveIncomplete = HealthLiveTypeSnapshot(
+            identifier: "HKQuantityTypeIdentifierBodyMass",
+            state: .upToDate,
+            backfillComplete: false,
+            recentPassComplete: true,
+            earliestAuthorizedDate: nil,
+            lastSuccessAt: .now)
+        let incompleteRow = HealthMeasurementRowState(
+            presentation: staleSyncing, liveType: liveIncomplete)
+        #expect(!incompleteRow.isSyncing)
+        #expect(incompleteRow.label == "Backfill incomplete")
+        #expect(incompleteRow.tone == .warning)
+
+        let liveStale = HealthLiveTypeSnapshot(
+            identifier: "HKQuantityTypeIdentifierBodyMass",
+            state: .possiblyStale,
+            backfillComplete: true,
+            recentPassComplete: true,
+            earliestAuthorizedDate: nil,
+            lastSuccessAt: .now.addingTimeInterval(-30_000))
+        let staleRow = HealthMeasurementRowState(
+            presentation: staleSyncing, liveType: liveStale)
+        #expect(!staleRow.isSyncing)
+        #expect(staleRow.label == "Possibly stale")
+        #expect(staleRow.tone == .warning)
+
+        // Chart capability fallback works when server presentation hasn't loaded yet.
+        #expect(HealthPresentation.supportsSeriesChart("HKQuantityTypeIdentifierBodyMass"))
+        #expect(HealthPresentation.supportsSeriesChart("HKActivitySummaryTypeIdentifier"))
+        #expect(!HealthPresentation.supportsSeriesChart("HKCategoryTypeIdentifierSleepAnalysis"))
+    }
+
     private final class FixtureBundle {}
 
     private struct SyncVectors: Decodable {
-        struct Story: Decodable {
-            let name: String
-            let status: HealthStatus
-            let title: String
-            let eta: String?
-        }
         struct ETA: Decodable {
             let low: Double?
             let high: Double?
@@ -62,24 +180,15 @@ struct HealthSyncPresentationTests {
             let phase: HealthRunPhase
             let text: String
         }
-        let now: Date
-        let cases: [Story]
         let eta: [ETA]
     }
 
-    @Test func matchesSharedSyncVectors() throws {
+    @Test func liveImportEtaMatchesSharedVectors() throws {
         let url = try #require(
             Bundle(for: FixtureBundle.self).url(forResource: "health-sync-story", withExtension: "json"))
         let data = try Data(contentsOf: url)
         let vectors = try JSONDecoder.cubby().decode(SyncVectors.self, from: data)
-        #expect(!vectors.cases.isEmpty)
-        for vector in vectors.cases {
-            let summary = HealthArchiveSummary(status: vector.status, live: nil, now: vectors.now)
-            let story = HealthSyncNarrative(summary: summary, now: vectors.now)
-            #expect(story.title == vector.title, "\(vector.name)")
-            #expect(story.etaLine == vector.eta, "\(vector.name)")
-            #expect(summary.checkedTypes == 1, "\(vector.name)")
-        }
+        #expect(!vectors.eta.isEmpty)
         for vector in vectors.eta {
             #expect(
                 HealthPresentation.etaText(
@@ -188,43 +297,54 @@ struct HealthSyncPresentationTests {
         #expect(estimate.samplesLeft == 15)
     }
 
-    @Test func summaryStatusBadgeAndAttentionSummaryHonorReferenceNow() throws {
+    @Test func liveSummaryAttentionSummaryHonorsReferenceNow() throws {
         let reportedAt = Date(timeIntervalSince1970: 1_800_000_000)
         let retryAt = reportedAt.addingTimeInterval(300)
+        let run = HealthRun(
+            phase: .history, startedAt: reportedAt, typesPlanned: 1, typesDone: 0,
+            historyComplete: 0, historyTotal: 1, samples: 0, deletions: 0,
+            samplesPerSecond: nil, etaLowSeconds: nil, etaHighSeconds: nil,
+            etaIsLowerBound: false, active: [], next: nil, pausedReason: nil,
+            nextRetryAt: retryAt, lastSuccessAt: nil)
         let encoder = JSONEncoder.cubby()
-        let runJSON = String(
-            decoding: try encoder.encode(
-                HealthRun(
-                    phase: .history, startedAt: reportedAt, typesPlanned: 1, typesDone: 0,
-                    historyComplete: 0, historyTotal: 1, samples: 0, deletions: 0,
-                    samplesPerSecond: nil, etaLowSeconds: nil, etaHighSeconds: nil,
-                    etaIsLowerBound: false, active: [], next: nil, pausedReason: nil,
-                    nextRetryAt: retryAt, lastSuccessAt: nil)),
-            as: UTF8.self)
+        let runJSON = String(decoding: try encoder.encode(run), as: UTF8.self)
         let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let generation = "5b8f9c1e-0000-4000-8000-000000000001"
         let json = """
             {"member":"LPY-2222","owner":true,"members":[],"connected":true,
-             "generation":"5b8f9c1e-0000-4000-8000-000000000001",
+             "generation":"\(generation)",
              "types":["HKQuantityTypeIdentifierStepCount"],
              "checks":[{"type":"HKQuantityTypeIdentifierStepCount","checkedAt":null,
                "earliestAuthorized":null,"state":"failed"}],
              "run":\(runJSON),"reportedAt":"\(iso.format(reportedAt))","coverage":[]}
             """
         let decoded = try JSONDecoder.cubby().decode(HealthStatus.self, from: Data(json.utf8))
+        let live = HealthLiveSyncProgress(
+            generation: generation,
+            isRunning: true,
+            isRefreshing: true,
+            pausedReason: nil,
+            run: run,
+            totalUploadedSamples: 0,
+            types: [
+                HealthLiveTypeSnapshot(
+                    identifier: "HKQuantityTypeIdentifierStepCount",
+                    state: .failed,
+                    backfillComplete: false,
+                    recentPassComplete: false,
+                    earliestAuthorizedDate: nil,
+                    lastSuccessAt: nil)
+            ])
 
-        // Evaluated 10s after report: syncing, not stale, retry is still in the future.
+        // Evaluated before nextRetryAt: shows scheduled retry time.
         let freshNow = reportedAt.addingTimeInterval(10)
-        let fresh = HealthArchiveSummary(status: decoded, live: nil, now: freshNow)
-        #expect(fresh.statusBadge(now: freshNow).text == "Syncing")
-        #expect(fresh.attentionSummary(now: freshNow)?.contains("retrying at ") == true)
+        let fresh = HealthArchiveSummary(status: decoded, live: live, now: freshNow)
+        #expect(fresh.statusBadge.text == "Syncing")
+        #expect(fresh.attentionSummary?.contains("retrying at ") == true)
 
-        // Evaluated 10 minutes after report: stale run and retry timestamp has passed.
+        // Evaluated after nextRetryAt: drops expired retry timestamp.
         let staleNow = reportedAt.addingTimeInterval(600)
-        let stale = HealthArchiveSummary(status: decoded, live: nil, now: staleNow)
-        #expect(stale.statusBadge(now: staleNow).text == "Waiting for iPhone")
-        #expect(stale.attentionSummary(now: staleNow)?.contains("retrying at ") == false)
-        // A cached summary also drops the expired retry time and marks the run stale as time advances.
-        #expect(fresh.statusBadge(now: staleNow).text == "Waiting for iPhone")
-        #expect(fresh.attentionSummary(now: staleNow)?.contains("retrying at ") == false)
+        let stale = HealthArchiveSummary(status: decoded, live: live, now: staleNow)
+        #expect(stale.attentionSummary?.contains("retrying at ") == false)
     }
 }

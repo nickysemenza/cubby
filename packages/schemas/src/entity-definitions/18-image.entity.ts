@@ -473,6 +473,7 @@ const entity = defineEntity(
           weight: "evidence",
           selfReporting: false,
           draws: ["view:image-suggestions"],
+          when: { path: "suggestionSnapshot", op: "neq", value: null },
         },
         {
           kind: "relation",

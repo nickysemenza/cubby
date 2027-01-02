@@ -4615,14 +4615,19 @@ test("purchase-repair read reports origin-only redirectOrigin on real host redir
       errorCode: "host_changed",
       redirectOrigin: "https://gateway.example",
     });
-    const activity = await harness.worker.evaluate(async () => {
-      const stored = await chrome.storage.local.get("activity");
-      return (stored["activity"] ?? []) as {
-        title: string;
-        outcome: string;
-        detail: string;
-      }[];
-    });
+    const readActivity = () =>
+      harness.worker.evaluate(async () => {
+        const stored = await chrome.storage.local.get("activity");
+        return (stored["activity"] ?? []) as {
+          title: string;
+          outcome: string;
+          detail: string;
+        }[];
+      });
+    await expect
+      .poll(async () => (await readActivity()).length)
+      .toBeGreaterThan(0);
+    const activity = await readActivity();
     expect(activity[0]).toMatchObject({
       title: "shop.example.com · Order SYN-16",
       outcome: "failed",

@@ -112,6 +112,7 @@ import {
   renderFormattedScalar,
   renderSuggestedListFieldValue,
 } from "./field-value-renderers";
+import { buildFieldCellColumn, renderFieldCell } from "./list-cell-renderer";
 import { listRendererColumns } from "./list-field-renderers";
 
 export {
@@ -799,18 +800,18 @@ function renderEditableField<TRecord extends object>(
   /** A date field folded into a span shows the span text but edits its own value. */
   spanValue?: ReactNode,
 ): ReactNode {
-  const displayField = entityDisplayFields(queryClient, entity, surface).find(
-    (candidate) => candidate.key === field.key,
-  );
   const refusal = classificationFieldRefusal(entity, record, field.key);
   if (refusal) {
+    const readField = entityDisplayFields(queryClient, entity, surface).find(
+      (candidate) => candidate.key === field.key,
+    );
     if (
-      displayField &&
+      readField &&
       classificationFieldDisplayRefusal(entity, record, field.key) === null
     )
       return surface === "detail"
-        ? renderDetailFieldValue(queryClient, entity, record, displayField)
-        : renderCompactFieldValue(queryClient, entity, record, displayField);
+        ? renderDetailFieldValue(queryClient, entity, record, readField)
+        : renderCompactFieldValue(queryClient, entity, record, readField);
     return <NotApplicableField reason={refusal} />;
   }
   const { key, control } = field;
@@ -830,6 +831,9 @@ function renderEditableField<TRecord extends object>(
           : null,
       ) ?? null)
     : value;
+  const displayField = entityDisplayFields(queryClient, entity, surface).find(
+    (candidate) => candidate.key === field.key,
+  );
   const displayed = (rendered: ReactNode) =>
     surface === "detail" && displayField
       ? renderDetailFieldValue(queryClient, entity, record, displayField)
@@ -1183,101 +1187,260 @@ const labelPathColumnMeta = (
   };
 };
 
-function resolveDisplayColumnValueKind(
-  field: ReturnType<typeof orderedListFields>[number],
-  numeric: boolean | undefined,
-): NonNullable<CubbyColumnDef<object, unknown>["meta"]>["valueKind"] {
-  if (isMoneyField(field)) return "money";
-  if (field.reference?.entity === "ledgerParty") return "person";
+function resolveColumnValueKind<TRecord extends object>(
+  field: DisplayField,
+  column: CubbyColumnDef<TRecord, unknown>,
+) {
+  if (isMoneyField(field)) return "money" as const;
+  if (field.reference?.entity === "ledgerParty") return "person" as const;
   if (
     field.kind === "date" ||
     field.kind === "dateRange" ||
     field.display.format === "plainDate"
-  )
-    return "date";
-  if (field.kind === "boolean") return "boolean";
-  if (numeric) return "number";
+  ) {
+    return "date" as const;
+  }
+  if (field.kind === "boolean") return "boolean" as const;
+  if (column.meta?.numeric) return "number" as const;
   if (
     field.control?.kind === "select" ||
     (field.kind === "enum" && field.display.format === null)
-  )
-    return "enum";
-  return "text";
+  ) {
+    return "enum" as const;
+  }
+  return "text" as const;
 }
 
-function wrapColumnCellWithMagnitudeBar<TRecord extends object, TValue>(
-  column: CubbyColumnDef<TRecord, TValue>,
-  columnId: string,
-): CubbyColumnDef<TRecord, TValue>["cell"] {
-  const columnBarMaxima = new WeakMap<readonly unknown[], number>();
-  return (context) => {
-    const flatRows = context.table.getPrePaginatedRowModel().flatRows;
-    let maximum = columnBarMaxima.get(flatRows);
-    if (maximum === undefined) {
-      maximum = flatRows.reduce((max, row) => {
-        const value = row.getValue(columnId);
-        return typeof value === "number" && Number.isFinite(value)
-          ? Math.max(max, Math.abs(value))
-          : max;
-      }, 0);
-      columnBarMaxima.set(flatRows, maximum);
-    }
-    return (
-      <CellMagnitudeBar value={context.getValue()} maximum={maximum}>
-        {flexRender(column.cell, context)}
-      </CellMagnitudeBar>
-    );
-  };
+function buildDateRangeDisplayColumn<TRecord extends object>({
+  queryClient,
+  entity,
+  helper,
+  field,
+  columnId,
+  enableSorting,
+  onSaveField,
+}: {
+  queryClient: QueryClient;
+  entity: Entity;
+  helper: CubbyColumnHelper<TRecord>;
+  field: DisplayField;
+  columnId: string;
+  enableSorting: boolean;
+  onSaveField?: (
+    row: TRecord,
+    field: string,
+    value: EditableFieldValue,
+  ) => Promise<void>;
+}) {
+  const valueOf = (row: TRecord) => readDateRange(row, field);
+  const save =
+    onSaveField && isInlineEditableListField(queryClient, entity, field)
+      ? (row: TRecord, value: CalendarDateRange | null) =>
+          onSaveField(row, field.key, value)
+      : undefined;
+  return createEditableAccessorColumn(
+    helper,
+    (row) => valueOf(row)?.start ?? valueOf(row)?.end ?? null,
+    {
+      id: columnId,
+      header: field.label,
+      enableSorting,
+      meta: {
+        entityColumnRole: "fact",
+        className: "w-80",
+        editsValue: save !== undefined,
+      },
+      renderValue: (row) => renderDateRangeValue(row, field),
+      renderEditable: (row) =>
+        save ? (
+          <EditableDateRangeCell
+            value={valueOf(row)}
+            onSave={(next) => save(row, next)}
+            semantics={field.dateRange?.semantics ?? "period"}
+            renderValue={() => renderDateRangeValue(row, field)}
+          />
+        ) : (
+          renderDateRangeValue(row, field)
+        ),
+    },
+  );
 }
 
-function wrapColumnCellWithGuards<TRecord extends object, TValue>(
-  queryClient: QueryClient,
-  entity: Entity,
-  field: ReturnType<typeof orderedListFields>[number],
-  editsValue: boolean | undefined,
-  renderCell: CubbyColumnDef<TRecord, TValue>["cell"],
-): CubbyColumnDef<TRecord, TValue>["cell"] {
-  return (context) => {
-    const refusal = classificationFieldRefusal(
-      entity,
-      context.row.original,
-      field.key,
-    );
-    if (refusal) {
-      return classificationFieldDisplayRefusal(
-        entity,
-        context.row.original,
-        field.key,
-      ) === null ? (
-        renderCompactFieldValue(
-          queryClient,
-          entity,
-          context.row.original,
-          field,
-          { singleLine: true },
-        )
-      ) : (
-        <NotApplicableField reason={refusal} />
-      );
-    }
-    if (
-      editsValue &&
-      (!canEditListRow(
-        context.table.options.meta?.listActions,
-        context.row.original,
-      ) ||
-        !canEditInlineField(entity, context.row.original, field.key))
-    ) {
-      return renderCompactFieldValue(
-        queryClient,
-        entity,
-        context.row.original,
-        field,
-        { singleLine: true },
-      );
-    }
-    return flexRender(renderCell, context);
+function addNamedRendererColumn<TRecord extends object>({
+  queryClient,
+  entity,
+  helper,
+  field,
+  columnId,
+  namedRenderer,
+  overrides,
+  fieldMeta,
+  defaultEnableSorting,
+  add,
+}: {
+  queryClient: QueryClient;
+  entity: Entity;
+  helper: CubbyColumnHelper<TRecord>;
+  field: DisplayField;
+  columnId: string;
+  namedRenderer: string;
+  overrides?: CubbyColumnCollection<TRecord>;
+  fieldMeta: {
+    entityColumnRole: "fact";
+    provenance: DisplayField["provenance"] | undefined;
+    moneySummary: DisplayField["display"]["summary"];
+    explanation: { entity: Entity; field: string; label: string } | undefined;
   };
+  defaultEnableSorting: boolean;
+  add: <TValue>(column: CubbyColumnDef<TRecord, TValue>) => void;
+}): void {
+  overrides?.visit((column) => {
+    const id =
+      column.id ??
+      ("accessorKey" in column ? String(column.accessorKey) : null);
+    if (id === columnId) {
+      throw new Error(
+        `Manifest and legacy list renderers both claim ${entity}.${field.key}`,
+      );
+    }
+  });
+  const rendered = listRendererColumns(
+    queryClient,
+    entity,
+    namedRenderer,
+    helper,
+  );
+  let count = 0;
+  rendered.visit((column) => {
+    const id =
+      column.id ??
+      ("accessorKey" in column ? String(column.accessorKey) : null);
+    if (id !== columnId) {
+      throw new Error(
+        `List renderer ${namedRenderer} must render ${entity}.${columnId}`,
+      );
+    }
+    count += 1;
+    add({
+      ...column,
+      id: columnId,
+      meta: attachCubbyColumnMeta({
+        ...column.meta,
+        ...fieldMeta,
+        entityColumnRole:
+          column.meta?.entityColumnRole ?? fieldMeta.entityColumnRole,
+      }),
+      header:
+        column.header === undefined ||
+        z.string().safeParse(column.header).success
+          ? field.label
+          : column.header,
+      enableSorting: column.enableSorting ?? defaultEnableSorting,
+    });
+  });
+  if (count !== 1) {
+    throw new Error(
+      `List renderer ${namedRenderer} must produce one column for ${entity}.${field.key}`,
+    );
+  }
+}
+
+function addOverrideColumn<TRecord extends object>({
+  entity,
+  field,
+  columnId,
+  overrides,
+  fieldMeta,
+  defaultEnableSorting,
+  usedOverrides,
+  add,
+}: {
+  entity: Entity;
+  field: DisplayField;
+  columnId: string;
+  overrides?: CubbyColumnCollection<TRecord>;
+  fieldMeta: {
+    entityColumnRole: "fact";
+    provenance: DisplayField["provenance"] | undefined;
+    moneySummary: DisplayField["display"]["summary"];
+    explanation: { entity: Entity; field: string; label: string } | undefined;
+  };
+  defaultEnableSorting: boolean;
+  usedOverrides: Set<string>;
+  add: <TValue>(column: CubbyColumnDef<TRecord, TValue>) => void;
+}): boolean {
+  let overridden = false;
+  overrides?.visit((column) => {
+    const id =
+      column.id ??
+      ("accessorKey" in column ? String(column.accessorKey) : null);
+    if (id !== columnId) return;
+    if (overridden) {
+      throw new Error(`Duplicate display renderer for ${entity}.${field.key}`);
+    }
+    overridden = true;
+    usedOverrides.add(columnId);
+    add({
+      ...column,
+      id: columnId,
+      meta: attachCubbyColumnMeta({
+        ...column.meta,
+        ...fieldMeta,
+      }),
+      header:
+        column.header === undefined ||
+        z.string().safeParse(column.header).success
+          ? field.label
+          : column.header,
+      // Only fills in when the override left its own value unset — a
+      // specialized column that deliberately opts out (or in) keeps that
+      // choice.
+      enableSorting: column.enableSorting ?? defaultEnableSorting,
+    });
+  });
+  return overridden;
+}
+
+function tryBuildFieldCellColumn<TRecord extends object>({
+  queryClient,
+  entity,
+  helper,
+  field,
+  columnId,
+  defaultMeta,
+  enableSorting,
+  onSaveField,
+}: {
+  queryClient: QueryClient;
+  entity: Entity;
+  helper: CubbyColumnHelper<TRecord>;
+  field: DisplayField;
+  columnId: string;
+  defaultMeta: Record<string, unknown>;
+  enableSorting: boolean;
+  onSaveField?: (
+    row: TRecord,
+    field: string,
+    value: EditableFieldValue,
+  ) => Promise<void>;
+}): CubbyColumnDef<TRecord, unknown> | null {
+  const cellSpec = field.display.cell;
+  if (cellSpec === undefined) return null;
+  const isEditableList =
+    onSaveField !== undefined &&
+    field.control !== null &&
+    isInlineEditableListField(queryClient, entity, field);
+  if (isEditableList) return null;
+  return buildFieldCellColumn({
+    queryClient,
+    entity,
+    helper,
+    field,
+    cell: cellSpec,
+    columnId,
+    defaultMeta,
+    enableSorting,
+  });
 }
 
 export function createEntityDisplayColumns<TRecord extends object>(
@@ -1364,68 +1527,110 @@ export function createEntityDisplayColumns<TRecord extends object>(
         ) {
           meta.widthKind = "activity";
         }
-        meta.valueKind = resolveDisplayColumnValueKind(
+        meta.valueKind = resolveColumnValueKind(
           field,
-          column.meta?.numeric,
+          column as CubbyColumnDef<TRecord, unknown>,
         );
         if (column.header === field.label) {
           if (headerForm.short !== field.label)
             meta.shortHeader = headerForm.short;
           if (headerForm.countOf) meta.countOf = headerForm.countOf;
         }
-        const baseCell = field.display.columnBar
-          ? wrapColumnCellWithMagnitudeBar(column, columnId)
-          : column.cell;
-        addColumn({
+        const columnBarMaxima = field.display.columnBar
+          ? new WeakMap<readonly unknown[], number>()
+          : null;
+        const decorated: CubbyColumnDef<TRecord, TValue> = {
           ...column,
           meta,
-          cell: wrapColumnCellWithGuards(
-            queryClient,
+          ...(columnBarMaxima
+            ? {
+                cell: (context) => {
+                  const flatRows =
+                    context.table.getPrePaginatedRowModel().flatRows;
+                  let maximum = columnBarMaxima.get(flatRows);
+                  if (maximum === undefined) {
+                    maximum = flatRows.reduce((max, row) => {
+                      const value = row.getValue(columnId);
+                      return typeof value === "number" && Number.isFinite(value)
+                        ? Math.max(max, Math.abs(value))
+                        : max;
+                    }, 0);
+                    columnBarMaxima.set(flatRows, maximum);
+                  }
+                  return (
+                    <CellMagnitudeBar
+                      value={context.getValue()}
+                      maximum={maximum}
+                    >
+                      {flexRender(column.cell, context)}
+                    </CellMagnitudeBar>
+                  );
+                },
+              }
+            : {}),
+        };
+        const renderCell = decorated.cell;
+        decorated.cell = (context) => {
+          const refusal = classificationFieldRefusal(
             entity,
-            field,
-            meta.editsValue,
-            baseCell,
-          ),
-        });
+            context.row.original,
+            field.key,
+          );
+          if (refusal)
+            return classificationFieldDisplayRefusal(
+              entity,
+              context.row.original,
+              field.key,
+            ) === null ? (
+              renderCompactFieldValue(
+                queryClient,
+                entity,
+                context.row.original,
+                field,
+                {
+                  singleLine: true,
+                },
+              )
+            ) : (
+              <NotApplicableField reason={refusal} />
+            );
+          if (
+            meta.editsValue &&
+            (!canEditListRow(
+              context.table.options.meta?.listActions,
+              context.row.original,
+            ) ||
+              !canEditInlineField(entity, context.row.original, field.key))
+          ) {
+            return renderCompactFieldValue(
+              queryClient,
+              entity,
+              context.row.original,
+              field,
+              {
+                singleLine: true,
+              },
+            );
+          }
+          return flexRender(renderCell, context);
+        };
+        addColumn(decorated);
       };
       const isIdentityField = field.readKey === titleField;
       // The standard-column pipeline owns the one canonical identity lane; an
       // override claiming it fails below as undeclared.
       if (isIdentityField) continue;
       if (field.kind === "dateRange") {
-        const valueOf = (row: TRecord) => readDateRange(row, field);
-        const save =
-          onSaveField && isInlineEditableListField(queryClient, entity, field)
-            ? (row: TRecord, value: CalendarDateRange | null) =>
-                onSaveField(row, field.key, value)
-            : undefined;
         add(
-          createEditableAccessorColumn(
+          buildDateRangeDisplayColumn({
+            queryClient,
+            entity,
             helper,
-            (row) => valueOf(row)?.start ?? valueOf(row)?.end ?? null,
-            {
-              id: columnId,
-              header: field.label,
-              enableSorting: sortableColumnIds.includes(columnId),
-              meta: {
-                entityColumnRole: "fact",
-                className: "w-80",
-                editsValue: save !== undefined,
-              },
-              renderValue: (row) => renderDateRangeValue(row, field),
-              renderEditable: (row) =>
-                save ? (
-                  <EditableDateRangeCell
-                    value={valueOf(row)}
-                    onSave={(next) => save(row, next)}
-                    semantics={field.dateRange?.semantics ?? "period"}
-                    renderValue={() => renderDateRangeValue(row, field)}
-                  />
-                ) : (
-                  renderDateRangeValue(row, field)
-                ),
-            },
-          ),
+            field,
+            columnId,
+            enableSorting: sortableColumnIds.includes(columnId),
+            onSaveField,
+          }),
         );
         continue;
       }
@@ -1435,86 +1640,50 @@ export function createEntityDisplayColumns<TRecord extends object>(
       const namedRenderer = field.display.renderer?.list ?? null;
       if (field.display.standard && namedRenderer === null) continue;
       const defaultEnableSorting = sortableColumnIds.includes(columnId);
-      const addCustomColumn = <TValue,>(
-        column: CubbyColumnDef<TRecord, TValue>,
-        preserveColumnRole: boolean,
-      ) => {
-        add({
-          ...column,
-          id: columnId,
-          meta: attachCubbyColumnMeta({
-            ...column.meta,
-            ...fieldMeta,
-            ...(preserveColumnRole
-              ? {
-                  entityColumnRole:
-                    column.meta?.entityColumnRole ?? fieldMeta.entityColumnRole,
-                }
-              : {}),
-          }),
-          header:
-            column.header === undefined ||
-            z.string().safeParse(column.header).success
-              ? field.label
-              : column.header,
-          // Only fills in when the column left its own value unset — a
-          // specialized column that deliberately opts out (or in) keeps that
-          // choice.
-          enableSorting: column.enableSorting ?? defaultEnableSorting,
-        });
-      };
       if (namedRenderer !== null) {
-        overrides?.visit((column) => {
-          const id =
-            column.id ??
-            ("accessorKey" in column ? String(column.accessorKey) : null);
-          if (id === columnId) {
-            throw new Error(
-              `Manifest and legacy list renderers both claim ${entity}.${field.key}`,
-            );
-          }
-        });
-        const rendered = listRendererColumns(
+        addNamedRendererColumn({
           queryClient,
           entity,
-          namedRenderer,
           helper,
-        );
-        let count = 0;
-        rendered.visit((column) => {
-          const id =
-            column.id ??
-            ("accessorKey" in column ? String(column.accessorKey) : null);
-          if (id !== columnId) {
-            throw new Error(
-              `List renderer ${namedRenderer} must render ${entity}.${columnId}`,
-            );
-          }
-          count += 1;
-          addCustomColumn(column, true);
+          field,
+          columnId,
+          namedRenderer,
+          overrides,
+          fieldMeta,
+          defaultEnableSorting,
+          add,
         });
-        if (count !== 1) {
-          throw new Error(
-            `List renderer ${namedRenderer} must produce one column for ${entity}.${field.key}`,
-          );
-        }
         continue;
       }
-      let overridden = false;
-      overrides?.visit((column) => {
-        const id =
-          column.id ??
-          ("accessorKey" in column ? String(column.accessorKey) : null);
-        if (id !== columnId) return;
-        if (overridden)
-          throw new Error(
-            `Duplicate display renderer for ${entity}.${field.key}`,
-          );
-        overridden = true;
-        usedOverrides.add(columnId);
-        addCustomColumn(column, false);
+      if (
+        addOverrideColumn({
+          entity,
+          field,
+          columnId,
+          overrides,
+          fieldMeta,
+          defaultEnableSorting,
+          usedOverrides,
+          add,
+        })
+      ) {
+        continue;
+      }
+      const cellSpec = field.display.cell;
+      const cellColumn = tryBuildFieldCellColumn({
+        queryClient,
+        entity,
+        helper,
+        field,
+        columnId,
+        defaultMeta,
+        enableSorting: defaultEnableSorting,
+        onSaveField,
       });
-      if (overridden) continue;
+      if (cellColumn !== null) {
+        add(cellColumn);
+        continue;
+      }
       const save = (row: TRecord, value: EditableFieldValue) =>
         onSaveField?.(row, field.key, value) ?? Promise.resolve();
       const referenceEditable =
@@ -1675,11 +1844,14 @@ export function createEntityDisplayColumns<TRecord extends object>(
               ...defaultMeta,
               editsValue: true,
               numeric: control.kind === "number" ? true : undefined,
+              ...(cellSpec?.kind === "code" ? { mono: true, code: true } : {}),
             },
             renderValue: (row) =>
-              renderCompactFieldValue(queryClient, entity, row, field, {
-                singleLine: true,
-              }),
+              cellSpec !== undefined
+                ? renderFieldCell(queryClient, entity, row, field, cellSpec)
+                : renderCompactFieldValue(queryClient, entity, row, field, {
+                    singleLine: true,
+                  }),
             renderEditable: (row) =>
               renderEditableField(
                 queryClient,

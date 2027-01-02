@@ -53,7 +53,6 @@ package final class FieldInspection: Identifiable {
     private(set) var isLoading = false
 
     // What the reader has selected or typed.
-    var checkFilter = QualityCheckFilter.all
     var check = MarkSelection()
     var evidenceQuery = ""
     var showsTechnicalDetails = false

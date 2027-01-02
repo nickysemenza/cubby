@@ -16,17 +16,14 @@ import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider"
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
 import { useActorOperationScope } from "~/integrations/tanstack-query/use-actor-operation-scope";
-import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
 import { authClient } from "~/lib/auth-client";
 import { recoverFromStaleAsset } from "~/lib/deploy-recovery";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { useAppViewportBounds } from "~/lib/hooks/use-virtual-keyboard";
 import {
   isNativeWorkspacePage,
   NativeWorkspaceBridge,
-  useHostedRecordsPage,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
 import { parseSeededUserId, seedClientSession } from "~/lib/session-seed";
@@ -142,14 +139,9 @@ function RootShell() {
               id={mainContentId}
               tabIndex={-1}
               data-native-workspace
-              className={
-                nativeWorkspaceParam === "records"
-                  ? "min-h-dvh w-full min-w-0 bg-canvas pt-(--app-chrome-top) pr-[env(safe-area-inset-right)] pb-[calc(var(--app-chrome-bottom)+1rem)] pl-[env(safe-area-inset-left)] [--app-chrome-bottom:env(safe-area-inset-bottom)] [--app-chrome-top:env(safe-area-inset-top)] md:pb-(--app-chrome-bottom)"
-                  : "w-full min-w-0 [--app-chrome-bottom:0px] [--app-chrome-top:0px]"
-              }
+              className="w-full min-w-0 [--app-chrome-bottom:0px] [--app-chrome-top:0px]"
             >
               <NativeWorkspaceBridge />
-              {nativeWorkspaceParam === "records" && <HostedRecordsPage />}
               {!nativeAuth && routeContent}
             </main>
           ) : workspace ? (
@@ -199,19 +191,6 @@ function RootShell() {
       </Provider>
     </TooltipProvider>
   );
-}
-
-/** The ordinary shell's sheet bounds above the keyboard and live household
- * changes, plus the page opens and reports native relies on. */
-function HostedRecordsPage() {
-  useAppViewportBounds();
-  // Subscribing before the first read would answer it with a second one.
-  return useHostedRecordsPage() ? <DatabaseChanges /> : null;
-}
-
-function DatabaseChanges() {
-  useDatabaseChanges();
-  return null;
 }
 
 type CommandMenuHandle = { open: () => void };

@@ -240,8 +240,10 @@ struct RecordStoryTests {
     func purchaseTabsReuseThePlannedSectionsAndKeepReceivingMounted() {
         typealias Purchase = RecordPageTabs.Purchase
         let page = EntityCatalog[.purchase].presentation.page
+        let presentation = NativeDetailPresentation.testProjection(for: page, can: { _ in true })
         let plan = DetailPagePlanner.plan(
-            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true })
+            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true },
+            presentation: presentation)
         let overview = Purchase.drawn(plan, page: page, tab: .overview)
         let payment = Purchase.drawn(plan, page: page, tab: .payment)
         let evidence = Purchase.drawn(plan, page: page, tab: .evidence)
@@ -254,7 +256,8 @@ struct RecordStoryTests {
         #expect(changes.first { $0.id == "activity" }?.hidden == false)
 
         let emptyActivityPlan = DetailPagePlanner.plan(
-            page: page, actions: [], loadOf: { $0 == "activity" ? .empty : .ready() }, can: { _ in true })
+            page: page, actions: [], loadOf: { $0 == "activity" ? .empty : .ready() }, can: { _ in true },
+            presentation: presentation)
         let emptyChanges = Purchase.drawn(emptyActivityPlan, page: page, tab: .changes)
         #expect(emptyChanges.first { $0.id == "activity" }?.hidden == false)
     }

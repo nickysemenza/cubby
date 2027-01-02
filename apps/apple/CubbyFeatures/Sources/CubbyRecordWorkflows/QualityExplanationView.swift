@@ -4,242 +4,55 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// Which counted checks the breakdown lists. Diagnostics sit outside the score and the filter.
-enum QualityCheckFilter: String, CaseIterable {
-    case all = "All"
-    case missing = "Missing"
-    case passed = "Passed"
-    case exempt = "Exempt"
-
-    func admits(_ check: ExplainedQualityCheck) -> Bool {
-        switch self {
-        case .all: true
-        case .missing: check.state == .gap
-        case .passed: check.state == .satisfied
-        case .exempt: check.state == .excepted
-        }
-    }
-}
-
-/// How a quality score is made: the score and its denominator, one segment per counted check, then
-/// each check's contribution with open ones first. Picking a segment opens its row and the other
-/// way round. Diagnostics are listed apart because they never move the score.
-struct QualityExplanationView: View {
+/// Interactive exception controls and live spending-category review paired with the server's
+/// `explanation.blocks` checklists. Score, gate banners, tier grouping, and check wording come
+/// from `explanation.blocks`.
+struct QualityExceptionControlsSection: View {
     let breakdown: QualityBreakdown
     /// The record's live checks when the breakdown is an older publication; nil means the
     /// breakdown is itself current.
     let currentControls: [ExplainedQualityCheck]?
     @Bindable var inspection: FieldInspection
 
-    private var quality: QualityScore { QualityScore(breakdown: breakdown) }
-    private var counted: [ExplainedQualityCheck] {
-        breakdown.checks.filter(\.counts).sorted { $0.exceptionRank < $1.exceptionRank }
-    }
-    private var defects: [ExplainedQualityCheck] {
-        breakdown.checks.filter { !$0.counts }.sorted { $0.exceptionRank < $1.exceptionRank }
-    }
-    private var openDefects: [ExplainedQualityCheck] {
-        defects.filter { $0.state == .gap }
-    }
-    private var openEssential: [ExplainedQualityCheck] {
-        counted.filter { $0.state == .gap && $0.isEssential }
-    }
-    private var isHalved: Bool {
-        breakdown.scoreHalved == true || !openEssential.isEmpty
-    }
-    private var isCappedByWaiver: Bool {
-        !isHalved && openDefects.isEmpty
-            && (breakdown.scoreCap == 99
-                || (breakdown.status == .completeWithExceptions && breakdown.score == 99))
+    private var interactiveChecks: [ExplainedQualityCheck] {
+        breakdown.checks.filter { check in
+            let live = control(for: check)
+            let hasExceptionControl =
+                check.exception != nil
+                || (live != nil && check.state == .gap && !(live?.exceptionReasons.isEmpty ?? true))
+            let hasCategoryReview =
+                inspection.allowsActions && inspection.subject.entity == .expense
+                && inspection.explanation?.currentQualityValues?.contains(where: {
+                    $0.check == check.check && $0.field == "spendingCategoryId"
+                }) == true
+            return hasExceptionControl || hasCategoryReview
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            score
-            gateBanner
-            if !quality.segments.isEmpty {
-                SegmentedScoreBar(
-                    segments: quality.segments, label: "Quality checks", selection: $inspection.check)
-                readout
-            }
-            if breakdown.checks.isEmpty {
-                Text(breakdown.summary).font(.callout.monospacedDigit())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !counted.isEmpty { countedChecks }
-            if !defects.isEmpty { defectGates }
-        }
-        .onChange(of: inspection.check.locked) { _, picked in
-            // A picked segment always has its row on screen.
-            guard let check = breakdown.checks.first(where: { $0.check == picked }),
-                !inspection.checkFilter.admits(check)
-            else { return }
-            inspection.checkFilter = .all
-        }
-    }
-
-    private var scoreTone: Color {
-        if breakdown.status == .defect { return CubbyTokens.destructive }
-        if isHalved || (quality.score.map { $0 < 60 } ?? false) { return CubbyTokens.urgency }
-        if breakdown.status == .complete { return CubbyTokens.positive }
-        return CubbyTokens.foreground
-    }
-
-    private var score: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            if quality.score != nil {
-                Text("\(quality.figure)/100").font(.cubbyTitle.monospacedDigit())
-                    .foregroundStyle(scoreTone)
-            } else {
-                Text(breakdown.exempt > 0 ? "All exempt" : "Not assessed").font(.cubbyTitle)
-            }
-            if let status = quality.statusLabel {
-                Text(status).font(.callout.weight(.medium))
-                    .foregroundStyle(
-                        breakdown.status == .defect
-                            ? CubbyTokens.destructive
-                            : isHalved
-                                ? CubbyTokens.urgency
-                                : breakdown.status == .complete
-                                    ? CubbyTokens.graphiteSecondary : CubbyTokens.warningInk
-                    )
-            }
-            Spacer(minLength: 0)
-            Text([quality.fraction, quality.exemptText].compactMap { $0 }.joined(separator: " · "))
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(quality.spoken)
-    }
-
-    @ViewBuilder private var gateBanner: some View {
-        if !openDefects.isEmpty {
-            banner(
-                leading: "Problem: \(openDefects.map(\.label).joined(separator: ", "))",
-                trailing: "Band → Problem",
-                ink: CubbyTokens.destructive,
-                fill: CubbyTokens.destructiveSurface)
-        } else if isHalved, quality.counted > 0 {
-            let eq = quality.rawPct.map { "\($0) × ½ = \(quality.figure)" } ?? "×½"
-            banner(
-                leading:
-                    "Essential check open: \(openEssential.map(\.label).joined(separator: ", ")) — score halved",
-                trailing: eq,
-                ink: CubbyTokens.urgency,
-                fill: CubbyTokens.urgencySurface)
-        } else if isCappedByWaiver {
-            banner(
-                leading:
-                    "Capped at 99: \(ValueFormat.count(breakdown.exempt)) accepted \(breakdown.exempt == 1 ? "exception" : "exceptions")",
-                trailing: "Max 99",
-                ink: CubbyTokens.foreground,
-                fill: CubbyTokens.hairline.opacity(0.45))
-        }
-    }
-
-    private func banner(leading: String, trailing: String, ink: Color, fill: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Text(leading).font(.caption).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Text(trailing).font(.caption.monospacedDigit().weight(.medium))
-        }
-        .foregroundStyle(ink)
-        .padding(.horizontal, CubbyTokens.Space.sm)
-        .padding(.vertical, CubbyTokens.Space.xs)
-        .background(fill, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous))
-    }
-
-    /// The picked check's share, or the weighted total. One line either way, so picking
-    /// never moves the rows beneath.
-    private var readout: some View {
-        Group {
-            if let check = breakdown.checks.first(where: { $0.check == inspection.check.active }) {
-                Text("\(check.label) · \(CheckOutcome(check).label) · \(contribution(check))")
-                    .foregroundStyle(CubbyTokens.foreground)
-            } else if quality.counted > 0 {
-                let earned = ValueFormat.count(quality.earnedWeight)
-                let total = ValueFormat.count(quality.totalWeight)
-                Text("\(quality.fraction ?? "") checks passed · \(earned)/\(total) weight")
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-            } else {
-                Text("No check counts toward a score.").foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
-        }
-        .font(.caption.monospacedDigit())
-        .lineLimit(1)
-    }
-
-    @ViewBuilder private var countedChecks: some View {
-        let options = QualityCheckFilter.allCases.map { filter in
-            let count = counted.filter(filter.admits).count
-            return (value: filter, label: "\(filter.rawValue) \(ValueFormat.count(count))")
-        }
-        ChoiceStrip("Filter checks", selection: $inspection.checkFilter, options: options)
-        let visible = counted.filter(inspection.checkFilter.admits)
-        if visible.isEmpty {
-            Text("No checks in this view.").foregroundStyle(CubbyTokens.graphiteSecondary)
-        } else {
-            let groups: [(key: Int, title: String, items: [ExplainedQualityCheck])] = [
-                (0, "Essential · 3× weight · halves score if open", visible.filter { $0.tierBucket == 0 }),
-                (1, "Core · 2× weight", visible.filter { $0.tierBucket == 1 }),
-                (2, "Polish · 1× weight", visible.filter { $0.tierBucket == 2 }),
-            ].filter { !$0.items.isEmpty }
+        if !interactiveChecks.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                ForEach(groups, id: \.key) { group in
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            CubbySectionHeader(group.title, style: .inspector)
-                            Spacer(minLength: 0)
-                            let passedCount = group.items.filter { $0.state == .satisfied }.count
-                            Text("\(ValueFormat.count(passedCount))/\(ValueFormat.count(group.items.count))")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                CubbySectionHeader("Exceptions & review", style: .inspector)
+                ForEach(interactiveChecks, id: \.check) { check in
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(check.label)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(CubbyTokens.foreground)
+                        if let reading = inspection.explanation?.currentQualityValues?.first(where: {
+                            $0.check == check.check
+                        }) {
+                            CurrentCheckValue(reading: reading, inspection: inspection, expanded: true)
                         }
-                        ForEach(group.items, id: \.check) { row($0) }
+                        if let shown = control(for: check) ?? (check.exception == nil ? nil : check) {
+                            QualityExceptionControl(
+                                check: shown, allowsActions: control(for: check) != nil,
+                                inspection: inspection)
+                        }
                     }
+                    .padding(.vertical, CubbyTokens.Space.xs)
                 }
             }
         }
-    }
-
-    @ViewBuilder private var defectGates: some View {
-        if openDefects.isEmpty {
-            DisclosureGroup(
-                "Problem checks · 0 pts · All clean (\(ValueFormat.count(defects.count)))"
-            ) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(defects, id: \.check) { row($0) }
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                CubbySectionHeader("Problem checks · 0 pts", style: .inspector)
-                ForEach(defects, id: \.check) { row($0) }
-            }
-        }
-    }
-
-    private func scoreState(for check: ExplainedQualityCheck) -> ScoreSegment.State? {
-        check.counts
-            ? check.scoreState
-            : (check.kind == .defect && check.state == .gap ? .defect : nil)
-    }
-
-    private func contribution(_ check: ExplainedQualityCheck) -> String {
-        ScorePoints.contribution(
-            scoreState(for: check), weight: check.weight, totalWeight: quality.totalWeight)
-    }
-
-    private func row(_ check: ExplainedQualityCheck) -> some View {
-        QualityCheckRow(
-            check: check,
-            contribution: contribution(check),
-            spoken: ScorePoints.spoken(
-                scoreState(for: check), weight: check.weight, totalWeight: quality.totalWeight),
-            control: control(for: check), inspection: inspection)
     }
 
     /// Exception actions follow the live check; one that no longer exists offers none.
@@ -247,6 +60,42 @@ struct QualityExplanationView: View {
         guard inspection.allowsActions else { return nil }
         guard let currentControls else { return check }
         return currentControls.first { $0.check == check.check }
+    }
+}
+
+/// Minimal legacy fallback when talking to an older server without `explanation.blocks`.
+struct QualityExplanationView: View {
+    let breakdown: QualityBreakdown
+    let currentControls: [ExplainedQualityCheck]?
+    @Bindable var inspection: FieldInspection
+
+    private var quality: QualityScore { QualityScore(breakdown: breakdown) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                if quality.score != nil {
+                    Text("\(quality.figure)/100").font(.cubbyTitle.monospacedDigit())
+                } else {
+                    Text(breakdown.exempt > 0 ? "All exempt" : "Not assessed").font(.cubbyTitle)
+                }
+                if let status = quality.statusLabel {
+                    Text(status).font(.callout.weight(.medium))
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                Spacer(minLength: 0)
+            }
+            if !breakdown.summary.isEmpty {
+                Text(breakdown.summary)
+                    .font(.callout.monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(breakdown.checks, id: \.check) { check in
+                CheckOutcomeRow(label: check.label, outcome: CheckOutcome(check))
+            }
+            QualityExceptionControlsSection(
+                breakdown: breakdown, currentControls: currentControls, inspection: inspection)
+        }
     }
 }
 
@@ -274,71 +123,6 @@ struct CurrentQualityControls: View {
                 }
             }
         }
-    }
-}
-
-/// One check: state and contribution on an aligned line; what it means, its exception and its
-/// identifiers once picked. An open check always says what is missing.
-private struct QualityCheckRow: View {
-    let check: ExplainedQualityCheck
-    let contribution: String
-    let spoken: String
-    let control: ExplainedQualityCheck?
-    @Bindable var inspection: FieldInspection
-
-    private var picked: Bool { inspection.check.active == check.check }
-    private var isOpen: Bool { inspection.check.locked == check.check }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Button {
-                inspection.check.toggle(check.check)
-            } label: {
-                heading
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(check.label), \(CheckOutcome(check).label), \(spoken)")
-            .accessibilityHint(isOpen ? "Hides the details" : "Shows the details")
-            .accessibilityAddTraits(isOpen ? .isSelected : [])
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                if let reading = inspection.explanation?.currentQualityValues?.first(where: {
-                    $0.check == check.check
-                }) {
-                    CurrentCheckValue(reading: reading, inspection: inspection, expanded: isOpen)
-                }
-                if isOpen {
-                    Text(check.description).font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if isOpen, let shown = control ?? (check.exception == nil ? nil : check) {
-                    QualityExceptionControl(
-                        check: shown, allowsActions: control != nil, inspection: inspection)
-                }
-                if isOpen {
-                    Text("\(check.weightLabel) · \(check.facet) · \(check.check)")
-                        .font(.caption.monospaced()).textSelection(.enabled)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-            }
-            .padding(.leading, CubbyTokens.Space.xl)
-        }
-        .padding(.vertical, CubbyTokens.Space.xs)
-        .padding(.horizontal, CubbyTokens.Space.xs)
-        .background(picked ? CubbyTokens.interaction.opacity(0.1) : .clear)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(CubbyTokens.hairline).frame(height: CubbyTokens.hairlineWidth)
-        }
-        .onHover { inside in
-            // Reading a row points at its segment, as the segment points at its row.
-            inspection.check.preview(inside ? check.check : nil)
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var heading: some View {
-        CheckOutcomeRow(label: check.label, outcome: CheckOutcome(check), points: contribution)
-            .frame(minHeight: CubbyTokens.hitTarget)
-            .contentShape(Rectangle())
     }
 }
 

@@ -693,6 +693,32 @@ export const setImagePerceptualHashes = async (
   });
 };
 
+/**
+ * Persist a Worker-computed perceptual hash only while the live uploaded image
+ * row still has `perceptualHash IS NULL`, so a client-supplied Apple hash (or
+ * an earlier repair write) is never overwritten.
+ */
+export async function setImagePerceptualHashIfMissing(
+  db: Database | DrizzleTransaction,
+  imageId: ImageId,
+  perceptualHash: string,
+): Promise<boolean> {
+  const updated = await unwrapDb(db)
+    .update(image)
+    .set({ perceptualHash })
+    .where(
+      and(
+        eq(image.id, imageId),
+        eq(image.status, "UPLOADED"),
+        notDeleted(image),
+        displayableImageWhere,
+        isNull(image.perceptualHash),
+      ),
+    )
+    .returning({ id: image.id });
+  return updated.length > 0;
+}
+
 type NamedSubject = { name: string; shortcode: string; deletedAt: Date | null };
 
 /**
@@ -2481,6 +2507,7 @@ export interface ImageMetadataExtractionRow {
   key: string;
   contentType: string;
   sourceRevision: string;
+  perceptualHash?: string | null;
 }
 
 type ImageMetadataCursor = { createdAt: string; id: string };
@@ -2506,6 +2533,7 @@ export async function selectImagesForMetadataExtraction(
       id: image.id,
       key: image.key,
       contentType: image.contentType,
+      perceptualHash: image.perceptualHash,
       sourceRevision: sql<string>`to_char(${image.updatedAt},'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       createdAt: sql<string>`${image.createdAt}::text`,
     })
@@ -2641,6 +2669,7 @@ export async function getImageMetadataExtractionRow(
       id: image.id,
       key: image.key,
       contentType: image.contentType,
+      perceptualHash: image.perceptualHash,
       updatedAt: image.updatedAt,
     })
     .from(image)

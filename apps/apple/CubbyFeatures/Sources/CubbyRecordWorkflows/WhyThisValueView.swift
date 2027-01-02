@@ -213,9 +213,24 @@ package struct WhyThisValueView: View {
     @Environment(AppModel.self) private var appModel
     @State private var editor: EditorRequest?
 
-    private struct EditorRequest: Identifiable, Hashable {
+    struct EditorRequest: Identifiable, Hashable {
+        let initialField: String?
         let action: ResolutionActionRequest?
-        var id: String { action?.id ?? "set" }
+        let stagePatch: StagePatchAction?
+
+        var id: String {
+            if let stagePatch {
+                return "stagePatch:\(stagePatch.field):\(stagePatch.mode.rawValue)"
+            }
+            return action?.id ?? "set:\(initialField ?? "")"
+        }
+    }
+
+    /// Maps a server `StagePatchAction` to an editor staging request. Never performs an immediate
+    /// server write: Save inside `EntityEditorSheet` remains the only write.
+    static func editorRequest(for stagePatch: StagePatchAction) -> EditorRequest? {
+        if case .unrecognized = stagePatch.mode { return nil }
+        return EditorRequest(initialField: stagePatch.field, action: nil, stagePatch: stagePatch)
     }
 
     private var inspection: FieldInspection { trail.current }
@@ -270,7 +285,10 @@ package struct WhyThisValueView: View {
         }
         .sheet(item: $editor) { request in
             EntityEditorSheet(
-                key: subject.entity, mode: .update(id: subject.id), resolutionAction: request.action,
+                key: subject.entity, mode: .update(id: subject.id),
+                initialField: request.initialField,
+                resolutionAction: request.action,
+                stagePatch: request.stagePatch,
                 // The mutation refreshes the explanation with the rest of the record.
                 onSaved: { _ in appModel.recordEntityMutation(keys: [subject.entity]) })
         }
@@ -380,114 +398,6 @@ package struct WhyThisValueView: View {
         }
     }
 
-    /// One line naming who set a suggested field's value, or the policy for an unset one.
-    /// Predictions themselves render separately in `ReviewPredictionCard`.
-    static func originLine(_ origin: FieldOrigin, envelope: FieldEnvelope? = nil) -> String? {
-        let when = origin.at.map { " · \(DatePresentation.format($0, as: .monthDay))" } ?? ""
-        if origin.released { return "You let Cubby decide\(when)" }
-        switch origin.holder {
-        case .cubby:
-            let sure = origin.confidence.map { " · \(Int(($0 * 100).rounded()))% sure" } ?? ""
-            return "Set by Cubby\(when)\(sure)"
-        case .person:
-            if let kept = origin.keptAt {
-                return "Set by Cubby · kept by you \(DatePresentation.format(kept, as: .monthDay))"
-            }
-            switch origin.writer?.kind {
-            case .agent?: return "Set by an agent\(when)"
-            case .import?: return "Set by an import\(when)"
-            case .member?: return "Set by \(origin.writer?.name ?? "you")\(when)"
-            default: return "Set here"
-            }
-        case .open:
-            // An inherited or default value is already resolved and explained by the ledger.
-            if envelope?.effectiveValue != nil { return nil }
-            guard origin.guess != nil else { return "Not set." }
-            switch origin.apply {
-            case .auto:
-                return "Not set. Saves automatically at 85% confidence."
-            case .review:
-                return "Not set. Predictions wait for review."
-            case .offer:
-                return "Not set. Predictions are offered in the picker."
-            case .unrecognized:
-                return "Not set."
-            }
-        case .unrecognized:
-            return nil
-        }
-    }
-
-    struct ReviewPrediction: Equatable {
-        enum DisplayValue: Equatable {
-            case reference(entity: EntityKey, id: String, label: String?)
-            case text(String)
-        }
-
-        let heading: String
-        let displayValue: DisplayValue
-        let metadata: [String]
-        let run: String?
-
-        init(
-            heading: String, displayValue: DisplayValue, metadata: [String], run: String? = nil
-        ) {
-            self.heading = heading
-            self.displayValue = displayValue
-            self.metadata = metadata
-            self.run = run
-        }
-    }
-
-    /// Extracts Cubby's separate prediction from `origin.guess` (including under direct saved
-    /// overrides) without exposing raw IDs or hashes.
-    static func reviewPrediction(
-        _ origin: FieldOrigin,
-        field: FieldDescriptor,
-        surface: String = "detail",
-        sources: [FieldExplanationSource] = [],
-        resolutionEvidence: FieldExplanationOutputResolutionEvidence? = nil,
-        referenceName: (EntityKey, String) -> String? = { _, _ in nil }
-    ) -> ReviewPrediction? {
-        guard let guess = origin.guess else { return nil }
-        guard let value = guess.value.stringValue, !value.isEmpty else { return nil }
-        let displayValue: ReviewPrediction.DisplayValue
-        if let reference = field.reference {
-            if EntityCatalog.descriptor(forShortcode: value)?.key == reference.entity {
-                let name =
-                    resolvedSourceName(value, in: sources, evidence: resolutionEvidence)
-                    ?? referenceName(reference.entity, value)
-                displayValue = .reference(entity: reference.entity, id: value, label: name)
-            } else {
-                displayValue = .text(EntityCatalog[reference.entity].linkedRecordLabel)
-            }
-        } else {
-            guard UUID(uuidString: value) == nil else { return nil }
-            let formatted =
-                EntityFieldValue.text(in: .object([field.key: guess.value]), field: field, surface: surface)
-                ?? EntityFieldValue.text(guess.value, field: field)
-            displayValue = .text(formatted ?? value)
-        }
-        var metadata: [String] = []
-        if let date = guess.predictedAt {
-            metadata.append(DatePresentation.format(date, as: .monthDay))
-        }
-        if let model = guess.model {
-            metadata.append(model)
-        }
-        if guess.unscored != true, guess.confidence.isFinite, (0...1).contains(guess.confidence) {
-            metadata.append("\(Int((guess.confidence * 100).rounded()))% sure")
-        }
-        let run = guess.run.flatMap { code in
-            EntityCatalog.descriptor(forShortcode: code)?.key == .run ? code : nil
-        }
-        return ReviewPrediction(
-            heading: origin.apply == .review ? "Review prediction" : "Prediction",
-            displayValue: displayValue,
-            metadata: metadata,
-            run: run)
-    }
-
     /// Filter out null source entries that only repeat the deciding inherited/default source.
     static func visibleSources(
         _ sources: [FieldExplanationSource], envelope: FieldEnvelope?
@@ -537,32 +447,168 @@ package struct WhyThisValueView: View {
         }
     }
 
+    private func stage(_ action: StagePatchAction) {
+        guard allowsActions, subject.entity.nativeActions.contains(.update),
+            let request = Self.editorRequest(for: action)
+        else { return }
+        editor = request
+    }
+
+    /// Supplementary evidence that `explanation.blocks` does not already project (multi-branch
+    /// `resolutionEvidence.contributors`, omitted resolution chains, non-allocation `sources`, and
+    /// `"Published evidence"` for `dataQuality`).
+    struct BlockSupplement {
+        let showsPublishedEvidenceDisclosure: Bool
+        let evidence: FieldExplanationOutputResolutionEvidence?
+        let includesPrimaryChain: Bool
+        let allocationShares: [AllocationShare]
+        let sources: [FieldExplanationSource]
+
+        var hasContent: Bool {
+            evidence != nil || !sources.isEmpty
+        }
+    }
+
+    static func blockSupplement(
+        for explanation: FieldExplanationOutput,
+        blocks: [ReportBlock],
+        envelope: FieldEnvelope?
+    ) -> BlockSupplement {
+        let evidence: FieldExplanationOutputResolutionEvidence? =
+            if case .value(.some(let resolved)) = explanation.resolutionEvidence {
+                resolved
+            } else {
+                nil
+            }
+        let filteredSources = visibleSources(explanation.sources, envelope: envelope)
+        let allocationShares = allocationShares(in: filteredSources)
+        let recordBlocks: [ReportRecordsBlock] = blocks.compactMap { block in
+            if case .records(let records) = block { return records }
+            return nil
+        }
+
+        if explanation.qualityBreakdown != nil {
+            let showsAllocationSummary =
+                evidence.map { showsAllocationSummary(evidence: $0, shares: allocationShares) } ?? false
+            let remaining = remainingSources(
+                from: filteredSources,
+                displayedShares: showsAllocationSummary ? allocationShares : [])
+            return BlockSupplement(
+                showsPublishedEvidenceDisclosure: true,
+                evidence: evidence,
+                includesPrimaryChain: true,
+                allocationShares: showsAllocationSummary ? allocationShares : [],
+                sources: remaining)
+        }
+
+        let nonAllocationSources = filteredSources.filter { source in
+            let isShareLabel =
+                source.label == "Category share" || source.label == "Unclassified share"
+            return !isShareLabel || source.value.objectValue == nil
+        }
+
+        let blocksIncludePrimaryChain: Bool = {
+            guard let evidence, !evidence.chain.rows.isEmpty else { return false }
+            return recordBlocks.contains { block in
+                !block.rows.isEmpty
+                    && ((evidence.chain.key != nil && block.key == evidence.chain.key)
+                        || (block.title == evidence.chain.title
+                            && block.rows.count == evidence.chain.rows.count))
+            }
+        }()
+
+        let hasContributors = !(evidence?.contributors?.isEmpty ?? true)
+        let needsPrimaryChain = evidence.map { !$0.chain.rows.isEmpty && !blocksIncludePrimaryChain } ?? false
+        let supplementaryEvidence: FieldExplanationOutputResolutionEvidence? =
+            if let evidence, hasContributors || needsPrimaryChain {
+                evidence
+            } else {
+                nil
+            }
+
+        return BlockSupplement(
+            showsPublishedEvidenceDisclosure: false,
+            evidence: supplementaryEvidence,
+            includesPrimaryChain: !blocksIncludePrimaryChain,
+            allocationShares: [],
+            sources: nonAllocationSources)
+    }
+
     @ViewBuilder
     private func content(_ explanation: FieldExplanationOutput) -> some View {
-        let envelope = (try? JSONValue(encoding: explanation.envelope)).flatMap(FieldEnvelope.init)
-        publicationNotice(explanation.publication)
-        if let breakdown = explanation.qualityBreakdown {
-            sectionLabel("Quality checks")
-            QualityExplanationView(
-                breakdown: breakdown, currentControls: explanation.currentQualityControls,
-                inspection: inspection)
-        }
-        let unlisted = CurrentQualityControls.unlisted(in: explanation)
-        if !unlisted.isEmpty {
-            Divider()
-            CurrentQualityControls(checks: unlisted, inspection: inspection)
-        }
-        if explanation.qualityBreakdown != nil {
-            DisclosureGroup("Published evidence") {
-                sourceEvidence(explanation, envelope: envelope)
+        let envelope = FieldEnvelope(explanation.envelope)
+        if let blocks = explanation.blocks, !blocks.isEmpty {
+            let supplement = Self.blockSupplement(
+                for: explanation, blocks: blocks, envelope: envelope)
+            if case .superseded = explanation.publication {
+                Button("Refresh value and explanation") {
+                    appModel.recordEntityMutation(keys: [subject.entity])
+                }
+                .buttonStyle(.borderless)
+            }
+            ReportBlocksView(
+                report: ReportPresentation(blocks: blocks),
+                onStagePatch: { stage($0) }
+            )
+            if allowsActions, subject.entity.nativeActions.contains(.update),
+                let draftActions = explanation.draftActions, !draftActions.isEmpty
+            {
+                draftActionButtons(draftActions)
+            }
+            if let origin = explanation.origin, let envelope {
+                authorityActions(origin, envelope: envelope)
+            }
+            if let breakdown = explanation.qualityBreakdown {
+                QualityExceptionControlsSection(
+                    breakdown: breakdown,
+                    currentControls: explanation.currentQualityControls,
+                    inspection: inspection)
+            }
+            let unlisted = CurrentQualityControls.unlisted(in: explanation)
+            if !unlisted.isEmpty {
+                Divider()
+                CurrentQualityControls(checks: unlisted, inspection: inspection)
+            }
+            if supplement.showsPublishedEvidenceDisclosure, supplement.hasContent {
+                DisclosureGroup("Published evidence") {
+                    supplementaryEvidenceView(
+                        explanation: explanation, envelope: envelope, supplement: supplement)
+                }
+            } else if supplement.hasContent {
+                supplementaryEvidenceView(
+                    explanation: explanation, envelope: envelope, supplement: supplement)
+            }
+            if let imageChain = explanation.imageChain {
+                Divider()
+                sectionLabel("Display image sources")
+                DisplayImageChainStack(chain: imageChain, subject: subject)
             }
         } else {
-            sourceEvidence(explanation, envelope: envelope)
-        }
-        if explanation.truncated {
-            Text("Evidence is bounded; the displayed sources are not an exhaustive list.")
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            // Minimal legacy fallback when talking to an older server without `explanation.blocks`.
+            publicationNotice(explanation.publication)
+            if let breakdown = explanation.qualityBreakdown {
+                sectionLabel("Quality checks")
+                QualityExplanationView(
+                    breakdown: breakdown, currentControls: explanation.currentQualityControls,
+                    inspection: inspection)
+            }
+            let unlisted = CurrentQualityControls.unlisted(in: explanation)
+            if !unlisted.isEmpty {
+                Divider()
+                CurrentQualityControls(checks: unlisted, inspection: inspection)
+            }
+            if explanation.qualityBreakdown != nil {
+                DisclosureGroup("Published evidence") {
+                    sourceEvidence(explanation, envelope: envelope)
+                }
+            } else {
+                sourceEvidence(explanation, envelope: envelope)
+            }
+            if explanation.truncated {
+                Text("Evidence is bounded; the displayed sources are not an exhaustive list.")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
         }
         ForEach(
             explanation.actions.stableKeyed {
@@ -587,47 +633,99 @@ package struct WhyThisValueView: View {
     }
 
     @ViewBuilder
+    private func draftActionButtons(_ actions: [StagePatchAction]) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+                ForEach(actions.stableKeyed { "\($0.field):\($0.mode.rawValue):\($0.label)" }) { entry in
+                    let action = entry.value
+                    Button(role: action.destructive == true ? .destructive : nil) {
+                        stage(action)
+                    } label: {
+                        Text(action.label)
+                    }
+                    .accessibilityIdentifier(
+                        "field.explanation.stagePatch.\(action.mode.rawValue)")
+                }
+            }
+            .buttonStyle(.borderless)
+            .font(.callout)
+            .frame(minHeight: CubbyTokens.hitTarget)
+            ForEach(
+                actions.compactMap(\.description).stableKeyed { $0 }
+            ) { entry in
+                Text(entry.value)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func supplementaryEvidenceView(
+        explanation: FieldExplanationOutput,
+        envelope: FieldEnvelope?,
+        supplement: BlockSupplement
+    ) -> some View {
+        let nextSource = envelope?.resetPreviewSource
+        if let evidence = supplement.evidence {
+            Divider()
+            FieldResolutionLedgerView(
+                evidence: evidence,
+                subjectKey: subject.entity.rawValue,
+                nextSource: nextSource,
+                allocationShares: supplement.allocationShares,
+                includesPrimaryChain: supplement.includesPrimaryChain,
+                referenceName: { [appModel] entity, id in
+                    appModel.referenceTitles.name(for: entity, id: id)
+                }
+            )
+            .accessibilityIdentifier("field.explanation.chain")
+            .task(id: explanation.evaluatedAt) {
+                requestLedgerTitles(in: evidence, allocationShares: supplement.allocationShares)
+            }
+        }
+        if !supplement.sources.isEmpty {
+            Divider()
+            sectionLabel("Sources")
+            let levels = SourceStack.levels(sources: supplement.sources, envelope: envelope)
+            SourceStackView(label: "Value sources", levels: levels) { level in
+                FieldExplanationSourceContent(
+                    source: supplement.sources[level.index], subjectKey: subject.entity.rawValue)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func sourceEvidence(_ explanation: FieldExplanationOutput, envelope: FieldEnvelope?) -> some View
     {
         let evidence = resolutionEvidence(in: explanation)
         let nextSource = envelope?.resetPreviewSource
         if explanation.qualityBreakdown == nil {
             if let envelope {
-                explainedResult(envelope, origin: explanation.origin, evidence: evidence)
-                choice(envelope, compact: evidence != nil)
-                if case .cached = envelope.result {
-                    Text(
-                        "Sources below describe current inputs. The cached result keeps its recorded provenance until it is recalculated."
-                    )
-                    .font(.caption).foregroundStyle(.secondary)
-                }
+                effectiveResult(envelope)
+                if let origin = explanation.origin { authorityActions(origin, envelope: envelope) }
+                choice(envelope)
             } else {
                 Text("Unsupported field state").font(.headline).foregroundStyle(CubbyTokens.warning)
-                ExplanationEvidenceValue(value: (try? JSONValue(encoding: explanation.envelope)) ?? .null)
+                ExplanationEvidenceValue(value: explanation.envelope)
             }
             if let interpretation = explanation.interpretation {
-                let showSummary =
-                    evidence == nil || interpretation.summary != explanation.rule.description
-                let showResult = evidence == nil
-                if showResult || showSummary || !interpretation.caveats.isEmpty
-                    || !interpretation.nextSteps.isEmpty
-                {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        if showResult {
-                            Text(interpretation.result).font(.callout.weight(.semibold))
-                        }
-                        if showSummary {
-                            Text(interpretation.summary).font(.callout)
-                        }
-                        ForEach(interpretation.caveats, id: \.self) { caveat in
-                            Text(caveat).font(.caption).foregroundStyle(.secondary)
-                        }
-                        ForEach(interpretation.nextSteps, id: \.self) { step in
-                            Text(step).font(.caption)
-                        }
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    if evidence == nil {
+                        Text(interpretation.result).font(.callout.weight(.semibold))
                     }
-                    .fixedSize(horizontal: false, vertical: true)
+                    if evidence == nil || interpretation.summary != explanation.rule.description {
+                        Text(interpretation.summary).font(.callout)
+                    }
+                    ForEach(interpretation.caveats, id: \.self) { caveat in
+                        Text(caveat).font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(interpretation.nextSteps, id: \.self) { step in
+                        Text(step).font(.caption)
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         let filteredSources = Self.visibleSources(explanation.sources, envelope: envelope)
@@ -637,32 +735,15 @@ package struct WhyThisValueView: View {
         let remainingSources = Self.remainingSources(
             from: filteredSources,
             displayedShares: showsAllocationSummary ? allocationShares : [])
-        if let evidence {
-            Divider()
-            FieldResolutionLedgerView(
+        supplementaryEvidenceView(
+            explanation: explanation,
+            envelope: envelope,
+            supplement: BlockSupplement(
+                showsPublishedEvidenceDisclosure: false,
                 evidence: evidence,
-                subjectKey: subject.entity.rawValue,
-                nextSource: nextSource,
+                includesPrimaryChain: true,
                 allocationShares: showsAllocationSummary ? allocationShares : [],
-                referenceName: { [appModel] entity, id in
-                    appModel.referenceTitles.name(for: entity, id: id)
-                }
-            )
-            .accessibilityIdentifier("field.explanation.chain")
-            .task(id: explanation.evaluatedAt) {
-                requestLedgerTitles(
-                    in: evidence, allocationShares: showsAllocationSummary ? allocationShares : [])
-            }
-        }
-        if !remainingSources.isEmpty {
-            Divider()
-            sectionLabel("Sources")
-            let levels = SourceStack.levels(sources: remainingSources, envelope: envelope)
-            SourceStackView(label: "Value sources", levels: levels) { level in
-                FieldExplanationSourceContent(
-                    source: remainingSources[level.index], subjectKey: subject.entity.rawValue)
-            }
-        }
+                sources: remainingSources))
         if let imageChain = explanation.imageChain {
             Divider()
             sectionLabel("Display image sources")
@@ -714,30 +795,6 @@ package struct WhyThisValueView: View {
         }
     }
 
-    @ViewBuilder
-    private func explainedResult(
-        _ envelope: FieldEnvelope, origin: FieldOrigin?,
-        evidence: FieldExplanationOutputResolutionEvidence?
-    ) -> some View {
-        effectiveResult(envelope)
-        if let origin, let line = Self.originLine(origin, envelope: envelope) {
-            Text(line).font(.caption).foregroundStyle(.secondary)
-                .accessibilityIdentifier("field.explanation.origin")
-        }
-        if let origin,
-            let prediction = Self.reviewPrediction(
-                origin, field: field, surface: surface,
-                sources: resolved?.sources ?? [],
-                resolutionEvidence: evidence,
-                referenceName: { [appModel] entity, id in
-                    appModel.referenceTitles.name(for: entity, id: id)
-                })
-        {
-            ReviewPredictionCard(prediction: prediction)
-        }
-        if let origin { authorityActions(origin, envelope: envelope) }
-    }
-
     private func effectiveResult(_ envelope: FieldEnvelope) -> some View {
         let state = envelope.state(field: field)
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -762,10 +819,9 @@ package struct WhyThisValueView: View {
         }
     }
 
-    /// The record's own choice (S), kept apart from the effective result (V), and the actions
-    /// the current controls allow.
+    /// Minimal legacy action bar for older servers without `draftActions`: stages onto the editor.
     @ViewBuilder
-    private func choice(_ envelope: FieldEnvelope, compact: Bool = false) -> some View {
+    private func choice(_ envelope: FieldEnvelope) -> some View {
         let actions =
             allowsActions && subject.entity.nativeActions.contains(.update)
             ? envelope.actions(field: field) : []
@@ -776,128 +832,25 @@ package struct WhyThisValueView: View {
                 if case .editable = envelope.controls { return true }
                 return false
             }()
-        let showsAssignment: Bool = {
-            if !compact { return true }
-            switch envelope.assignment {
-            case nil, .inherit?: return false
-            case .explicitNone?, .value?, .unsupported?: return true
-            }
-        }()
-        let showsControlsNotice: Bool = {
-            switch envelope.controls {
-            case .readonly, .unsupported: true
-            case .editable: envelope.resetIsAvailable
-            }
-        }()
-        if showsAssignment || showsControlsNotice || canSet {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                if !compact {
-                    sectionLabel("Your choice")
+        if canSet {
+            HStack(spacing: CubbyTokens.Space.md) {
+                Button("Set value…") {
+                    editor = EditorRequest(initialField: field.key, action: nil, stagePatch: nil)
                 }
-                if showsAssignment {
-                    Text(assignmentText(envelope)).font(.callout)
-                        .accessibilityIdentifier("field.explanation.assignment")
-                }
-                switch envelope.controls {
-                case .readonly(let reason):
-                    Text(readonlyText(reason)).font(.caption).foregroundStyle(.secondary)
-                case .unsupported(let kind):
-                    Text("Unsupported controls: \(kind)").font(.caption).foregroundStyle(CubbyTokens.warning)
-                case .editable:
-                    if envelope.resetIsAvailable { resetPreview(envelope) }
-                }
-                if canSet {
-                    HStack(spacing: CubbyTokens.Space.md) {
-                        Button("Set value…") { editor = EditorRequest(action: nil) }
-                            .accessibilityIdentifier("field.explanation.action.set")
-                        ForEach(actions) { action in
-                            Button(action.label) {
-                                editor = EditorRequest(
-                                    action: ResolutionActionRequest(field: field.key, kind: action.kind))
-                            }
-                            .accessibilityIdentifier("field.explanation.action.\(action.kind.rawValue)")
-                        }
+                .accessibilityIdentifier("field.explanation.action.set")
+                ForEach(actions) { action in
+                    Button(action.label) {
+                        editor = EditorRequest(
+                            initialField: field.key,
+                            action: ResolutionActionRequest(field: field.key, kind: action.kind),
+                            stagePatch: nil)
                     }
-                    .buttonStyle(.borderless)
-                    .font(.callout)
-                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .accessibilityIdentifier("field.explanation.action.\(action.kind.rawValue)")
                 }
             }
-        }
-    }
-
-    /// Let Cubby decide shows only the server's ready preview, its source record, and whether the
-    /// saved override is redundant; otherwise the value is still updating.
-    private func resetPreview(_ envelope: FieldEnvelope) -> some View {
-        let isRedundant = envelope.state(field: field).tone == .redundant
-        let source = envelope.resetPreviewSource
-        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if isRedundant {
-                Text("Redundant override.")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .accessibilityIdentifier("field.explanation.redundant")
-            }
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                Text("\(FieldEnvelopePresentation.resetLabel):").foregroundStyle(.secondary)
-                Group {
-                    if let preview = envelope.resetPreview {
-                        resultText(preview)
-                    } else if case .editable(_, _, .available(.unsupported(let kind))) = envelope.controls {
-                        Text("Unsupported preview: \(kind)").foregroundStyle(CubbyTokens.warning)
-                    } else {
-                        Text(FieldEnvelope.missingLabel).foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("field.explanation.fallback-value")
-            }
-            if let source {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Text("from").foregroundStyle(.secondary)
-                    if let entity = source.entity {
-                        RecordReferenceLink(
-                            ref: RecordReference(entity: entity, id: source.entityID, title: source.name),
-                            showsMark: true
-                        )
-                    } else {
-                        Text(source.name ?? "another record").foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("field.explanation.fallback-source")
-            } else if let label = envelope.labelledResetDefault(field: field) {
-                Text(label).foregroundStyle(.secondary)
-            }
-        }
-        .font(.caption)
-        .padding(CubbyTokens.Space.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                .fill(CubbyTokens.well)
-        )
-    }
-
-    private func assignmentText(_ envelope: FieldEnvelope) -> String {
-        switch envelope.assignment {
-        case nil: return "Nothing stored on this record"
-        case .inherit?: return "Follow the source"
-        case .explicitNone?: return FieldEnvelope.noneLabel(field: field)
-        case .value(let value, let ownership)?:
-            let text = valueText(value) ?? "Set here"
-            switch ownership {
-            case .record: return text
-            case .unsupported(let kind): return "\(text) · Unsupported ownership: \(kind)"
-            }
-        case .unsupported(let kind)?: return "Unsupported choice: \(kind)"
-        }
-    }
-
-    private func readonlyText(_ reason: FieldEnvelope.ReadonlyReason) -> String {
-        switch reason {
-        case .computed: "Calculated from other records; not set directly."
-        case .allocated: "Allocated across contributing records; not set directly."
-        case .notAllowed: "Not applicable to this record."
-        case .unsupported(let kind): "Unsupported controls: \(kind)"
+            .buttonStyle(.borderless)
+            .font(.callout)
+            .frame(minHeight: CubbyTokens.hitTarget)
         }
     }
 
@@ -1073,70 +1026,6 @@ package struct WhyThisValueView: View {
     }
 
     private func sectionLabel(_ text: String) -> some View { CubbySectionHeader(text, style: .inspector) }
-}
-
-/// Separate card for `origin.guess` so an unapplied prediction stays distinct from the
-/// effective result and the record's own saved choice.
-struct ReviewPredictionCard: View {
-    let prediction: WhyThisValueView.ReviewPrediction
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            CubbySectionHeader(prediction.heading, style: .inspector)
-            Group {
-                switch prediction.displayValue {
-                case .reference(let entity, let id, let label):
-                    RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: label))
-                case .text(let text):
-                    Text(text).textSelection(.enabled)
-                }
-            }
-            .font(.callout)
-            .accessibilityIdentifier("field.explanation.review-prediction.value")
-            if !prediction.metadata.isEmpty || prediction.run != nil {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        metadataText.fixedSize()
-                        runLink.fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        metadataText
-                        runLink
-                    }
-                }
-            }
-        }
-        .padding(CubbyTokens.Space.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                .fill(CubbyTokens.well)
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("field.explanation.review-prediction")
-    }
-
-    @ViewBuilder private var metadataText: some View {
-        if !prediction.metadata.isEmpty {
-            Text(prediction.metadata.joined(separator: " · "))
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("field.explanation.review-prediction.meta")
-        }
-    }
-
-    @ViewBuilder private var runLink: some View {
-        if let run = prediction.run {
-            RecordReferenceLink(
-                ref: RecordReference(entity: .run, id: run, title: "View run"),
-                showsMark: true
-            )
-            .font(.caption)
-            .accessibilityIdentifier("field.explanation.review-prediction.run")
-        }
-    }
 }
 
 // MARK: - Allocation shares
@@ -1331,6 +1220,7 @@ struct FieldResolutionLedgerView: View {
     let subjectKey: String
     var nextSource: FieldEnvelope.Source? = nil
     var allocationShares: [AllocationShare] = []
+    var includesPrimaryChain: Bool = true
     var referenceName: (EntityKey, String) -> String? = { _, _ in nil }
 
     private var hasAllocationSummary: Bool {
@@ -1350,37 +1240,41 @@ struct FieldResolutionLedgerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if hasAllocationSummary {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    outcomeBadge
-                    if let summary = contributionCountLabel {
-                        Text(
-                            evidence.outcome == .mixed || evidence.outcome == .blocked
-                                ? "· \(summary)" : summary
-                        )
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+            if includesPrimaryChain {
+                if hasAllocationSummary {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                        outcomeBadge
+                        if let summary = contributionCountLabel {
+                            Text(
+                                evidence.outcome == .mixed || evidence.outcome == .blocked
+                                    ? "· \(summary)" : summary
+                            )
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
-                }
-                AllocationShareSummaryWell(shares: allocationShares, referenceName: referenceName)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    CubbySectionHeader(
-                        evidence.chain.title ?? "All sources in priority order", style: .inspector)
-                    Spacer(minLength: 0)
-                    outcomeBadge
+                    AllocationShareSummaryWell(shares: allocationShares, referenceName: referenceName)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                        CubbySectionHeader(
+                            evidence.chain.title ?? "All sources in priority order", style: .inspector)
+                        Spacer(minLength: 0)
+                        outcomeBadge
+                    }
                 }
             }
             coverage(evidence.coverage, noun: "evaluation rows")
             coverage(evidence.branches, noun: "inventory entries")
-            if !suppressesEmptyChainBoilerplate {
-                chain(evidence.chain, steps: evidence.steps, nextSource: nextSource)
-            } else if let links = evidence.chain.links, !links.isEmpty {
-                chainLinks(links)
+            if includesPrimaryChain {
+                if !suppressesEmptyChainBoilerplate {
+                    chain(evidence.chain, steps: evidence.steps, nextSource: nextSource)
+                } else if let links = evidence.chain.links, !links.isEmpty {
+                    chainLinks(links)
+                }
             }
             if let contributors = evidence.contributors, !contributors.isEmpty {
-                Divider()
+                if includesPrimaryChain { Divider() }
                 CubbySectionHeader("Contributing records (\(contributors.count))", style: .inspector)
                 if FieldLedgerEntry.flattensContributors(contributors) {
                     VStack(alignment: .leading, spacing: 0) {

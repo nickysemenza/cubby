@@ -496,6 +496,7 @@ export async function receiveExpenseInventoryWorkflow(
   });
 }
 
+import { readWardrobeOutfits } from "./operations/wardrobe-outfits";
 import {
   previewWardrobeStyle,
   styleWardrobe,
@@ -536,6 +537,8 @@ export const inventoryHandlers = implementOperationDomain(inventoryContract, {
     deleteWardrobeLook(context.db, context.actorContext, input),
   wardrobeInsights: (context, input) =>
     readWardrobeInsights(context.db, context.actorContext, input),
+  wardrobeOutfits: (context, input) =>
+    readWardrobeOutfits(context.db, context.actorContext, input),
   wardrobeStylePreview: (context, input) =>
     previewWardrobeStyle(context.db, context.actorContext, input),
   styleWardrobe: (context, input) =>

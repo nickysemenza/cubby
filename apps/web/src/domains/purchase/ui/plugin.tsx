@@ -86,22 +86,12 @@ export const purchaseMergeEntityActionDefinition = defineEntityAction({
 
 export const plugin = defineEntityWebPlugin("purchase")({
   detailSlots: {
-    "project-allocation": detailSlot<"purchase">(
-      () =>
-        named(
-          import("./project-allocation-table"),
-          "PurchaseProjectAllocation",
-        ),
-      (purchase) => (fieldValueOf(purchase.fields.expenseCount) ?? 0) > 0,
+    "project-allocation": detailSlot<"purchase">(() =>
+      named(import("./project-allocation-table"), "PurchaseProjectAllocation"),
     ),
     receiving: detailSlot(() =>
       named(import("./receive-purchase-section"), "PurchaseReceiving"),
     ),
-    // The page notice says each mismatch once, with the amount.
-    reconciliation: implemented({
-      component: lazy(() => named(import("./slots"), "PurchaseReconciliation")),
-      statedChecks: ["paperwork_mismatch"],
-    }),
     "financial-settlement": implemented({
       component: lazy(() =>
         named(

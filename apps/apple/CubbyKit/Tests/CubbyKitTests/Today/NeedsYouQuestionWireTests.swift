@@ -32,6 +32,8 @@ struct NeedsYouQuestionWireTests {
                {"id":"dismiss","kind":"dismiss","label":"Dismiss","standing":false}]}
             """)
         #expect(question.id == "NYQ-0001")
+        #expect(question.common?.id == "NYQ-0001")
+        #expect(question.common?.actions.map(\.id) == ["transfer", "dismiss"])
         #expect(question.prompt == "What kind is this?")
         #expect(question.clusterKey == "cluster-a")
         #expect(question.clusterCount == 3)

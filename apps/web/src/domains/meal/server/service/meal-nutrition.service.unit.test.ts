@@ -408,6 +408,7 @@ describe("meal nutrition intake unification", () => {
             intakeState: "assumed_eaten",
             kcal: 500,
             gapReasons: [],
+            gapReasonLabels: [],
           },
           {
             mealId: breakfastCode,
@@ -415,6 +416,7 @@ describe("meal nutrition intake unification", () => {
             intakeState: "logged",
             kcal: 300,
             gapReasons: [],
+            gapReasonLabels: [],
           },
         ],
         gaps: [],
@@ -428,6 +430,7 @@ describe("meal nutrition intake unification", () => {
             intakeState: "assumed_eaten",
             kcal: 500,
             gapReasons: [],
+            gapReasonLabels: [],
           },
           {
             mealId: dinnerCode,
@@ -435,6 +438,7 @@ describe("meal nutrition intake unification", () => {
             intakeState: "planned",
             kcal: 500,
             gapReasons: [],
+            gapReasonLabels: [],
           },
           {
             mealId: breakfastCode,
@@ -442,6 +446,7 @@ describe("meal nutrition intake unification", () => {
             intakeState: "logged",
             kcal: 300,
             gapReasons: [],
+            gapReasonLabels: [],
           },
         ],
         gaps: [
@@ -451,6 +456,7 @@ describe("meal nutrition intake unification", () => {
             intakeState: "planned",
             kcal: 250,
             gapReasons: ["estimated"],
+            gapReasonLabels: ["Rough estimate"],
           },
         ],
         gapCount: 1,

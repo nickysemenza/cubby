@@ -7,7 +7,6 @@ import {
   entityDetailParams,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
-import { isHostedRecords } from "~/lib/native-workspace/records";
 
 interface Sequence {
   ids: readonly string[];
@@ -49,8 +48,6 @@ export function useRecordSequence(entity: Entity, id: string) {
   const sequence = sequences.get(entity);
   const index = sequence?.ids.indexOf(id) ?? -1;
   if (!sequence || index === -1 || !isBrowserRoutedEntity(entity)) return null;
-  // Native would push a screen for every step.
-  if (isHostedRecords()) return null;
   const at = (delta: number) => sequence.ids[index + delta];
   return {
     index,

@@ -364,8 +364,9 @@ Rules:
           display: {
             columnGroup: "Food",
             detail: false,
+            width: "lg",
             labelPath: "recipes[].recipe.name",
-            renderer: { list: "recipe-links" },
+            cell: { kind: "entityRef", entity: "recipe", limit: 3 },
           },
           provenance: {
             kind: "relation",

@@ -22,9 +22,6 @@ public enum DetailPagePlanner {
     /// The page header's id in `linkTargets` and `quality` (`PAGE_HEADER`).
     public static let headerID = "header"
 
-    /// Main-column weight order: answers first, then content, then folded evidence.
-    private static let mainOrder: [SectionWeight] = [.answer, .content, .evidence]
-
     /// How far one read has got. Only `.empty`, or `.ready(count: 0)`, can hide a section.
     /// Matches web's `ReadLoad`.
     public enum ReadLoad: Equatable, Sendable {
@@ -213,7 +210,7 @@ public enum DetailPagePlanner {
         }
     }
 
-    /// Plans `page` for the `native` surface.
+    /// Plans `page` for the `native` surface using server-projected `presentation` placement.
     public static func plan(
         page: RecordPageSpec,
         actions: [String],
@@ -221,13 +218,10 @@ public enum DetailPagePlanner {
         can: (String) -> Bool,
         opening: Opening? = nil,
         reveal: String? = nil,
-        presentation: NativeDetailPresentation? = nil
+        presentation: NativeDetailPresentation
     ) -> Plan {
         let declared = Dictionary(uniqueKeysWithValues: page.sections.map { ($0.id, $0) })
-        let sections = presentation.map { $0.sections.compactMap { declared[$0.id] } } ?? page.sections
-        let presentationSections = Dictionary(
-            (presentation?.sections ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let onSurface = Set(sections.map(\.id))
+        let onSurface = Set(presentation.sections.compactMap { declared[$0.id]?.id })
 
         func settle(_ load: ReadLoad?) -> ReadLoad {
             guard let load else { return .pending }
@@ -269,7 +263,9 @@ public enum DetailPagePlanner {
             }
         }
 
-        func buildPlanned(_ section: RecordPageSection) -> PlannedSection {
+        func buildPlanned(
+            _ section: RecordPageSection, policy: NativeDetailPresentation.Section
+        ) -> PlannedSection {
             let shows = sectionShows(section)
             let isFigures: Bool = if case .figures = section.body { true } else { false }
             let rowsOutput = isFigures ? nil : section.draws.first
@@ -283,11 +279,6 @@ public enum DetailPagePlanner {
                 case (_, let count?): OverviewRows.holds(section.limit, total: count)
                 }
             let overflows = held || rowsLoad?.hasMore == true
-            var seenEmpty = Set<String>()
-            let emptyCandidates =
-                ([section.emptyKeep].compactMap { $0 } + section.emptyOffer)
-                .filter { seenEmpty.insert($0).inserted }
-            let policy = presentationSections[section.id]
             let workflowOpening: Opening? =
                 if case .custom(_, let workflow, _) = section.body, workflow {
                     opening
@@ -303,15 +294,12 @@ public enum DetailPagePlanner {
                 count: count,
                 rows: section.limit,
                 viewAll: overflows ? .tab : nil,
-                folded: policy?.folded ?? section.folded,
-                emptyActions: (policy?.emptyActions ?? emptyCandidates).filter(can),
+                folded: policy.folded,
+                emptyActions: policy.emptyActions.filter(can),
                 opening: workflowOpening
             )
         }
 
-        var mainByWeight: [SectionWeight: [PlannedSection]] = [
-            .answer: [], .content: [], .evidence: [],
-        ]
         var main: [PlannedSection] = []
         var side: [PlannedSection] = []
         var tabs: [PlannedSection] = []
@@ -320,10 +308,10 @@ public enum DetailPagePlanner {
             headerID: LinkTarget(place: .header, folded: false)
         ]
 
-        for section in sections {
-            let planned = buildPlanned(section)
+        for policy in presentation.sections {
+            guard let section = declared[policy.id] else { continue }
+            let planned = buildPlanned(section, policy: policy)
             let id = planned.id
-            let policy = presentationSections[id]
 
             func place(_ wherePlaced: LinkTarget.Place) {
                 linkTargets[id] = LinkTarget(
@@ -331,12 +319,7 @@ public enum DetailPagePlanner {
                     folded: wherePlaced != .tab && planned.folded)
             }
 
-            let isWorkflow: Bool =
-                if case .custom(_, let workflow, _) = section.body { workflow } else { false }
-            let stays =
-                planned.state != .empty
-                || reveal == id
-                || (policy?.keepWhenEmpty ?? (isWorkflow || (section.emptyKeep.map(can) ?? false)))
+            let stays = planned.state != .empty || reveal == id || policy.keepWhenEmpty
 
             if !stays {
                 place(.hidden)
@@ -346,30 +329,24 @@ public enum DetailPagePlanner {
                 continue
             }
 
-            if let policy {
-                if policy.place != .record, policy.place == .tab || planned.viewAll == .tab {
-                    tabs.append(planned.asFullTab)
-                }
-                switch policy.place {
-                case .main: place(.main); main.append(planned)
-                case .side: place(.side); side.append(planned)
-                case .tab: place(.tab)
-                case .record: place(.record)
-                }
+            if policy.place == .record {
+                place(.record)
                 continue
             }
-
-            if section.tab || planned.viewAll == .tab {
+            if policy.place == .tab || planned.viewAll == .tab {
                 tabs.append(planned.asFullTab)
             }
-            if section.tab {
-                place(.tab)
-            } else if section.weight == .reference {
+            switch policy.place {
+            case .main:
+                place(.main)
+                main.append(planned)
+            case .side:
                 place(.side)
                 side.append(planned)
-            } else {
-                place(.main)
-                mainByWeight[section.weight, default: []].append(planned)
+            case .tab:
+                place(.tab)
+            case .record:
+                break
             }
         }
 
@@ -384,8 +361,8 @@ public enum DetailPagePlanner {
         return Plan(
             header: Header(
                 draws: page.headerDraws,
-                actions: (presentation?.actions.filter { actions.contains($0) } ?? actions).filter(can)),
-            main: presentation == nil ? mainOrder.flatMap { mainByWeight[$0] ?? [] } : main,
+                actions: presentation.actions.filter { actions.contains($0) }.filter(can)),
+            main: main,
             side: side,
             tabs: visibleTabs,
             moreTabs: overflowTabs,

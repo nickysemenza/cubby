@@ -33,7 +33,6 @@ import {
   subscribeMediaQuery,
 } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
-import { isHostedRecords } from "~/lib/native-workspace/records";
 import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
@@ -363,7 +362,6 @@ export function useEntityPreview(
   // Hover warms every preview's data; clicks call this only for the default inspector.
   const prefetchPreview = useCallback(
     (target: PreviewState) => {
-      if (isHostedRecords()) return;
       if (continuum) {
         void loadPeek().catch(() => {
           // SILENT: speculative preload; opening owns the import error surface.
@@ -497,25 +495,14 @@ export function useEntityPreview(
         return;
       }
       if (!isBrowserRoutedEntity(resolved.entityKind)) return;
-      if (isHostedRecords()) {
-        // The bridge hands this navigation to native, which pushes the record.
-        void browserOperations.navigateToDetail(
-          resolved.entityKind,
-          resolved.id,
-          resolved.name,
-        );
-        return;
-      }
       openPreviewRow(resolved, { stopPendingIntent: true });
     },
-    [browserOperations, openPreviewRow, resolveRow],
+    [openPreviewRow, resolveRow],
   );
 
   /** Double-click: the row straight into the Nested Sheet. */
   const onRowOpen = useCallback(
     <T extends EntityPreviewRowData>(row: { id?: string; original: T }) => {
-      // The first click of a double-click already opened the hosted record.
-      if (isHostedRecords()) return;
       const resolved = resolveRow(row);
       if (!resolved || !isBrowserRoutedEntity(resolved.entityKind)) return;
       openPreviewRow(resolved, { targetLevel: "sheet" });
@@ -536,10 +523,9 @@ export function useEntityPreview(
       if (!resolved || !isBrowserRoutedEntity(resolved.entityKind)) return;
 
       if (
-        isHostedRecords() ||
-        (responsiveInspector &&
-          presentation === "mobile" &&
-          mobileBehavior === "navigate")
+        responsiveInspector &&
+        presentation === "mobile" &&
+        mobileBehavior === "navigate"
       ) {
         guardAction(() => {
           clearEditing();

@@ -11,6 +11,7 @@ export const getMediaWasmMemoryBytes = registerWasmModuleTelemetry(
 
 const mediaInstance = {
   inspect_image_bytes: mediaModule.inspect_image_bytes,
+  perceptual_hash_image_bytes: mediaModule.perceptual_hash_image_bytes,
   prepare_analysis_png: mediaModule.prepare_analysis_png,
   prepare_model_image: mediaModule.prepare_model_image,
   sample_garment_swatch: mediaModule.sample_garment_swatch,

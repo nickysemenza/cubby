@@ -206,7 +206,7 @@ struct HealthArchiveView: View {
     @ViewBuilder private func overviewSection(status: HealthStatus, summary: HealthArchiveSummary)
         -> some View
     {
-        let badge = summary.statusBadge()
+        let badge = summary.statusBadge
         Section {
             LabeledContent {
                 StatusPill(text: badge.text, tone: badge.tone, symbol: badge.icon)
@@ -217,8 +217,12 @@ struct HealthArchiveView: View {
             .sunroomRowOnPhone()
 
             if summary.connected {
-                HealthSyncStatusBlock(summary: summary, continuation: continuation)
-                    .sunroomRowOnPhone()
+                HealthSyncStatusBlock(
+                    summary: summary,
+                    serverNarrative: status.presentation?.narrative,
+                    continuation: continuation
+                )
+                .sunroomRowOnPhone()
             }
 
             HealthMetricsStrip(summary: summary)
@@ -247,24 +251,30 @@ struct HealthArchiveView: View {
 
     @ViewBuilder private func measurementsSection(status: HealthStatus) -> some View {
         let coverageByType = Dictionary(uniqueKeysWithValues: status.coverage.map { ($0.type, $0) })
-        let checksByType = Dictionary(uniqueKeysWithValues: status.checks.map { ($0.type, $0) })
+        let presentationByType = Dictionary(
+            uniqueKeysWithValues: (status.presentation?.measurements ?? []).map { ($0.type, $0) })
         let liveByType =
             liveProgress.flatMap { progress in
                 status.connected && progress.isRunning && progress.generation == status.generation
                     ? progress.typesByIdentifier : nil
             } ?? [:]
-        let known = Set(status.types).union(coverageByType.keys)
+        let known = Set(status.types).union(coverageByType.keys).union(presentationByType.keys)
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        let empty = known.filter { (coverageByType[$0]?.count ?? 0) == 0 }
+        let titleFor: (String) -> String = { type in
+            presentationByType[type]?.title ?? HealthPresentation.measurementTitle(type)
+        }
+        let empty = known.filter {
+            (presentationByType[$0]?.count ?? coverageByType[$0]?.count ?? 0) == 0
+        }
         let types = known.filter {
             query.isEmpty
                 ? (showAll || !empty.contains($0))
-                : HealthPresentation.measurementTitle($0).localizedCaseInsensitiveContains(query)
+                : titleFor($0).localizedCaseInsensitiveContains(query)
         }.sorted {
-            let lhs = coverageByType[$0]?.count ?? 0
-            let rhs = coverageByType[$1]?.count ?? 0
+            let lhs = presentationByType[$0]?.count ?? coverageByType[$0]?.count ?? 0
+            let rhs = presentationByType[$1]?.count ?? coverageByType[$1]?.count ?? 0
             if lhs != rhs { return lhs > rhs }
-            return HealthPresentation.measurementTitle($0) < HealthPresentation.measurementTitle($1)
+            return titleFor($0) < titleFor($1)
         }
         let hasHiddenIssues =
             query.isEmpty && !showAll && !empty.isEmpty
@@ -302,27 +312,22 @@ struct HealthArchiveView: View {
             } else {
                 ForEach(types, id: \.self) { type in
                     let coverage = coverageByType[type]
-                    let check = checksByType[type]
+                    let presentation = presentationByType[type]
                     let liveType = liveByType[type]
-                    let isActive = status.connected && status.types.contains(type)
                     NavigationLink {
                         HealthMeasurementDetailView(
                             type: type,
                             member: status.member,
                             coverage: coverage,
-                            check: check,
-                            liveType: liveType,
-                            connected: status.connected,
-                            isActiveType: isActive
+                            presentation: presentation,
+                            liveType: liveType
                         )
                     } label: {
                         HealthMeasurementRow(
                             type: type,
                             coverage: coverage,
-                            check: check,
-                            liveType: liveType,
-                            connected: status.connected,
-                            isActiveType: isActive
+                            presentation: presentation,
+                            liveType: liveType
                         )
                     }
                     .sunroomRowOnPhone()
@@ -429,12 +434,14 @@ struct HealthArchiveView: View {
 /// comes next, and how fresh the archive is.
 private struct HealthSyncStatusBlock: View {
     let summary: HealthArchiveSummary
+    let serverNarrative: HealthSyncNarrativePresentation?
     let continuation: HealthImportContinuation
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let story = HealthSyncNarrative(
-                summary: summary, continuation: continuation, now: context.date)
+                summary: summary, serverNarrative: serverNarrative, continuation: continuation,
+                now: context.date)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(story.title)
                     .font(.cubbyTitle)
@@ -473,7 +480,7 @@ private struct HealthSyncStatusBlock: View {
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let attention = summary.attentionSummary(now: context.date) {
+                if let attention = summary.attentionSummary {
                     Text(attention)
                         .font(.caption)
                         .foregroundStyle(
@@ -535,31 +542,28 @@ private struct HealthMetricsStrip: View {
 private struct HealthMeasurementRow: View {
     let type: String
     let coverage: HealthStatusCoverageItem?
-    let check: HealthStatusChecksItem?
+    let presentation: HealthMeasurementPresentation?
     let liveType: HealthLiveTypeSnapshot?
-    let connected: Bool
-    let isActiveType: Bool
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let rowState = HealthMeasurementRowState(
-                connected: connected,
-                isActiveType: isActiveType,
-                coverage: coverage,
-                check: check,
-                liveType: liveType,
-                now: context.date
+                presentation: presentation,
+                liveType: liveType
             )
-            let count = coverage.map { max(0, Int($0.count.rounded())) }
+            let count =
+                (presentation?.count ?? coverage?.count).map { max(0, Int($0.rounded())) }
+            let icon = presentation.flatMap { CubbyIcon(rawValue: $0.icon) } ?? .activity
+            let title = presentation?.title ?? HealthPresentation.measurementTitle(type)
 
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                        Image(HealthPresentation.measurementIcon(type))
+                        Image(icon)
                             .font(.caption)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                             .accessibilityHidden(true)
-                        Text(HealthPresentation.measurementTitle(type))
+                        Text(title)
                             .font(.cubbyTitle)
                             .foregroundStyle(CubbyTokens.foreground)
                     }

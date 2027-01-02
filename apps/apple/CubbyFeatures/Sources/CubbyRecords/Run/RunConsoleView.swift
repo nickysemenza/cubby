@@ -165,7 +165,9 @@ package struct RunConsoleView: View {
 
     @ViewBuilder
     private func moreMenu(row: EntityRow, commands: [RunCommand], session: RunConsoleSession) -> some View {
-        let menuCommands = RunCommandPlacement.partition(commands).menu
+        let menuCommands = RunCommandPlacement.partition(
+            commands, presentation: session.snapshot?.presentation
+        ).menu
         let nonDestructive = menuCommands.filter { $0.tone != .destructive }
         let destructive = menuCommands.filter { $0.tone == .destructive }
 
@@ -332,7 +334,9 @@ package struct RunConsoleView: View {
     }
 
     private func refreshRunRowOnly() async {
-        await screen.refreshDetail { try await appModel.client.row(descriptor, id: runID) }
+        await screen.refreshDetail {
+            try await appModel.client.row(descriptor, id: runID, nativePresentation: true)
+        }
     }
 
     private func isCurrent(_ session: RunConsoleSession) -> Bool {

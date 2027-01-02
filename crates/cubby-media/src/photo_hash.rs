@@ -14,7 +14,22 @@
 //!   slice, guaranteeing 100% exact recall against brute-force search.
 
 use std::collections::HashMap;
+#[cfg(feature = "codecs")]
+use std::io::Cursor;
 use std::sync::LazyLock;
+
+#[cfg(feature = "codecs")]
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat,
+    codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
+    imageops::FilterType,
+};
+#[cfg(feature = "codecs")]
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "wasm")]
+use tsify_next::Tsify;
+#[cfg(feature = "wasm")]
+use wasm_bindgen::prelude::*;
 
 pub const PHOTO_HASH_ALGORITHM_REVISION: u32 = 1;
 pub const MAX_CANDIDATE_DISTANCE: u32 = 6;
@@ -80,6 +95,103 @@ pub fn perceptual_hash_rgba32(rgba: &[u8]) -> Option<u64> {
         }
     }
     Some(hash)
+}
+
+#[cfg(feature = "codecs")]
+const MAX_HASH_SOURCE: usize = 6 * 1024 * 1024;
+
+/// Structured perceptual hash result returned over Worker WASM (`@cubby/recipebridge/media`).
+#[cfg(feature = "codecs")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+#[serde(rename_all = "camelCase")]
+pub struct WPerceptualHashResult {
+    /// 16-character lowercase zero-padded hexadecimal 64-bit perceptual hash
+    /// (`^[0-9a-f]{16}$`), matching `PerceptualHash64.hex` and `Image.perceptualHash`.
+    pub hash: String,
+    /// Perceptual hash algorithm revision (`PHOTO_HASH_ALGORITHM_REVISION`).
+    pub algorithm_revision: u32,
+}
+
+#[cfg(feature = "codecs")]
+fn decode_for_hash(bytes: &[u8]) -> Result<DynamicImage, String> {
+    if bytes.is_empty() {
+        return Err("Empty image bytes".into());
+    }
+    if bytes.len() > MAX_HASH_SOURCE {
+        return Err("Image exceeds perceptual hash source byte budget".into());
+    }
+    let input = Cursor::new(bytes);
+    match image::guess_format(bytes).map_err(|e| e.to_string())? {
+        ImageFormat::Jpeg => crate::model_image::decode_still(
+            JpegDecoder::new(input).map_err(|e| e.to_string())?,
+            true,
+        ),
+        ImageFormat::Png => crate::model_image::decode_still(
+            PngDecoder::with_limits(input, crate::model_image::limits())
+                .map_err(|e| e.to_string())?,
+            false,
+        ),
+        ImageFormat::WebP => {
+            let decoder = WebPDecoder::new(input).map_err(|e| e.to_string())?;
+            let (width, height) = decoder.dimensions();
+            if crate::model_image::exceeds_webp_working_memory(width, height) {
+                return Err("Image exceeds WebP working memory budget".into());
+            }
+            crate::model_image::decode_still(decoder, false)
+        }
+        ImageFormat::Gif => crate::model_image::decode_still(
+            GifDecoder::new(input).map_err(|e| e.to_string())?,
+            false,
+        ),
+        _ => Err("Unsupported photo hash image format".into()),
+    }
+}
+
+/// Decode bounded JPEG/PNG/WebP/GIF image bytes, apply EXIF orientation,
+/// composite alpha over white, resize to 32×32, and compute the rev-1 64-bit
+/// DCT perceptual hash.
+///
+/// Expected Worker input is the 256 px JPEG Cloudflare transform, though any
+/// bounded image within `model_image`'s pixel and working-memory caps is
+/// accepted safely inside a 128 MiB Worker isolate.
+///
+/// Resampling uses `FilterType::Lanczos3` to an exact 32×32 target (non-aspect-
+/// preserving) to match `PerceptualHash.swift`'s `CGContext` drawing with
+/// `interpolationQuality = .high` into `CGRect(x: 0, y: 0, width: 32, height: 32)`.
+#[cfg(feature = "codecs")]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn perceptual_hash_image_bytes(bytes: &[u8]) -> Result<WPerceptualHashResult, String> {
+    let oriented_rgb = decode_for_hash(bytes)?;
+    let rgb32 = if oriented_rgb.width() == SAMPLE_SIZE as u32
+        && oriented_rgb.height() == SAMPLE_SIZE as u32
+    {
+        oriented_rgb.into_rgb8()
+    } else {
+        image::imageops::resize(
+            &oriented_rgb.into_rgb8(),
+            SAMPLE_SIZE as u32,
+            SAMPLE_SIZE as u32,
+            FilterType::Lanczos3,
+        )
+    };
+    let mut rgba = [255_u8; SAMPLE_SIZE * SAMPLE_SIZE * 4];
+    for (dst, &[r, g, b]) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(rgb32.as_raw().as_chunks::<3>().0)
+    {
+        dst[0] = r;
+        dst[1] = g;
+        dst[2] = b;
+    }
+    let hash = perceptual_hash_rgba32(&rgba)
+        .ok_or_else(|| "Perceptual hash buffer size mismatch".to_owned())?;
+    Ok(WPerceptualHashResult {
+        hash: format!("{hash:016x}"),
+        algorithm_revision: PHOTO_HASH_ALGORITHM_REVISION,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -682,6 +794,239 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[cfg(feature = "codecs")]
+    mod codecs_tests {
+        use super::*;
+        use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+
+        fn encode_rgb(img: &RgbImage, format: ImageFormat) -> Vec<u8> {
+            let mut out = Cursor::new(Vec::new());
+            DynamicImage::ImageRgb8(img.clone())
+                .write_to(&mut out, format)
+                .unwrap();
+            out.into_inner()
+        }
+
+        fn encode_rgba_png(img: &RgbaImage) -> Vec<u8> {
+            let mut out = Cursor::new(Vec::new());
+            DynamicImage::ImageRgba8(img.clone())
+                .write_to(&mut out, ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        }
+
+        fn parse_hex_hash(hex: &str) -> u64 {
+            assert_eq!(hex.len(), 16);
+            assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            u64::from_str_radix(hex, 16).unwrap()
+        }
+
+        /// Pixel-centered multi-frequency synthetic scene with distinct contrast across
+        /// all 8×8 low-frequency DCT modes (unlike a single sine wave whose higher DCT
+        /// modes sit near zero around the median).
+        fn synthetic_scene_rgb(width: u32, height: u32) -> RgbImage {
+            RgbImage::from_fn(width, height, |x, y| {
+                let fx = (f64::from(x) + 0.5) / f64::from(width.max(1));
+                let fy = (f64::from(y) + 0.5) / f64::from(height.max(1));
+                let mut luma = 120.0 + 70.0 * (fx - 0.5) - 60.0 * (fy - 0.5);
+                if fx < 0.35 && fy < 0.45 {
+                    luma -= 75.0;
+                }
+                if fx > 0.55 && fy > 0.25 && fy < 0.72 {
+                    luma += 85.0;
+                }
+                let dx = fx - 0.42;
+                let dy = fy - 0.68;
+                if dx * dx + dy * dy < 0.055 {
+                    luma -= 90.0;
+                }
+                if (fx - fy).abs() < 0.09 && fx > 0.2 && fx < 0.85 {
+                    luma += 55.0;
+                }
+                let r = (luma * 1.05).clamp(0.0, 255.0) as u8;
+                let g = (luma * 0.96).clamp(0.0, 255.0) as u8;
+                let b = (luma * 0.88 + 18.0).clamp(0.0, 255.0) as u8;
+                Rgb([r, g, b])
+            })
+        }
+
+        #[test]
+        fn png_webp_jpeg_gif_decode_matches_perceptual_hash_rgba32() {
+            let rgb = synthetic_scene_rgb(32, 32);
+            let mut rgba = Vec::with_capacity(32 * 32 * 4);
+            for p in rgb.pixels() {
+                rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+            }
+            let expected = perceptual_hash_rgba32(&rgba).unwrap();
+            let expected_hex = format!("{expected:016x}");
+
+            for format in [ImageFormat::Png, ImageFormat::WebP] {
+                let bytes = encode_rgb(&rgb, format);
+                let result = perceptual_hash_image_bytes(&bytes).unwrap();
+                assert_eq!(result.algorithm_revision, PHOTO_HASH_ALGORITHM_REVISION);
+                assert_eq!(result.hash, expected_hex, "lossless {format:?} exact match");
+            }
+
+            for format in [ImageFormat::Jpeg, ImageFormat::Gif] {
+                let bytes = encode_rgb(&rgb, format);
+                let result = perceptual_hash_image_bytes(&bytes).unwrap();
+                assert_eq!(result.algorithm_revision, PHOTO_HASH_ALGORITHM_REVISION);
+                // Must match `perceptual_hash_rgba32` on the decoded bytes bit-for-bit.
+                let decoded_rgba = image::load_from_memory(&bytes).unwrap().into_rgba8();
+                let decoded_expected = perceptual_hash_rgba32(decoded_rgba.as_raw()).unwrap();
+                assert_eq!(
+                    result.hash,
+                    format!("{decoded_expected:016x}"),
+                    "{format:?} must match perceptual_hash_rgba32 on decoded pixels"
+                );
+                // And stay within low Hamming distance of the pre-compression source.
+                let got = parse_hex_hash(&result.hash);
+                let dist = (got ^ expected).count_ones();
+                assert!(
+                    dist <= 2,
+                    "{format:?} Hamming distance {dist} exceeded 2 (got {}, expected {expected_hex})",
+                    result.hash
+                );
+            }
+        }
+
+        #[test]
+        fn alpha_composites_over_white_matching_opaque_rendering() {
+            let transparent = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
+            let white = RgbaImage::from_pixel(32, 32, Rgba([255, 255, 255, 255]));
+            assert_eq!(
+                perceptual_hash_image_bytes(&encode_rgba_png(&transparent)).unwrap(),
+                perceptual_hash_image_bytes(&encode_rgba_png(&white)).unwrap(),
+            );
+
+            // Semi-transparent gradient over white must match pre-composited opaque RGB.
+            let semi = RgbaImage::from_fn(32, 32, |x, y| {
+                let alpha = ((x * 8) as u8).saturating_add(15);
+                Rgba([(y * 7) as u8, 40, 180, alpha])
+            });
+            let composited = RgbImage::from_fn(32, 32, |x, y| {
+                let p = semi.get_pixel(x, y);
+                let a = u16::from(p[3]);
+                Rgb([0, 1, 2].map(|i| ((u16::from(p[i]) * a + 255 * (255 - a) + 127) / 255) as u8))
+            });
+            assert_eq!(
+                perceptual_hash_image_bytes(&encode_rgba_png(&semi)).unwrap(),
+                perceptual_hash_image_bytes(&encode_rgb(&composited, ImageFormat::Png)).unwrap(),
+            );
+        }
+
+        #[test]
+        fn resizing_256x256_and_nonsquare_matches_32x32_within_low_distance() {
+            let reference = perceptual_hash_image_bytes(&encode_rgb(
+                &synthetic_scene_rgb(32, 32),
+                ImageFormat::Png,
+            ))
+            .unwrap();
+            let ref_val = parse_hex_hash(&reference.hash);
+
+            for (w, h, format) in [
+                (256, 256, ImageFormat::Png),
+                (256, 256, ImageFormat::Jpeg),
+                (256, 192, ImageFormat::Jpeg),
+            ] {
+                let bytes = encode_rgb(&synthetic_scene_rgb(w, h), format);
+                let got = perceptual_hash_image_bytes(&bytes).unwrap();
+                let dist = (parse_hex_hash(&got.hash) ^ ref_val).count_ones();
+                assert!(
+                    dist <= 2,
+                    "{w}x{h} {format:?} distance {dist} > 2 (got {}, ref {})",
+                    got.hash,
+                    reference.hash
+                );
+            }
+        }
+
+        #[test]
+        fn exif_orientation_is_applied_before_hashing() {
+            // Asymmetric upright image (64x48): dark top-left quadrant, bright bottom-right.
+            let upright = RgbImage::from_fn(64, 48, |x, y| {
+                if y < 24 && x < 32 {
+                    Rgb([15, 20, 30])
+                } else if y < 24 {
+                    Rgb([180, 190, 200])
+                } else {
+                    Rgb([240, 235, 225])
+                }
+            });
+            let upright_hash = parse_hex_hash(
+                &perceptual_hash_image_bytes(&encode_rgb(&upright, ImageFormat::Jpeg))
+                    .unwrap()
+                    .hash,
+            );
+
+            // Store pixels rotated 90 degrees CCW (48x64) with EXIF Orientation = 6 (90 CW).
+            let stored_ccw = image::imageops::rotate270(&upright);
+            let unoriented_jpeg = encode_rgb(&stored_ccw, ImageFormat::Jpeg);
+            let unoriented_hash =
+                parse_hex_hash(&perceptual_hash_image_bytes(&unoriented_jpeg).unwrap().hash);
+            assert!(
+                (unoriented_hash ^ upright_hash).count_ones() > 6,
+                "rotated image without EXIF tag should hash differently"
+            );
+
+            // Inject synthetic EXIF APP1 with TIFF Orientation = 6 (90 degrees CW).
+            let exif =
+                b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+            let mut with_exif = unoriented_jpeg[..2].to_vec();
+            with_exif.extend_from_slice(&[0xff, 0xe1]);
+            with_exif.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+            with_exif.extend_from_slice(exif);
+            with_exif.extend_from_slice(&unoriented_jpeg[2..]);
+
+            let oriented_hash =
+                parse_hex_hash(&perceptual_hash_image_bytes(&with_exif).unwrap().hash);
+            let dist = (oriented_hash ^ upright_hash).count_ones();
+            assert!(
+                dist <= 1,
+                "EXIF-oriented JPEG should match upright hash (dist={dist})"
+            );
+        }
+
+        #[test]
+        fn invalid_unsupported_and_oversized_bytes_return_clean_errors() {
+            assert!(perceptual_hash_image_bytes(b"").is_err());
+            assert!(perceptual_hash_image_bytes(b"not an image").is_err());
+            assert!(perceptual_hash_image_bytes(b"%PDF-1.7\n").is_err());
+            assert!(perceptual_hash_image_bytes(b"\0\0\0\x18ftypheic\0\0\0\0heicmif1").is_err());
+            assert!(perceptual_hash_image_bytes(&vec![0_u8; MAX_HASH_SOURCE + 1]).is_err());
+
+            // Truncated JPEG
+            let jpeg = encode_rgb(&synthetic_scene_rgb(32, 32), ImageFormat::Jpeg);
+            assert!(perceptual_hash_image_bytes(&jpeg[..32]).is_err());
+
+            // Exceeds MAX_PIXELS (9 MP PNG)
+            let oversized_png = encode_rgb(
+                &RgbImage::from_pixel(3000, 3000, Rgb([200, 200, 200])),
+                ImageFormat::Png,
+            );
+            assert!(perceptual_hash_image_bytes(&oversized_png).is_err());
+
+            // Progressive JPEG exceeding working memory cap
+            let progressive = include_bytes!("../fixtures/progressive-large-synthetic.jpg");
+            assert!(
+                perceptual_hash_image_bytes(progressive)
+                    .unwrap_err()
+                    .contains("JPEG working")
+            );
+
+            // WebP exceeding working memory cap
+            let wide_webp = encode_rgb(
+                &RgbImage::from_pixel(2100, 2100, Rgb([10, 20, 30])),
+                ImageFormat::WebP,
+            );
+            assert!(
+                perceptual_hash_image_bytes(&wide_webp)
+                    .unwrap_err()
+                    .contains("WebP working")
+            );
         }
     }
 }

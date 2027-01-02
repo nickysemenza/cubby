@@ -869,6 +869,106 @@ function Table({
   );
 }
 
+const CHECKLIST_STATE_TONE = {
+  pass: "positive",
+  fail: "destructive",
+  warning: "warning",
+  pending: "muted",
+  exempt: "muted",
+} as const;
+
+function ChecklistBlock({
+  block,
+}: {
+  block: Extract<ReportBlock, { kind: "checklist" }>;
+}) {
+  const section = (
+    <section
+      aria-label={block.title ?? "Checklist"}
+      className={cn(
+        !block.disclosureLabel &&
+          block.title &&
+          "mt-2 border-t border-border pt-2",
+      )}
+    >
+      {!block.disclosureLabel && block.title && (
+        <Eyebrow className="mb-1">{block.title}</Eyebrow>
+      )}
+      {block.summary && (
+        <Description size="xs" className="mb-1.5">
+          <ShortcodeProse>{block.summary}</ShortcodeProse>
+        </Description>
+      )}
+      {block.items.length === 0 ? (
+        block.empty ? (
+          <Description size="xs">{block.empty}</Description>
+        ) : null
+      ) : (
+        <ul className="divide-y divide-border/60">
+          {block.items.map((item) => {
+            const tone = item.tone ?? CHECKLIST_STATE_TONE[item.state];
+            return (
+              <li key={item.id} className="py-1.5 text-sm">
+                <Row
+                  align="center"
+                  justify="between"
+                  gap="sm"
+                  className="flex-wrap"
+                >
+                  <Row align="center" gap="xs" className="min-w-0">
+                    <span className="font-medium text-foreground">
+                      {item.ref ? (
+                        <ReportRefLink reference={item.ref} text={item.label} />
+                      ) : (
+                        item.label
+                      )}
+                    </span>
+                    {item.badge && (
+                      <EnumPill
+                        color={
+                          item.badge.tone
+                            ? TONE_COLOR[item.badge.tone]
+                            : undefined
+                        }
+                      >
+                        {item.badge.label}
+                      </EnumPill>
+                    )}
+                  </Row>
+                  <Row align="center" gap="xs" className="shrink-0">
+                    {item.value && (
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        {item.value}
+                      </span>
+                    )}
+                    <span
+                      className={cn("text-xs font-medium", TONE_TEXT[tone])}
+                    >
+                      {item.stateLabel ?? item.state}
+                    </span>
+                  </Row>
+                </Row>
+                {item.detail && (
+                  <Description size="xs" className="mt-0.5">
+                    <ShortcodeProse>{item.detail}</ShortcodeProse>
+                  </Description>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+  return block.disclosureLabel ? (
+    <RecordDetail summary={block.disclosureLabel} keepFolded>
+      {section}
+    </RecordDetail>
+  ) : (
+    section
+  );
+}
+
 /** Blocks have no id; a kind plus its title or text names each one within a report. */
 const reportBlockKey = (block: ReportBlock, index: number) =>
   block.kind === "records" && block.form
@@ -1012,6 +1112,8 @@ export function ReportBlocks({
                 limit={isCutTo(block, limit) ? limit : null}
               />
             );
+          case "checklist":
+            return <ChecklistBlock key={key} block={block} />;
           case "schedule":
             return null;
           default: {

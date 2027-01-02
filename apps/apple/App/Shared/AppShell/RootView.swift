@@ -102,7 +102,6 @@ struct RootView: View {
                     .nativeSheet(.editor)
                 }
             #endif
-            .hostedRecordWarmup()
             .id(ObjectIdentifier(model.client))
             .task(id: model.sessionGeneration) {
                 guard model.phase == .signedIn else { return }

@@ -150,8 +150,7 @@ final class CaptureModel {
             let children = fresh[anchor]?.childNodes ?? []
             missingBins = try children.filter { child in
                 guard !seenBins.contains(child.id) else { return false }
-                let raw = try JSONValue(encoding: child.fields.type)
-                guard let type = FieldEnvelope(raw)?.effectiveValue?.stringValue,
+                guard let type = child.locationType,
                     LocationType.allCases.contains(where: { $0.rawValue == type })
                 else { throw ReadError.locationTypeUnavailable(child.name) }
                 return ["box", "bag", "planter"].contains(type)

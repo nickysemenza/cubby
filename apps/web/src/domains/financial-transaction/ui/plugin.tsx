@@ -5,11 +5,6 @@ import {
   receiptInvestigationActions,
   receiptInvestigationHeaderAction,
 } from "~/domains/browser-companion/ui/receipt-investigation";
-import {
-  allowsBookingCorrection,
-  bookingNotNeeded,
-  expectsBookingReview,
-} from "~/domains/finance/ui/booking-review-state";
 import { financialTransactionDetailFields } from "~/domains/finance/ui/detail-field-renderers";
 import type { FinancialTransactionFormValues } from "~/domains/finance/ui/financial-transaction-form";
 import { financialTransactionListRenderers } from "~/domains/finance/ui/list-renderers";
@@ -54,16 +49,11 @@ export const plugin = defineEntityWebPlugin("financialTransaction")({
   headerAction: receiptInvestigationHeaderAction("financialTransaction"),
   entityActions: receiptInvestigationActions("financialTransaction"),
   detailSlots: {
-    booking: detailSlot<"financialTransaction">(
-      () =>
-        named(
-          import("~/domains/finance/ui/transaction-booking"),
-          "TransactionBooking",
-        ),
-      (transaction) =>
-        expectsBookingReview(transaction) ||
-        allowsBookingCorrection(transaction) ||
-        bookingNotNeeded(transaction),
+    booking: detailSlot<"financialTransaction">(() =>
+      named(
+        import("~/domains/finance/ui/transaction-booking"),
+        "TransactionBooking",
+      ),
     ),
   },
   detailFieldRenderers: {

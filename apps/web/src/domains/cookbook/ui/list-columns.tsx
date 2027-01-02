@@ -2,11 +2,7 @@ import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelo
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useQuery } from "@tanstack/react-query";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import {
-  EntityDisplayImagesProvider,
-  useEntityDisplayImage,
-} from "~/entity/entity-media/entity-display-images";
+import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { useFilterOptions } from "~/entity/hooks/use-filter-options";
 import { defineListOverride } from "~/entity/list-columns/types";
 import { cookbook } from "~/integrations/tanstack-query/generated/domains/cookbook.gen";
@@ -22,24 +18,6 @@ import { Row } from "~/ui/surfaces/row";
 type CookbookSummary = EntityFieldEnvelopeRead<"cookbook", "output">;
 
 const columnHelper = createCubbyColumnHelper<CookbookSummary>();
-
-function CookbookProductLink({
-  product,
-}: {
-  product: NonNullable<CookbookSummary["product"]>;
-}) {
-  const displayImage = useEntityDisplayImage({
-    entityKind: "product",
-    entityId: product.id,
-  });
-  return (
-    <EntityRefLink
-      displayImage={displayImage}
-      entity="product"
-      data={product}
-    />
-  );
-}
 
 const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
   add(
@@ -92,22 +70,6 @@ const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
               </Badge>
             )}
           </Row>
-        );
-      },
-    }),
-  );
-  add(
-    columnHelper.accessor((row) => row.product?.name ?? null, {
-      id: "product",
-      header: "Physical copy",
-      enableSorting: false,
-      meta: { className: "w-56" },
-      cell: (info) => {
-        const product = info.row.original.product;
-        return product ? (
-          <CookbookProductLink product={product} />
-        ) : (
-          <NoneValue />
         );
       },
     }),

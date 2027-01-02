@@ -13,7 +13,7 @@ struct RecordTraceModelTests {
         try JSONDecoder.cubby().decode(RecordTrace.self, from: Data(json.utf8))
     }
 
-    private static let syntheticFiveHopJSON = """
+    private static let syntheticServerPresentationJSON = """
         {
           "root": {
             "entity": "purchase",
@@ -21,223 +21,254 @@ struct RecordTraceModelTests {
             "label": "Synthetic Hardware"
           },
           "steps": [],
-          "hops": [
-            {
-              "key": "h1",
-              "kind": "evidence",
-              "at": "2026-12-02T17:14:00.000Z",
-              "label": "Order email arrived",
-              "actor": null,
-              "clientName": null,
-              "route": null,
-              "reason": null,
-              "fields": [],
-              "link": "none",
-              "record": {
-                "entity": "email",
-                "shortcode": "EML-1A2B",
-                "label": "Order #4012 confirmation"
+          "hops": [],
+          "fieldHops": [],
+          "presentation": {
+            "steps": [
+              {
+                "id": "0:h1",
+                "key": "h1",
+                "stepNumber": 1,
+                "kind": "evidence",
+                "label": "Order email arrived",
+                "at": "2026-12-02T17:14:00.000Z",
+                "actor": null,
+                "clientName": null,
+                "routeLabel": null,
+                "reason": null,
+                "metadataParts": [],
+                "metadataLine": null,
+                "isInferred": false,
+                "incomingConnector": "none",
+                "record": {
+                  "id": "record:email:EML-1A2B",
+                  "role": "record",
+                  "entity": "email",
+                  "shortcode": "EML-1A2B",
+                  "rawTitle": "Order #4012 confirmation",
+                  "displayLabel": "Order #4012 confirmation",
+                  "isCurrentRecord": false
+                },
+                "run": null,
+                "links": [
+                  {
+                    "id": "record:email:EML-1A2B",
+                    "role": "record",
+                    "entity": "email",
+                    "shortcode": "EML-1A2B",
+                    "rawTitle": "Order #4012 confirmation",
+                    "displayLabel": "Order #4012 confirmation",
+                    "isCurrentRecord": false
+                  }
+                ],
+                "accessibilitySentence": "Step 1: Order email arrived on Dec 2, 2026, from Order #4012 confirmation."
+              },
+              {
+                "id": "1:h2",
+                "key": "h2",
+                "stepNumber": 2,
+                "kind": "creation",
+                "label": "Mail import",
+                "at": "2026-12-02T17:15:00.000Z",
+                "actor": "Pi",
+                "clientName": null,
+                "routeLabel": null,
+                "reason": null,
+                "metadataParts": ["Pi"],
+                "metadataLine": "Pi",
+                "isInferred": false,
+                "incomingConnector": "solid",
+                "record": null,
+                "run": {
+                  "id": "run:run:RUN-3C4D",
+                  "role": "run",
+                  "entity": "run",
+                  "shortcode": "RUN-3C4D",
+                  "rawTitle": null,
+                  "displayLabel": "Run",
+                  "isCurrentRecord": false
+                },
+                "links": [
+                  {
+                    "id": "run:run:RUN-3C4D",
+                    "role": "run",
+                    "entity": "run",
+                    "shortcode": "RUN-3C4D",
+                    "rawTitle": null,
+                    "displayLabel": "Run",
+                    "isCurrentRecord": false
+                  }
+                ],
+                "accessibilitySentence": "Step 2: Mail import by Pi."
+              },
+              {
+                "id": "2:h3",
+                "key": "h3",
+                "stepNumber": 3,
+                "kind": "settlement",
+                "label": "Bank charge matched",
+                "at": "2026-12-02T17:30:00.000Z",
+                "actor": null,
+                "clientName": null,
+                "routeLabel": null,
+                "reason": null,
+                "metadataParts": [],
+                "metadataLine": null,
+                "isInferred": false,
+                "incomingConnector": "solid",
+                "record": {
+                  "id": "record:external_feed:EXT-7Z8Y",
+                  "role": "record",
+                  "entity": "external_feed",
+                  "shortcode": "EXT-7Z8Y",
+                  "rawTitle": "Synthetic statement batch",
+                  "displayLabel": "Synthetic statement batch",
+                  "isCurrentRecord": false
+                },
+                "run": null,
+                "links": [
+                  {
+                    "id": "record:external_feed:EXT-7Z8Y",
+                    "role": "record",
+                    "entity": "external_feed",
+                    "shortcode": "EXT-7Z8Y",
+                    "rawTitle": "Synthetic statement batch",
+                    "displayLabel": "Synthetic statement batch",
+                    "isCurrentRecord": false
+                  }
+                ],
+                "accessibilitySentence": "Step 3: Bank charge matched, from Synthetic statement batch."
+              },
+              {
+                "id": "3:h4",
+                "key": "h4",
+                "stepNumber": 4,
+                "kind": "update",
+                "label": "Page read by Pi",
+                "at": "2026-12-02T18:04:00.000Z",
+                "actor": "Pi",
+                "clientName": null,
+                "routeLabel": null,
+                "reason": "Scheduled repair",
+                "metadataParts": ["Pi", "Scheduled repair"],
+                "metadataLine": "Pi · Scheduled repair",
+                "isInferred": true,
+                "incomingConnector": "dashed",
+                "record": null,
+                "run": null,
+                "links": [],
+                "accessibilitySentence": "Step 4: Page read by Pi on Dec 2, 2026, Scheduled repair, inferred."
+              },
+              {
+                "id": "4:h5",
+                "key": "h5",
+                "stepNumber": 5,
+                "kind": "update",
+                "label": "Updated",
+                "at": "2026-12-06T16:20:00.000Z",
+                "actor": "Synthetic Alex",
+                "clientName": "Cubby Web",
+                "routeLabel": null,
+                "reason": null,
+                "metadataParts": ["Synthetic Alex", "Cubby Web"],
+                "metadataLine": "Synthetic Alex · Cubby Web",
+                "isInferred": false,
+                "incomingConnector": "solid",
+                "record": null,
+                "run": null,
+                "links": [],
+                "accessibilitySentence": "Step 5: Updated by Synthetic Alex in Cubby Web on Dec 6, 2026."
               }
-            },
-            {
-              "key": "h2",
-              "kind": "creation",
-              "at": "2026-12-02T17:15:00.000Z",
-              "label": "Mail import",
-              "actor": "Pi",
-              "clientName": "Pi",
-              "route": null,
-              "reason": null,
-              "fields": ["vendorId"],
-              "link": "recorded",
-              "run": {
-                "entity": "run",
-                "shortcode": "RUN-3C4D",
-                "label": "RUN-3C4D"
-              }
-            },
-            {
-              "key": "h3",
-              "kind": "settlement",
-              "at": "2026-12-02T17:30:00.000Z",
-              "label": "Bank charge matched",
-              "actor": null,
-              "clientName": null,
-              "route": null,
-              "reason": null,
-              "fields": [],
-              "link": "recorded",
-              "record": {
-                "entity": "external_feed",
-                "shortcode": "EXT-7Z8Y",
-                "label": "Synthetic statement batch"
-              }
-            },
-            {
-              "key": "h4",
-              "kind": "update",
-              "at": "2026-12-02T18:04:00.000Z",
-              "label": "Page read by Pi",
-              "actor": "Pi",
-              "clientName": null,
-              "route": "pi_browser_read",
-              "reason": "Scheduled repair",
-              "fields": ["statedTotal"],
-              "link": "inferred"
-            },
-            {
-              "key": "h5",
-              "kind": "update",
-              "at": "2026-12-06T16:20:00.000Z",
-              "label": "Updated",
-              "actor": "Synthetic Alex",
-              "clientName": "Cubby Web",
-              "route": null,
-              "reason": null,
-              "fields": ["defaultProjectId"],
-              "link": "recorded"
-            }
-          ],
-          "fieldHops": []
+            ],
+            "compactRows": [
+              {"kind": "step", "id": "0:h1", "stepKey": "h1"},
+              {"kind": "fold", "id": "__fold__:2", "hiddenCount": 2, "label": "+2 more"},
+              {"kind": "step", "id": "3:h4", "stepKey": "h4"},
+              {"kind": "step", "id": "4:h5", "stepKey": "h5"}
+            ],
+            "foldHiddenCount": 2,
+            "blocks": [
+              {"kind": "note", "text": "A dashed line is a link Cubby worked out, not one it recorded.", "tone": "muted"}
+            ]
+          }
         }
         """
 
-    @Test func buildsStepsWithInferredMarksMetadataAndLinks() throws {
-        let trace = try Self.decodeTrace(Self.syntheticFiveHopJSON)
-        let steps = RecordTracePresentation.steps(from: trace, rootEntity: .purchase)
+    @Test @MainActor func consumesServerPresentationStepsCompactRowsFoldAndBlocks() async throws {
+        let trace = try Self.decodeTrace(Self.syntheticServerPresentationJSON)
+        let model = RecordTraceModel(
+            subject: EntityRef(entity: .purchase, id: "PUR-9A1B"),
+            fetcher: { _ in trace }
+        )
+        await model.loadIfNeeded()
 
-        #expect(steps.count == 5)
+        #expect(model.hasLoaded)
+        #expect(model.isVisible)
+        #expect(model.steps.count == 5)
+        #expect(model.foldHiddenCount == 2)
+        #expect(model.blocks.count == 1)
 
-        // Step 1: initial evidence with routable email link.
-        let first = steps[0]
+        // Step 1: server links & VoiceOver sentence preserved directly.
+        let first = model.steps[0]
         #expect(first.stepNumber == 1)
         #expect(first.label == "Order email arrived")
         #expect(first.incomingConnector == .none)
-        #expect(!first.isInferred)
         #expect(first.record?.entity == .email)
         #expect(first.record?.isRoutable == true)
-        #expect(first.record?.displayLabel == "Order #4012 confirmation")
+        #expect(
+            RecordTracePresentation.accessibilitySentence(for: first)
+                == "Step 1: Order email arrived on Dec 2, 2026, from Order #4012 confirmation.")
 
-        // Step 2: actor == clientName deduplicates clientName; shortcode run label falls back.
-        let second = steps[1]
-        #expect(second.actor == "Pi")
-        #expect(second.clientName == nil)
+        // Step 2: run link keeps server displayLabel and nil rawTitle.
+        let second = model.steps[1]
         #expect(second.metadataLine == "Pi")
-        #expect(second.incomingConnector == .solid)
         #expect(second.run?.entity == .run)
-        #expect(second.run?.isRoutable == true)
         #expect(second.run?.rawTitle == nil)
-        #expect(second.run?.displayLabel == EntityCatalog[.run].linkedRecordLabel)
+        #expect(second.run?.displayLabel == "Run")
 
-        // Step 3: unknown entity stays non-routable plain text.
-        let third = steps[2]
+        // Step 3: unknown entity stays non-routable.
+        let third = model.steps[2]
         #expect(third.record?.entity == nil)
         #expect(third.record?.isRoutable == false)
-        #expect(third.record?.displayLabel == "Synthetic statement batch")
 
-        // Step 4: inferred step carries dashed connector, avoids repeating route when equal to label.
-        let fourth = steps[3]
+        // Step 4: server inferred dashed connector and metadata preserved.
+        let fourth = model.steps[3]
         #expect(fourth.isInferred)
         #expect(fourth.incomingConnector == .dashed)
-        #expect(fourth.routeLabel == nil)
         #expect(fourth.metadataLine == "Pi · Scheduled repair")
 
-        // Step 5: distinct actor and app both appear.
-        let fifth = steps[4]
-        #expect(fifth.metadataLine == "Synthetic Alex · Cubby Web")
-        #expect(!fifth.isInferred)
-        #expect(fifth.incomingConnector == .solid)
-    }
-
-    @Test func foldsMiddleStepsBehindPlusNMoreWhenMoreThanThree() throws {
-        let trace = try Self.decodeTrace(Self.syntheticFiveHopJSON)
-        let steps = RecordTracePresentation.steps(from: trace, rootEntity: .purchase)
-
-        let collapsed = RecordTracePresentation.displayRows(for: steps, expanded: false)
-        #expect(collapsed.count == 4)
-        if case .step(let first) = collapsed[0] {
-            #expect(first.key == "h1")
-        } else {
-            Issue.record("Expected first row to be step h1")
-        }
-        if case .fold(let hidden) = collapsed[1] {
+        // Compact rows follow server folding directly.
+        #expect(model.compactRows.count == 4)
+        if case .fold(let hidden, let label) = model.compactRows[1] {
             #expect(hidden == 2)
+            #expect(label == "+2 more")
         } else {
-            Issue.record("Expected second row to be fold(2)")
-        }
-        if case .step(let fourth) = collapsed[2] {
-            #expect(fourth.key == "h4")
-        } else {
-            Issue.record("Expected third row to be step h4")
-        }
-        if case .step(let fifth) = collapsed[3] {
-            #expect(fifth.key == "h5")
-        } else {
-            Issue.record("Expected fourth row to be step h5")
+            Issue.record("Expected server fold row at index 1")
         }
 
-        let expanded = RecordTracePresentation.displayRows(for: steps, expanded: true)
+        let expanded = RecordTracePresentation.displayRows(
+            for: model.steps, compactRows: model.compactRows, expanded: true)
         #expect(expanded.count == 5)
-
-        let threeSteps = Array(steps.prefix(3))
-        #expect(RecordTracePresentation.displayRows(for: threeSteps, expanded: false).count == 3)
     }
 
-    @Test func neverUsesRawShortcodeAsMainLabelOrLinkLabel() throws {
+    @Test func legacyFallbackHandlesOlderServerWithoutPresentation() throws {
         let json = """
             {
-              "root": {
-                "entity": "purchase",
-                "shortcode": "PUR-9A1B",
-                "label": "PUR-9A1B"
-              },
+              "root": {"entity": "purchase", "shortcode": "PUR-9A1B", "label": "Synthetic"},
               "steps": [],
               "hops": [
                 {
                   "key": "h1",
-                  "kind": "evidence",
-                  "at": null,
-                  "label": "EML-1A2B",
-                  "actor": null,
-                  "clientName": null,
-                  "route": "browser_capture",
+                  "kind": "creation",
+                  "at": "2026-12-02T17:15:00.000Z",
+                  "label": "Mail import",
+                  "actor": "Pi",
+                  "clientName": "Pi",
+                  "route": null,
                   "reason": null,
                   "fields": [],
                   "link": "none",
-                  "record": {
-                    "entity": "purchase",
-                    "shortcode": "PUR-9A1B",
-                    "label": "PUR-9A1B"
-                  }
-                },
-                {
-                  "key": "h2",
-                  "kind": "update",
-                  "at": null,
-                  "label": "PUR-9A1B",
-                  "actor": null,
-                  "clientName": null,
-                  "route": null,
-                  "reason": null,
-                  "fields": [],
-                  "link": "recorded",
-                  "run": {
-                    "entity": "unknown_runner",
-                    "shortcode": "JOB-9Z1A",
-                    "label": "JOB-9Z1A"
-                  }
-                },
-                {
-                  "key": "h3",
-                  "kind": "update",
-                  "at": null,
-                  "label": "Re-imported",
-                  "actor": null,
-                  "clientName": null,
-                  "route": null,
-                  "reason": null,
-                  "fields": [],
-                  "link": "recorded"
+                  "run": {"entity": "run", "shortcode": "RUN-3C4D", "label": "RUN-3C4D"}
                 }
               ],
               "fieldHops": []
@@ -245,43 +276,10 @@ struct RecordTraceModelTests {
             """
         let trace = try Self.decodeTrace(json)
         let steps = RecordTracePresentation.steps(from: trace, rootEntity: .purchase)
-
-        // Shortcode label falls back to route label; self-reference is not routable.
-        #expect(steps[0].label == "Browser capture")
-        #expect(steps[0].record?.isCurrentRecord == true)
-        #expect(steps[0].record?.isRoutable == false)
-        #expect(steps[0].record?.displayLabel == EntityCatalog[.purchase].linkedRecordLabel)
-
-        // Shortcode label without route falls back to kind label; unknown shortcode run falls back.
-        #expect(steps[1].label == "Updated")
-        #expect(steps[1].run?.isRoutable == false)
-        #expect(steps[1].run?.displayLabel == "Linked run")
-
-        // Legitimate hyphenated English labels stay intact.
-        #expect(steps[2].label == "Re-imported")
-    }
-
-    @Test func voiceOverReadsEachStepAsOneSentence() throws {
-        let trace = try Self.decodeTrace(Self.syntheticFiveHopJSON)
-        let steps = RecordTracePresentation.steps(from: trace, rootEntity: .purchase)
-
-        let firstSentence = RecordTracePresentation.accessibilitySentence(
-            for: steps[0], dateText: "Dec 2, 2026")
-        #expect(
-            firstSentence
-                == "Step 1: Order email arrived on Dec 2, 2026, from Order #4012 confirmation.")
-
-        let inferredSentence = RecordTracePresentation.accessibilitySentence(
-            for: steps[3], dateText: "Dec 2, 2026")
-        #expect(
-            inferredSentence
-                == "Step 4: Page read by Pi on Dec 2, 2026, Scheduled repair, inferred.")
-
-        let memberSentence = RecordTracePresentation.accessibilitySentence(
-            for: steps[4], dateText: "Dec 6, 2026")
-        #expect(
-            memberSentence
-                == "Step 5: Updated by Synthetic Alex in Cubby Web on Dec 6, 2026.")
+        #expect(steps.count == 1)
+        #expect(steps[0].label == "Mail import")
+        #expect(steps[0].metadataLine == "Pi")
+        #expect(steps[0].run?.rawTitle == nil)
     }
 
     @Test @MainActor func modelHandlesEmptyTraceAndRecoversFromOfflineFailure() async throws {
@@ -321,7 +319,7 @@ struct RecordTraceModelTests {
             }
         }
         let attempts = Attempts()
-        let populated = try Self.decodeTrace(Self.syntheticFiveHopJSON)
+        let populated = try Self.decodeTrace(Self.syntheticServerPresentationJSON)
         let retrying = RecordTraceModel(
             subject: EntityRef(entity: .purchase, id: "PUR-9A1B"),
             fetcher: { _ in
@@ -405,7 +403,7 @@ struct RecordTraceModelTests {
             """
             {"root":{"entity":"purchase","shortcode":"PUR-9A1B","label":"Stale"},"steps":[],"hops":[],"fieldHops":[]}
             """)
-        let freshTrace = try Self.decodeTrace(Self.syntheticFiveHopJSON)
+        let freshTrace = try Self.decodeTrace(Self.syntheticServerPresentationJSON)
 
         let model = RecordTraceModel(
             subject: EntityRef(entity: .purchase, id: "PUR-9A1B"),

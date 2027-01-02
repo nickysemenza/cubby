@@ -207,6 +207,10 @@ package struct EntityListView: View {
         NativePresentationCoverage.listViews(for: descriptor)
     }
 
+    private var viewSwitcherViews: [ListView] {
+        NativePresentationCoverage.viewSwitcherViews(for: descriptor)
+    }
+
     private var offersNativeTable: Bool {
         #if os(iOS)
             horizontalSizeClass == .regular
@@ -217,8 +221,13 @@ package struct EntityListView: View {
 
     private var presentationChoices: [PresentationChoice] {
         if !offersNativeTable {
+            let switcherSlotIDs = Set(
+                viewSwitcherViews.compactMap { view -> String? in
+                    if case .slot(let id, _, _) = view { return id }
+                    return nil
+                })
             let slots = renderableViews.compactMap { view -> PresentationChoice? in
-                guard case .slot = view else { return nil }
+                guard case .slot(let id, _, _) = view, !switcherSlotIDs.contains(id) else { return nil }
                 return PresentationChoice(
                     id: view.id, label: view.label, symbol: Self.symbol(for: view), view: view,
                     density: nil, browsePresentation: nil)
@@ -291,7 +300,9 @@ package struct EntityListView: View {
         #if os(iOS)
             // Deep links may carry arbitrary kernel filters, including installed placements and
             // relationship filters. Keep their original list query.
-            if key == .inventory, usesInventoryShelf, initialFilters.isEmpty, model == nil {
+            if descriptor.presentation.usesInventoryShelfPresentation,
+                usesInventoryShelf, initialFilters.isEmpty, model == nil
+            {
                 InventoryShelfView(savedView: initialSavedView)
             } else {
                 genericBody
@@ -314,7 +325,7 @@ package struct EntityListView: View {
         .environment(\.logoPlate, key.showsLogo)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if let model { productsCatalogSwitch(model) }
+                if let model { listViewSwitcher(model) }
                 resultMembershipStatus
                 // Both platforms show what is filtering the list; Mac otherwise hides it in View.
                 // Over a scrolling list on iOS the chips ride in the list itself instead: iOS 27's
@@ -436,7 +447,7 @@ package struct EntityListView: View {
 
     private var openingFilters: EntityFilterState {
         var filters = descriptor.openingFilters(savedView: initialSavedView, explicit: initialFilters)
-        if key == .inventory, initialSavedView != nil {
+        if initialSavedView?.inventoryPresentation != nil {
             for (name, values) in initialFilters.values {
                 filters.set(values, for: name)
             }
@@ -1039,7 +1050,7 @@ package struct EntityListView: View {
             ForEach(descriptor.presentation.savedViews) { savedView in
                 Button {
                     #if os(iOS)
-                        if key == .inventory, savedView.id == "wardrobe" {
+                        if savedView.opensWardrobe {
                             appModel.navigator.open(.wardrobe)
                             return
                         }
@@ -1150,35 +1161,35 @@ package struct EntityListView: View {
         }
     }
 
-    private var catalogSlotView: ListView? {
-        guard key == .product else { return nil }
-        return renderableViews.first { view in
-            if case .slot(let id, _, _) = view { return id == "product.catalog" }
-            return false
-        }
-    }
-
     @ViewBuilder
-    private func productsCatalogSwitch(_ model: GenericEntityListModel) -> some View {
+    private func listViewSwitcher(_ model: GenericEntityListModel) -> some View {
         #if os(iOS)
-            if !offersNativeTable, !selection.isSelecting, let catalogView = catalogSlotView {
-                let isCatalog =
-                    if case .slot(let id, _, _) = model.view { id == catalogView.id } else { false }
+            if !offersNativeTable, !selection.isSelecting, !viewSwitcherViews.isEmpty {
+                let slotIDs = Set(
+                    viewSwitcherViews.compactMap { view -> String? in
+                        if case .slot(let id, _, _) = view { return id }
+                        return nil
+                    })
+                let activeSlotID: String? =
+                    if case .slot(let id, _, _) = model.view, slotIDs.contains(id) { id } else { nil }
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    productsSwitchSegment(
-                        title: "List", icon: .list, selected: !isCatalog
-                    ) {
-                        browsePresentation = .list
-                        Task { await model.select(view: .table) }
+                    ForEach(viewSwitcherViews, id: \.id) { view in
+                        let isTable = view == .table
+                        let selected = isTable ? activeSlotID == nil : activeSlotID == view.id
+                        let segmentID =
+                            isTable
+                            ? "list"
+                            : (view.id.split(separator: ".").last.map(String.init) ?? view.id)
+                        viewSwitchSegment(
+                            title: isTable ? "List" : view.label,
+                            icon: isTable ? .list : Self.symbol(for: view),
+                            selected: selected
+                        ) {
+                            if isTable { browsePresentation = .list }
+                            Task { await model.select(view: view) }
+                        }
+                        .accessibilityIdentifier("browse.\(key.rawValue).switch.\(segmentID)")
                     }
-                    .accessibilityIdentifier("browse.product.switch.list")
-
-                    productsSwitchSegment(
-                        title: "Catalog", icon: .grid, selected: isCatalog
-                    ) {
-                        Task { await model.select(view: catalogView) }
-                    }
-                    .accessibilityIdentifier("browse.product.switch.catalog")
                 }
                 .padding(CubbyTokens.Space.xs)
                 .background(
@@ -1197,7 +1208,7 @@ package struct EntityListView: View {
     }
 
     #if os(iOS)
-        private func productsSwitchSegment(
+        private func viewSwitchSegment(
             title: String, icon: CubbyIcon, selected: Bool, action: @escaping () -> Void
         ) -> some View {
             Button(action: action) {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { reportBlock } from "./entity-report";
 import { shipmentEstimateBounds } from "./shipment-evidence";
 import {
   googleCalendarKindSchema,
@@ -744,6 +745,66 @@ export const purchaseTraceCatalog = z.object({
     })
     .optional(),
 });
+const recordTraceLinkedItemPresentation = z
+  .object({
+    id: z.string(),
+    role: z.enum(["record", "run"]),
+    entity: z.string(),
+    shortcode: z.string(),
+    rawTitle: z.string().nullable(),
+    displayLabel: z.string(),
+    isCurrentRecord: z.boolean(),
+  })
+  .meta({ id: "RecordTraceLinkedItemPresentation" });
+
+const recordTraceStepPresentation = z
+  .object({
+    id: z.string(),
+    key: hopKey,
+    stepNumber: z.number().int().positive(),
+    kind: recordTraceHop.shape.kind,
+    label: z.string(),
+    at: stamp,
+    actor: textOrNull,
+    clientName: textOrNull,
+    routeLabel: textOrNull,
+    reason: textOrNull,
+    metadataParts: z.array(z.string()),
+    metadataLine: textOrNull,
+    isInferred: z.boolean(),
+    incomingConnector: z.enum(["none", "solid", "dashed"]),
+    record: recordTraceLinkedItemPresentation.nullable(),
+    run: recordTraceLinkedItemPresentation.nullable(),
+    links: z.array(recordTraceLinkedItemPresentation),
+    accessibilitySentence: z.string(),
+  })
+  .meta({ id: "RecordTraceStepPresentation" });
+
+const recordTraceDisplayRow = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("step"),
+    id: z.string(),
+    stepKey: hopKey,
+  }),
+  z.object({
+    kind: z.literal("fold"),
+    id: z.string(),
+    hiddenCount: z.number().int().positive(),
+    label: z.string(),
+  }),
+]);
+
+const recordTracePresentation = z
+  .object({
+    steps: z.array(recordTraceStepPresentation),
+    /** Compact display order folding middle steps behind `+N more` when > 3 steps. */
+    compactRows: z.array(recordTraceDisplayRow),
+    foldHiddenCount: z.number().int().nonnegative(),
+    blocks: z.array(reportBlock),
+  })
+  .meta({ id: "RecordTracePresentation" });
+export type RecordTracePresentation = z.infer<typeof recordTracePresentation>;
+
 export const recordTrace = z.object({
   root: traceRecord,
   steps: z.array(
@@ -780,6 +841,8 @@ export const recordTrace = z.object({
         .optional(),
     })
     .optional(),
+  /** Server-composed step labels, folded strip rows, accessibility sentences, and report blocks. */
+  presentation: recordTracePresentation.optional(),
 });
 
 export type HouseholdPulse = z.infer<typeof householdPulse>;

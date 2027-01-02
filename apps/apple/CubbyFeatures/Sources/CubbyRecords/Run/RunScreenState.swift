@@ -128,8 +128,13 @@ final class RunScreenState {
         // The snapshot carries commands only when it was read for a member.
         if fromSnapshot["availableCommands"] == .null { fromSnapshot["availableCommands"] = nil }
         if fromDetail["availableCommands"] == .null { fromDetail["availableCommands"] = nil }
+        // Keep snapshot's RunWorkPresentation separate from detail's DetailPresentation.
+        let snapshotWorkPresentation = fromSnapshot.removeValue(forKey: "presentation")
         let snapshotIsNewer = isNewer(session.snapshotReadAt, than: detailReadAt)
         var values = fromDetail.merging(fromSnapshot) { snapshotIsNewer ? $1 : $0 }
+        if let snapshotWorkPresentation, snapshotWorkPresentation != .null {
+            values["workPresentation"] = snapshotWorkPresentation
+        }
         if let snapshot { values["purpose"] = .string(snapshot.purpose.rawValue) }
         if let status { values["status"] = .string(status) }
         values["id"] = .string(activeRunID)
@@ -143,7 +148,7 @@ final class RunScreenState {
             ?? descriptor.singular
         return EntityRow(
             id: activeRunID, title: title, subtitle: detail?.subtitle, imageURL: detail?.imageURL,
-            raw: raw)
+            raw: raw, nativePresentation: detail?.nativePresentation)
     }
 
     /// The Run's status as its newest read says.

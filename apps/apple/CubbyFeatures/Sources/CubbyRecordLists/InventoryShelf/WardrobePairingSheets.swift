@@ -6,13 +6,22 @@
     struct WardrobePairingPieceRow: View {
         let piece: WardrobeOutfitPiece
 
+        private var subtitle: String? {
+            let parts = [piece.color, piece.secondaryColor]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .map(\.capitalized)
+            return parts.isEmpty ? nil : parts.joined(separator: " / ")
+        }
+
         var body: some View {
             HStack(spacing: CubbyTokens.Space.md) {
-                MediaCover(url: piece.imageURL, size: 44, symbol: .apparel)
+                MediaCover(
+                    url: piece.photoUrl.flatMap(URL.init(string:)), size: 44, symbol: .apparel)
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(piece.title).font(.subheadline.weight(.semibold))
-                    if let shade = piece.shade, shade.displayName != nil {
-                        ColorLabel(shade, size: .small)
+                    if let subtitle {
+                        Text(subtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -133,7 +142,7 @@
         @State private var saving = false
         @State private var failure: String?
 
-        let outfit: WardrobeOutfit
+        let outfit: DisplayedWardrobeOutfit
         let photo: WardrobePairingPhoto?
         let onSave: @MainActor (WardrobeLookDraft) async throws -> Void
 
@@ -146,7 +155,7 @@
                     TextField("Look name", text: $name)
                         .textInputAutocapitalization(.words)
                         .sunroomRow()
-                    ForEach(outfit.pieces) { piece in
+                    ForEach(outfit.pieces, id: \.id) { piece in
                         WardrobePairingPieceRow(piece: piece).sunroomRow()
                     }
                 } header: {
@@ -191,7 +200,7 @@
         private func save() async {
             guard !saving, isValidName else { return }
             let draft = WardrobeLookDraft(
-                name: enteredName, productIDs: outfit.pieces.map(\.productId),
+                name: enteredName, productIDs: outfit.pieces.map(\.productId.rawValue),
                 inspirationPhoto: includePhoto ? photo?.data : nil)
             saving = true
             failure = nil
@@ -211,23 +220,36 @@
         @State private var logging = false
         @State private var failure: String?
 
-        let outfit: WardrobeOutfit
+        let outfit: DisplayedWardrobeOutfit
         let onWear: @MainActor ([String]) async throws -> Void
 
-        private var selected: [String] { outfit.pieces.map(\.productId).filter { !deselected.contains($0) } }
+        private var selected: [String] {
+            outfit.pieces.map(\.productId.rawValue).filter { !deselected.contains($0) }
+        }
 
         var body: some View {
             Form {
-                WardrobeWearPieceSection(pieces: outfit.pieces) {
-                    Text("What did you wear?")
-                } row: { piece in
-                    Toggle(
-                        isOn: WardrobeWearSelection.toggleBinding(
-                            for: piece.productId, in: $deselected, inverted: true)
-                    ) {
-                        WardrobePairingPieceRow(piece: piece)
+                Section {
+                    ForEach(outfit.pieces, id: \.id) { piece in
+                        Toggle(
+                            isOn: Binding(
+                                get: { !deselected.contains(piece.productId.rawValue) },
+                                set: { checked in
+                                    if checked {
+                                        deselected.remove(piece.productId.rawValue)
+                                    } else {
+                                        deselected.insert(piece.productId.rawValue)
+                                    }
+                                })
+                        ) {
+                            WardrobePairingPieceRow(piece: piece)
+                        }
+                        .sunroomRow()
                     }
-                    .sunroomRow()
+                } header: {
+                    Text("What did you wear?")
+                } footer: {
+                    Text("Wear entries appear under your name and are visible to the household.")
                 }
                 if logging {
                     Section { ProgressView("Logging wear…").sunroomRow() }

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { entityListContract } from "~/contracts/entity-list.contract";
 import { webListWorkflows } from "~/entity/actions/action-read-fields";
 import { entityListInputSchema } from "~/entity/model/list-contracts";
+import type { ListPresentation } from "~/entity/model/read-presentation";
 import { loadEntityListSchemas } from "~/entity/model/read-schemas/loaders";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { listOperations } from "~/server/entity-kernel/list-operations";
@@ -12,9 +13,47 @@ import {
   entityActionReadFields,
   withEntityActionStates,
 } from "~/server/generic/actions/entity-action-states";
-import { entityListPresentation } from "~/server/operation-runtime/entity-presentation.server";
+import {
+  computeEntityListRecordStates,
+  entityListPresentation,
+} from "~/server/operation-runtime/entity-presentation.server";
 import { readListWithInlineEdit } from "~/server/operation-runtime/list-inline-edit.server";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+function assertListFoldInput(input: {
+  entity: string;
+  foldGroups?: boolean;
+  foldGroupLeaderId?: string;
+}) {
+  if (input.foldGroups === true && input.foldGroupLeaderId !== undefined)
+    throw createAppError(
+      "INVALID_LIST_INPUT",
+      "Cannot combine foldGroups and foldGroupLeaderId in one list request.",
+    );
+  if (
+    (input.foldGroups === true || input.foldGroupLeaderId !== undefined) &&
+    input.entity !== "product"
+  )
+    throw createAppError(
+      "INVALID_LIST_INPUT",
+      `Group folding is supported on product lists only, not ${input.entity}.`,
+    );
+}
+
+function withListRecordStates(
+  entity: Parameters<typeof computeEntityListRecordStates>[0],
+  pagePresentation: { presentation: ListPresentation } | undefined,
+  items: readonly unknown[],
+) {
+  if (!pagePresentation) return undefined;
+  const recordStates = computeEntityListRecordStates(entity, items);
+  return {
+    presentation: {
+      ...pagePresentation.presentation,
+      ...(recordStates && { recordStates }),
+    },
+  };
+}
 
 /**
  * The client declares type-only `z.custom` schemas for the generic entity
@@ -30,19 +69,7 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
   list: {
     input: entityListInputSchema,
     run: async (context, input) => {
-      if (input.foldGroups === true && input.foldGroupLeaderId !== undefined)
-        throw createAppError(
-          "INVALID_LIST_INPUT",
-          "Cannot combine foldGroups and foldGroupLeaderId in one list request.",
-        );
-      if (
-        (input.foldGroups === true || input.foldGroupLeaderId !== undefined) &&
-        input.entity !== "product"
-      )
-        throw createAppError(
-          "INVALID_LIST_INPUT",
-          `Group folding is supported on product lists only, not ${input.entity}.`,
-        );
+      assertListFoldInput(input);
       const schemas = await loadEntityListSchemas(input.entity);
       const pendingEmail =
         input.entity === "email" && input.filters.pendingRelevance === true;
@@ -156,7 +183,14 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
                     workflow?.actions,
                   )
                 : result.items,
-              meta: { ...result.meta, ...pagePresentation },
+              meta: {
+                ...result.meta,
+                ...withListRecordStates(
+                  input.entity,
+                  pagePresentation,
+                  result.items,
+                ),
+              },
               selectedFields: input.fields,
             };
           },
@@ -192,7 +226,14 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
               [...result.items],
               workflow?.actions,
             ),
-            meta: { ...result.meta, ...pagePresentation },
+            meta: {
+              ...result.meta,
+              ...withListRecordStates(
+                input.entity,
+                pagePresentation,
+                result.items,
+              ),
+            },
           };
         },
       )) as z.output<typeof schemas.listOutput>;

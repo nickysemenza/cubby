@@ -414,6 +414,39 @@ struct GenericEntityEditModelTests {
         #expect(cleared.values["ownerLedgerPartyId"] == nil)
     }
 
+    /// Staging `.setValue` on a layered field via `stagePatch` must flip the companion `*Mode` key
+    /// to `"explicit"` alongside the explicit value, while only staging into `draft` (no mutation).
+    @Test func stagePatchSetValueOnLayeredFieldStagesCompanionModeWithoutMutating() throws {
+        defer { EditStub.handler.withLock { $0 = nil } }
+        let seen = capture { _ in (500, Data()) }
+        let prefix = try #require(EntityCatalog[.ledgerParty].shortcodePrefix)
+        let owner = prefix + "4K7M"
+        let original = F.row(
+            fields: [
+                "ownerLedgerPartyId": F.envelope(
+                    assignment: F.inherit, controls: F.editable(canSetNone: true, canConfirm: true),
+                    result: F.live(F.decision(.string(owner), provenance: F.inherited("product", "PRD-4K7M")))
+                )
+            ])
+        let model = GenericEntityEditModel(
+            descriptor: EntityCatalog[.inventory], mode: .update(id: "synthetic-entry"),
+            client: try makeClient(), original: original)
+        let action = try JSONDecoder.cubby().decode(
+            StagePatchAction.self,
+            from: Data(
+                """
+                {"kind":"stagePatch","field":"ownerLedgerPartyId","mode":"setValue","value":"\(owner)","label":"Set owner"}
+                """.utf8))
+
+        #expect(model.stagePatch(action))
+        #expect(model.draft["ownerLedgerPartyId"] == .string(owner))
+        #expect(model.draft["ownershipMode"] == .string("explicit"))
+        let patch = try model.patch()
+        #expect(patch.values["ownerLedgerPartyId"] == .string(owner))
+        #expect(patch.values["ownershipMode"] == .string("explicit"))
+        #expect(seen.requests.isEmpty)
+    }
+
     /// None and inherit stay distinct stored intents: an untouched explicit None saves nothing,
     /// and Use inherited from None sends only the mode.
     @Test func explicitNoneStaysDistinctFromInherit() throws {

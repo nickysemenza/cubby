@@ -47,4 +47,97 @@ struct RecordStateRoleTests {
         #expect(run.leadState(of: batch)?.label == "unlisted")
         #expect(run.progress(of: batch).failed == 1)
     }
+
+    @Test func detailAndListPresentationsDecodeServerStateAndProgress() throws {
+        let detailJSON = """
+            {
+              "actions": ["edit"],
+              "sections": [],
+              "recordState": {
+                "value": "running",
+                "label": "Stalled",
+                "phase": "active",
+                "role": "stalled",
+                "tone": "warning",
+                "filled": true,
+                "trailing": "Waiting on worker",
+                "jobs": "2 backing off",
+                "stalled": true,
+                "summary": "Stalled · Waiting on worker"
+              },
+              "recordProgress": {
+                "done": 3,
+                "failed": 1,
+                "active": 0,
+                "stalled": 0,
+                "queued": 2,
+                "total": 6,
+                "unit": "orders",
+                "label": "3 of 6 orders",
+                "track": {
+                  "kind": "segments",
+                  "segments": [
+                    {"state": "done", "label": "Order 1"},
+                    {"state": "failed", "label": "Order 2"}
+                  ]
+                }
+              }
+            }
+            """
+        let detail = try JSONDecoder().decode(
+            NativeDetailPresentation.self, from: Data(detailJSON.utf8))
+        let row = EntityRow(
+            id: "RUN-1A2B", title: "Synthetic run", subtitle: nil, imageURL: nil,
+            raw: ["status": "completed"], nativePresentation: detail)
+        let run = EntityCatalog[.run]
+
+        // Server DetailPresentation overrides raw field derivation.
+        let state = try #require(run.recordState(for: row))
+        #expect(state.role == .stalled)
+        #expect(state.label == "Stalled")
+        #expect(state.trailing == "Waiting on worker")
+        #expect(state.jobs == "2 backing off")
+
+        let progress = try #require(run.recordProgress(for: row))
+        #expect(progress.label == "3 of 6 orders")
+        #expect(progress.done == 3)
+        #expect(progress.failed == 1)
+        if case .segments(let segments) = progress.track {
+            #expect(segments.count == 2)
+            #expect(segments[0].label == "Order 1")
+        } else {
+            Issue.record("Expected server segments track")
+        }
+
+        let listJSON = """
+            {
+              "columns": ["status"],
+              "hiddenColumns": [],
+              "mobile": {"title": ["name"], "subtitle": [], "meta": [], "trailing": []},
+              "actions": [],
+              "recordStates": {
+                "RUN-9Z9Z": {
+                  "value": "paused",
+                  "label": "Paused",
+                  "phase": "active",
+                  "role": "paused",
+                  "tone": "muted",
+                  "filled": false,
+                  "trailing": "Paused by member",
+                  "jobs": null,
+                  "stalled": false,
+                  "summary": "Paused · Paused by member"
+                }
+              }
+            }
+            """
+        let list = try JSONDecoder().decode(
+            NativeListPresentation.self, from: Data(listJSON.utf8))
+        let listRow = EntityRow(
+            id: "RUN-9Z9Z", title: "Synthetic run", subtitle: nil, imageURL: nil, raw: [:])
+        let listState = try #require(run.recordState(for: listRow, listPresentation: list))
+        #expect(listState.role == .paused)
+        #expect(listState.label == "Paused")
+        #expect(listState.trailing == "Paused by member")
+    }
 }

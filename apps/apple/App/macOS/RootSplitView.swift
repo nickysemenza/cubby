@@ -13,7 +13,6 @@ import SwiftUI
 struct RootSplitView: View {
     @Environment(AppModel.self) private var model
     @SceneStorage("cubby.selectedSection") private var storedSection = AppSection.today.rawValue
-    @AppStorage(HostedRecords.enabledKey) private var hostsRecords = false
     @SceneStorage("cubby.navigation") private var storedNavigation: Data?
     @SceneStorage("cubby.columnVisibility") private var storedVisibility: Data?
     @SceneStorage("cubby.detailVisible") private var detailVisible = true
@@ -273,19 +272,11 @@ struct RootSplitView: View {
         .contentShape(Rectangle())
     }
 
-    private var hostedBrowsePath: HostedRecordPath? {
-        guard hostsRecords, model.navigator.section == .browse, let key = model.navigator.browseKey
-        else { return nil }
-        return HostedRecordPath(entity: key)
-    }
-
     @ViewBuilder private var browserList: some View {
         if browsing == nil {
             LoadingIndicator.screen(label: "Loading browser")
         } else if model.navigator.section == .search, let browsing {
             SearchView(search: browsing.search)
-        } else if let path = hostedBrowsePath {
-            HostedRecordView(path: path, selectsInBrowse: true).id(path)
         } else if let key = model.navigator.browseKey, let browsing {
             EntityListView(key: key, model: browsing.list(for: key), usesBrowseSelection: true).id(key)
         } else {
@@ -304,15 +295,6 @@ struct RootSplitView: View {
                 } else if let record = model.navigator.selectedRecords[model.navigator.section] {
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id), stack: .navigator)
                         .id(record)
-                } else if hostsRecords, model.navigator.section == .browse,
-                    let key = model.navigator.browseKey, HostedRecordPath(entity: key) != nil
-                {
-                    // A web list does not open its first record for you, so this is where it starts.
-                    let descriptor = EntityCatalog[key]
-                    ContentUnavailableView(
-                        "No \(descriptor.singular.lowercased()) selected",
-                        systemImage: descriptor.icon.systemName,
-                        description: Text("Choose one in the list to see it here."))
                 } else {
                     ContentUnavailableView("Select a record", systemImage: CubbyIcon.inspector.systemName)
                 }

@@ -512,21 +512,24 @@ const fieldJSON = (
   };
 };
 
-const relationSpecJSON = (section: ResolvedRelation) => ({
-  relation: section.relation,
-  plan: section.plan,
-  contextFields: [...section.contextFields],
-  filterDescriptor: section.filter.descriptor,
-  prefill: section.prefill === null ? null : { field: section.prefill.field },
-  columns: section.columns === null ? null : [...section.columns],
-  sort:
-    section.sort === null
-      ? null
-      : { field: section.sort.field, direction: section.sort.direction },
-  groupBy: section.groupBy,
-  limit: section.limit,
-  empty: section.empty,
-});
+const relationSpecJSON = (section: ResolvedRelation) => {
+  const { createSeed: _createSeed, ...wirePlan } = section.plan;
+  return {
+    relation: section.relation,
+    plan: wirePlan,
+    contextFields: [...section.contextFields],
+    filterDescriptor: section.filter.descriptor,
+    prefill: section.prefill === null ? null : { field: section.prefill.field },
+    columns: section.columns === null ? null : [...section.columns],
+    sort:
+      section.sort === null
+        ? null
+        : { field: section.sort.field, direction: section.sort.direction },
+    groupBy: section.groupBy,
+    limit: section.limit,
+    empty: section.empty,
+  };
+};
 
 type EntityChecks = NonNullable<CompiledEntity["dataQuality"]>["checks"];
 

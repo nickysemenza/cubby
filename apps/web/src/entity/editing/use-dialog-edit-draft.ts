@@ -4,7 +4,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useMemo, useState } from "react";
 
 import { entityMetadata } from "~/entity/metadata";
-import { hasEditorRevision } from "~/entity/model/read-presentation";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import { getAppErrorDetails } from "~/lib/error-utils";
 
@@ -19,15 +18,9 @@ import { dialogSessionRequest } from "./editor-requests";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
 import { useEntityFieldExtensions } from "./entity-field-extensions";
 import { unsupportedSpecializedFields } from "./entity-primitive-fields-core";
-import {
-  hostedDraftKey,
-  readHostedDraft,
-  useHostedDraft,
-} from "./hosted-draft";
 import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
 import {
   hasLivePhotoEdits,
-  isMediaDraftField,
   resetLivePhotoEdits,
   usePhotoIdOwners,
 } from "./media-draft";
@@ -146,7 +139,7 @@ function useDialogFieldRoster<E extends EditableEntity>({
   };
 }
 
-/** Owns the pinned baseline, its form roster, and recovery of held or stale drafts. */
+/** Owns the pinned baseline, its form roster, and recovery of stale drafts. */
 export function useDialogEditDraft<E extends EditableEntity>({
   queryClient,
   request,
@@ -175,23 +168,6 @@ export function useDialogEditDraft<E extends EditableEntity>({
   onReviewDismissed: () => void;
 }) {
   const openingRecord = baseline ?? request.record;
-  const draftKey = hostedDraftKey({ ...request, record: openingRecord });
-  const restoredDraft = useMemo(() => {
-    const stored = draftKey === null ? null : readHostedDraft(draftKey, {});
-    if (!stored) return null;
-    const values = Object.entries(stored.values);
-    return {
-      revision: stored.revision,
-      hasMedia: values.some(([field]) => isMediaDraftField(field)),
-      formValues: Object.fromEntries(
-        values.filter(([field]) => !isMediaDraftField(field)),
-      ),
-    };
-  }, [draftKey]);
-  const [discardedSavedMedia, setDiscardedSavedMedia] = useState(false);
-  const hasSavedMedia =
-    !discardedSavedMedia && restoredDraft?.hasMedia === true;
-  const restoredFormFields = Object.keys(restoredDraft?.formValues ?? {});
   const photoIdOwners = usePhotoIdOwners();
   const [photoReset, setPhotoReset] = useState(0);
   const [review, setReview] = useState<DraftReview | null>(null);
@@ -215,12 +191,10 @@ export function useDialogEditDraft<E extends EditableEntity>({
     sessionRequest,
     mutationPort,
     rebasedValues: appliedReview?.draft,
-    onlyDirtyFields: useNegotiated && Boolean(restoredDraft),
   });
-  const { session, renderedFields, unsupported } = roster;
+  const { session, unsupported } = roster;
   const pending = isSubmitting || session.isPending;
   const resetSession = session.reset;
-  // Reset before hosted storage restores values into the opening form.
   useEffect(() => {
     if (open) resetSession();
   }, [open, resetSession]);
@@ -232,53 +206,20 @@ export function useDialogEditDraft<E extends EditableEntity>({
     )?.label ?? key;
   const canReview =
     useNegotiated && request.operation === "update" && Boolean(record);
-  const requiresRevision = canReview && hasEditorRevision(request.entity);
-  const revision = sessionRequest.expectedRevision;
-  const heldDraft =
-    !appliedReview &&
-    restoredDraft &&
-    restoredFormFields.length > 0 &&
-    (restoredDraft.revision !== revision ||
-      (revision === undefined && requiresRevision) ||
-      unsupported.length > 0 ||
-      restoredFormFields.some((key) => !renderedFields.includes(key)))
-      ? restoredDraft.formValues
-      : null;
   const stale =
     canReview &&
     getAppErrorDetails(session.error).reason === "RECORD_EDIT_STALE";
-  const needsReview = Boolean(heldDraft) || stale;
+  const needsReview = stale;
   const stalePhotos = stale && hasLivePhotoEdits(photoIdOwners, changedFields);
-  const mediaReviewNeeded = hasSavedMedia || stalePhotos;
-  const saveBlocked =
-    mediaPending || unsupported.length > 0 || needsReview || mediaReviewNeeded;
-  const dirty =
-    changedFields.length > 0 ||
-    mediaPending ||
-    Boolean(heldDraft) ||
-    hasSavedMedia;
-  const discardSavedMedia = useHostedDraft({
-    open,
-    dirty,
-    request: sessionRequest,
-    form: session.form,
-    availableFields: renderedFields,
-    fieldLabel,
-    hold: Boolean(heldDraft),
-    rebasedValues: appliedReview?.draft,
-  });
-  const mediaReview = mediaReviewNeeded
+  const saveBlocked = mediaPending || unsupported.length > 0 || needsReview;
+  const dirty = changedFields.length > 0 || mediaPending;
+  const mediaReview = stalePhotos
     ? {
-        saved: hasSavedMedia,
+        saved: false,
         disabled: pending || mediaPending,
         onDiscard: () => {
-          if (hasSavedMedia) {
-            discardSavedMedia();
-            setDiscardedSavedMedia(true);
-          } else {
-            resetLivePhotoEdits(session.form, photoIdOwners);
-            setPhotoReset((reset) => reset + 1);
-          }
+          resetLivePhotoEdits(session.form, photoIdOwners);
+          setPhotoReset((reset) => reset + 1);
           onReviewDismissed();
         },
       }
@@ -288,16 +229,11 @@ export function useDialogEditDraft<E extends EditableEntity>({
     setReviewLoading(true);
     setReviewError(null);
     try {
-      const draft =
-        heldDraft ??
-        entityEditValueBagSchema.parse(
-          Object.fromEntries(
-            changedFields.map((field) => [
-              field,
-              session.form.getValues(field),
-            ]),
-          ),
-        );
+      const draft = entityEditValueBagSchema.parse(
+        Object.fromEntries(
+          changedFields.map((field) => [field, session.form.getValues(field)]),
+        ),
+      );
       const next = await readDraftReview({
         queryClient,
         request,
@@ -315,7 +251,7 @@ export function useDialogEditDraft<E extends EditableEntity>({
     }
   };
   const reviewPanel =
-    needsReview && !mediaReviewNeeded
+    needsReview && !stalePhotos
       ? {
           review,
           loading: reviewLoading,
@@ -338,7 +274,6 @@ export function useDialogEditDraft<E extends EditableEntity>({
   return {
     ...roster,
     record,
-    draftKey,
     changedFields,
     dirty,
     pending,
@@ -347,7 +282,7 @@ export function useDialogEditDraft<E extends EditableEntity>({
     mediaReview,
     photoIdOwners,
     photoReset,
-    showPhotoControls: !hasSavedMedia && (!needsReview || stalePhotos),
-    fieldsInert: Boolean(heldDraft) || reviewLoading || Boolean(review),
+    showPhotoControls: !needsReview || stalePhotos,
+    fieldsInert: reviewLoading || Boolean(review),
   };
 }

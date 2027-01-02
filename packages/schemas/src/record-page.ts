@@ -1,5 +1,48 @@
-import type { CompiledRelationSectionPlan } from "./entity-definitions/relation-plan";
+import type {
+  CompiledRelationSectionPlan,
+  CreateSeedValue,
+} from "./entity-definitions/relation-plan";
 import type { reportSlot } from "./entity-report-slots";
+import { fieldEnvelopeFor, fieldValueOf } from "./field-envelope";
+
+type SectionWhenScalar = string | number | boolean | null;
+
+/**
+ * Declarative stored-record applicability predicate evaluated on the server
+ * against the detail record (transparently unwrapping `fields[key]` envelopes).
+ * Client-visit predicates such as `opening !== "live"` stay on the client.
+ */
+export type SectionWhen =
+  | {
+      readonly path: string;
+      readonly op: "eq" | "neq";
+      readonly value: SectionWhenScalar;
+    }
+  | {
+      readonly path: string;
+      readonly op: "in" | "notIn";
+      readonly values: readonly SectionWhenScalar[];
+    }
+  | {
+      readonly path: string;
+      readonly op: "gt" | "gte" | "lt" | "lte";
+      readonly value: number;
+    }
+  | {
+      readonly path: string;
+      readonly op: "truthy" | "falsy" | "nonEmpty" | "empty";
+    }
+  | { readonly all: readonly SectionWhen[] }
+  | { readonly any: readonly SectionWhen[] }
+  | { readonly not: SectionWhen };
+
+/** Declarative scoped create action for a report section. */
+export interface SectionCreateSpec {
+  readonly entity: string;
+  readonly intent?: string;
+  readonly label?: string;
+  readonly seed: Readonly<Record<string, CreateSeedValue>>;
+}
 
 /**
  * The resolved record page: what the generator emits for every entity after
@@ -172,6 +215,7 @@ export interface ResolvedRelation {
   filter: { descriptor: string };
   columns: readonly string[] | null;
   prefill: { field: string; intent?: string } | null;
+  createSeed?: Readonly<Record<string, CreateSeedValue>>;
   sort: { field: string; direction: "asc" | "desc" } | null;
   limit: number | null;
   groupBy: string | null;
@@ -185,7 +229,14 @@ export type SectionBody =
   | { kind: "figures"; figures: readonly ResolvedFigure[] }
   | { kind: "facts"; fields: readonly string[] }
   | ({ kind: "relation" } & ResolvedRelation)
-  | { kind: "report"; report: string; explains: string | null }
+  | {
+      kind: "report";
+      report: string;
+      explains: string | null;
+      raiseWarnings?: boolean;
+      statedChecks?: readonly string[];
+      create?: SectionCreateSpec;
+    }
   | { kind: "chart"; view: string }
   | { kind: "timeline"; mode: "events" | "lifecycles" }
   | {
@@ -216,6 +267,8 @@ export interface ResolvedSection {
   surfaces: readonly PageSurface[];
   weight: SectionWeight;
   folded: boolean;
+  /** Declarative stored-record applicability rule evaluated on the server. */
+  when?: SectionWhen;
   /**
    * Its body says how far its read has got, so it stays mounted while folded
    * or hidden. Any other closed section mounts, and reads, when opened.
@@ -308,3 +361,95 @@ export const pageChartViews = (
     }),
   ),
 ];
+
+const WHEN_PATH_SEGMENT = /([A-Za-z_]\w*)|\[(\d+)\]/gu;
+
+function readSectionWhenPath(record: unknown, path: string): unknown {
+  let current: unknown = record;
+  for (const match of path.matchAll(WHEN_PATH_SEGMENT)) {
+    if (current === null || current === undefined) return undefined;
+    if (match[2] !== undefined) {
+      current = Array.isArray(current) ? current[Number(match[2])] : undefined;
+      continue;
+    }
+    const key = match[1]!;
+    const envelope = fieldEnvelopeFor(current, key);
+    if (envelope) {
+      current = fieldValueOf(envelope);
+    } else if (
+      typeof current === "object" &&
+      !Array.isArray(current) &&
+      Object.hasOwn(current, key)
+    ) {
+      current = (current as Record<string, unknown>)[key];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const isNonEmptyValue = (value: unknown): boolean =>
+  (Array.isArray(value) || typeof value === "string") && value.length > 0;
+
+const isEmptyValue = (value: unknown): boolean =>
+  value === null ||
+  value === undefined ||
+  ((Array.isArray(value) || typeof value === "string") && value.length === 0);
+
+type SectionWhenLeaf = Exclude<
+  SectionWhen,
+  | { readonly all: readonly SectionWhen[] }
+  | { readonly any: readonly SectionWhen[] }
+  | { readonly not: SectionWhen }
+>;
+
+function evaluateSectionWhenLeaf(when: SectionWhenLeaf, raw: unknown): boolean {
+  const normalized = raw === undefined ? null : raw;
+  switch (when.op) {
+    case "eq":
+      return normalized === when.value;
+    case "neq":
+      return normalized !== when.value;
+    case "in":
+      return when.values.includes(normalized as SectionWhenScalar);
+    case "notIn":
+      return !when.values.includes(normalized as SectionWhenScalar);
+    case "gt":
+      return isFiniteNumber(raw) && raw > when.value;
+    case "gte":
+      return isFiniteNumber(raw) && raw >= when.value;
+    case "lt":
+      return isFiniteNumber(raw) && raw < when.value;
+    case "lte":
+      return isFiniteNumber(raw) && raw <= when.value;
+    case "truthy":
+      return Boolean(raw);
+    case "falsy":
+      return !raw;
+    case "nonEmpty":
+      return isNonEmptyValue(raw);
+    case "empty":
+      return isEmptyValue(raw);
+  }
+}
+
+/**
+ * Evaluates a section's declarative `when` predicate against a loaded detail
+ * record. Omitted (`null`/`undefined`) predicates always apply.
+ */
+export function evaluateSectionWhen(
+  when: SectionWhen | null | undefined,
+  detail: unknown,
+): boolean {
+  if (when === null || when === undefined) return true;
+  if ("all" in when)
+    return when.all.every((child) => evaluateSectionWhen(child, detail));
+  if ("any" in when)
+    return when.any.some((child) => evaluateSectionWhen(child, detail));
+  if ("not" in when) return !evaluateSectionWhen(when.not, detail);
+  return evaluateSectionWhenLeaf(when, readSectionWhenPath(detail, when.path));
+}

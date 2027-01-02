@@ -426,6 +426,9 @@ struct ExpenditureIntakeChart: View {
     let latestState: CoachingDailyStateOut?
     let expenditureStatus: CoachingExpenditureStatus
     let lastExpenditureUpdateDate: PlainDate?
+    let expenditureCaption: String
+    let pointIntakeNote: String
+    let modelMarginNote: String
     var activeTargetKcal: Int? = nil
 
     @State private var showImportedBenchmark = true
@@ -620,8 +623,8 @@ struct ExpenditureIntakeChart: View {
 
     private var assumptions: String {
         let hasMargin = points.contains { $0.lowBand != nil }
-        return [CoachingFormat.pointIntakeNote, hasMargin ? CoachingFormat.modelMarginNote : nil]
-            .compactMap { $0 }.joined(separator: " ")
+        return [pointIntakeNote, hasMargin ? modelMarginNote : nil]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     private var header: some View {
@@ -881,10 +884,7 @@ struct ExpenditureIntakeChart: View {
     }
 
     private var accessibilitySummary: String {
-        let status = CoachingFormat.expenditureCaption(
-            status: expenditureStatus, updatedOn: lastExpenditureUpdateDate, state: latestState
-        )
-        var parts = [status + "."]
+        var parts = expenditureCaption.isEmpty ? [] : [expenditureCaption + "."]
         if let exp = latestState?.expenditureKcal {
             parts.append("Latest expenditure \(CoachingFormat.kcal(exp)).")
         }

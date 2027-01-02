@@ -887,6 +887,103 @@ export const coachingCheckInOutSchema = z
   .meta({ id: "CoachingCheckInOut" });
 export type CoachingCheckInOut = z.infer<typeof coachingCheckInOutSchema>;
 
+const coachingPresentationTone = z.enum(["positive", "warning", "neutral"]);
+
+const coachingCheckInPresentation = z
+  .object({
+    recommendationLabel: z.string(),
+    recommendationTone: coachingPresentationTone,
+    statusLabel: z.string().nullable(),
+    statusTone: coachingPresentationTone.nullable(),
+    safetyAdjustmentLabels: z.array(z.string()),
+    holdReasonLabel: z.string().nullable(),
+    holdBadgeLabel: z.string().nullable(),
+    confidenceLabel: z.string(),
+    confidenceDetail: z.string(),
+    confidenceTone: coachingPresentationTone,
+    previousTargetLabel: z.string(),
+    proposedTargetLabel: z.string(),
+    deltaLabel: z.string(),
+    trendWeightLabel: z.string(),
+    velocityLabel: z.string(),
+    expenditureLabel: z.string(),
+    windowRangeLabel: z.string(),
+  })
+  .meta({ id: "CoachingCheckInPresentation" });
+export type CoachingCheckInPresentation = z.infer<
+  typeof coachingCheckInPresentation
+>;
+
+const coachingOverviewPresentation = z
+  .object({
+    weightUnitLabel: z.string(),
+    hasImportedHistoryContext: z.boolean(),
+    expenditureCaption: z.string(),
+    modelMarginLabel: z.string().nullable(),
+    modelMarginNote: z.string(),
+    pointIntakeNote: z.string(),
+    updateExplanation: z.string().nullable(),
+    holdReasonLabel: z.string().nullable(),
+    holdBadgeLabel: z.string().nullable(),
+    confidenceLabel: z.string().nullable(),
+    confidenceDetail: z.string().nullable(),
+    confidenceTone: coachingPresentationTone.nullable(),
+    program: z
+      .object({
+        goalLabel: z.string(),
+        coachingModeLabel: z.string(),
+        proteinTargetSummary: z.string(),
+        distributionSummary: z.string(),
+        checkInWeekdayName: z.string(),
+        targetWeightLabel: z.string(),
+        weeklyRateLabel: z.string(),
+        activeTargetLabel: z.string(),
+      })
+      .nullable(),
+    todayTarget: z
+      .object({
+        kcalLabel: z.string(),
+        proteinLabel: z.string(),
+        carbsLabel: z.string(),
+        fatLabel: z.string(),
+      })
+      .nullable(),
+    latestState: z
+      .object({
+        scaleWeightLabel: z.string(),
+        trendWeightLabel: z.string(),
+        velocityLabel: z.string(),
+        expenditureLabel: z.string(),
+        intakeKcalLabel: z.string(),
+        completenessLabel: z.string(),
+        completenessTone: coachingPresentationTone,
+        completenessSourceLabel: z.string(),
+        intakeSourceLabel: z.string(),
+        weightSourceLabel: z.string(),
+      })
+      .nullable(),
+    resumeCriteriaCounts: z.record(z.string(), z.string()),
+    uncertainDays: z.array(
+      z.object({
+        date: plainDate,
+        completenessLabel: z.string(),
+        completenessTone: coachingPresentationTone,
+        reviewReasonLabel: z.string().nullable(),
+        loggedKcalLabel: z.string(),
+      }),
+    ),
+    pendingCheckIn: coachingCheckInPresentation.nullable(),
+    recentCheckIns: z.array(
+      coachingCheckInPresentation.extend({
+        checkInDate: plainDate,
+      }),
+    ),
+  })
+  .meta({ id: "CoachingOverviewPresentation" });
+export type CoachingOverviewPresentation = z.infer<
+  typeof coachingOverviewPresentation
+>;
+
 export const coachingCheckInPreviewOutSchema = z
   .object({
     memberId: ledgerPartyShortcode,
@@ -899,6 +996,8 @@ export const coachingCheckInPreviewOutSchema = z
      * estimate; accepted targets remain preserved unless the owner explicitly decides again.
      */
     recomputedDiffersFromDecision: z.boolean(),
+    /** Server-formatted check-in labels, tones, and delta strings. */
+    presentation: coachingCheckInPresentation.optional(),
   })
   .meta({ id: "CoachingCheckInPreviewOut" });
 export type CoachingCheckInPreviewOut = z.infer<
@@ -1004,6 +1103,8 @@ export const coachingOverviewOutSchema = z
     /** Covers the returned `series`. */
     replaySummary: coachingReplaySummarySchema.optional(),
     readiness: coachingReadinessSchema.optional(),
+    /** Server-formatted coaching copy, labels, tones, and explanation prose. */
+    presentation: coachingOverviewPresentation.optional(),
     disclaimer: z.string(),
   })
   .meta({ id: "CoachingOverviewOut" });

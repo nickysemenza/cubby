@@ -107,6 +107,11 @@ import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
 import { isDirectMember } from "~/server/lib/member-actor";
 
+import {
+  attachCoachingOverviewPresentation,
+  buildCoachingCheckInPresentation,
+} from "./coaching-presentation";
+
 export type MealNutritionRangeOut = z.output<typeof mealNutritionOut>;
 
 interface CoachingServiceDeps {
@@ -1276,11 +1281,11 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         disclaimer: COACHING_DISCLAIMER,
       };
       const replaySummary = summarizeReplay(overview.series);
-      return {
+      return attachCoachingOverviewPresentation({
         ...overview,
         replaySummary,
         readiness: evaluateReadiness(overview, replaySummary, healthConnected),
-      };
+      });
     },
 
     async getProgram(
@@ -1566,6 +1571,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           : null,
         liveProposal,
         recomputedDiffersFromDecision,
+        presentation: buildCoachingCheckInPresentation(
+          liveProposal,
+          existingDecision?.status ?? "proposed",
+        ),
       };
     },
 

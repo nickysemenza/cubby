@@ -430,7 +430,9 @@
                 let shelf = try await WardrobeClient(app: app).closet()
                 var seen: Set<ProductCode> = []
                 available = shelf.filter {
-                    $0.wardrobePiece.availableQuantity > 0 && seen.insert($0.productId).inserted
+                    InventoryShelfMarkerSelection.availableQuantity(
+                        stock: $0.quantity, groups: $0.care.groups)
+                        > 0 && seen.insert($0.productId).inserted
                 }
             } catch {
                 guard !Task.isCancelled else { return }

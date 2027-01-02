@@ -344,6 +344,7 @@ export default defineEntity(
           weight: "evidence",
           selfReporting: false,
           draws: ["view:email-diagnostics"],
+          when: { path: "ownedByViewer", op: "eq", value: true },
         },
         {
           kind: "facts",

@@ -26,6 +26,31 @@ public struct RecordTraceLinkedItem: Sendable, Hashable, Identifiable {
         guard let entity, !isCurrentRecord, !shortcode.isEmpty else { return false }
         return entity.nativeActions.contains(.get)
     }
+
+    init(_ server: RecordTraceLinkedItemPresentation) {
+        self.id = server.id
+        self.role = server.role == .run ? .run : .record
+        self.entity = EntityKey(rawValue: server.entity)
+        self.entityRaw = server.entity
+        self.shortcode = server.shortcode
+        self.rawTitle = server.rawTitle
+        self.displayLabel = server.displayLabel
+        self.isCurrentRecord = server.isCurrentRecord
+    }
+
+    init(
+        id: String, role: Role, entity: EntityKey?, entityRaw: String, shortcode: String,
+        rawTitle: String?, displayLabel: String, isCurrentRecord: Bool
+    ) {
+        self.id = id
+        self.role = role
+        self.entity = entity
+        self.entityRaw = entityRaw
+        self.shortcode = shortcode
+        self.rawTitle = rawTitle
+        self.displayLabel = displayLabel
+        self.isCurrentRecord = isCurrentRecord
+    }
 }
 
 /// One presented step in a record's provenance trace, oldest first.
@@ -34,13 +59,21 @@ public struct RecordTraceStep: Sendable, Hashable, Identifiable {
         case none
         case solid
         case dashed
+
+        init(_ server: RecordTraceStepPresentationIncomingConnector) {
+            switch server {
+            case .none: self = .none
+            case .dashed: self = .dashed
+            case .solid, .unrecognized: self = .solid
+            }
+        }
     }
 
     public let id: String
     public let key: String
     /// 1-based position in the full trace.
     public let stepNumber: Int
-    public let kind: RecordTraceHopsItemKind
+    public let kind: String
     /// Human-readable step label; never a raw shortcode.
     public let label: String
     public let at: Date?
@@ -52,39 +85,84 @@ public struct RecordTraceStep: Sendable, Hashable, Identifiable {
     public let incomingConnector: Connector
     public let record: RecordTraceLinkedItem?
     public let run: RecordTraceLinkedItem?
+    public let links: [RecordTraceLinkedItem]
+    public let metadataParts: [String]
+    public let metadataLine: String?
+    /// Server-composed VoiceOver sentence when `RecordTrace.presentation` is present.
+    public let accessibilitySentence: String?
 
-    /// Linked record and/or run, deduplicated when both point to the same target.
-    public var links: [RecordTraceLinkedItem] {
-        var result: [RecordTraceLinkedItem] = []
-        if let record { result.append(record) }
-        if let run {
-            let duplicate = result.contains {
-                $0.entityRaw == run.entityRaw && $0.shortcode == run.shortcode
-            }
-            if !duplicate { result.append(run) }
+    init(_ server: RecordTraceStepPresentation) {
+        self.id = server.id
+        self.key = server.key
+        self.stepNumber = server.stepNumber
+        self.kind = server.kind.rawValue
+        self.label = server.label
+        self.at = server.at
+        self.actor = server.actor
+        self.clientName = server.clientName
+        self.routeLabel = server.routeLabel
+        self.reason = server.reason
+        self.isInferred = server.isInferred
+        self.incomingConnector = Connector(server.incomingConnector)
+        self.record = server.record.map(RecordTraceLinkedItem.init)
+        self.run = server.run.map(RecordTraceLinkedItem.init)
+        self.links = server.links.map(RecordTraceLinkedItem.init)
+        self.metadataParts = server.metadataParts
+        self.metadataLine = server.metadataLine
+        self.accessibilitySentence = server.accessibilitySentence
+    }
+
+    init(
+        id: String, key: String, stepNumber: Int, kind: String, label: String,
+        at: Date?, actor: String?, clientName: String?, routeLabel: String?, reason: String?,
+        isInferred: Bool, incomingConnector: Connector, record: RecordTraceLinkedItem?,
+        run: RecordTraceLinkedItem?, accessibilitySentence: String? = nil
+    ) {
+        self.id = id
+        self.key = key
+        self.stepNumber = stepNumber
+        self.kind = kind
+        self.label = label
+        self.at = at
+        self.actor = actor
+        self.clientName = clientName
+        self.routeLabel = routeLabel
+        self.reason = reason
+        self.isInferred = isInferred
+        self.incomingConnector = incomingConnector
+        self.record = record
+        self.run = run
+        var deduped: [RecordTraceLinkedItem] = []
+        if let record { deduped.append(record) }
+        if let run,
+            !deduped.contains(where: { $0.entityRaw == run.entityRaw && $0.shortcode == run.shortcode })
+        {
+            deduped.append(run)
         }
-        return result
-    }
-
-    /// Secondary metadata parts in display order (who, which app, route, reason).
-    public var metadataParts: [String] {
-        [actor, clientName, routeLabel, reason].compactMap { $0 }
-    }
-
-    public var metadataLine: String? {
-        metadataParts.isEmpty ? nil : metadataParts.joined(separator: " · ")
+        self.links = deduped
+        let parts = [actor, clientName, routeLabel, reason].compactMap { $0 }
+        self.metadataParts = parts
+        self.metadataLine = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        self.accessibilitySentence = accessibilitySentence
     }
 }
 
 /// One row rendered in the compact trace strip: either a step or the folded middle summary.
 public enum RecordTraceDisplayRow: Sendable, Hashable, Identifiable {
     case step(RecordTraceStep)
-    case fold(hiddenCount: Int)
+    case fold(hiddenCount: Int, label: String? = nil)
 
     public var id: String {
         switch self {
         case .step(let step): step.id
-        case .fold(let hiddenCount): "__fold__:\(hiddenCount)"
+        case .fold(let hiddenCount, _): "__fold__:\(hiddenCount)"
+        }
+    }
+
+    public var foldLabel: String {
+        switch self {
+        case .step(let step): step.label
+        case .fold(let hiddenCount, let label): label ?? "+\(hiddenCount) more"
         }
     }
 
@@ -96,7 +174,8 @@ public enum RecordTraceDisplayRow: Sendable, Hashable, Identifiable {
     }
 }
 
-/// Pure presentation rules for `observability.recordTrace` hops, matching web's `RecordTraceStrip`.
+/// Thin adapter over server `RecordTrace.presentation`, with a minimal fallback only when an
+/// older server omits `presentation`.
 public enum RecordTracePresentation {
     /// Evidence and commerce entities whose trace loads on detail, matching web's `TRACED` set.
     public static let tracedEntities: Set<EntityKey> = [
@@ -113,206 +192,122 @@ public enum RecordTracePresentation {
         tracedEntities.contains(key)
     }
 
-    /// Maps an `EvidenceRoute` wire value to its human label, matching `data-sources.ts`.
-    public static func evidenceRouteLabel(_ route: EvidenceRoute) -> String? {
-        switch route {
-        case .orderExport: "Order export"
-        case .browserCapture: "Browser capture"
-        case .piBrowserRead: "Page read by Pi"
-        case .agentPage: "Page read by an agent"
-        case .messageReceipt: "Text message receipt"
-        case .unrecognized: nil
-        }
-    }
-
-    /// Returns true when `text` looks like a raw Cubby shortcode (e.g. `PUR-9A1B`, `EML-1A2B`)
-    /// rather than a human-readable label.
-    public static func isRawShortcode(_ text: String, knownShortcodes: Set<String> = []) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if knownShortcodes.contains(trimmed) || knownShortcodes.contains(trimmed.uppercased()) {
-            return true
-        }
-        guard !trimmed.contains(where: \.isWhitespace) else { return false }
-        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return false }
-        let prefix = parts[0]
-        let suffix = parts[1]
-        guard (1...6).contains(prefix.count), suffix.count >= 2 else { return false }
-        let prefixValid = prefix.allSatisfy { $0.isASCII && $0.isUppercase && $0.isLetter }
-        let suffixValid = suffix.allSatisfy { $0.isASCII && ($0.isNumber || ($0.isUppercase && $0.isLetter)) }
-        guard prefixValid, suffixValid else { return false }
-        if suffix.contains(where: \.isNumber) { return true }
-        return EntityCatalog.descriptor(forShortcode: trimmed) != nil
-    }
-
-    /// Builds ordered presentation steps from a server `RecordTrace` payload.
+    /// Consumes server `trace.presentation` directly when available; falls back to minimal hop
+    /// mapping only for legacy responses without `presentation`.
     public static func steps(
         from trace: RecordTrace,
         rootEntity: EntityKey? = nil
     ) -> [RecordTraceStep] {
+        if let presentation = trace.presentation {
+            return presentation.steps.map(RecordTraceStep.init)
+        }
         let resolvedRootEntity = rootEntity ?? EntityKey(rawValue: trace.root.entity)
         let rootShortcode = trace.root.shortcode.trimmingCharacters(in: .whitespacesAndNewlines)
-
         return trace.hops.enumerated().map { index, hop in
-            var knownShortcodes: Set<String> = []
-            if !rootShortcode.isEmpty { knownShortcodes.insert(rootShortcode.uppercased()) }
-            if let recCode = hop.record?.shortcode.trimmingCharacters(in: .whitespacesAndNewlines),
-                !recCode.isEmpty
-            {
-                knownShortcodes.insert(recCode.uppercased())
-            }
-            if let runCode = hop.run?.shortcode.trimmingCharacters(in: .whitespacesAndNewlines),
-                !runCode.isEmpty
-            {
-                knownShortcodes.insert(runCode.uppercased())
-            }
-
-            let label = stepLabel(for: hop, knownShortcodes: knownShortcodes)
-            let actor = cleanText(hop.actor)
-            let rawClient = cleanText(hop.clientName)
-            let clientName = rawClient == actor ? nil : rawClient
-            let routeText = hop.route.flatMap(evidenceRouteLabel)
-            let routeLabel = routeText == label ? nil : routeText
-            let rawReason = cleanText(hop.reason)
-            let reason = rawReason == label ? nil : rawReason
             let isInferred = hop.link == .inferred
             let connector: RecordTraceStep.Connector =
                 index == 0 ? .none : (isInferred ? .dashed : .solid)
-
-            let recordItem = hop.record.map { ref in
-                linkedItem(
-                    entityRaw: ref.entity,
-                    shortcode: ref.shortcode,
-                    label: ref.label,
-                    role: .record,
-                    rootEntity: resolvedRootEntity,
-                    rootShortcode: rootShortcode
-                )
+            let recordItem = hop.record.map {
+                legacyLinkedItem(
+                    entity: $0.entity, shortcode: $0.shortcode, label: $0.label,
+                    role: .record, rootEntity: resolvedRootEntity, rootShortcode: rootShortcode)
             }
-            let runItem = hop.run.map { ref in
-                linkedItem(
-                    entityRaw: ref.entity,
-                    shortcode: ref.shortcode,
-                    label: ref.label,
-                    role: .run,
-                    rootEntity: resolvedRootEntity,
-                    rootShortcode: rootShortcode
-                )
+            let runItem = hop.run.map {
+                legacyLinkedItem(
+                    entity: $0.entity, shortcode: $0.shortcode, label: $0.label,
+                    role: .run, rootEntity: resolvedRootEntity, rootShortcode: rootShortcode)
             }
-
+            let label = cleanText(hop.label) ?? fallbackKindLabel(hop.kind.rawValue)
+            let actor = cleanText(hop.actor)
+            let rawClient = cleanText(hop.clientName)
+            let clientName = rawClient == actor ? nil : rawClient
+            let reason = cleanText(hop.reason)
             return RecordTraceStep(
                 id: "\(index):\(hop.key)",
                 key: hop.key,
                 stepNumber: index + 1,
-                kind: hop.kind,
+                kind: hop.kind.rawValue,
                 label: label,
                 at: hop.at,
                 actor: actor,
                 clientName: clientName,
-                routeLabel: routeLabel,
-                reason: reason,
+                routeLabel: nil,
+                reason: reason == label ? nil : reason,
                 isInferred: isInferred,
                 incomingConnector: connector,
                 record: recordItem,
-                run: runItem
-            )
+                run: runItem)
         }
     }
 
-    /// Folds middle steps behind a `+N more` row when there are more than 3 steps and not expanded,
-    /// keeping the first step and the latest two visible (matching web's `RecordTraceStrip`).
+    /// Maps server `presentation.compactRows` into display rows using `steps`. Falls back to
+    /// showing all steps when no server `presentation` is available.
+    public static func compactRows(
+        from presentation: CubbyAPI.RecordTracePresentation,
+        steps: [RecordTraceStep]
+    ) -> [RecordTraceDisplayRow] {
+        let byKey = Dictionary(steps.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return presentation.compactRows.compactMap { row -> RecordTraceDisplayRow? in
+            switch row {
+            case .step(let item):
+                guard let step = byKey[item.stepKey] else { return nil }
+                return .step(step)
+            case .fold(let fold):
+                return .fold(hiddenCount: fold.hiddenCount, label: fold.label)
+            case .unrecognized:
+                return nil
+            }
+        }
+    }
+
+    /// Returns compact rows when collapsed (preferring server-composed `compactRows`), or all
+    /// steps when expanded.
     public static func displayRows(
         for steps: [RecordTraceStep],
+        compactRows: [RecordTraceDisplayRow]? = nil,
         expanded: Bool
     ) -> [RecordTraceDisplayRow] {
-        guard steps.count > 3, !expanded else {
-            return steps.map(RecordTraceDisplayRow.step)
+        guard !expanded else { return steps.map(RecordTraceDisplayRow.step) }
+        if let compactRows, !compactRows.isEmpty {
+            return compactRows
         }
-        let hiddenCount = steps.count - 3
+        guard steps.count > 3 else { return steps.map(RecordTraceDisplayRow.step) }
         return [
             .step(steps[0]),
-            .fold(hiddenCount: hiddenCount),
+            .fold(hiddenCount: steps.count - 3, label: nil),
             .step(steps[steps.count - 2]),
             .step(steps[steps.count - 1]),
         ]
     }
 
-    /// Formats one step as a single natural VoiceOver sentence.
+    /// Returns the server-composed accessibility sentence when present, else a concise fallback.
     public static func accessibilitySentence(
         for step: RecordTraceStep,
-        dateText: String?
+        dateText: String? = nil
     ) -> String {
-        var sentence = "Step \(step.stepNumber): \(step.label)"
-
-        let actorAlreadyInLabel =
-            step.actor.map { step.label.localizedCaseInsensitiveContains("by \($0)") } ?? false
-        let spokenActor = actorAlreadyInLabel ? nil : step.actor
-
-        switch (spokenActor, step.clientName) {
-        case (let actor?, let client?):
-            sentence += " by \(actor) in \(client)"
-        case (let actor?, nil):
-            sentence += " by \(actor)"
-        case (nil, let client?):
-            sentence += " in \(client)"
-        case (nil, nil):
-            break
-        }
-
-        if let dateText = cleanText(dateText) {
-            sentence += " on \(dateText)"
-        }
-
-        if let routeLabel = step.routeLabel {
-            sentence += ", \(routeLabel)"
-        }
-        if let reason = step.reason {
-            sentence += ", \(reason)"
-        }
-        if step.isInferred {
-            sentence += ", inferred"
-        }
-
-        if let record = step.record {
-            sentence += ", from \(record.displayLabel)"
-        }
-        if let run = step.run {
-            let sameAsRecord =
-                step.record.map { $0.entityRaw == run.entityRaw && $0.shortcode == run.shortcode } ?? false
-            if !sameAsRecord {
-                sentence += ", via \(run.displayLabel)"
-            }
-        }
-
-        if let last = sentence.last, last == "." || last == "!" || last == "?" {
+        if let sentence = step.accessibilitySentence, !sentence.isEmpty {
             return sentence
         }
-        return sentence + "."
+        var parts = ["Step \(step.stepNumber): \(step.label)"]
+        if let dateText = cleanText(dateText) { parts.append("on \(dateText)") }
+        if let meta = step.metadataLine { parts.append(meta) }
+        if step.isInferred { parts.append("inferred") }
+        return parts.joined(separator: ", ") + "."
     }
 
-    private static func stepLabel(
-        for hop: RecordTraceHopsItem,
-        knownShortcodes: Set<String>
-    ) -> String {
-        if let cleaned = cleanText(hop.label), !isRawShortcode(cleaned, knownShortcodes: knownShortcodes) {
-            return cleaned
-        }
-        if let routeText = hop.route.flatMap(evidenceRouteLabel) {
-            return routeText
-        }
-        switch hop.kind {
-        case .creation: return "Created"
-        case .evidence: return "Evidence recorded"
-        case .update: return "Updated"
-        case .settlement: return "Settled"
-        case .undo: return "Undone"
-        case .unrecognized: return "Recorded step"
+    private static func fallbackKindLabel(_ kind: String) -> String {
+        switch kind {
+        case "creation": "Created"
+        case "evidence": "Evidence recorded"
+        case "update": "Updated"
+        case "settlement": "Settled"
+        case "undo": "Undone"
+        default: "Recorded step"
         }
     }
 
-    private static func linkedItem(
-        entityRaw: String,
+    private static func legacyLinkedItem(
+        entity entityRaw: String,
         shortcode: String,
         label: String,
         role: RecordTraceLinkedItem.Role,
@@ -324,24 +319,15 @@ public enum RecordTracePresentation {
         let isCurrent =
             entity != nil && entity == rootEntity && !trimmedCode.isEmpty
             && trimmedCode.caseInsensitiveCompare(rootShortcode) == .orderedSame
-
-        var knownShortcodes: Set<String> = []
-        if !trimmedCode.isEmpty { knownShortcodes.insert(trimmedCode.uppercased()) }
-
-        let cleanedLabel = cleanText(label)
-        let hasHumanLabel =
-            cleanedLabel.map { !isRawShortcode($0, knownShortcodes: knownShortcodes) } ?? false
-        let rawTitle = hasHumanLabel ? cleanedLabel : nil
-
-        let displayLabel: String
-        if let rawTitle {
-            displayLabel = rawTitle
-        } else if let entity {
-            displayLabel = EntityCatalog[entity].linkedRecordLabel
-        } else {
-            displayLabel = role == .run ? "Linked run" : "Linked record"
-        }
-
+        let cleaned = cleanText(label)
+        let rawTitle =
+            cleaned.flatMap {
+                $0.caseInsensitiveCompare(trimmedCode) == .orderedSame ? nil : $0
+            }
+        let displayLabel =
+            rawTitle
+            ?? entity.map { EntityCatalog[$0].linkedRecordLabel }
+            ?? (role == .run ? "Linked run" : "Linked record")
         return RecordTraceLinkedItem(
             id: "\(role.rawValue):\(entityRaw):\(trimmedCode)",
             role: role,
@@ -350,8 +336,7 @@ public enum RecordTracePresentation {
             shortcode: trimmedCode,
             rawTitle: rawTitle,
             displayLabel: displayLabel,
-            isCurrentRecord: isCurrent
-        )
+            isCurrentRecord: isCurrent)
     }
 
     private static func cleanText(_ value: String?) -> String? {
@@ -375,6 +360,9 @@ public final class RecordTraceModel {
     private var loadGeneration = 0
 
     public private(set) var steps: [RecordTraceStep] = []
+    public private(set) var compactRows: [RecordTraceDisplayRow] = []
+    public private(set) var foldHiddenCount = 0
+    public private(set) var blocks: [ReportPresentation.Block] = []
     public private(set) var purchaseEvidence: RecordTracePurchaseEvidence?
     public private(set) var hasLoaded = false
     public private(set) var isLoading = false
@@ -384,7 +372,7 @@ public final class RecordTraceModel {
     public var isVisible: Bool {
         let hasPurchaseEvidence = purchaseEvidence.map { !$0.intake.isEmpty || !$0.catalog.isEmpty } ?? false
         return Self.isTraced(subject.entity)
-            && (!hasLoaded || errorMessage != nil || !steps.isEmpty || hasPurchaseEvidence)
+            && (!hasLoaded || errorMessage != nil || !steps.isEmpty || !blocks.isEmpty || hasPurchaseEvidence)
     }
 
     public init(subject: EntityRef, client: CubbyClient) {
@@ -424,7 +412,17 @@ public final class RecordTraceModel {
         do {
             let trace = try await fetcher(TraceInput(id: subject.id))
             guard generation == loadGeneration else { return }
-            steps = RecordTracePresentation.steps(from: trace, rootEntity: subject.entity)
+            let parsedSteps = RecordTracePresentation.steps(from: trace, rootEntity: subject.entity)
+            steps = parsedSteps
+            if let presentation = trace.presentation {
+                compactRows = RecordTracePresentation.compactRows(from: presentation, steps: parsedSteps)
+                foldHiddenCount = presentation.foldHiddenCount
+                blocks = ReportPresentation(blocks: presentation.blocks).blocks
+            } else {
+                compactRows = RecordTracePresentation.displayRows(for: parsedSteps, expanded: false)
+                foldHiddenCount = max(parsedSteps.count - 3, 0)
+                blocks = []
+            }
             purchaseEvidence = trace.purchaseEvidence
             hasLoaded = true
             errorMessage = nil

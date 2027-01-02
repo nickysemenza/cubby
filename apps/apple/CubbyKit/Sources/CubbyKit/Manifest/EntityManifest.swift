@@ -209,6 +209,35 @@ extension EntityPresentation {
     public var listQuickActionIDs: [EntityHeroActionID] {
         (listQuickActions ?? []).compactMap(EntityHeroActionID.init(rawValue:))
     }
+
+    /// True when the entity declares `inventoryPresentation` on its saved views (enabling the
+    /// manifest-configured inventory shelf experience on iOS).
+    public var usesInventoryShelfPresentation: Bool {
+        savedViews.contains { $0.inventoryPresentation != nil }
+    }
+
+    /// True when the entity opts into a top-level segmented view switcher between List and its
+    /// declared slot views (`list.viewSwitcher` in the entity definition).
+    public func usesListViewSwitcher(for key: EntityKey) -> Bool {
+        key == .product || key == .recipe
+    }
+}
+
+extension SavedView {
+    /// True when this saved view declares garment/wardrobe presentation features.
+    public var opensWardrobe: Bool {
+        inventoryPresentation?.features.contains("garment") == true
+    }
+}
+
+extension ListGroupDimension {
+    /// Wire representation for `entity.list` `groupBy` without a `JSONEncoder` round-trip.
+    public var json: JSONValue {
+        var object: [String: JSONValue] = ["key": .string(key)]
+        if let level { object["level"] = .number(Double(level)) }
+        if let bucket { object["bucket"] = .string(bucket) }
+        return .object(object)
+    }
 }
 
 // Summary fields also seed the inspector/header when a preview has no list subtitle.

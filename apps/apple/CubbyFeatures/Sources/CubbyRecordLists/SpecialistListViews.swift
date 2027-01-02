@@ -43,10 +43,6 @@ enum ListSlotRegistry {
     }
 }
 
-private func wire(_ value: some Encodable) -> JSONValue {
-    (try? JSONValue(encoding: value)) ?? .null
-}
-
 // MARK: - product.catalog
 
 /// Products › Catalog list slot: shows Catalog Home by default, drills inline into one category
@@ -248,10 +244,6 @@ struct LocationGalleryListView: View {
         let depth: Int
     }
 
-    private func locationType(_ node: LocationTreeNode) -> String? {
-        FieldEnvelope(wire(node.fields.type))?.effectiveValue?.stringValue
-    }
-
     private var key: LoadKey { LoadKey(host: appModel.host, filters: filters) }
 
     var body: some View {
@@ -304,7 +296,7 @@ struct LocationGalleryListView: View {
     }
 
     private func list(_ lines: [Line]) -> some View {
-        let types = Array(Set(lines.compactMap { locationType($0.node) })).sorted()
+        let types = Array(Set(lines.compactMap(\.node.locationType))).sorted()
         let selected = types.contains(type) ? type : "all"
         return List {
             Picker("Type", selection: $type) {
@@ -314,7 +306,7 @@ struct LocationGalleryListView: View {
                 }
             }
             ForEach(
-                lines.filter { selected == "all" || locationType($0.node) == selected }, id: \.node.id
+                lines.filter { selected == "all" || $0.node.locationType == selected }, id: \.node.id
             ) { line in
                 let node = line.node
                 NavigationLink(value: Route.entityDetail(.location, id: node.id.rawValue)) {
@@ -329,7 +321,7 @@ struct LocationGalleryListView: View {
                             EntityQualityFact(
                                 key: .location,
                                 raw: .object([
-                                    "fields": .object(["dataQuality": wire(node.fields.dataQuality)])
+                                    "fields": .object(["dataQuality": node.fields.dataQuality])
                                 ]))
                             Text("\(node.totalItems) items · \(node.childNodes.count) sublocations")
                         }

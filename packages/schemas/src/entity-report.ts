@@ -312,6 +312,33 @@ export const reportCommand = z.object({
 });
 export type ReportCommand = z.infer<typeof reportCommand>;
 
+export const stagePatchMode = z.enum([
+  "useInherited",
+  "keepValue",
+  "setNone",
+  "setValue",
+]);
+export type StagePatchMode = z.infer<typeof stagePatchMode>;
+
+/**
+ * Stages a draft edit in the open editor (owned by Save) rather than executing
+ * an immediate server write. Kept distinct from `reportCommand` so provenance
+ * actions never bypass unsaved drafts.
+ */
+export const stagePatchAction = z
+  .object({
+    kind: z.literal("stagePatch"),
+    field: z.string().min(1),
+    mode: stagePatchMode,
+    /** Explicit field value when `mode === "setValue"`. */
+    value: z.json().optional(),
+    label: z.string().min(1),
+    description: z.string().min(1).optional(),
+    destructive: z.boolean().optional(),
+  })
+  .meta({ id: "StagePatchAction" });
+export type StagePatchAction = z.infer<typeof stagePatchAction>;
+
 /**
  * Approve and import one prepared batch. The body is assembled from the person's answers
  * (`commitPreparedInput`): `lines` names which stable order and line each row choice decides,
@@ -577,7 +604,62 @@ export const reportRecordsBlock = z.object({
   commands: z.array(reportCommand).optional(),
 });
 
-const reportBlock = z
+const reportChecklistState = z.enum([
+  "pass",
+  "fail",
+  "warning",
+  "pending",
+  "exempt",
+]);
+
+const reportChecklistItem = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    state: reportChecklistState,
+    /** Server-worded status label ("Done", "Not yet", "Problem", "Missing data", "Exempt"). */
+    stateLabel: z.string().min(1).optional(),
+    tone: reportTone.optional(),
+    /** Explanation or evidence line under the check label. */
+    detail: z.string().optional(),
+    /** Short current value or trailing summary beside the state. */
+    value: z.string().optional(),
+    /** Optional scoring weight (e.g., 3 essential, 2 core, 1 polish, 0 gate). */
+    weight: z.number().nonnegative().optional(),
+    /** Optional tier or group label ("essential", "core", "polish"). */
+    tier: z.string().min(1).optional(),
+    /** Optional status/category badge chip. */
+    badge: z
+      .object({
+        label: z.string().min(1),
+        tone: reportTone.optional(),
+      })
+      .optional(),
+    ref: reportRef.optional(),
+    listLink: reportRecordRow.shape.listLink,
+    /** Immediate server command (e.g. set/clear exception or repair action). */
+    command: reportCommand.optional(),
+    /** Draft-staging action owned by Save (never an immediate server write). */
+    stagePatch: stagePatchAction.optional(),
+  })
+  .meta({ id: "ReportChecklistItem" });
+export type ReportChecklistItem = z.infer<typeof reportChecklistItem>;
+
+export const reportChecklist = z
+  .object({
+    kind: z.literal("checklist"),
+    title: z.string().optional(),
+    /** Optional summary line framing the checklist. */
+    summary: z.string().optional(),
+    /** Fold behind this summary when set. */
+    disclosureLabel: z.string().optional(),
+    items: z.array(reportChecklistItem),
+    empty: z.string().optional(),
+  })
+  .meta({ id: "ReportChecklist" });
+export type ReportChecklist = z.infer<typeof reportChecklist>;
+
+export const reportBlock = z
   .discriminatedUnion("kind", [
     reportProgress,
     reportStats,
@@ -586,6 +668,7 @@ const reportBlock = z
     reportSchedule,
     reportNote,
     reportRecordsBlock,
+    reportChecklist,
   ])
   .meta({ id: "ReportBlock" });
 export type ReportBlock = z.infer<typeof reportBlock>;

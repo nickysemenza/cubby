@@ -60,4 +60,17 @@ struct CatalogSlotFilterTests {
             captured.withLock { $0 }
                 == ["categoryFilter": ["CAT-2A01"], "includeSubProductCategories": true])
     }
+
+    @Test func manifestDrivesViewSwitcherAndInventoryPresentation() {
+        let productViews = NativePresentationCoverage.viewSwitcherViews(for: EntityCatalog[.product])
+        #expect(productViews.map(\.id) == ["table", "product.catalog"])
+        #expect(NativePresentationCoverage.viewSwitcherViews(for: EntityCatalog[.location]).isEmpty)
+
+        #expect(EntityCatalog[.inventory].presentation.usesInventoryShelfPresentation)
+        #expect(!EntityCatalog[.product].presentation.usesInventoryShelfPresentation)
+        let wardrobe = EntityCatalog[.inventory].presentation.savedViews.first { $0.id == "wardrobe" }
+        let books = EntityCatalog[.inventory].presentation.savedViews.first { $0.id == "books" }
+        #expect(wardrobe?.opensWardrobe == true)
+        #expect(books?.opensWardrobe == false)
+    }
 }

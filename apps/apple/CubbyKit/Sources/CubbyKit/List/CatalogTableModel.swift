@@ -141,21 +141,6 @@ public struct CatalogHomeNode: Identifiable, Hashable, Sendable {
     public let coverUrls: [String]
     public let children: [CatalogHomeNode]
 
-    fileprivate var leafCopy: CatalogHomeNode {
-        CatalogHomeNode(
-            id: id,
-            name: name,
-            emoji: emoji,
-            parentId: parentId,
-            groupOnly: groupOnly,
-            directProductCount: directProductCount,
-            productCount: directProductCount,
-            tableTitles: tableTitles,
-            coverUrls: coverUrls,
-            children: []
-        )
-    }
-
     public init(
         id: String,
         name: String,
@@ -181,36 +166,18 @@ public struct CatalogHomeNode: Identifiable, Hashable, Sendable {
     }
 
     public init(_ item: ProductCatalogHomeOutCategoriesItem) {
-        self.init(
-            id: item.id,
-            name: item.name,
-            emoji: item.emoji,
-            parentId: item.parentId,
-            groupOnly: item.groupOnly,
-            directProductCount: item.directProductCount,
-            productCount: item.productCount,
-            tableTitles: item.tableTitles,
-            coverUrls: item.coverUrls,
-            children: item.children.map(CatalogHomeNode.init)
-        )
+        self.init(wire: item)
     }
 
     public init(_ item: ProductCatalogHomeOutCategoriesItemChildrenItem) {
-        self.init(
-            id: item.id,
-            name: item.name,
-            emoji: item.emoji,
-            parentId: item.parentId,
-            groupOnly: item.groupOnly,
-            directProductCount: item.directProductCount,
-            productCount: item.productCount,
-            tableTitles: item.tableTitles,
-            coverUrls: item.coverUrls,
-            children: item.children.map(CatalogHomeNode.init)
-        )
+        self.init(wire: item)
     }
 
     public init(_ item: ProductCatalogHomeOutCategoriesItemChildrenItemChildrenItem) {
+        self.init(wire: item)
+    }
+
+    private init<T: CatalogHomeWireNode>(wire item: T) {
         self.init(
             id: item.id,
             name: item.name,
@@ -221,6 +188,23 @@ public struct CatalogHomeNode: Identifiable, Hashable, Sendable {
             productCount: item.productCount,
             tableTitles: item.tableTitles,
             coverUrls: item.coverUrls,
+            children: item.childNodes
+        )
+    }
+
+    /// A leaf tile representing products placed directly on a category that also has child
+    /// categories.
+    var directProductsTile: CatalogHomeNode {
+        CatalogHomeNode(
+            id: id,
+            name: name,
+            emoji: emoji,
+            parentId: parentId,
+            groupOnly: groupOnly,
+            directProductCount: directProductCount,
+            productCount: directProductCount,
+            tableTitles: tableTitles,
+            coverUrls: coverUrls,
             children: []
         )
     }
@@ -243,16 +227,36 @@ public struct CatalogHomeNode: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct CatalogHomeSubgroup: Identifiable, Hashable, Sendable {
-    public let category: CatalogHomeNode
-    public let tiles: [CatalogHomeNode]
-    public var id: String { category.id }
+private protocol CatalogHomeWireNode {
+    var id: ProductCategoryShortcode { get }
+    var name: String { get }
+    var emoji: String? { get }
+    var parentId: ProductCategoryShortcode? { get }
+    var groupOnly: Bool { get }
+    var directProductCount: Int { get }
+    var productCount: Int { get }
+    var tableTitles: [String] { get }
+    var coverUrls: [String] { get }
+    var childNodes: [CatalogHomeNode] { get }
 }
 
+extension ProductCatalogHomeOutCategoriesItem: CatalogHomeWireNode {
+    var childNodes: [CatalogHomeNode] { children.map(CatalogHomeNode.init) }
+}
+
+extension ProductCatalogHomeOutCategoriesItemChildrenItem: CatalogHomeWireNode {
+    var childNodes: [CatalogHomeNode] { children.map(CatalogHomeNode.init) }
+}
+
+extension ProductCatalogHomeOutCategoriesItemChildrenItemChildrenItem: CatalogHomeWireNode {
+    var childNodes: [CatalogHomeNode] { [] }
+}
+
+/// Recursive Catalog Home section: a category with child tiles and arbitrarily nested subgroups.
 public struct CatalogHomeSection: Identifiable, Hashable, Sendable {
     public let category: CatalogHomeNode
     public let tiles: [CatalogHomeNode]
-    public let subgroups: [CatalogHomeSubgroup]
+    public let subgroups: [CatalogHomeSection]
     public var id: String { category.id }
 }
 
@@ -467,8 +471,8 @@ public enum CatalogTableModel {
         return nil
     }
 
-    /// Group non-empty categories into Catalog Home sections, skipping empty categories at every
-    /// depth and optionally filtering by category name or configured table titles.
+    /// Group non-empty categories into recursive Catalog Home sections, skipping empty categories
+    /// at every depth and optionally filtering by category name or configured table titles.
     public static func buildHomeSections(
         from categories: [CatalogHomeNode],
         query: String = ""
@@ -481,47 +485,40 @@ public enum CatalogTableModel {
             return node.tableTitles.contains { $0.localizedCaseInsensitiveContains(trimmedQuery) }
         }
 
+        func buildSection(_ node: CatalogHomeNode, ancestorMatched: Bool) -> CatalogHomeSection? {
+            let nodeMatches = ancestorMatched || matches(node)
+            let nonEmptyChildren = node.children.filter { $0.productCount > 0 }
+            var tiles: [CatalogHomeNode] = []
+            var subgroups: [CatalogHomeSection] = []
+
+            if node.directProductCount > 0, nodeMatches {
+                tiles.append(node.directProductsTile)
+            }
+
+            for child in nonEmptyChildren {
+                if child.children.contains(where: { $0.productCount > 0 }) {
+                    if let subgroup = buildSection(child, ancestorMatched: nodeMatches) {
+                        subgroups.append(subgroup)
+                    }
+                } else if nodeMatches || matches(child) {
+                    tiles.append(child)
+                }
+            }
+
+            guard !tiles.isEmpty || !subgroups.isEmpty else { return nil }
+            return CatalogHomeSection(category: node, tiles: tiles, subgroups: subgroups)
+        }
+
         var sections: [CatalogHomeSection] = []
         var standalone: [CatalogHomeNode] = []
 
         for root in categories where root.productCount > 0 {
-            let rootMatches = matches(root)
-            let nonEmptyChildren = root.children.filter { $0.productCount > 0 }
-
-            if nonEmptyChildren.isEmpty {
-                if rootMatches { standalone.append(root) }
-                continue
-            }
-
-            var tiles: [CatalogHomeNode] = []
-            var subgroups: [CatalogHomeSubgroup] = []
-
-            if root.directProductCount > 0, rootMatches {
-                tiles.append(root.leafCopy)
-            }
-
-            for child in nonEmptyChildren {
-                let childMatches = rootMatches || matches(child)
-                let nonEmptyGrandchildren = child.children.filter { $0.productCount > 0 }
-                if nonEmptyGrandchildren.isEmpty {
-                    if childMatches { tiles.append(child) }
-                } else {
-                    var subTiles: [CatalogHomeNode] = []
-                    if child.directProductCount > 0, childMatches {
-                        subTiles.append(child.leafCopy)
-                    }
-                    subTiles.append(
-                        contentsOf: nonEmptyGrandchildren.filter { childMatches || matches($0) }
-                    )
-                    if !subTiles.isEmpty {
-                        subgroups.append(CatalogHomeSubgroup(category: child, tiles: subTiles))
-                    }
+            if root.children.contains(where: { $0.productCount > 0 }) {
+                if let section = buildSection(root, ancestorMatched: false) {
+                    sections.append(section)
                 }
-            }
-
-            if !tiles.isEmpty || !subgroups.isEmpty {
-                sections.append(
-                    CatalogHomeSection(category: root, tiles: tiles, subgroups: subgroups))
+            } else if matches(root) {
+                standalone.append(root)
             }
         }
 

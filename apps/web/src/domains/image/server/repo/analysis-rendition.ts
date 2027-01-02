@@ -175,6 +175,26 @@ async function normalizePngFallbackFromStorage(input: {
  * keeps in-process Rust/WASM PNG normalization for damaged PNGs that
  * Cloudflare Images refuses.
  */
+/** Scale down an R2 image stream via the Cloudflare Images binding into a JPEG Response. */
+export async function transformImageBindingToJpeg(
+  images: Env["IMAGES"],
+  body: Parameters<Env["IMAGES"]["input"]>[0],
+  options: { readonly maxEdge: number; readonly quality: number },
+): Promise<Response> {
+  const transformed = await images
+    .input(body)
+    .transform({
+      width: options.maxEdge,
+      height: options.maxEdge,
+      fit: "scale-down",
+    })
+    .output({
+      format: "image/jpeg",
+      quality: options.quality,
+    });
+  return transformed.response();
+}
+
 export async function fetchAnalysisRendition(input: {
   sourceUrl: string;
   renditionUrl: string;
@@ -201,19 +221,14 @@ export async function fetchAnalysisRendition(input: {
     }
     if (object.size <= MAX_IMAGES_BINDING_INPUT_BYTES) {
       try {
-        const transformed = await images
-          .input(object.body)
-          .transform({
-            width: input.maxEdge,
-            height: input.maxEdge,
-            fit: "scale-down",
-          })
-          .output({
-            format: "image/jpeg",
+        const response = await transformImageBindingToJpeg(
+          images,
+          object.body,
+          {
+            maxEdge: input.maxEdge,
             quality: ANALYSIS_JPEG_QUALITY,
-          });
-        // SAFETY: workerd ImagesTransformationResult.response() returns a standard Response.
-        const response = transformed.response() as unknown as Response;
+          },
+        );
         if (!response.ok) {
           await response.body?.cancel().catch(() => undefined);
           throw new Error(

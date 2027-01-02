@@ -64,6 +64,7 @@ struct RecordPageContent: View {
     @State private var showingCategorySpendingSheet = false
     @State private var creating: RecordPageCreate?
     @State private var trace: RecordTraceModel?
+    @State private var purchaseReceipt: PurchaseReceiptModel?
     @State private var recordNeedsYou = RecordNeedsYouModel()
     /// Per-target entity mutation revisions last seen by this page, so returning from editing a
     /// related record (e.g. a Planting's garden entry) refreshes only matching relation sections.
@@ -267,6 +268,53 @@ struct RecordPageContent: View {
             opening: runOpening)
     }
 
+    private var effectivePresentation: NativeDetailPresentation {
+        row.nativePresentation
+            ?? Self.fallbackPresentation(for: descriptor, row: row, canEdit: onEdit != nil)
+    }
+
+    /// Minimal explicit placement for non-kernel callers (USDA Food, Run snapshot before detail
+    /// lands, and SwiftUI previews) that have no server `presentation`.
+    private static func fallbackPresentation(
+        for descriptor: EntityDescriptor, row: EntityRow, canEdit: Bool
+    ) -> NativeDetailPresentation {
+        let can: (String) -> Bool = { RecordPageAdd.allows($0, row: row, canEdit: canEdit) }
+        var mainByWeight: [SectionWeight: [NativeDetailPresentation.Section]] = [:]
+        var side: [NativeDetailPresentation.Section] = []
+        var tab: [NativeDetailPresentation.Section] = []
+        for section in descriptor.presentation.page.sections {
+            let place: NativeDetailPresentation.Section.Place =
+                section.tab ? .tab : (section.weight == .reference ? .side : .main)
+            let isWorkflow: Bool =
+                if case .custom(_, let workflow, _) = section.body { workflow } else { false }
+            let isAnswerReport: Bool =
+                if case .report = section.body, section.weight == .answer { true } else { false }
+            var seenEmpty = Set<String>()
+            let emptyActions =
+                ([section.emptyKeep].compactMap { $0 } + section.emptyOffer)
+                .filter { seenEmpty.insert($0).inserted && can($0) }
+            let entry = NativeDetailPresentation.Section(
+                id: section.id,
+                place: place,
+                folded: place != .tab && section.folded,
+                keepWhenEmpty: isAnswerReport || isWorkflow || (section.emptyKeep.map(can) ?? false),
+                emptyActions: emptyActions
+            )
+            switch place {
+            case .main: mainByWeight[section.weight, default: []].append(entry)
+            case .side: side.append(entry)
+            case .tab: tab.append(entry)
+            case .record: break
+            }
+        }
+        let orderedMain: [NativeDetailPresentation.Section] = [SectionWeight.answer, .content, .evidence]
+            .flatMap { mainByWeight[$0] ?? [] }
+        return NativeDetailPresentation(
+            actions: descriptor.presentation.heroActions.map(\.rawValue).filter(can),
+            sections: orderedMain + side + tab
+        )
+    }
+
     private var plan: DetailPagePlanner.Plan {
         DetailPagePlanner.plan(
             page: descriptor.presentation.page,
@@ -277,7 +325,7 @@ struct RecordPageContent: View {
             },
             opening: runOpening,
             reveal: revealedSectionID,
-            presentation: row.nativePresentation
+            presentation: effectivePresentation
         )
     }
 
@@ -391,7 +439,8 @@ struct RecordPageContent: View {
                     relationSections: relationSections,
                     replacing: true)
                 async let traceLoad: Void = loadTrace(replacing: true)
-                _ = await (secondary, traceLoad)
+                async let receiptLoad: Void = loadPurchaseReceipt(replacing: true)
+                _ = await (secondary, traceLoad, receiptLoad)
             }
             // The page's eager reports load once and poll while any is live, whether or not a
             // section that draws one is on screen: figures and open sections read them too.
@@ -427,7 +476,8 @@ struct RecordPageContent: View {
                         replacing: false,
                         reportMutationRevision: detailRefreshMutationRevision)
                     async let traceLoad: Void = loadTrace(replacing: false)
-                    _ = await (secondary, traceLoad)
+                    async let receiptLoad: Void = loadPurchaseReceipt(replacing: false)
+                    _ = await (secondary, traceLoad, receiptLoad)
                 }
             }
             .onChange(of: relationTargetKeys, initial: true) { _, keys in
@@ -473,6 +523,7 @@ struct RecordPageContent: View {
             descriptor: descriptor,
             row: row,
             reportBatch: reportBatch,
+            runPresentation: runSession?.snapshot?.presentation,
             runCommands: runCommands,
             busyRunCommandID: busyRunCommandID,
             onRunCommand: onRunCommand)
@@ -592,7 +643,7 @@ struct RecordPageContent: View {
     private var suppressesHeaderStateReason: Bool {
         RecordPageNotice.suppressesHeaderReason(
             notices: effectiveNotices,
-            state: descriptor.recordState(in: row.raw))
+            state: descriptor.recordState(for: row))
     }
 
     private var headerBlock: some View {
@@ -616,7 +667,8 @@ struct RecordPageContent: View {
                     onAddPhoto: onAddPhoto,
                     title: usesCompactInventory ? row.raw.pathText("product.name") : nil,
                     showsHeaderCaption: !usesCompactInventory
-                        && (!usesInlinePurchaseReceipt || PurchaseReceipt.unpricedLineNote(in: row) == nil)
+                        && (!usesInlinePurchaseReceipt
+                            || purchaseReceipt?.receipt?.totals.unpricedLineNote == nil)
                 ) { EmptyView() }
             }
             if usesRecordStory {
@@ -663,7 +715,9 @@ struct RecordPageContent: View {
     @ViewBuilder
     private var runActionBar: some View {
         let noticeActionIDs = Set(effectiveNotices.flatMap { $0.actions.map(\.id) })
-        let barCommands = RunCommandPlacement.partition(runCommands).bar.filter {
+        let barCommands = RunCommandPlacement.partition(
+            runCommands, presentation: runSession?.snapshot?.presentation
+        ).bar.filter {
             !noticeActionIDs.contains($0.id)
         }
         if !barCommands.isEmpty {
@@ -957,9 +1011,11 @@ struct RecordPageContent: View {
                 $0.place != .hidden
             } == true
         if !receiptIsVisible {
-            if usesInlinePurchaseReceipt, PurchaseReceipt.unpricedLineNote(in: row) != nil {
+            if usesInlinePurchaseReceipt, let totals = purchaseReceipt?.receipt?.totals,
+                totals.unpricedLineNote != nil
+            {
                 SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
-                    PurchaseReceiptTotals(row: row)
+                    PurchaseReceiptTotals(totals: totals)
                 }
                 .id("totals")
             } else {
@@ -1156,6 +1212,7 @@ struct RecordPageContent: View {
             reportBatch: reportBatch,
             reportBatches: effectiveReportBatches,
             runSession: runSession,
+            purchaseReceipt: purchaseReceipt,
             factSlice: factSlice,
             excludedFactKeys: excludedFactKeys(for: section.id)
                 .union(place == .side ? proseFields(in: section)?.keys ?? [] : []),
@@ -1303,14 +1360,14 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private func purchaseReceiptStatus(plan: DetailPagePlanner.Plan) -> some View {
-        let shipments = relationSections.first { $0.id == "shipments" }
-        let shopOrders = relationSections.first { $0.id == "shop-orders" }
-        let shipping = PurchaseReceipt.shippingStatus(
-            in: row, shipments: shipments?.list, shopOrders: shopOrders?.list)
-        let payment = PurchaseReceipt.paymentStatus(in: row)
-        let visibleOrder = EntityRowPresentation.fact("statedTotal", descriptor: descriptor, row: row)
+        let receipt = purchaseReceipt?.receipt
+        let visibleOrder =
+            receipt?.totals.formattedStatedTotal
+            ?? EntityRowPresentation.fact("statedTotal", descriptor: descriptor, row: row)
             .flatMap { EntityRowPresentation.isVisibleListFactValue($0.value) ? $0.value : nil }
-        let matchedBankPayments = PurchaseReceipt.matchedBankPayments(in: row)
+        let matchedBankPayments = receipt?.payment.formattedMatchedBankPayments
+        let payment = receipt?.payment.statusLabel
+        let shipping = receipt?.shipping.statusLabel
 
         if visibleOrder != nil || matchedBankPayments != nil || payment != nil || shipping != nil {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
@@ -1319,7 +1376,7 @@ struct RecordPageContent: View {
                 }
                 if let matchedBankPayments {
                     LabeledContent("Bank payments matched") {
-                        Text(ValueFormat.currency(matchedBankPayments)).monospacedDigit()
+                        Text(matchedBankPayments).monospacedDigit()
                     }
                 }
                 if let payment {
@@ -1340,13 +1397,18 @@ struct RecordPageContent: View {
                         .accessibilityIdentifier("purchase.receipt.payment")
                     } else {
                         Label(payment, icon: .financialTransaction)
-                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                            .foregroundStyle(
+                                receipt.map { PurchaseReceipt.toneColor($0.payment.tone.rawValue) }
+                                    ?? CubbyTokens.foregroundSecondary)
                     }
                 }
                 if let shipping {
                     Label(shipping, icon: .shipment)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .foregroundStyle(
+                            receipt.map { PurchaseReceipt.toneColor($0.shipping.tone.rawValue) }
+                                ?? CubbyTokens.foregroundSecondary
+                        )
                         .accessibilityIdentifier("purchase.receipt.shipping")
                 }
             }
@@ -1422,6 +1484,17 @@ struct RecordPageContent: View {
             trace = RecordTraceModel(subject: subject, client: appModel.client)
         }
         await trace?.reload(replacing: replacing)
+    }
+
+    private func loadPurchaseReceipt(replacing: Bool) async {
+        guard descriptor.key == .purchase else {
+            purchaseReceipt = nil
+            return
+        }
+        if purchaseReceipt?.purchaseID != row.id {
+            purchaseReceipt = PurchaseReceiptModel(purchaseID: row.id, client: appModel.client)
+        }
+        await purchaseReceipt?.reload(replacing: replacing)
     }
 }
 

@@ -178,7 +178,7 @@
             let output = try await client.wardrobeStylePreview(
                 .init(
                     anchorProductId: request.anchorProductID.map { ProductCode($0) },
-                    candidateProductIds: request.candidates.map { ProductCode($0.productId) },
+                    candidateProductIds: request.candidates.map(\.productId),
                     excludedProductIds: request.excludedProductIDs.map { ProductCode($0) }
                 ))
             return WardrobeHostedPreview(
@@ -194,7 +194,7 @@
                 previewToken: output.previewToken)
         }
 
-        func style(_ request: WardrobeHostedRequest) async throws -> [WardrobeOutfit] {
+        func style(_ request: WardrobeHostedRequest) async throws -> [DisplayedWardrobeOutfit] {
             guard let token = request.previewToken else { throw WardrobeFailure.previewRequired }
             let image = request.photo.map {
                 WardrobeInspirationImage(mediaType: .imageJpeg, base64: $0.base64EncodedString())
@@ -202,21 +202,21 @@
             let output = try await client.styleWardrobe(
                 .init(
                     anchorProductId: request.anchorProductID.map { ProductCode($0) },
-                    candidateProductIds: request.candidates.map { ProductCode($0.productId) },
+                    candidateProductIds: request.candidates.map(\.productId),
                     excludedProductIds: request.excludedProductIDs.map { ProductCode($0) },
                     request: request.request,
                     previewToken: token,
                     inspirationImage: image,
                     consent: true
                 ))
-            var byID: [String: WardrobeOutfitPiece] = [:]
+            var byID: [ProductCode: WardrobeOutfitPiece] = [:]
             for candidate in request.candidates where byID[candidate.productId] == nil {
                 byID[candidate.productId] = candidate
             }
             return output.options.enumerated().compactMap { index, option in
-                let pieces = option.productIds.compactMap { byID[$0.rawValue] }
+                let pieces = option.productIds.compactMap { byID[$0] }
                 guard pieces.count == option.productIds.count else { return nil }
-                return WardrobeOutfit(
+                return DisplayedWardrobeOutfit(
                     id: "hosted-\(index)", pieces: pieces, explanation: option.reason, gaps: option.gaps)
             }
         }

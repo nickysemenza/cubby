@@ -8,6 +8,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -540,9 +541,11 @@ describe("Sources member views", () => {
     await act(async () =>
       within(limits).getByRole("button", { expanded: false }).click(),
     );
-    expect(
-      await within(limits).findByLabelText("Limited requests by day, UTC"),
-    ).toBeVisible();
+    const chart = await within(limits).findByLabelText(
+      "Limited requests by day, UTC",
+    );
+    chart.scrollIntoView({ block: "center" });
+    await waitFor(() => expect(chart).toBeVisible());
     await shoot("providers-limits-1440-light");
   }, 30_000);
 

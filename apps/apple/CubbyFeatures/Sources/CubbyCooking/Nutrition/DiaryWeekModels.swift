@@ -38,10 +38,13 @@ struct DiaryWeekDaySummary: Identifiable, Hashable, Sendable {
     let reviewNote: String?
     /// The target active on that day, when the person has one.
     let target: NutritionBudgetTarget?
-    /// The day's largest calorie sources and gaps. Nil when the server sent none.
-    let contributors: DiaryDayCalorieContributors?
+    /// Server-composed completeness and calorie-gap state for the day.
+    var recordState: DiaryDayRecordState? = nil
     var nutrients: [DiaryDayNutrient] = []
     var certainNutrition: [String: Double]?
+    /// Per-day server gap counts (`contributors.{actual,projected}.gapCount`) for boundary-week month clipping.
+    var actualGapCount: Int? = nil
+    var projectedGapCount: Int? = nil
 
     var eatenCalories: MeasuredAmount { actual.calories }
     var projectedCalories: MeasuredAmount { projected.calories }

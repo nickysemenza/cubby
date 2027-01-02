@@ -32,6 +32,10 @@ import {
 } from "~/domains/diary/server/repo/recipe-reads";
 import { readRecipeUsages } from "~/domains/diary/server/repo/recipe-usages";
 import {
+  buildDiaryDayRecordState,
+  buildDiaryWeekInsights,
+} from "~/domains/diary/server/service/diary-insights";
+import {
   type DiaryDayCoaching,
   diaryDay,
   editImpactPeople,
@@ -158,7 +162,7 @@ export async function diaryWeek(
   ]);
   const days = Array.from({ length: 7 }, (_, offset) => {
     const date = shiftPlainDate(input.from, offset);
-    return diaryDay({
+    const day = diaryDay({
       date,
       summary: byDate.get(date),
       ledgerPartyId: input.ledgerPartyId,
@@ -172,6 +176,10 @@ export async function diaryWeek(
       ),
       coaching: coaching(date),
     });
+    return {
+      ...day,
+      recordState: buildDiaryDayRecordState(day, clock.today),
+    };
   });
   const transitions = [...byDate.values()]
     .flatMap((summary) =>
@@ -189,6 +197,7 @@ export async function diaryWeek(
     asOf: clock.asOf,
     nextTransitionAt: transitions[0] ?? null,
     days,
+    insights: buildDiaryWeekInsights(days, clock.today),
   };
 }
 

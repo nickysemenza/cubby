@@ -53,6 +53,7 @@ export const expensePresentation = defineEntityPresentation({
       id: "settlement",
       title: "In the same purchase",
       draws: ["report:expense.settlement"],
+      when: { path: "purchaseId", op: "neq", value: null },
     },
     {
       kind: "relation",

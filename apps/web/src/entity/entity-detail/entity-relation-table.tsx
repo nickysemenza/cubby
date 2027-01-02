@@ -217,22 +217,43 @@ const productionOperations: EntityRelationTableOperations = {
   list: entityList.list,
 };
 
+/** Resolve declarative create-form seed values against a loaded parent record. */
+export function resolveCreateSeed(
+  record: object,
+  seed: Readonly<
+    Record<
+      string,
+      import("@cubby/schemas/entity-definitions/relation-plan").CreateSeedValue
+    >
+  >,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(seed).map(([field, spec]) => [
+      field,
+      "from" in spec ? readPathValue(record, spec.from) : spec.value,
+    ]),
+  );
+}
+
 /** The dialog request that adds a record to this relation; null when it cannot. */
 export const relationCreateRequest = (
   plan: RelationSectionPlan,
-  recordId: string,
+  record: { id: string },
 ): EntityEditDialogRequest | null =>
   plan.seed === null
     ? null
     : // SAFETY: `seed.intent` is the compiler-selected create intent and
-      // `seed.field` one of that intent's declared fields; the generic
-      // dialog resolves both at runtime through the registry.
+      // `seed.field` (plus any validated `createSeed` keys) belong to that
+      // intent; the generic dialog resolves them at runtime through the registry.
       ({
         entity: plan.target as EditableEntity,
         operation: "create",
         intent: plan.seed.intent,
         seed: {
-          [plan.seed.field]: plan.seedMultiple ? [recordId] : recordId,
+          [plan.seed.field]: plan.seedMultiple ? [record.id] : record.id,
+          ...(plan.createSeed
+            ? resolveCreateSeed(record, plan.createSeed)
+            : {}),
         },
       } as never);
 

@@ -58,7 +58,6 @@ export const plugin = defineEntityWebPlugin("location")({
     ),
   },
   listRenderers: {
-    "product-link": implemented(locationListRenderers["product-link"]),
     "valuation-summary": implemented(
       locationListRenderers["valuation-summary"],
     ),

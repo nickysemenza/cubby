@@ -46,10 +46,7 @@ extension HostedWorkspaceHost: WKNavigationDelegate {
             return .cancel
         }
         if url.path == "/auth" || url.path.hasPrefix("/auth/") { await reauthenticate(); return .cancel }
-        // Each hosted record screen shows one page: its own document and that page's reloads.
-        let staysOnPage =
-            !isHostedRecord || !documentCommitted || HostedRecordPath(path: url.path) == requested
-        if policy.isWorkspaceEntry(url, surface: surface), staysOnPage {
+        if policy.isWorkspaceEntry(url, surface: surface) {
             if action.targetFrame == nil { webView.load(URLRequest(url: url)); return .cancel }
             return .allow
         }
@@ -59,9 +56,6 @@ extension HostedWorkspaceHost: WKNavigationDelegate {
             url.lastPathComponent.allSatisfy({ $0.isASCII && $0.isNumber })
         {
             handlers.navigate(.init(key: .usdaFood, id: url.lastPathComponent), false)
-        } else if isHostedRecord {
-            // An ordinary web page links to lists and tools the app does not host.
-            handlers.externalURL(url)
         } else {
             fail(
                 URLError(

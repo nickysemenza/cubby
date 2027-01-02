@@ -33,7 +33,7 @@ struct TaskRecordPageHeader: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             let kind = descriptor.recordKind(in: row.raw)
-            let state = descriptor.recordState(in: row.raw)
+            let state = descriptor.recordState(for: row)
             if kind != nil || state != nil {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let kind { StatusPill(kind: kind) }

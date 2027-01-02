@@ -10,6 +10,7 @@ const some = (list: readonly unknown[] | undefined) => (list?.length ?? 0) > 0;
 export const reportIsEmpty = (blocks: readonly ReportBlock[]): boolean =>
   blocks.every((block) => {
     if (block.kind === "table") return block.rows.length === 0;
+    if (block.kind === "checklist") return block.items.length === 0;
     if (block.kind !== "records") return false;
     return !(
       some(block.rows) ||

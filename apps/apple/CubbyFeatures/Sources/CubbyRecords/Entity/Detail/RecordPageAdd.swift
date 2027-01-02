@@ -23,9 +23,9 @@ enum RecordPageAdd: Equatable {
     case includeDescendants(sectionID: String)
     case open(sectionID: String)
 
-    /// Custom sections that draft a record without a relation seed: the optional field that holds
-    /// this record's id (nil opens an unprefilled draft).
-    private static let customSeeds: [String: String?] = [
+    /// Report and custom sections that draft a record without a relation seed: the optional field
+    /// that holds this record's id (nil opens an unprefilled draft).
+    private static let sectionSeeds: [String: String?] = [
         "productCategory.catalog": "categoryId",
         "ingredient.recipe-usages": nil,
         "product.prices": "productId",
@@ -59,7 +59,13 @@ enum RecordPageAdd: Equatable {
                         sectionID: section.id, target: target, prefill: relation.createPrefill,
                         createFields: relation.createFields))
             }
-            if case .custom(let id, _, _) = section.body, let seedEntry = customSeeds[id] {
+            let seedKey: String? =
+                switch section.body {
+                case .custom(let id, _, _): id
+                case .report(let slot, _): slot
+                default: nil
+                }
+            if let seedKey, let seedEntry = sectionSeeds[seedKey] {
                 let prefill: [String: JSONValue] =
                     if let field = seedEntry { [field: .string(recordID)] } else { [:] }
                 return .create(

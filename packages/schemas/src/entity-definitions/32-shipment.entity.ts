@@ -362,10 +362,11 @@ export default defineEntity(
             columnGroup: "Purchase",
             columnLabel: "Member",
             labelPath: "purchaserName",
+            emptyLabel: "Unknown",
             listOrder: 2,
             mobile: { slot: "meta", priority: 25 },
             preview: true,
-            renderer: { list: "shipment-member" },
+            cell: { kind: "entityRef", entity: "ledgerParty" },
           },
         }),
         readField(
@@ -449,6 +450,7 @@ export default defineEntity(
           display: {
             mobile: { slot: "meta", priority: 20 },
             columnGroup: "Tracking",
+            cell: { kind: "code" },
             preview: true,
           },
         }),

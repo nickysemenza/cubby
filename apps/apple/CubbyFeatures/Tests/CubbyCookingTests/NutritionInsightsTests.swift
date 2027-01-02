@@ -1,93 +1,72 @@
 import CubbyKit
+import Foundation
 import Testing
 
 @testable import CubbyCooking
 
 @MainActor
 struct NutritionInsightsTests {
-    private typealias Fixtures = NutritionFixtures
-
-    @Test func averageLeavesOutDaysItCannotSupport() {
-        let days = [
-            Fixtures.day("2026-01-05", eaten: MeasuredAmount(MeasuredBounds(lower: 1000, upper: 1200))),
-            Fixtures.day("2026-01-06", eaten: MeasuredAmount(MeasuredBounds(2000))),
-            Fixtures.day("2026-01-07", eaten: .missing),
-            Fixtures.day("2026-01-08", eaten: MeasuredAmount(MeasuredBounds(300)), review: .partial),
-            Fixtures.day("2026-01-09", status: .empty),
-        ]
-        let average = NutrientTrend(.calories, days: days).average
-        #expect(average.amount.bounds == MeasuredBounds(lower: 1500, upper: 1600))
-        #expect(average.days == 2)
-        #expect(average.unknownDays == 1)
-        #expect(average.incompleteDays == 1)
-    }
-
-    @Test func averageOfOnlyUnknownDaysIsUnknownNotZero() {
-        let trend = NutrientTrend(.calories, days: [Fixtures.day("2026-01-05", eaten: .missing)])
-        #expect(trend.average.amount.bounds == nil)
-        #expect(trend.average.amount.hasMissing)
-        #expect(NutrientTrend(.calories, days: []).average.amount.isEmpty)
-    }
-
-    @Test func contributorsAddUpAcrossDaysAndCountUnlistedGaps() throws {
-        func side(_ foods: [JSONValue], gaps: [JSONValue] = [], gapCount: Int = 0) -> JSONValue {
-            ["largest": .array(foods), "gaps": .array(gaps), "gapCount": .number(Double(gapCount))]
+    @Test func weekViewReadsServerInsightsDirectly() async throws {
+        let insights = try decodeInsights(
+            """
+            {
+              "completeness": { "settled": 5, "open": 2, "calorieGaps": 1, "summary": "5 settled · 2 open · 1 day with calorie gaps" },
+              "contributors": {
+                "actual": {
+                  "foods": [
+                    {
+                      "id": "stew", "name": "Example stew", "kcalLower": 550, "kcalUpper": 550,
+                      "isPartial": false, "isEstimated": false, "formattedKcal": "550 kcal",
+                      "appearances": [
+                        { "date": "2026-01-05", "kcalLower": 300, "kcalUpper": 300, "isPartial": false, "isPlanned": false },
+                        { "date": "2026-01-06", "kcalLower": 250, "kcalUpper": 250, "isPartial": false, "isPlanned": false }
+                      ]
+                    }
+                  ],
+                  "gaps": [
+                    {
+                      "id": "2026-01-05|0", "name": "Example sauce", "date": "2026-01-05",
+                      "kcal": null, "reasons": ["no_data"], "reasonLabels": ["Nutrition missing"]
+                    }
+                  ],
+                  "gapCount": 3, "unlistedGapCount": 2, "unreportedDays": ["2026-01-07"]
+                },
+                "projected": { "foods": [], "gaps": [], "gapCount": 0, "unlistedGapCount": 0, "unreportedDays": [] }
+              },
+              "macroTrends": [
+                {
+                  "nutrient": "kcal", "label": "Calories", "unit": "kcal",
+                  "averageLower": 1850, "averageUpper": 1850, "isPartial": false, "isEstimated": false,
+                  "formattedAverage": "1,850 kcal", "days": 5, "unknownDays": 0, "incompleteDays": 1,
+                  "goal": 1900, "formattedGoal": "1,900 kcal", "adherenceLabel": "On target", "adherenceTone": "positive"
+                }
+              ],
+              "blocks": []
+            }
+            """)
+        let model = NutritionInsightsModel(
+            personID: "person-a", anchor: "2026-01-06", span: .week, firstWeekday: 2
+        ) { _, start in
+            DiaryWeekPayload(
+                days: DiaryWeekMath.days(from: start).map { NutritionFixtures.day($0, status: .logged) },
+                insights: insights)
         }
-        func food(
-            _ name: String, _ kcal: JSONValue, state: String = "logged", reasons: [JSONValue] = []
-        ) -> JSONValue {
-            [
-                "name": .string(name), "intakeState": .string(state), "kcal": kcal,
-                "gapReasons": .array(reasons),
-            ]
-        }
-        func day(_ date: String, _ contributors: JSONValue) throws -> DiaryWeekDaySummary {
-            let base = Fixtures.day(date, eaten: MeasuredAmount(MeasuredBounds(500)))
-            return DiaryWeekDaySummary(
-                date: base.date, status: base.status, entries: 1, eaten: 1, planned: 0, skipped: 0,
-                actual: base.actual, projected: base.projected, review: nil, reviewNote: nil, target: nil,
-                contributors: try contributors.decoded(DiaryDayCalorieContributors.self))
-        }
-        let days = [
-            try day(
-                "2026-01-05",
-                [
-                    "actual": side(
-                        [food("Example stew", 300), food("Example bread", 350)],
-                        gaps: [food("Example sauce", .null, reasons: ["no_data"])], gapCount: 3),
-                    "projected": side([]),
-                ]),
-            try day(
-                "2026-01-06",
-                ["actual": side([food("example stew", 250)]), "projected": side([])]),
-            Fixtures.day("2026-01-07", eaten: MeasuredAmount(MeasuredBounds(400))),
-        ]
-        let result = DiaryWeekContributors(days: days, basis: .actual)
-        #expect(result.foods.map(\.name) == ["Example stew", "Example bread"])
-        #expect(result.foods.first?.calories.bounds == MeasuredBounds(550))
-        #expect(result.foods.first?.appearances.map(\.date) == ["2026-01-05", "2026-01-06"])
-        #expect(result.gaps.map(\.name) == ["Example sauce"])
-        #expect(result.gaps.first?.calories.bounds == nil)
-        #expect(result.unlistedGapCount == 2)
-        #expect(result.unreportedDays == ["2026-01-07"])
-    }
+        await model.load()
 
-    @Test func completenessNeverCountsUnloadedOrFutureDaysAsIncomplete() {
-        let days = [
-            Fixtures.day("2026-01-01", eaten: MeasuredAmount(MeasuredBounds(1800))),
-            Fixtures.day("2026-01-02", status: .empty),
-            Fixtures.day("2026-01-03", eaten: .missing, review: .complete),
-            Fixtures.day("2026-01-04", status: .empty, review: .fasting),
-            Fixtures.day("2026-01-06", status: .empty),
-        ]
-        let result = DiaryCompleteness(
-            dates: (1...6).map { "2026-01-0\($0)" },
-            days: Dictionary(uniqueKeysWithValues: days.map { ($0.date, $0) }), today: "2026-01-05")
-        #expect(result.settled == 3)
-        #expect(result.open == 1)
-        #expect(result.calorieGaps == 1)
-        #expect(result.notLoaded == 1)
-        #expect(DiaryDayRecord(days[4], today: "2026-01-05") == .upcoming)
+        let avg = model.periodAverage(for: .calories)
+        #expect(avg.formattedAverage == "1,850 kcal")
+        #expect(avg.adherenceLabel == "On target")
+        #expect(avg.adherenceTone == .positive)
+        #expect(avg.days == 5)
+        #expect(avg.incompleteDays == 1)
+
+        let contributors = model.contributors(for: .actual)
+        #expect(contributors.foods.map(\.name) == ["Example stew"])
+        #expect(contributors.foods.first?.formattedKcal == "550 kcal")
+        #expect(contributors.gaps.first?.reasonLabels == ["Nutrition missing"])
+        #expect(contributors.unlistedGapCount == 2)
+        #expect(contributors.unreportedDays == ["2026-01-07"])
+        #expect(model.weekInsights?.completeness.summary == "5 settled · 2 open · 1 day with calorie gaps")
     }
 
     @Test func monthMathCoversTheMonthAndClampsShortMonths() {
@@ -104,7 +83,9 @@ struct NutritionInsightsTests {
             personID: "person-a", anchor: "2026-03-15", span: .month, firstWeekday: 1
         ) { _, start in
             if start == "2026-03-08" { throw Unavailable() }
-            return DiaryWeekMath.days(from: start).map { NutritionFixtures.day($0, status: .empty) }
+            return DiaryWeekPayload(
+                days: DiaryWeekMath.days(from: start).map { NutritionFixtures.day($0, status: .empty) },
+                insights: nil)
         }
         await model.load()
         #expect(model.dates.count == 31)
@@ -114,15 +95,116 @@ struct NutritionInsightsTests {
         #expect(!model.isLoading)
     }
 
-    @Test func changingPersonDropsTheOtherPersonsDays() async {
+    @Test func changingPersonDropsTheOtherPersonsDaysAndInsights() async throws {
+        let insights = try decodeInsights(
+            """
+            {
+              "completeness": { "settled": 1, "open": 0, "calorieGaps": 0, "summary": "1 settled" },
+              "contributors": {
+                "actual": { "foods": [], "gaps": [], "gapCount": 0, "unlistedGapCount": 0, "unreportedDays": [] },
+                "projected": { "foods": [], "gaps": [], "gapCount": 0, "unlistedGapCount": 0, "unreportedDays": [] }
+              },
+              "macroTrends": [],
+              "blocks": []
+            }
+            """)
         let model = NutritionInsightsModel(
-            personID: "person-a", anchor: "2026-03-03", firstWeekday: 1
+            personID: "person-a", anchor: "2026-03-03", span: .week, firstWeekday: 1
         ) { person, start in
-            person == "person-a" ? [NutritionFixtures.day(start, status: .empty)] : []
+            person == "person-a"
+                ? DiaryWeekPayload(
+                    days: [NutritionFixtures.day(start, status: .empty)], insights: insights)
+                : DiaryWeekPayload(days: [], insights: nil)
         }
         await model.load()
         #expect(model.loadedDays.count == 1)
+        #expect(model.weekInsights != nil)
         await model.show(span: .week, personID: "person-b")
         #expect(model.loadedDays.isEmpty)
+        #expect(model.weekInsights == nil)
+    }
+
+    @Test func monthContributorsClipBoundaryWeekUnlistedGapsToAllowedDates() async throws {
+        let interiorInsights = try decodeInsights(
+            """
+            {
+              "completeness": { "settled": 7, "open": 0, "calorieGaps": 1, "summary": "7 settled" },
+              "contributors": {
+                "actual": {
+                  "foods": [],
+                  "gaps": [
+                    {
+                      "id": "2026-03-09|0", "name": "Interior sauce", "date": "2026-03-09",
+                      "kcal": null, "reasons": ["no_data"], "reasonLabels": ["Nutrition missing"]
+                    }
+                  ],
+                  "gapCount": 3, "unlistedGapCount": 2, "unreportedDays": []
+                },
+                "projected": { "foods": [], "gaps": [], "gapCount": 0, "unlistedGapCount": 0, "unreportedDays": [] }
+              },
+              "macroTrends": [],
+              "blocks": []
+            }
+            """)
+        // Boundary week 2026-03-29..2026-04-04 spans March (29–31) and April (1–4).
+        // March 29 has 2 gaps total (1 listed, 1 unlisted). April 1 has 1 listed + 4 unlisted.
+        let boundaryInsights = try decodeInsights(
+            """
+            {
+              "completeness": { "settled": 7, "open": 0, "calorieGaps": 2, "summary": "7 settled" },
+              "contributors": {
+                "actual": {
+                  "foods": [],
+                  "gaps": [
+                    {
+                      "id": "2026-03-29|0", "name": "March dressing", "date": "2026-03-29",
+                      "kcal": null, "reasons": ["no_data"], "reasonLabels": ["Nutrition missing"]
+                    },
+                    {
+                      "id": "2026-04-01|0", "name": "April snack", "date": "2026-04-01",
+                      "kcal": null, "reasons": ["no_data"], "reasonLabels": ["Nutrition missing"]
+                    }
+                  ],
+                  "gapCount": 7, "unlistedGapCount": 5, "unreportedDays": ["2026-04-02"]
+                },
+                "projected": { "foods": [], "gaps": [], "gapCount": 0, "unlistedGapCount": 0, "unreportedDays": [] }
+              },
+              "macroTrends": [],
+              "blocks": []
+            }
+            """)
+        let model = NutritionInsightsModel(
+            personID: "person-a", anchor: "2026-03-15", span: .month, firstWeekday: 1
+        ) { _, start in
+            let days = DiaryWeekMath.days(from: start).map { date in
+                let gapCount: Int? =
+                    switch date {
+                    case "2026-03-29": 2
+                    case "2026-03-30", "2026-03-31": 0
+                    case "2026-04-01": 5
+                    default: nil
+                    }
+                return NutritionFixtures.day(date, status: .logged, actualGapCount: gapCount)
+            }
+            let insights: DiaryWeekInsights? =
+                switch start {
+                case "2026-03-08": interiorInsights
+                case "2026-03-29": boundaryInsights
+                default: nil
+                }
+            return DiaryWeekPayload(days: days, insights: insights)
+        }
+        await model.load()
+
+        let contributors = model.contributors(for: .actual)
+        #expect(contributors.gaps.map(\.date) == ["2026-03-09", "2026-03-29"])
+        // 2 unlisted from interior week + 1 unlisted from March 29 (April's 4 unlisted gaps excluded).
+        #expect(contributors.unlistedGapCount == 3)
+        #expect(contributors.gapCount == 5)
+        #expect(contributors.unreportedDays.isEmpty)
+    }
+
+    private func decodeInsights(_ json: String) throws -> DiaryWeekInsights {
+        try JSONDecoder.cubby().decode(DiaryWeekInsights.self, from: Data(json.utf8))
     }
 }

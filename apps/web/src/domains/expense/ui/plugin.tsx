@@ -1,4 +1,3 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { lazy, Suspense } from "react";
 
 import { receiptInvestigationActions } from "~/domains/browser-companion/ui/receipt-investigation";
@@ -38,9 +37,8 @@ const tracker = lazyEntityActionModule(() => import("./mark-purchased-action"));
 
 export const plugin = defineEntityWebPlugin("expense")({
   detailSlots: {
-    settlement: detailSlot<"expense">(
-      () => named(import("./expense-settlement-body"), "ExpenseSettlement"),
-      (expense) => fieldValueOf(expense.fields.purchaseId) !== null,
+    settlement: detailSlot<"expense">(() =>
+      named(import("./expense-settlement-body"), "ExpenseSettlement"),
     ),
   },
   listSlots: {

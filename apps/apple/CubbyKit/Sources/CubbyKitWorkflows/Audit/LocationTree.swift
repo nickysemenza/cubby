@@ -16,6 +16,16 @@ extension LocationTreeNodeOut {
         Self.coverImageURL(from: fields.displayImages)
     }
 
+    /// Effective location type string from the canonical `fields.type` envelope.
+    public var locationType: String? {
+        FieldEnvelope(fields.type)?.stringValue
+    }
+
+    /// Effective images array from the canonical `fields.images` envelope, or nil when unavailable.
+    public var locationImages: [JSONValue]? {
+        FieldEnvelope(fields.images)?.arrayValue
+    }
+
     static func coverImageURL(from displayImages: JSONValue) -> URL? {
         let row: JSONValue = ["fields": ["displayImages": displayImages]]
         return row.displayCoverURL

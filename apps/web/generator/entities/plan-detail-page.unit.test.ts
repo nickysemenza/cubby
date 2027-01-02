@@ -1,19 +1,22 @@
 import { readFileSync } from "node:fs";
 
-import type {
-  OutputKey,
-  PageSurface,
-  ResolvedRecordPage,
+import {
+  evaluateSectionWhen,
+  type OutputKey,
+  type PageSurface,
+  type ResolvedRecordPage,
 } from "@cubby/schemas/record-page";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   overviewRows,
   planDetailPage,
+  projectDetailPlacement,
   type PlannedSection,
   type ReadLoad,
 } from "~/entity/entity-detail/plan/plan-detail-page";
 import { recordSectionLink } from "~/entity/entity-detail/plan/record-section-link";
+import type { DetailPresentation } from "~/entity/model/read-presentation";
 
 import { productTable, syntheticPage } from "./record-page.fixture";
 
@@ -23,24 +26,34 @@ const plan = (
   {
     surface = "page",
     can = [],
+    presentation,
     ...rest
   }: {
     surface?: PageSurface;
     can?: readonly string[];
+    presentation?: DetailPresentation;
     applies?: (sectionId: string) => boolean;
     reveal?: string;
     opening?: "live" | "finished";
   } = {},
-) =>
-  planDetailPage({
+) => {
+  const canFn = (action: string) => can.includes(action);
+  const resolvedPresentation: DetailPresentation = presentation ?? {
+    version: 1,
+    surface,
+    ...projectDetailPlacement({ page, surface, can: canFn }),
+  };
+  return planDetailPage({
     page,
     surface,
+    presentation: resolvedPresentation,
     loadOf: (output) =>
       loads[output] ??
       (output.startsWith("field:") ? { state: "ready" } : { state: "empty" }),
-    can: (action) => can.includes(action),
+    can: canFn,
     ...rest,
   });
+};
 const ids = (sections: readonly { id: string }[]) =>
   sections.map(({ id }) => id);
 
@@ -416,6 +429,120 @@ describe("planDetailPage", () => {
   });
 });
 
+describe("projectDetailPlacement", () => {
+  it("projects static placement in weight order and honors applies/when predicates", () => {
+    const page = syntheticPage([
+      {
+        kind: "custom",
+        id: "trace",
+        title: "Trace",
+        weight: "evidence",
+        selfReporting: false,
+        when: { path: "status", op: "eq", value: "completed" },
+        draws: ["view:trace"],
+      },
+      {
+        kind: "report",
+        id: "answer-report",
+        title: "Summary",
+        weight: "answer",
+        report: "imageJob.attempts",
+      },
+      {
+        ...productTable,
+        tab: "always",
+        whenEmpty: "create:product",
+      },
+    ]);
+
+    const completed = projectDetailPlacement({
+      page,
+      surface: "page",
+      can: (action) => ["edit", "create:product"].includes(action),
+      applies: (_id, section) =>
+        evaluateSectionWhen(section.when, { status: "completed" }),
+    });
+    expect(completed.actions).toEqual(["edit"]);
+    const mainIds = completed.sections
+      .filter((s) => s.place === "main")
+      .map((s) => s.id);
+    expect(mainIds.indexOf("answer-report")).toBeLessThan(
+      mainIds.indexOf("trace"),
+    );
+    expect(
+      completed.sections.find((s) => s.id === "answer-report"),
+    ).toMatchObject({
+      place: "main",
+      folded: false,
+      keepWhenEmpty: true,
+    });
+    expect(completed.sections.find((s) => s.id === "trace")).toMatchObject({
+      place: "main",
+      folded: true,
+      keepWhenEmpty: false,
+    });
+    expect(completed.sections.find((s) => s.id === "products")).toMatchObject({
+      place: "tab",
+      folded: false,
+      keepWhenEmpty: true,
+      emptyActions: ["create:product"],
+    });
+
+    const running = projectDetailPlacement({
+      page,
+      surface: "page",
+      can: (action) => ["edit", "create:product"].includes(action),
+      applies: (_id, section) =>
+        evaluateSectionWhen(section.when, { status: "running" }),
+    });
+    expect(running.sections.map((s) => s.id)).not.toContain("trace");
+
+    // Inspector maps tab-only sections to "record" while retaining allowed emptyActions.
+    const inspector = projectDetailPlacement({
+      page,
+      surface: "inspector",
+      can: (action) => action === "create:product",
+    });
+    expect(inspector.sections.find((s) => s.id === "products")).toMatchObject({
+      place: "record",
+      emptyActions: ["create:product"],
+    });
+  });
+
+  it("feeds server DetailPresentation cleanly into planDetailPage across surfaces", () => {
+    const page = syntheticPage([{ ...productTable, tab: "always" }]);
+    const can = (action: string) => action === "create:product";
+    const loads: Partial<Record<OutputKey, ReadLoad>> = {
+      "relation:products": { state: "empty" },
+    };
+    const loadOf = (output: OutputKey) =>
+      loads[output] ??
+      (output.startsWith("field:") ? { state: "ready" } : { state: "empty" });
+
+    for (const surface of ["page", "inspector", "native"] as const) {
+      const projected = projectDetailPlacement({ page, surface, can });
+      const planned = planDetailPage({
+        page,
+        surface,
+        presentation: { version: 1, surface, ...projected },
+        loadOf,
+        can,
+      });
+      expect(planned.linkTargets.products?.place).toBe("hidden");
+      expect(planned.more).toContainEqual(
+        surface === "inspector"
+          ? { kind: "section", id: "products", title: "Products" }
+          : {
+              kind: "add",
+              id: "products",
+              title: "Products",
+              actions: ["create:product"],
+            },
+      );
+    }
+  });
+});
+
 it("links only to sections the entity has", () => {
   expect(recordSectionLink("vendor", "VEN-TEST", "activity")).toMatchObject({
     params: { shortcode: "VEN-TEST" },
@@ -440,6 +567,7 @@ describe("planDetailPage golden vectors (shared with Swift)", () => {
     cases: {
       name: string;
       page: ResolvedRecordPage;
+      presentation: DetailPresentation;
       loads: Record<string, ReadLoad>;
       can: string[];
       opening: "live" | "finished" | null;
@@ -481,6 +609,7 @@ describe("planDetailPage golden vectors (shared with Swift)", () => {
       const actual = planDetailPage({
         page: vector.page,
         surface: "native",
+        presentation: vector.presentation,
         loadOf: (output) => vector.loads[output],
         can: (action) => vector.can.includes(action),
         opening: vector.opening ?? undefined,

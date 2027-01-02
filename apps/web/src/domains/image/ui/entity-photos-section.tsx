@@ -14,8 +14,6 @@ import { type EntityMutationTransport } from "~/entity/entity-mutation-command";
 import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
-import { postNativeWorkspaceMessage } from "~/lib/native-workspace/bridge";
-import { isHostedRecords } from "~/lib/native-workspace/records";
 import { AddPhotoIcon } from "~/ui/icons/add-photo.gen";
 import { UploadIcon } from "~/ui/icons/upload.gen";
 import { Button } from "~/ui/primitives/button";
@@ -208,15 +206,7 @@ export function EntityPhotosSection<E extends GalleryEntity>({
             variant="outline"
             size="sm"
             disabled={isCapturing}
-            onClick={() => {
-              if (isHostedRecords())
-                postNativeWorkspaceMessage({
-                  type: "pickPhotos",
-                  entity,
-                  id: String(id),
-                });
-              else inputRef.current?.click();
-            }}
+            onClick={() => inputRef.current?.click()}
           >
             {isCapturing ? (
               <Spinner className="size-4" aria-hidden="true" />

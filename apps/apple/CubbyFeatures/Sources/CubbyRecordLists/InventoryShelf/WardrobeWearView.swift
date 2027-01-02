@@ -188,7 +188,8 @@
         let isOwnScope: Bool
 
         private var available: Bool {
-            WardrobeOutfitMatching.availableQuantity(stock: item.quantity, groups: item.care.groups) > 0
+            InventoryShelfMarkerSelection.availableQuantity(stock: item.quantity, groups: item.care.groups)
+                > 0
         }
 
         private var ownsItem: Bool {
@@ -209,7 +210,8 @@
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if ownsItem, available {
                     NavigationLink {
-                        WardrobePairingDestination(anchorProductID: item.productId.rawValue)
+                        WardrobePairingDestination(
+                            anchorProductID: item.productId.rawValue, anchorTitle: item.title)
                     } label: {
                         Label("Wear this with…", icon: .ai)
                             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)

@@ -12,16 +12,16 @@ struct RecordHeaderFacts: View {
     private var presentation: EntityPresentation { descriptor.presentation }
 
     var hasContent: Bool {
-        descriptor.recordProgress(in: row.raw) != nil || !lines.isEmpty || aiSummary != nil
+        descriptor.recordProgress(for: row) != nil || !lines.isEmpty || aiSummary != nil
             || kindExplanation != nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            if let progress = descriptor.recordProgress(in: row.raw) {
+            if let progress = descriptor.recordProgress(for: row) {
                 ProgressMeter(
                     value: progress, note: progressNote,
-                    paused: descriptor.recordState(in: row.raw)?.role == .paused)
+                    paused: descriptor.recordState(for: row)?.role == .paused)
             }
             ForEach(lines, id: \.field.key) { line in
                 LabeledContent {

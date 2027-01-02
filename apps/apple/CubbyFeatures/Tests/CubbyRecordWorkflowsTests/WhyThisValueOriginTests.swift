@@ -1,4 +1,6 @@
+import CubbyAPI
 import CubbyKit
+import Foundation
 import Testing
 
 @testable import CubbyRecordWorkflows
@@ -27,24 +29,6 @@ struct WhyThisValueOriginTests {
             "fillOnly": .bool(fillOnly),
             "guess": guess,
         ]).decoded(FieldOrigin.self)
-    }
-
-    private static func sampleGuess(
-        value: JSONValue = .string("SPC-2"),
-        confidence: Double = 0.92,
-        extra: [String: JSONValue] = [:]
-    ) -> JSONValue {
-        var object: [String: JSONValue] = [
-            "suggestionId": .string("11111111-1111-4111-8111-111111111111"),
-            "fingerprint": .string("abcdef0123456789"),
-            "value": value,
-            "confidence": .number(confidence),
-            "runnerUp": .null,
-        ]
-        for (key, item) in extra {
-            object[key] = item
-        }
-        return .object(object)
     }
 
     private static func savedEnvelope(_ value: JSONValue = .string("SPC-1")) throws -> FieldEnvelope {
@@ -106,28 +90,43 @@ struct WhyThisValueOriginTests {
                 ])))
     }
 
-    @Test func originLineNeverClaimsAutoSaveForReviewOrOfferFields() throws {
-        let guess = Self.sampleGuess()
-        let review = try Self.decodeOrigin(holder: "open", apply: "review", guess: guess)
-        let offer = try Self.decodeOrigin(holder: "open", apply: "offer", guess: guess)
-        let unknown = try Self.decodeOrigin(holder: "open", apply: "future_policy", guess: guess)
-        let auto = try Self.decodeOrigin(holder: "open", apply: "auto", guess: guess)
+    private static func decodeStagePatch(_ json: String) throws -> StagePatchAction {
+        try JSONDecoder().decode(StagePatchAction.self, from: Data(json.utf8))
+    }
 
-        let reviewLine = try #require(WhyThisValueView.originLine(review))
-        #expect(reviewLine == "Not set. Predictions wait for review.")
+    @Test func stagePatchActionsMapOnlyToEditorStagingRequestsNeverDirectMutations() throws {
+        let useInherited = try Self.decodeStagePatch(
+            """
+            {"kind":"stagePatch","field":"spendingCategoryId","mode":"useInherited","label":"Let Cubby decide"}
+            """)
+        let keepValue = try Self.decodeStagePatch(
+            """
+            {"kind":"stagePatch","field":"spendingCategoryId","mode":"keepValue","label":"Keep this value"}
+            """)
+        let setNone = try Self.decodeStagePatch(
+            """
+            {"kind":"stagePatch","field":"spendingCategoryId","mode":"setNone","label":"Set to None","destructive":true}
+            """)
+        let setValue = try Self.decodeStagePatch(
+            """
+            {"kind":"stagePatch","field":"spendingCategoryId","mode":"setValue","value":"SPC-9A1B","label":"Use Groceries"}
+            """)
+        let promptSetValue = try Self.decodeStagePatch(
+            """
+            {"kind":"stagePatch","field":"spendingCategoryId","mode":"setValue","label":"Set value…"}
+            """)
+        let unknown = try Self.decodeStagePatch(
+            """
+            {"kind":"stagePatch","field":"spendingCategoryId","mode":"future_mode","label":"Future"}
+            """)
 
-        let offerLine = try #require(WhyThisValueView.originLine(offer))
-        #expect(offerLine == "Not set. Predictions are offered in the picker.")
-        #expect(!offerLine.contains("85%"))
-        #expect(!offerLine.contains("92%"))
-
-        let unknownLine = try #require(WhyThisValueView.originLine(unknown))
-        #expect(unknownLine == "Not set.")
-        #expect(!unknownLine.contains("85%"))
-
-        let autoLine = try #require(WhyThisValueView.originLine(auto))
-        #expect(autoLine == "Not set. Saves automatically at 85% confidence.")
-        #expect(!autoLine.contains("92%"))
+        for action in [useInherited, keepValue, setNone, setValue, promptSetValue] {
+            let request = try #require(WhyThisValueView.editorRequest(for: action))
+            #expect(request.initialField == "spendingCategoryId")
+            #expect(request.stagePatch == action)
+            #expect(request.action == nil)
+        }
+        #expect(WhyThisValueView.editorRequest(for: unknown) == nil)
     }
 
     @Test func authorityChoicesBlockReviewOnlyUnknownProductAndUnsavedFields() throws {
@@ -154,121 +153,219 @@ struct WhyThisValueOriginTests {
         #expect(choices(fillOnlyPerson, .expense, saved).isEmpty)
     }
 
-    @Test func reviewPredictionAppearsForDirectSavedOverrideWithResolvedLinkAndMetadata() throws {
-        let field = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
-        let guess = Self.sampleGuess(
-            value: .string("SPC-2"),
-            confidence: 0.92,
-            extra: [
-                "predictedAt": .string("2026-12-20T18:00:00Z"),
-                "model": .string("gpt-5-mini"),
-            ])
-        let origin = try Self.decodeOrigin(holder: "person", apply: "review", guess: guess)
-
-        let prediction = try #require(
-            WhyThisValueView.reviewPrediction(
-                origin,
-                field: field,
-                referenceName: { entity, id in
-                    entity == .spendingCategory && id == "SPC-2" ? "Groceries" : nil
-                }))
-
-        #expect(prediction.heading == "Review prediction")
-        #expect(
-            prediction.displayValue
-                == .reference(entity: .spendingCategory, id: "SPC-2", label: "Groceries"))
-        #expect(prediction.metadata == ["Dec 20", "gpt-5-mini", "92% sure"])
+    private static func decodeExplanation(_ json: String) throws -> FieldExplanationOutput {
+        try JSONDecoder.cubby().decode(FieldExplanationOutput.self, from: Data(json.utf8))
     }
 
-    @Test func reviewPredictionHidesRawIDsAndFormatsEnumLabels() throws {
-        let refField = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
-        let uuidValue = "22222222-2222-4222-8222-222222222222"
-        let unlinkedGuess = Self.sampleGuess(
-            value: .string(uuidValue),
-            confidence: 0.64,
-            extra: ["label": .string(uuidValue)])
-        let unlinkedOrigin = try Self.decodeOrigin(holder: "person", apply: "review", guess: unlinkedGuess)
-        let unlinkedPrediction = try #require(
-            WhyThisValueView.reviewPrediction(
-                unlinkedOrigin,
-                field: refField))
-        #expect(unlinkedPrediction.displayValue == .text(EntityCatalog[.spendingCategory].linkedRecordLabel))
-        #expect(unlinkedPrediction.metadata == ["64% sure"])
+    @Test func blockSupplementPreservesNonAllocationSourcesAndMultiBranchContributorsWhenBlocksPresent()
+        throws
+    {
+        let multiBranch = try Self.decodeExplanation(
+            """
+            {
+              "subject": {"entityKind": "purchase", "entityId": "PUR-1001"},
+              "field": "spendingCategoryId",
+              "label": "Spending category",
+              "envelope": {
+                "current": {
+                  "assignment": null,
+                  "controls": {"kind": "readonly", "reason": "computed"}
+                },
+                "result": {
+                  "kind": "live",
+                  "decision": {
+                    "outcome": {"kind": "empty", "reason": "mixed"},
+                    "provenance": {"kind": "allocated"}
+                  }
+                }
+              },
+              "evaluatedAt": "2026-06-01T12:00:00.000Z",
+              "rule": {"id": "purchase.category", "revision": 1, "description": "Aggregates expense shares."},
+              "sources": [
+                {
+                  "label": "Category share",
+                  "value": {"amount": 24.5, "basis": "1 expense"},
+                  "entity": {"entityKind": "spendingCategory", "entityId": "SPC-1001"}
+                },
+                {
+                  "label": "Unclassified share",
+                  "value": {"amount": 5.5, "incomplete": true},
+                  "entity": null
+                },
+                {
+                  "label": "Order receipt",
+                  "value": "PUR-1001",
+                  "entity": {"entityKind": "purchase", "entityId": "PUR-1001"}
+                }
+              ],
+              "resolutionEvidence": {
+                "chain": {"kind": "records", "key": "chain", "title": "Priority", "rows": [], "empty": ""},
+                "fallbackSource": null,
+                "outcome": "mixed",
+                "contributors": [
+                  {
+                    "chain": {
+                      "kind": "records",
+                      "key": "branch-1",
+                      "title": "Line 1",
+                      "rows": [{"entity": "expense", "id": "EXP-1001", "title": "Expense 1", "trailing": null, "lines": []}],
+                      "empty": ""
+                    }
+                  }
+                ]
+              },
+              "truncated": false,
+              "blocks": [
+                {
+                  "kind": "stats",
+                  "title": "Effective result",
+                  "figures": [{"id": "effectiveValue", "label": "Spending category", "value": null, "format": "text", "text": "Mixed"}]
+                },
+                {
+                  "kind": "records",
+                  "key": "allocation-shares",
+                  "title": "Allocation shares",
+                  "rows": [{"entity": "spendingCategory", "id": "SPC-1001", "title": "Groceries", "trailing": null, "lines": []}],
+                  "empty": ""
+                }
+              ],
+              "actions": []
+            }
+            """)
+        let blocks = try #require(multiBranch.blocks)
+        let supplement = WhyThisValueView.blockSupplement(
+            for: multiBranch, blocks: blocks, envelope: FieldEnvelope(multiBranch.envelope))
+        #expect(!supplement.showsPublishedEvidenceDisclosure)
+        #expect(supplement.sources.map(\.label) == ["Order receipt"])
+        #expect(supplement.evidence?.contributors?.count == 1)
+        #expect(supplement.includesPrimaryChain)
 
-        let enumField = try #require(EntityCatalog[.vendor].field("itemizationExpectation"))
-        let enumGuess = Self.sampleGuess(value: .string("required"), confidence: 0.99)
-        let enumOrigin = try Self.decodeOrigin(holder: "open", apply: "review", guess: enumGuess)
-        let enumPrediction = try #require(
-            WhyThisValueView.reviewPrediction(enumOrigin, field: enumField))
-        #expect(enumPrediction.displayValue == .text("Expected"))
-        #expect(enumPrediction.metadata == ["99% sure"])
+        // When blocks already include the primary chain and there are also contributors,
+        // keep contributors visible without duplicating the primary chain.
+        let chainAndContributors = try Self.decodeExplanation(
+            """
+            {
+              "subject": {"entityKind": "product", "entityId": "PRD-1001"},
+              "field": "ownerLedgerPartyId",
+              "label": "Owner",
+              "envelope": {
+                "current": {
+                  "assignment": {"kind": "inherit"},
+                  "controls": {"kind": "editable", "canSetNone": false, "canConfirm": false, "reset": {"kind": "unavailable"}}
+                },
+                "result": {
+                  "kind": "live",
+                  "decision": {
+                    "outcome": {"kind": "value", "value": "LPY-1001"},
+                    "provenance": {"kind": "inherited", "source": {"entityKind": "purchase", "entityId": "PUR-1001"}}
+                  }
+                }
+              },
+              "evaluatedAt": "2026-06-01T12:00:00.000Z",
+              "rule": {"id": "product.owner", "revision": 1, "description": "Resolves owner."},
+              "sources": [],
+              "resolutionEvidence": {
+                "chain": {
+                  "kind": "records",
+                  "key": "chain",
+                  "title": "All sources in priority order",
+                  "rows": [{"entity": "purchase", "id": "PUR-1001", "title": "Purchase", "trailing": null, "lines": []}],
+                  "empty": ""
+                },
+                "fallbackSource": null,
+                "contributors": [
+                  {
+                    "chain": {
+                      "kind": "records",
+                      "key": "branch-1",
+                      "title": "Inventory 1",
+                      "rows": [{"entity": "inventory", "id": "INV-1001", "title": "Entry 1", "trailing": null, "lines": []}],
+                      "empty": ""
+                    }
+                  }
+                ]
+              },
+              "truncated": false,
+              "blocks": [
+                {
+                  "kind": "records",
+                  "key": "chain",
+                  "title": "All sources in priority order",
+                  "rows": [{"entity": "purchase", "id": "PUR-1001", "title": "Purchase", "trailing": null, "lines": []}],
+                  "empty": ""
+                }
+              ],
+              "actions": []
+            }
+            """)
+        let chainSupplement = WhyThisValueView.blockSupplement(
+            for: chainAndContributors, blocks: try #require(chainAndContributors.blocks),
+            envelope: FieldEnvelope(chainAndContributors.envelope))
+        #expect(chainSupplement.evidence?.contributors?.count == 1)
+        #expect(!chainSupplement.includesPrimaryChain)
     }
 
-    @Test func reviewPredictionIncludesValidatedRunLinkAndPolicyHeading() throws {
-        let field = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
-        let validGuess = Self.sampleGuess(
-            value: .string("SPC-2"),
-            confidence: 0,
-            extra: [
-                "model": .string("Synthetic chat"),
-                "unscored": .bool(true),
-                "run": .string("RUN-4K7M"),
-            ])
-        let reviewOrigin = try Self.decodeOrigin(holder: "open", apply: "review", guess: validGuess)
-        let review = try #require(WhyThisValueView.reviewPrediction(reviewOrigin, field: field))
-        #expect(review.heading == "Review prediction")
-        #expect(review.run == "RUN-4K7M")
-        #expect(review.metadata == ["Synthetic chat"])
-
-        let offerOrigin = try Self.decodeOrigin(holder: "open", apply: "offer", guess: validGuess)
-        let offer = try #require(WhyThisValueView.reviewPrediction(offerOrigin, field: field))
-        #expect(offer.heading == "Prediction")
-        #expect(offer.run == "RUN-4K7M")
-
-        let invalidRunGuess = Self.sampleGuess(
-            value: .string("SPC-2"),
-            confidence: 0.9,
-            extra: ["run": .string("EXP-4K7M")])
-        let invalidOrigin = try Self.decodeOrigin(holder: "open", apply: "review", guess: invalidRunGuess)
-        let invalid = try #require(WhyThisValueView.reviewPrediction(invalidOrigin, field: field))
-        #expect(invalid.run == nil)
-    }
-
-    @Test func originLineSuppressesNotSetWhenEnvelopeResolvedByInheritance() throws {
-        let guess = Self.sampleGuess()
-        let openOrigin = try Self.decodeOrigin(holder: "open", apply: "review", guess: guess)
-        let inherited = try #require(
-            FieldEnvelope(
-                .object([
-                    "current": .object([
-                        "assignment": .object(["kind": .string("inherit")]),
-                        "controls": .object([
-                            "kind": .string("editable"),
-                            "canSetNone": .bool(false),
-                            "canConfirm": .bool(false),
-                            "reset": .object(["kind": .string("unavailable")]),
-                        ]),
-                    ]),
-                    "result": .object([
-                        "kind": .string("live"),
-                        "decision": .object([
-                            "outcome": .object(["kind": .string("value"), "value": .string("SPC-1")]),
-                            "provenance": .object([
-                                "kind": .string("inherited"),
-                                "source": .object([
-                                    "entityKind": .string("purchase"),
-                                    "entityId": .string("PUR-4K7M"),
-                                    "name": .string("Synthetic order"),
-                                ]),
-                            ]),
-                        ]),
-                    ]),
-                ])))
-        #expect(WhyThisValueView.originLine(openOrigin, envelope: inherited) == nil)
-        let empty = try Self.emptyEnvelope()
-        #expect(
-            WhyThisValueView.originLine(openOrigin, envelope: empty)
-                == "Not set. Predictions wait for review.")
+    @Test func blockSupplementPreservesPublishedEvidenceDisclosureForQualityBreakdownWhenBlocksPresent()
+        throws
+    {
+        let quality = try Self.decodeExplanation(
+            """
+            {
+              "subject": {"entityKind": "product", "entityId": "PRD-1001"},
+              "field": "dataQuality",
+              "label": "Data quality",
+              "envelope": {
+                "current": {
+                  "assignment": null,
+                  "controls": {"kind": "readonly", "reason": "computed"}
+                },
+                "result": {
+                  "kind": "live",
+                  "decision": {
+                    "outcome": {"kind": "value", "value": "good"},
+                    "provenance": {"kind": "computed"}
+                  }
+                }
+              },
+              "evaluatedAt": "2026-06-01T12:00:00.000Z",
+              "qualityBreakdown": {
+                "passed": 2,
+                "missing": 0,
+                "exempt": 0,
+                "score": 100,
+                "status": "good",
+                "weightedScore": 100,
+                "scoreCap": null,
+                "expectedWeight": 2,
+                "satisfiedWeight": 2,
+                "summary": "All checks passed.",
+                "checks": []
+              },
+              "rule": {"id": "product.dataQuality", "revision": 1, "description": "Scores completeness."},
+              "sources": [
+                {
+                  "label": "Published snapshot",
+                  "value": "PRD-1001",
+                  "entity": {"entityKind": "product", "entityId": "PRD-1001"}
+                }
+              ],
+              "resolutionEvidence": null,
+              "truncated": false,
+              "blocks": [
+                {
+                  "kind": "stats",
+                  "title": "Quality checks",
+                  "figures": [{"id": "score", "label": "Score", "value": 100, "format": "count", "text": "100"}]
+                }
+              ],
+              "actions": []
+            }
+            """)
+        let supplement = WhyThisValueView.blockSupplement(
+            for: quality, blocks: try #require(quality.blocks),
+            envelope: FieldEnvelope(quality.envelope))
+        #expect(supplement.showsPublishedEvidenceDisclosure)
+        #expect(supplement.sources.map(\.label) == ["Published snapshot"])
     }
 
     @Test func authorityChoicesSuppressDuplicateReleaseWhenResetIsAvailable() throws {
@@ -294,7 +391,10 @@ struct WhyThisValueOriginTests {
                     "result": .object([
                         "kind": .string("live"),
                         "decision": .object([
-                            "outcome": .object(["kind": .string("value"), "value": .string("plumbing")]),
+                            "outcome": .object([
+                                "kind": .string("value"),
+                                "value": .string("plumbing"),
+                            ]),
                             "provenance": .object([
                                 "kind": .string("own"),
                                 "ownership": .object(["kind": .string("record")]),

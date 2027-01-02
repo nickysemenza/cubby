@@ -1523,6 +1523,46 @@ export const validateRelationSections = (
   }
 };
 
+function validatedRelationCreateSeed(
+  section: Extract<DeclaredSection, { kind: "relation" }>,
+  targetKey: string,
+  seedField: EntityField | undefined,
+  intent: string | undefined,
+  intents: CompiledEntity["fieldModel"]["intents"],
+  context: string,
+) {
+  if (!section.createSeed) return {};
+  if (!seedField || !intent)
+    throw new EntityDeclarationError(
+      `${context}: createSeed requires a compatible create intent.`,
+    );
+  const intentFields = new Set(intents?.fields[intent] ?? []);
+  for (const targetField of Object.keys(section.createSeed)) {
+    if (!intentFields.has(targetField))
+      throw new EntityDeclarationError(
+        `${context}: createSeed field "${targetField}" is not in ${targetKey}'s "${intent}" create intent.`,
+      );
+  }
+  return { createSeed: section.createSeed };
+}
+
+function resolveRelationColumns(
+  section: Extract<DeclaredSection, { kind: "relation" }>,
+  target: CompiledEntity,
+  backReferenceColumn: string | null,
+  context: string,
+): readonly string[] {
+  if (section.columns !== null) return section.columns;
+  const embeddedColumns = target.inspector.list.embeddedColumns;
+  if (embeddedColumns === null)
+    throw new EntityDeclarationError(
+      `${context}: ${target.key} declares no presentation.list.embeddedColumns; declare embeddedColumns on ${target.key} or explicit columns on the section.`,
+    );
+  return backReferenceColumn === null
+    ? [...embeddedColumns]
+    : embeddedColumns.filter((column) => column !== backReferenceColumn);
+}
+
 /** Resolve relation sections only after inverse relations, filters and sections exist. */
 export function resolveRelationSectionPlans(
   entities: readonly CompiledEntity[],
@@ -1609,22 +1649,12 @@ export function resolveRelationSectionPlans(
         const backReferenceColumn = backReference
           ? (backReference.display.columnId ?? backReference.key)
           : null;
-        let resolvedColumns: readonly string[];
-        if (section.columns !== null) {
-          resolvedColumns = section.columns;
-        } else {
-          const embeddedColumns = target.inspector.list.embeddedColumns;
-          if (embeddedColumns === null)
-            throw new EntityDeclarationError(
-              `${context}: ${target.key} declares no presentation.list.embeddedColumns; declare embeddedColumns on ${target.key} or explicit columns on the section.`,
-            );
-          resolvedColumns =
-            backReferenceColumn === null
-              ? [...embeddedColumns]
-              : embeddedColumns.filter(
-                  (column) => column !== backReferenceColumn,
-                );
-        }
+        const resolvedColumns = resolveRelationColumns(
+          section,
+          target,
+          backReferenceColumn,
+          context,
+        );
         return {
           ...section,
           plan: relationSectionPlanSchema.parse({
@@ -1642,6 +1672,14 @@ export function resolveRelationSectionPlans(
                   }
                 : null,
             seedMultiple: seedField?.reference?.multiple === true,
+            ...validatedRelationCreateSeed(
+              section,
+              target.key,
+              seedField,
+              intent,
+              intents,
+              context,
+            ),
             columns: resolvedColumns,
             sort: section.sort ?? relationDefaultSort(target, context),
             limit: section.limit,

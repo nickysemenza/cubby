@@ -1096,8 +1096,10 @@ Rules:
           display: {
             columnGroup: "Catalog",
             listHidden: true,
+            width: "md",
             labelPath: "tags[]",
-            renderer: { list: "tag-links", detail: "product-tags" },
+            cell: { kind: "chips" },
+            renderer: { detail: "product-tags" },
           },
           validation: {
             read: z.array(z.string()),
@@ -1936,8 +1938,9 @@ Rules:
             detail: false,
             // Empty for everything that is not a USDA-linked food.
             listHidden: true,
+            width: "sm",
             labelPath: "food.foodInfo.description",
-            renderer: { list: "usda-food-link" },
+            cell: { kind: "entityRef", entity: "usda-food" },
             value: { kind: "record", entity: "usda-food" },
           },
           provenance: {
@@ -2069,6 +2072,7 @@ Rules:
             // Zero except for kits and sets.
             listHidden: true,
             width: "sm",
+            cell: { kind: "count" },
             mobile: { slot: "meta", priority: 44 },
           },
           provenance: {
