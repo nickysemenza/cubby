@@ -271,7 +271,13 @@ export function CommandMenuHost({
   // hotkeys so shortcuts work before the lazily loaded menu has mounted.
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
+      if (e.defaultPrevented) return;
+      if (
+        e.key === "k" &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
         e.preventDefault();
         if (!commandMenuOpen) markCommandMenuOpen();
         ensureLoaded();
@@ -283,6 +289,7 @@ export function CommandMenuHost({
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
+        !e.shiftKey &&
         !commandMenuOpen
       ) {
         const target = e.target;

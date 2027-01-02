@@ -301,7 +301,7 @@ function useDirectPhotoResults({
   return {
     directPhotos,
     similarPhotos: withoutShownItems(media.photos, directPhotos),
-    photoCount: Math.max(scopedPhotos.length, totalDirect) + suggestions.length,
+    photoCount: Math.max(totalDirect, scopedPhotos.length + suggestions.length),
     photoCountNote,
     photoLoading:
       hasQuery &&
@@ -484,7 +484,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     : searchCountText(
         mode,
         resultCounts[mode],
-        type === "all" ? counts : undefined,
+        type === "all" && !filterActive ? counts : undefined,
         countIsPending(
           mode,
           mode === "photos" ? photoLoading : isInitialLoading || isRefreshing,
@@ -554,6 +554,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     enabled: hasQuery,
     visibleGroups,
     selection,
+    searchInputRef: inputElementRef,
     onSelect: setSelectedId,
     onOpen: openDestination,
   });
@@ -751,12 +752,14 @@ function useSearchPageKeyboard({
   enabled,
   visibleGroups,
   selection,
+  searchInputRef,
   onSelect,
   onOpen,
 }: {
   enabled: boolean;
   visibleGroups: readonly SearchResultGroup[];
   selection: SearchSelection | null;
+  searchInputRef: { current: HTMLInputElement | null };
   onSelect: (id: string) => void;
   onOpen: (destination: SearchDestination) => void;
 }) {
@@ -781,6 +784,7 @@ function useSearchPageKeyboard({
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable === true;
+      const inNonSearchInput = inInput && target !== searchInputRef.current;
 
       if (visibleGroups.length === 0) return;
 
@@ -797,10 +801,16 @@ function useSearchPageKeyboard({
         if (nextGroup) onSelect(nextGroup.primary.id);
       };
 
-      if (event.key === "ArrowDown" || (!inInput && event.key === "j")) {
+      if (
+        (!inNonSearchInput && event.key === "ArrowDown") ||
+        (!inInput && event.key === "j")
+      ) {
         event.preventDefault();
         moveBy(1);
-      } else if (event.key === "ArrowUp" || (!inInput && event.key === "k")) {
+      } else if (
+        (!inNonSearchInput && event.key === "ArrowUp") ||
+        (!inInput && event.key === "k")
+      ) {
         event.preventDefault();
         moveBy(-1);
       } else if (event.key === "Enter" && !inInput && selection) {
@@ -810,7 +820,7 @@ function useSearchPageKeyboard({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [enabled, onOpen, onSelect, selection, visibleGroups]);
+  }, [enabled, onOpen, onSelect, searchInputRef, selection, visibleGroups]);
 }
 
 function SearchPageMainContent({

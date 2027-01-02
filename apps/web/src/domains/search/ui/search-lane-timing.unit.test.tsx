@@ -133,6 +133,33 @@ it("rebases the waterfall to the earliest active fetch after a delayed refetch w
 });
 
 it("shows unindexed count in SearchDiagnosticsBar only when above zero", () => {
+  const zeroUi = render(
+    <SearchDiagnosticsBar
+      lanes={[
+        {
+          id: "lexical",
+          label: "Lexical",
+          state: "ready",
+          startedAtOffsetMs: 0,
+          clientMs: 30,
+          resultCount: 0,
+          diagnostics: {
+            totalMs: 22,
+            readPolicy: "cached",
+            returnedCount: 0,
+            unindexedCount: 0,
+            stages: [],
+          },
+        },
+      ]}
+    />,
+  );
+  try {
+    expect(screen.queryByText(/not yet indexed/i)).toBeNull();
+  } finally {
+    zeroUi.unmount();
+  }
+
   const diagnostics: SearchDiagnostics = {
     totalMs: 22,
     readPolicy: "cached",

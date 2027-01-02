@@ -1335,6 +1335,7 @@ async function attachProductClipCovers(
         }),
       );
     } catch (error) {
+      if (error instanceof GrantFenceError) throw error;
       coverFailed = true;
       clipLog.warn("Saved Product cover failed", {
         productShortcode,

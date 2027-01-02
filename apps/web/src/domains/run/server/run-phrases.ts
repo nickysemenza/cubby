@@ -857,7 +857,10 @@ export function runStateReason(
     const members = context.outcomeCounts?.needsMember ?? 0;
     return members > 0 ? needsYouPhrase(members, "email") : null;
   }
-  if (status === "completed") return `in ${context.wallTime}`;
+  if (status === "completed")
+    return context.wallTime && context.wallTime !== "In progress"
+      ? `in ${context.wallTime}`
+      : null;
   if (status === "running" && !context.stalled)
     return context.workProgress?.current.label ?? null;
   return null;

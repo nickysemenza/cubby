@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { runSummary } from "@cubby/schemas/run";
 import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
-import { asc } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -13,7 +13,7 @@ import { runHandlers } from "~/domains/run/server/operations/run.server";
 import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { aiUsage, photoRunImage } from "~/server/db/schema";
+import { aiUsage, photoRunImage, run as runTable } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -240,6 +240,68 @@ describe("run.reportDeviceWork", () => {
     expect(row?.deviceWorkError).toBe("device offline");
     expect(await getRunWorkProgress(ctx.db, runShortcode)).toMatchObject({
       current: { total: 1, processed: 1, failures: 1, unit: "images" },
+    });
+  });
+
+  it.each([
+    ["completed", { status: "completed" as const }],
+    ["retired", { retiredAt: new Date() }],
+  ])("ignores device work reports once a Run is %s", async (_label, patch) => {
+    const database = getDb(ctx.db);
+    const { runShortcode, imageShortcode } = await seedPhotoRunTarget();
+    await database
+      .update(runTable)
+      .set(patch)
+      .where(eq(runTable.shortcode, runShortcode));
+
+    const result = await reportRunTargetDeviceWork(ctx.db, {
+      run: runShortcode,
+      image: imageShortcode,
+      state: "failed",
+      error: "late device report",
+    });
+    expect(result).toEqual({ recorded: false });
+    const [row] = await database
+      .select({
+        deviceWorkState: photoRunImage.deviceWorkState,
+        deviceWorkAttempts: photoRunImage.deviceWorkAttempts,
+      })
+      .from(photoRunImage)
+      .innerJoin(runTable, eq(runTable.id, photoRunImage.runId))
+      .where(eq(runTable.shortcode, runShortcode));
+    expect(row).toEqual({
+      deviceWorkState: null,
+      deviceWorkAttempts: 0,
+    });
+  });
+
+  it("refuses device work reports for a soft-deleted Run without mutating targets", async () => {
+    const database = getDb(ctx.db);
+    const { runShortcode, imageShortcode } = await seedPhotoRunTarget();
+    await database
+      .update(runTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(runTable.shortcode, runShortcode));
+
+    await expect(
+      reportRunTargetDeviceWork(ctx.db, {
+        run: runShortcode,
+        image: imageShortcode,
+        state: "failed",
+        error: "late device report",
+      }),
+    ).rejects.toThrow(/Run not found/);
+    const [row] = await database
+      .select({
+        deviceWorkState: photoRunImage.deviceWorkState,
+        deviceWorkAttempts: photoRunImage.deviceWorkAttempts,
+      })
+      .from(photoRunImage)
+      .innerJoin(runTable, eq(runTable.id, photoRunImage.runId))
+      .where(eq(runTable.shortcode, runShortcode));
+    expect(row).toEqual({
+      deviceWorkState: null,
+      deviceWorkAttempts: 0,
     });
   });
 });

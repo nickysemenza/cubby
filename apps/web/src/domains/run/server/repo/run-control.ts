@@ -449,6 +449,8 @@ export async function pauseRunForAuthorization(db: Database, runId: RunId) {
       and(
         eq(runTable.id, runEntityId.parse(runId)),
         eq(runTable.status, "running"),
+        notDeleted(runTable),
+        isNull(runTable.retiredAt),
       ),
     )
     .returning({ publicId: runTable.shortcode });
@@ -629,6 +631,8 @@ export async function pauseAuthorizedRuns(db: Database, actorUserId: string) {
       and(
         eq(runTable.actorUserId, userId.parse(actorUserId)),
         eq(runTable.status, "running"),
+        notDeleted(runTable),
+        isNull(runTable.retiredAt),
       ),
     )
     .returning({ id: runTable.id });

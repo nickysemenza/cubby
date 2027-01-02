@@ -63,7 +63,7 @@ it("retains resolved attention evidence and holds arrivals until acknowledged", 
     ).toBeVisible();
     expect(screen.queryByRole("row", { name: /Synthetic chair/ })).toBeNull();
     await userEvent.click(
-      screen.getByRole("button", { name: "Show 1 new items" }),
+      screen.getByRole("button", { name: "Show 1 new item" }),
     );
     expect(
       await screen.findByRole("row", { name: /Synthetic chair/ }),

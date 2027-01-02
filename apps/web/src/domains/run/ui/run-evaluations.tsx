@@ -53,6 +53,7 @@ function outcomeText(outcome: Outcome) {
   if (outcome.state === "obsolete")
     return `Skipped: ${outcome.reason ?? "the record changed"}`;
   if (outcome.state === "blocked") return outcome.reason ?? "Blocked";
+  if (outcome.state === "cancelled") return outcome.reason ?? "Cancelled";
   if (outcome.candidates === null) return "Checked";
   return outcome.candidates
     ? countLabel(outcome.candidates, "suggestion")
@@ -76,6 +77,13 @@ function OutcomeGlyph({ outcome }: { outcome: Outcome }) {
           className,
           outcome.candidates ? "text-positive" : "text-muted-foreground",
         )}
+      />
+    );
+  if (outcome.state === "cancelled")
+    return (
+      <ExcludedIcon
+        aria-label="Cancelled"
+        className={cn(className, "text-muted-foreground")}
       />
     );
   return (

@@ -120,6 +120,8 @@ const commandInTransaction = (
   withTransactionDatabase(db, async (tx) => {
     const verb = RUN_COMMAND_VERB[input.command];
     await lockRun(tx, target, verb);
+    // Read again under the lock: a deleted Run is refused here.
+    await readTarget(tx, input.runId);
     const state = (await loadRunCommandStates(tx, [target.id], actor)).get(
       target.id,
     );

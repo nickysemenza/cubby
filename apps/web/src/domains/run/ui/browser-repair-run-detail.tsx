@@ -628,6 +628,8 @@ export function useBrowserRepairController({
         rippleFor(["purchase", "product", "expense", "image"]),
       );
       onRefresh?.();
+    } catch (error) {
+      showErrorToast(error, "Could not undo repair.");
     } finally {
       setUndoingKey(null);
     }

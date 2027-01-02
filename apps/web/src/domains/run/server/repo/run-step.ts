@@ -745,6 +745,8 @@ export async function otherActiveRun(
         eq(run.purpose, purpose),
         inArray(run.status, ["running", "paused_auth"]),
         ne(run.id, runId),
+        notDeleted(run),
+        isNull(run.retiredAt),
       ),
     )
     .limit(1);

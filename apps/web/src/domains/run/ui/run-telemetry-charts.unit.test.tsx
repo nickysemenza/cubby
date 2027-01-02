@@ -234,4 +234,53 @@ describe("RunTelemetryCharts", () => {
     expect(fetchDesc).toHaveAttribute("aria-live", "polite");
     expect(reviewDesc).not.toHaveAttribute("aria-live");
   });
+
+  it("ignores invalid step and operation timestamps in RunPhaseWaterfall so valid phase lanes still render", () => {
+    const health: RunHealth = {
+      verdict: "ended",
+      waitingOn: null,
+      heartbeatAgeS: null,
+      lastProgressAgeS: null,
+      lease: null,
+      nextWakeAt: null,
+      wakeSource: null,
+      lastTool: null,
+      stallReason: null,
+      externalGate: null,
+      debug: { passes: [] },
+      cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },
+      phases: [
+        {
+          phase: "fetch",
+          label: "Fetch",
+          startedAt: iso(0),
+          endedAt: iso(30_000),
+          durationMs: 30_000,
+          state: "completed",
+          waitCause: null,
+        },
+      ],
+    };
+
+    render(
+      <RunPhaseWaterfall
+        health={health}
+        operations={[
+          {
+            operationId: "op-bad",
+            kind: "record_read",
+            state: "completed",
+            startedAt: "not-a-timestamp",
+            completedAt: "also-invalid",
+            error: null,
+          },
+        ]}
+        now={clock.end}
+        waitUntil={null}
+      />,
+    );
+
+    expect(screen.getByText("Fetch")).toBeVisible();
+    expect(screen.getAllByTitle("Computed · 30.0s").length).toBeGreaterThan(0);
+  });
 });

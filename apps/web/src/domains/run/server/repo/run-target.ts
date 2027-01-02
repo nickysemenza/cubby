@@ -16,6 +16,7 @@ import {
   runTargetOutcomeReceipt,
   type RunTargetOutcomeReceipt,
 } from "@cubby/schemas/run-fields";
+import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -250,6 +251,16 @@ export async function reportRunTargetDeviceWork(
   const runId = await resolveOrThrow(db, "run", input.run);
   const imageId = await resolveOrThrow(db, "image", input.image);
   return withTransaction(db, async (tx) => {
+    const [run] = await tx
+      .select({
+        status: runTable.status,
+        retiredAt: runTable.retiredAt,
+      })
+      .from(runTable)
+      .where(and(eq(runTable.id, runId), notDeleted(runTable)))
+      .for("no key update");
+    if (!run || run.retiredAt || runStatusEnded(run.status))
+      return { recorded: false };
     const targets = await tx
       .select({
         id: photoRunImage.id,

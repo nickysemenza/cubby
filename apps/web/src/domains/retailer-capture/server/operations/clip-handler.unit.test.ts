@@ -2875,6 +2875,29 @@ describe("round 2 containment", () => {
       expect(attachStaged).toHaveBeenCalledTimes(1);
     });
 
+    it("rethrows GrantFenceError when attaching a Product cover on a revoked grant", async () => {
+      const winner = parseShortcodeFor("image", "IMG-BBBB");
+      const attachStaged = vi
+        .fn<ClipPorts["attachStaged"]>()
+        .mockRejectedValue(new GrantFenceError("grant_revoked"));
+      const p = ports({
+        pickHeroMedia: vi.fn(async () => winner),
+        attachStaged,
+      });
+      await expect(
+        run(
+          input({
+            destination: "product",
+            title: "Synthetic mug",
+            forceCreate: true,
+            stagedMediaKeys: [winner],
+          }),
+          p,
+        ),
+      ).rejects.toBeInstanceOf(GrantFenceError);
+      expect(attachStaged).toHaveBeenCalledTimes(1);
+    });
+
     it("attaches only the Clef-2 chosen hero image when multiple staged candidates are sent", async () => {
       const first = parseShortcodeFor("image", "IMG-AAAA");
       const winner = parseShortcodeFor("image", "IMG-BBBB");

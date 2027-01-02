@@ -1049,4 +1049,35 @@ describe("packaging photo purpose in review model", () => {
         ?.locationId,
     ).toBe(dest);
   });
+
+  it("ignores explicit undefined patch keys without clearing brandCreate or sizeSystem", () => {
+    const item = proposal("undef-patch", [], "proposed", {
+      images: [{ id: img("IMG-UND2"), purpose: "item" }],
+      product: {
+        kind: "create",
+        create: {
+          name: "Synthetic jacket",
+          categoryId: parseShortcodeFor("productCategory", "CAT-2222"),
+          brandCreate: { name: "Synthetic Brand" },
+          size: "M",
+          sizeSystem: "US",
+          color: "Olive",
+        },
+      },
+    });
+    const edited = editPhotoTableGroup(item, {
+      size: undefined,
+      brandId: undefined,
+      color: "Navy",
+    });
+    expect(edited.product).toEqual({
+      kind: "create",
+      create: expect.objectContaining({
+        brandCreate: { name: "Synthetic Brand" },
+        size: "M",
+        sizeSystem: "US",
+        color: "Navy",
+      }),
+    });
+  });
 });

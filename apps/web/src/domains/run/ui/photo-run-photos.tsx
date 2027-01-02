@@ -197,7 +197,7 @@ export function PhotoTable({
                     state={photo.describe}
                     reason={photo.describeReason}
                   />
-                  {photo.describeReason ? (
+                  {photo.describe === "failed" && photo.describeReason ? (
                     <span className="max-w-56 text-2xs break-words text-destructive">
                       {photo.describeReason}
                     </span>

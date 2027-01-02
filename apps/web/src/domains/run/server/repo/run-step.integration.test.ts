@@ -13,6 +13,7 @@ import { ensureRun } from "./ensure-run";
 import {
   listRunSteps,
   listRunStepsForRuns,
+  otherActiveRun,
   readRunSteps,
   readRunStepsForRuns,
 } from "./run-step";
@@ -197,5 +198,43 @@ describe("field_evaluate live answer projection", () => {
         expect.objectContaining({ text: "2 answers" }),
       ]),
     });
+  });
+
+  it("ignores soft-deleted and retired Runs in otherActiveRun", async () => {
+    const q = getDb(ctx.db);
+    const deleted = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "manual",
+    });
+    await q
+      .update(run)
+      .set({ status: "running", deletedAt: new Date() })
+      .where(eq(run.id, deleted));
+    const retired = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "manual",
+    });
+    await q
+      .update(run)
+      .set({ status: "paused_auth", retiredAt: new Date() })
+      .where(eq(run.id, retired));
+    const current = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "manual",
+    });
+
+    expect(await otherActiveRun(ctx.db, "sweep", current)).toBeNull();
+
+    const active = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "manual",
+    });
+    const [activeRow] = await q
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, active));
+    expect(await otherActiveRun(ctx.db, "sweep", current)).toBe(
+      activeRow!.shortcode,
+    );
   });
 });
