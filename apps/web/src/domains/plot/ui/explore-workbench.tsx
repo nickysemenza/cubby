@@ -261,6 +261,255 @@ function useExplorePanelQueries(
   return { panelInputs, panelQueries };
 }
 
+function ExplorePanelHeaderControls({
+  panel,
+  index,
+  deskState,
+  resolution,
+  isMulti,
+  panelHeaderExtra,
+  onCommitState,
+}: {
+  panel: ExplorePanelState;
+  index: number;
+  deskState: ExploreDeskState;
+  resolution: ReturnType<typeof evaluatePanelFilters>;
+  isMulti: boolean;
+  panelHeaderExtra: React.ReactNode;
+  onCommitState: (next: ExploreDeskState) => void;
+}) {
+  const unaffectedCount = resolution.unaffectedFilters.length;
+  return (
+    <Row gap="xs" align="center" className="flex-wrap">
+      {unaffectedCount > 0 ? (
+        <Badge
+          variant="outline"
+          size="xs"
+          title={`Not filtered by: ${resolution.unaffectedFilters.map((f) => f.label).join(", ")}`}
+        >
+          Unfiltered
+        </Badge>
+      ) : null}
+      {panel.granularity && isMulti ? (
+        <Badge variant="secondary" size="xs">
+          {EXPLORE_GRANULARITY_LABELS[panel.granularity]}
+        </Badge>
+      ) : null}
+      {isMulti && index > 0 ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCommitState({
+              ...deskState,
+              panels: swapDeskPanels(deskState.panels, 0, index),
+            });
+          }}
+          aria-label={
+            deskState.deskLayout === "pair"
+              ? "Swap panels"
+              : `Promote panel ${index + 1} to main`
+          }
+          className="gap-1"
+        >
+          <SortIcon className="size-3" aria-hidden="true" />
+          <span>{deskState.deskLayout === "pair" ? "Swap" : "Make main"}</span>
+        </Button>
+      ) : null}
+      {panelHeaderExtra}
+    </Row>
+  );
+}
+
+function resolveExplorePanelHeight(
+  deskLayout: ExploreDeskState["deskLayout"],
+  index: number,
+): number {
+  if (deskLayout === "focus") return 380;
+  if (index === 0 && deskLayout === "main-2") return 340;
+  return 290;
+}
+
+function buildExplorePanelCanvasProps(input: {
+  panel: ExplorePanelState;
+  index: number;
+  deskState: ExploreDeskState;
+  data: PlotQueryOutput;
+  resolution: ReturnType<typeof evaluatePanelFilters>;
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+  highlight: ExploreHighlight | null;
+  memberStatus: ReturnType<typeof useRelationshipMembers>["memberStatus"];
+  members: ReturnType<typeof useRelationshipMembers>["members"];
+  memberLabels: ReturnType<typeof useRelationshipMembers>["memberLabels"];
+  storedFrom: string | undefined;
+  dateTo: string;
+  displayedDateFrom: string;
+  displayedDateTo: string;
+  panelGranularity: PlotGranularity;
+  title: string;
+  headerControls: React.ReactNode;
+  onUpdatePanelAt: (
+    idx: number,
+    updater: (p: ExplorePanelState) => ExplorePanelState,
+    deskOverrides?: Partial<ExploreDeskState>,
+  ) => void;
+  onBrushWindow: (start: PlotBucket, end: PlotBucket) => void;
+  onInspectPair: (pair: InspectedRelationshipPair) => void;
+  onSeriesClick: (target: PlotInspectTarget) => void;
+  onInspect: (
+    target: PlotInspectTarget,
+    data: PlotQueryOutput,
+    requests: readonly PlotSeriesRequest[] | undefined,
+  ) => void;
+}): PlotCanvasProps {
+  const {
+    panel,
+    index,
+    deskState,
+    data,
+    resolution,
+    metricById,
+    highlight,
+    memberStatus,
+    members,
+    memberLabels,
+    storedFrom,
+    dateTo,
+    displayedDateFrom,
+    displayedDateTo,
+    panelGranularity,
+    title,
+    headerControls,
+    onUpdatePanelAt,
+    onBrushWindow,
+    onInspectPair,
+    onSeriesClick,
+    onInspect,
+  } = input;
+  const hasMemberFilter = deskState.filters.some(
+    (f) => f.filterKey === "member" || f.filterKey === "ledgerPartyId",
+  );
+  const compareSuffix = data.compareRange
+    ? ` · vs ${formatHumanDateRange(data.compareRange.dateFrom, data.compareRange.dateTo)}`
+    : "";
+  const chooseMember = (value: string, requestIds: readonly string[]) => {
+    const member = members?.find((candidate) => candidate.id === value);
+    if (!member) return;
+    onUpdatePanelAt(
+      index,
+      (p) => ({
+        ...p,
+        presetId: undefined,
+        starterId: undefined,
+        formulas: undefined,
+        series: p.series.map((req, i) =>
+          requestIds.includes(req.seriesKey ?? "s" + i)
+            ? {
+                ...req,
+                filters: { ...req.filters, member: member.id },
+              }
+            : req,
+        ),
+      }),
+      { from: storedFrom, to: dateTo },
+    );
+  };
+  return {
+    data,
+    layout: panel.layout,
+    breakdownMode: panel.breakdown ?? "amount",
+    onBreakdownModeChange: (breakdown) =>
+      onUpdatePanelAt(index, (p) => ({ ...p, breakdown })),
+    onBrushRange: onBrushWindow,
+    highlight,
+    highlightPanelId: panel.id,
+    scaleMode: panel.scaleMode,
+    onScaleModeChange: (scaleMode) =>
+      onUpdatePanelAt(index, (p) => ({ ...p, scaleMode })),
+    gapMode: panel.gapMode,
+    onGapModeChange: (gapMode) =>
+      onUpdatePanelAt(index, (p) => ({ ...p, gapMode })),
+    seriesDisplay: panel.seriesDisplay,
+    relationshipContext: {
+      defaultMember: memberStatus.data?.member,
+      memberLabels,
+      onChooseMember: hasMemberFilter ? undefined : chooseMember,
+      requests: resolution.effectiveSeries,
+    },
+    relationship: panel.relationship,
+    onRelationshipChange: (relationship) =>
+      onUpdatePanelAt(index, (p) => ({ ...p, relationship })),
+    onInspectPair: (pair) =>
+      onInspectPair({
+        ...pair,
+        source: data,
+        requests: resolution.effectiveSeries,
+      }),
+    trendline: panel.trendline,
+    onTrendlineChange: (next) =>
+      onUpdatePanelAt(index, (p) => ({ ...p, trendline: next })),
+    title,
+    subtitle: `${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${panelDateBases(panel, metricById)} · ${EXPLORE_GRANULARITY_LABELS[panelGranularity]} buckets${compareSuffix}`,
+    height: resolveExplorePanelHeight(deskState.deskLayout, index),
+    showNetLine: panel.series.some(
+      (s) =>
+        getSeriesDimensions(s).length > 0 &&
+        metricById.get(s.metric)?.unit === "currency_cents",
+    ),
+    onSeriesClick,
+    onInspect: (target) => onInspect(target, data, resolution.effectiveSeries),
+    headerControls,
+    csvFilename: `cubby-explore-${panel.id}-${displayedDateFrom}-${displayedDateTo}.csv`,
+  };
+}
+
+function ExplorePanelBody({
+  title,
+  query,
+  canvasProps,
+  localPeriods,
+  chart,
+}: {
+  title: string;
+  query: ReturnType<typeof useExplorePanelQueries>["panelQueries"][number];
+  canvasProps: PlotCanvasProps | null;
+  localPeriods: readonly string[];
+  chart: React.ReactNode;
+}) {
+  if (query.isLoading && !query.data) {
+    return <Skeleton className="h-[360px] w-full rounded-sheet" />;
+  }
+  if (query.error) {
+    return (
+      <InlineLoadFailure
+        title={title}
+        error={query.error}
+        isRetrying={"isFetching" in query && Boolean(query.isFetching)}
+        onRetry={"refetch" in query ? () => void query.refetch() : undefined}
+      />
+    );
+  }
+  if (!query.data || !canvasProps) return null;
+  return (
+    <Stack gap="xs">
+      {query.data.warnings.length > 0 ? (
+        <Row gap="xs" className="flex-wrap">
+          {query.data.warnings.map((w) => (
+            <Badge key={w} variant="secondary" size="xs">
+              {w}
+            </Badge>
+          ))}
+        </Row>
+      ) : null}
+      <SeriesCursorProvider periods={localPeriods}>
+        {chart}
+      </SeriesCursorProvider>
+    </Stack>
+  );
+}
+
 function ExplorePanelCard({
   panel,
   index,
@@ -329,7 +578,6 @@ function ExplorePanelCard({
     resolution.effectiveDateFrom;
   const displayedDateTo = query.data?.dateTo ?? resolution.effectiveDateTo;
   const title = panelDisplayTitle(panel, presets, metricById);
-  const unaffectedCount = resolution.unaffectedFilters.length;
   const isMulti = deskState.panels.length > 1;
 
   const handlePanelSeriesClick = (target: PlotInspectTarget) => {
@@ -367,138 +615,43 @@ function ExplorePanelCard({
   });
 
   const headerControls = (
-    <Row gap="xs" align="center" className="flex-wrap">
-      {unaffectedCount > 0 ? (
-        <Badge
-          variant="outline"
-          size="xs"
-          title={`Not filtered by: ${resolution.unaffectedFilters.map((f) => f.label).join(", ")}`}
-        >
-          Unfiltered
-        </Badge>
-      ) : null}
-      {panel.granularity && isMulti ? (
-        <Badge variant="secondary" size="xs">
-          {EXPLORE_GRANULARITY_LABELS[panel.granularity]}
-        </Badge>
-      ) : null}
-      {isMulti && index > 0 ? (
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          onClick={(e) => {
-            e.stopPropagation();
-            onCommitState({
-              ...deskState,
-              panels: swapDeskPanels(deskState.panels, 0, index),
-            });
-          }}
-          aria-label={
-            deskState.deskLayout === "pair"
-              ? "Swap panels"
-              : `Promote panel ${index + 1} to main`
-          }
-          className="gap-1"
-        >
-          <SortIcon className="size-3" aria-hidden="true" />
-          <span>{deskState.deskLayout === "pair" ? "Swap" : "Make main"}</span>
-        </Button>
-      ) : null}
-      {panelHeaderExtra}
-    </Row>
+    <ExplorePanelHeaderControls
+      panel={panel}
+      index={index}
+      deskState={deskState}
+      resolution={resolution}
+      isMulti={isMulti}
+      panelHeaderExtra={panelHeaderExtra}
+      onCommitState={onCommitState}
+    />
   );
 
   const localPeriods = query.data?.buckets.map((b) => b.key) ?? [];
-  const hasMemberFilter = deskState.filters.some(
-    (f) => f.filterKey === "member" || f.filterKey === "ledgerPartyId",
-  );
-  const panelHeight =
-    deskState.deskLayout === "focus"
-      ? 380
-      : index === 0 && deskState.deskLayout === "main-2"
-        ? 340
-        : 290;
   const canvasProps: PlotCanvasProps | null = query.data
-    ? {
+    ? buildExplorePanelCanvasProps({
+        panel,
+        index,
+        deskState,
         data: query.data,
-        layout: panel.layout,
-        breakdownMode: panel.breakdown ?? "amount",
-        onBreakdownModeChange: (breakdown) =>
-          onUpdatePanelAt(index, (p) => ({ ...p, breakdown })),
-        onBrushRange: onBrushWindow,
+        resolution,
+        metricById,
         highlight,
-        highlightPanelId: panel.id,
-        scaleMode: panel.scaleMode,
-        onScaleModeChange: (scaleMode) =>
-          onUpdatePanelAt(index, (p) => ({ ...p, scaleMode })),
-        gapMode: panel.gapMode,
-        onGapModeChange: (gapMode) =>
-          onUpdatePanelAt(index, (p) => ({ ...p, gapMode })),
-        seriesDisplay: panel.seriesDisplay,
-        relationshipContext: {
-          defaultMember: memberStatus.data?.member,
-          memberLabels,
-          onChooseMember: hasMemberFilter
-            ? undefined
-            : (value, requestIds) => {
-                const member = members?.find(
-                  (candidate) => candidate.id === value,
-                );
-                if (!member) return;
-                onUpdatePanelAt(
-                  index,
-                  (p) => ({
-                    ...p,
-                    presetId: undefined,
-                    starterId: undefined,
-                    formulas: undefined,
-                    series: p.series.map((req, i) =>
-                      requestIds.includes(req.seriesKey ?? "s" + i)
-                        ? {
-                            ...req,
-                            filters: { ...req.filters, member: member.id },
-                          }
-                        : req,
-                    ),
-                  }),
-                  { from: storedFrom, to: dateTo },
-                );
-              },
-          requests: resolution.effectiveSeries,
-        },
-        relationship: panel.relationship,
-        onRelationshipChange: (relationship) =>
-          onUpdatePanelAt(index, (p) => ({ ...p, relationship })),
-        onInspectPair: (pair) =>
-          onInspectPair({
-            ...pair,
-            source: query.data,
-            requests: resolution.effectiveSeries,
-          }),
-        trendline: panel.trendline,
-        onTrendlineChange: (next) =>
-          onUpdatePanelAt(index, (p) => ({ ...p, trendline: next })),
+        memberStatus,
+        members,
+        memberLabels,
+        storedFrom,
+        dateTo,
+        displayedDateFrom,
+        displayedDateTo,
+        panelGranularity,
         title,
-        subtitle: `${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${panelDateBases(panel, metricById)} · ${EXPLORE_GRANULARITY_LABELS[panelGranularity]} buckets${
-          query.data.compareRange
-            ? ` · vs ${formatHumanDateRange(query.data.compareRange.dateFrom, query.data.compareRange.dateTo)}`
-            : ""
-        }`,
-        height: panelHeight,
-        showNetLine: panel.series.some(
-          (s) =>
-            getSeriesDimensions(s).length > 0 &&
-            metricById.get(s.metric)?.unit === "currency_cents",
-        ),
-        onSeriesClick: handlePanelSeriesClick,
-        onInspect: (target) => {
-          if (query.data)
-            onInspect(target, query.data, resolution.effectiveSeries);
-        },
         headerControls,
-        csvFilename: `cubby-explore-${panel.id}-${displayedDateFrom}-${displayedDateTo}.csv`,
-      }
+        onUpdatePanelAt,
+        onBrushWindow,
+        onInspectPair,
+        onSeriesClick: handlePanelSeriesClick,
+        onInspect,
+      })
     : null;
 
   const chart =
@@ -528,31 +681,13 @@ function ExplorePanelCard({
       )}
     >
       <PanelScope resolution={resolution} metrics={metricById} />
-      {query.isLoading && !query.data ? (
-        <Skeleton className="h-[360px] w-full rounded-sheet" />
-      ) : query.error ? (
-        <InlineLoadFailure
-          title={title}
-          error={query.error}
-          isRetrying={"isFetching" in query && Boolean(query.isFetching)}
-          onRetry={"refetch" in query ? () => void query.refetch() : undefined}
-        />
-      ) : query.data && canvasProps ? (
-        <Stack gap="xs">
-          {query.data.warnings.length > 0 ? (
-            <Row gap="xs" className="flex-wrap">
-              {query.data.warnings.map((w) => (
-                <Badge key={w} variant="secondary" size="xs">
-                  {w}
-                </Badge>
-              ))}
-            </Row>
-          ) : null}
-          <SeriesCursorProvider periods={localPeriods}>
-            {chart}
-          </SeriesCursorProvider>
-        </Stack>
-      ) : null}
+      <ExplorePanelBody
+        title={title}
+        query={query}
+        canvasProps={canvasProps}
+        localPeriods={localPeriods}
+        chart={chart}
+      />
     </section>
   );
 }

@@ -153,6 +153,49 @@ function normalizeDependentScopes(
     .map(([parentTable, ids]) => ({ parentTable, parentIds: [...ids].sort() }));
 }
 
+function addIncomingEdgePlans(
+  kind: Entity,
+  ids: readonly string[],
+  roster: ReadonlyMap<string, RecordedWriteTable>,
+  addPlan: (tableName: string, spec: RecordedWriteTable, whereSql: SQL) => void,
+): void {
+  for (const edge of Object.values(INCOMING_EDGES[kind])) {
+    const col = edge.column as PgColumn;
+    const tableName = getTableName(getColumnTable(col));
+    const spec = roster.get(tableName);
+    if (!spec || spec.mode !== "recorded" || tableName === "Entity") continue;
+    let whereSql =
+      col.getSQLType().toLowerCase() === "uuid"
+        ? sql`t.${sql.identifier(col.name)} = ANY(${uuidArrayParam(ids)})`
+        : sql`t.${sql.identifier(col.name)} = ANY(${textArrayParam(ids)})`;
+    if (edge.scope) {
+      whereSql = sql`${whereSql} AND t.${sql.identifier((edge.scope.column as PgColumn).name)} = ${edge.scope.value}`;
+    }
+    addPlan(tableName, spec, whereSql);
+  }
+}
+
+function addNonIdDependencyPlans(
+  kind: Entity,
+  ids: readonly string[],
+  roster: ReadonlyMap<string, RecordedWriteTable>,
+  addPlan: (tableName: string, spec: RecordedWriteTable, whereSql: SQL) => void,
+): void {
+  for (const dep of NON_ID_TARGET_DEPENDENCIES[kind] ?? []) {
+    const spec = roster.get(dep.tableName);
+    if (!spec || spec.mode !== "recorded") continue;
+    addPlan(
+      dep.tableName,
+      spec,
+      sql`t.${sql.identifier(dep.columnName)} IN (
+        SELECT target.${sql.identifier(dep.targetKeyColumn)}
+        FROM ${sql.identifier(dep.targetTable)} AS target
+        WHERE target.id = ANY(${uuidArrayParam(ids)}) AND target.${sql.identifier(dep.targetKeyColumn)} IS NOT NULL
+      )`,
+    );
+  }
+}
+
 function collectEntityTargetPlans(
   targets: readonly WriteReceiptReferenceDigestTarget[],
   roster: ReadonlyMap<string, RecordedWriteTable>,
@@ -168,35 +211,9 @@ function collectEntityTargetPlans(
     a.localeCompare(b),
   )) {
     if (kind in INCOMING_EDGES) {
-      for (const edge of Object.values(INCOMING_EDGES[kind as Entity])) {
-        const col = edge.column as PgColumn;
-        const tableName = getTableName(getColumnTable(col));
-        const spec = roster.get(tableName);
-        if (!spec || spec.mode !== "recorded" || tableName === "Entity")
-          continue;
-        let whereSql =
-          col.getSQLType().toLowerCase() === "uuid"
-            ? sql`t.${sql.identifier(col.name)} = ANY(${uuidArrayParam(ids)})`
-            : sql`t.${sql.identifier(col.name)} = ANY(${textArrayParam(ids)})`;
-        if (edge.scope) {
-          whereSql = sql`${whereSql} AND t.${sql.identifier((edge.scope.column as PgColumn).name)} = ${edge.scope.value}`;
-        }
-        addPlan(tableName, spec, whereSql);
-      }
+      addIncomingEdgePlans(kind as Entity, ids, roster, addPlan);
     }
-    for (const dep of NON_ID_TARGET_DEPENDENCIES[kind as Entity] ?? []) {
-      const spec = roster.get(dep.tableName);
-      if (!spec || spec.mode !== "recorded") continue;
-      addPlan(
-        dep.tableName,
-        spec,
-        sql`t.${sql.identifier(dep.columnName)} IN (
-          SELECT target.${sql.identifier(dep.targetKeyColumn)}
-          FROM ${sql.identifier(dep.targetTable)} AS target
-          WHERE target.id = ANY(${uuidArrayParam(ids)}) AND target.${sql.identifier(dep.targetKeyColumn)} IS NOT NULL
-        )`,
-      );
-    }
+    addNonIdDependencyPlans(kind as Entity, ids, roster, addPlan);
   }
 }
 
