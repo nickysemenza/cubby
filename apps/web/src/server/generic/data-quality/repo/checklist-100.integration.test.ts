@@ -1523,11 +1523,48 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         blankReason: "failed",
       }),
     );
-    // Restore verifiedAt, then change orderId to another populated string -> fails verification.
+    // Restore verifiedAt, then verify a save_order_page receipt lacking locatorVerifiedAt does NOT score 100.
     await db
       .update(browserOrderLocator)
       .set({ verifiedAt: now })
       .where(eq(browserOrderLocator.id, locatorRow!.id));
+    const missingTsRunId = await makeCompletedRun("purchase_repair");
+    await db.insert(decision).values({
+      channel: "assignment",
+      subject: `repairWrite:${missingTsRunId}`,
+      slot: `req-order-page-no-ts:${orderPagePurchaseId}`,
+      field: "repairWrite",
+      kind: "set",
+      value: {
+        receiptRef: "repair_syn2_nots",
+        kind: "save_order_page",
+        runId: missingTsRunId,
+        purchaseId: orderPagePurchase.entityId,
+        undo: {
+          vendorId: vendorUuid,
+          orderKey: "order:syn-order-page-1",
+          after: {
+            orderId: "SYN-ORDER-PAGE-1",
+            locatorDetailUrl:
+              "https://shop.example.test/orders/SYN-ORDER-PAGE-1",
+            locatorOrderId: "SYN-ORDER-PAGE-1",
+            locatorPurchaseId: orderPagePurchase.entityId,
+          },
+        },
+      },
+      actorKind: "agent",
+      actorId: ctx.actor.userId,
+      at: now,
+    });
+    expect(await readParity("run", missingTsRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "defect",
+        band: "defect",
+        blankReason: "failed",
+      }),
+    );
+    // Change orderId to another populated string -> fails verification.
     await db
       .update(purchase)
       .set({ orderId: "SYN-ORDER-PAGE-OTHER" })
@@ -2400,6 +2437,117 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         )
     )[0]!;
     expect(unrelatedAfterShipDrain.computedAt.toISOString()).toBe(
+      sentinelTime.toISOString(),
+    );
+
+    // Deleting one BrowserOrderLocator invalidates ONLY the save_order_page Run for that orderKey,
+    // not an unrelated save_order_page Run.
+    const makeOrderPageRun = async (orderId: string, orderKey: string) => {
+      const p = await createRepoEntity(ctx, "purchase", {
+        vendorId: v.id,
+        defaultProjectId: project.id,
+        orderId,
+        date: "2026-12-10",
+        statedTotal: 19,
+      });
+      const pUuid = parseEntityId("purchase", p.entityId);
+      const rId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "purchase_repair",
+        status: "completed",
+        trigger: "manual",
+        ledgerPartyId: member.id,
+        clientKey: `syn-loc:${orderKey}:${crypto.randomUUID()}`,
+      });
+      await db
+        .update(run)
+        .set({ startedAt: started, endedAt: ended })
+        .where(eq(run.id, rId));
+      const [loc] = await db
+        .insert(browserOrderLocator)
+        .values({
+          ledgerPartyId: member.id,
+          vendorId,
+          orderKey,
+          orderId,
+          purchaseId: pUuid,
+          detailUrl: `https://shop.example.test/orders/${orderId}`,
+          verifiedAt: ended,
+        })
+        .returning({ id: browserOrderLocator.id });
+      await db.insert(decision).values({
+        channel: "assignment",
+        subject: `repairWrite:${rId}`,
+        slot: `req-loc:${pUuid}`,
+        field: "repairWrite",
+        kind: "set",
+        value: {
+          receiptRef: `repair_${orderId}`,
+          kind: "save_order_page",
+          runId: rId,
+          purchaseId: p.entityId,
+          undo: {
+            vendorId,
+            orderKey,
+            after: {
+              orderId,
+              locatorDetailUrl: `https://shop.example.test/orders/${orderId}`,
+              locatorVerifiedAt: ended.toISOString(),
+              locatorOrderId: orderId,
+              locatorPurchaseId: p.entityId,
+            },
+          },
+        },
+        actorKind: "agent",
+        actorId: ctx.actor.userId,
+        at: ended,
+      });
+      await publishQualityFixtures(ctx.db, "run");
+      return { rId, locId: loc!.id };
+    };
+    const locRunA = await makeOrderPageRun(
+      "SYN-LOC-DEL-A",
+      "order:syn-loc-del-a",
+    );
+    const locRunB = await makeOrderPageRun(
+      "SYN-LOC-DEL-B",
+      "order:syn-loc-del-b",
+    );
+    await db
+      .update(qualitySnapshot)
+      .set({ computedAt: sentinelTime })
+      .where(
+        and(
+          eq(qualitySnapshot.kind, "run"),
+          eq(qualitySnapshot.entityId, locRunB.rId),
+        ),
+      );
+    await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+    await db
+      .delete(browserOrderLocator)
+      .where(eq(browserOrderLocator.id, locRunA.locId));
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(
+      (
+        await loadDataQualities(
+          ctx.db,
+          "run",
+          [parseEntityId("run", locRunA.rId)],
+          "stored",
+        )
+      ).get(parseEntityId("run", locRunA.rId)),
+    ).toMatchObject({ score: null, status: "defect", blankReason: "failed" });
+    const locRunBAfter = (
+      await db
+        .select({ computedAt: qualitySnapshot.computedAt })
+        .from(qualitySnapshot)
+        .where(
+          and(
+            eq(qualitySnapshot.kind, "run"),
+            eq(qualitySnapshot.entityId, locRunB.rId),
+          ),
+        )
+    )[0]!;
+    expect(locRunBAfter.computedAt.toISOString()).toBe(
       sentinelTime.toISOString(),
     );
   });

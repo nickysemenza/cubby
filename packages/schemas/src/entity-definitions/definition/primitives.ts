@@ -34,6 +34,8 @@ export type DerivedStoredInput = {
    * reaches, where no column path can; all of them when it cannot tell.
    */
   peers?: true;
+  /** Pre-write column values to capture on UPDATE/DELETE for `peers` resolution. */
+  previous?: string[];
   /** Canonical discovery plus references in this target's retained publication. */
   selection?: {
     key: string;

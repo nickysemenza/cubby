@@ -1004,6 +1004,8 @@ export const buildFieldModelSchemas = <InlineFilter = unknown>(
       targetWhere: derivedTargetWhereSchema.optional(),
       /** The compute adapter's `peers` narrows `targetWhere` to what a write reaches. */
       peers: z.literal(true).optional(),
+      /** Pre-write column values to capture on UPDATE/DELETE for `peers` resolution. */
+      previous: z.array(nonEmptyString()).min(1).optional(),
       capture: z.literal(false).optional(),
       selection: z
         .strictObject({

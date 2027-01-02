@@ -635,7 +635,6 @@ function resolveExplanationEnvelope({
   readKey,
   fieldKey,
   entity,
-  displayedResult,
 }: {
   projection: JsonRecord;
   rawDetail: JsonRecord | null;
@@ -643,13 +642,11 @@ function resolveExplanationEnvelope({
   readKey: string;
   fieldKey: string;
   entity: Entity;
-  displayedResult: ExplainFieldInput["displayedResult"];
 }) {
   const rawEnvelope = resolveFieldEnvelope(projection, path, readKey);
   const useLiveRunQuality =
     fieldKey === "dataQuality" &&
     entity === "run" &&
-    !displayedResult &&
     rawEnvelope?.result.kind === "cached" &&
     rawDetail !== null &&
     "dataQuality" in rawDetail &&
@@ -910,7 +907,6 @@ async function loadExplanationSnapshot(
       readKey,
       fieldKey,
       entity,
-      displayedResult: input.displayedResult,
     });
     const publicationOnly =
       (currentEnvelope !== undefined &&

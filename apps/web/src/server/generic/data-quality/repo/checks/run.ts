@@ -2160,6 +2160,22 @@ function importedLinesMatchLive(
   return true;
 }
 
+function verifyObservationMatchesLivePurchase(
+  obs: LiveObservationRow,
+  purchaseId: string,
+  livePurchase: LivePurchaseRow,
+  ctx: RunVerificationContext,
+): boolean {
+  if (!verifyObservationPurchaseIdentity(obs, livePurchase, ctx)) return false;
+  if (obs.extractedLines.length === 0) return true;
+  const purchaseExpenses = ctx.liveExpensesByPurchase.get(purchaseId) ?? [];
+  return importedLinesMatchLive(
+    obs.extractedLines,
+    obs.extractedTotal,
+    purchaseExpenses,
+  );
+}
+
 function resolveImportedMailPurchases(
   runId: string,
   emailId: string,
@@ -2182,22 +2198,9 @@ function resolveImportedMailPurchases(
       if (
         !canonical ||
         !livePurchase ||
-        !verifyObservationPurchaseIdentity(obs, livePurchase, ctx)
+        !verifyObservationMatchesLivePurchase(obs, canonical, livePurchase, ctx)
       ) {
         return null;
-      }
-      if (runObs.length > 1 && obs.extractedLines.length > 0) {
-        const purchaseExpenses =
-          ctx.liveExpensesByPurchase.get(canonical) ?? [];
-        if (
-          !importedLinesMatchLive(
-            obs.extractedLines,
-            obs.extractedTotal,
-            purchaseExpenses,
-          )
-        ) {
-          return null;
-        }
       }
       resolved.add(canonical);
     }
@@ -2216,9 +2219,13 @@ function resolveImportedMailPurchases(
       (obs) => obs.emailId === emailId || obs.runId === runId,
     );
     if (
-      obsList.length > 0 &&
       !obsList.some((obs) =>
-        verifyObservationPurchaseIdentity(obs, livePurchase, ctx),
+        verifyObservationMatchesLivePurchase(
+          obs,
+          purchaseId,
+          livePurchase,
+          ctx,
+        ),
       )
     ) {
       return null;
@@ -2553,10 +2560,11 @@ function verifySaveOrderPage(
     return false;
   }
   const expectedLocatorOrderId = after.locatorOrderId;
-  const expectedVerifiedAtMs = isNonEmptyText(after.locatorVerifiedAt)
-    ? Date.parse(after.locatorVerifiedAt)
-    : null;
-  if (expectedVerifiedAtMs !== null && !Number.isFinite(expectedVerifiedAtMs)) {
+  if (!isNonEmptyText(after.locatorVerifiedAt)) {
+    return false;
+  }
+  const expectedVerifiedAtMs = Date.parse(after.locatorVerifiedAt);
+  if (!Number.isFinite(expectedVerifiedAtMs)) {
     return false;
   }
 
@@ -2572,10 +2580,7 @@ function verifySaveOrderPage(
     );
     if (expectedVendor && locVendor !== expectedVendor) return false;
     if (loc.detailUrl !== expectedUrl || loc.verifiedAt === null) return false;
-    if (
-      expectedVerifiedAtMs !== null &&
-      loc.verifiedAt.getTime() !== expectedVerifiedAtMs
-    ) {
+    if (loc.verifiedAt.getTime() !== expectedVerifiedAtMs) {
       return false;
     }
     if (

@@ -117,15 +117,17 @@ export async function runQualityPeers(
     ...prevUuidsOf(writes, "ShipmentObservationCapture", "captureId"),
   ]);
   const prevImageIds = prevUuidsOf(writes, "EntityAttachment", "imageId");
+  const prevLocatorOrderKeys = prevTextOf(
+    writes,
+    "BrowserOrderLocator",
+    "orderKey",
+  );
 
   const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
     WITH written_locators AS MATERIALIZED (
       SELECT l.id, l."orderKey", l."purchaseId"
       FROM "BrowserOrderLocator" l
       WHERE l.id = ANY(${uuidArrayParam(locatorIds)})
-    ),
-    locator_deleted AS MATERIALIZED (
-      SELECT (${locatorIds.length}::int > (SELECT count(*)::int FROM written_locators)) AS lost
     ),
     written_decisions AS MATERIALIZED (
       SELECT d.subject, d.slot, d.field, d.value
@@ -388,7 +390,10 @@ export async function runQualityPeers(
           OR dcs.value#>>'{undo,after,productId}' IN (SELECT id::text FROM all_products)
           OR dcs.value#>>'{undo,attachedImageShortcode}' IN (SELECT shortcode FROM image_codes)
           OR dcs.value#>>'{undo,orderKey}' IN (SELECT wl."orderKey" FROM written_locators wl)
-          OR ((SELECT lost FROM locator_deleted) AND dcs.value->>'kind' = 'save_order_page')
+          OR (
+            ${prevLocatorOrderKeys.length > 0}
+            AND dcs.value#>>'{undo,orderKey}' = ANY(${textArrayParam(prevLocatorOrderKeys)})
+          )
         )
       UNION
       SELECT (dcs.value->>'runId')::uuid

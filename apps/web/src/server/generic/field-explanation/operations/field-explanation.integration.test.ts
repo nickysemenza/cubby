@@ -945,5 +945,34 @@ describe("derived field explanations against canonical records", () => {
       score: null,
       status: "defect",
     });
+
+    // Even when the caller passes displayedResult carrying the stale cached 100,
+    // explainField must replace the envelope with live Run quality and report superseded.
+    const explainedWithStaleDisplay = await explainField(context(), {
+      entityKind: "run",
+      entityId: verifiedRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+      displayedResult: {
+        kind: "cached",
+        computedAt: started.toISOString(),
+        decision: {
+          outcome: {
+            kind: "value",
+            value: {
+              score: 100,
+              status: "complete",
+            },
+          },
+          provenance: { kind: "computed" },
+        },
+      },
+    });
+    expect(explainedWithStaleDisplay.publication?.kind).toBe("superseded");
+    expect(fieldValueOf(explainedWithStaleDisplay.envelope)).toMatchObject({
+      score: null,
+      status: "defect",
+    });
+    expect(explainedWithStaleDisplay.qualityBreakdown).toBeUndefined();
   });
 });
