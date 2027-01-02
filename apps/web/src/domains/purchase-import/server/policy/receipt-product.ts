@@ -54,19 +54,18 @@ const SERVICE_TITLE =
   /\b(?:membership|subscription|protection\s+plan|extended\s+warranty|installation\s+service|delivery\s+fee|service\s+fee)\b/iu;
 /**
  * Unresolved mail-template variables (e.g. `@@totalCurrentPaidAndFreeStorageWithUnit@@`,
- * `{{plan_name}}`, `${tier}`) collapse distinct tiers onto one literal string.
+ * `@@ plan @@`, `{{plan_name}}`, `${tier}`) collapse distinct tiers onto one literal string.
  */
 const UNRESOLVED_TEMPLATE_TOKEN =
-  /@@[a-zA-Z0-9_.-]+@@|\{\{[^}]+\}\}|\$\{[^}]+\}|%\([^)]+\)[sd]/u;
+  /@@[^@\n]+@@|\{\{[^}\n]+\}\}|\$\{[^}\n]+\}|%\([^)\n]+\)[sd]/u;
 /**
  * Bare subscription tier words with no service/product name (e.g.
- * `"Individual (Automatic Renewal)"`, `"Family (Monthly)"`, `"Premier (Monthly)"`).
+ * `"Individual (Automatic Renewal)"`, `"Premium Family (Monthly)"`, `"Individual (12 Months)"`).
  */
-const TIER_QUALIFIER_WORDS = new Set([
-  "automatic",
-  "auto",
+const BILLING_QUALIFIER_WORDS = new Set([
   "renewal",
   "renew",
+  "renewing",
   "monthly",
   "annual",
   "annually",
@@ -79,9 +78,15 @@ const TIER_QUALIFIER_WORDS = new Set([
   "subscription",
   "membership",
   "month",
+  "months",
   "year",
-  "1",
+  "years",
+  "week",
+  "weeks",
+  "day",
+  "days",
 ]);
+const RENEWAL_MODIFIER_WORDS = new Set(["automatic", "auto"]);
 const BARE_TIER_WORDS = new Set([
   "individual",
   "family",
@@ -111,10 +116,22 @@ export function isBareGenericTierTitle(title: string): boolean {
     .replace(/[()[\]{}]/g, " ")
     .match(/[\p{L}\p{N}]+/gu);
   if (!tokens?.length) return false;
-  const substantive = tokens.filter(
-    (token) => !TIER_QUALIFIER_WORDS.has(token),
+  const hasBillingContext = tokens.some((token) =>
+    BILLING_QUALIFIER_WORDS.has(token),
   );
-  return substantive.length === 1 && BARE_TIER_WORDS.has(substantive[0]!);
+  if (!hasBillingContext) {
+    return tokens.length === 1 && BARE_TIER_WORDS.has(tokens[0]);
+  }
+  const substantive = tokens.filter(
+    (token) =>
+      !BILLING_QUALIFIER_WORDS.has(token) &&
+      !RENEWAL_MODIFIER_WORDS.has(token) &&
+      !/^\d+$/u.test(token),
+  );
+  return (
+    substantive.length >= 1 &&
+    substantive.every((token) => BARE_TIER_WORDS.has(token))
+  );
 }
 
 /**

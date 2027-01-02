@@ -71,6 +71,9 @@ describe("verified receipt goods", () => {
         "Cloud: @@planStorageCapacity@@ Storage Plan Monthly",
       ),
     ).toBe(true);
+    expect(hasUnresolvedTitlePlaceholder("Cloud @@ plan @@ Monthly")).toBe(
+      true,
+    );
     expect(hasUnresolvedTitlePlaceholder("Storage {{tier}} Plan")).toBe(true);
     expect(hasUnresolvedTitlePlaceholder("Cloud ${planSize} Monthly")).toBe(
       true,
@@ -80,8 +83,12 @@ describe("verified receipt goods", () => {
     );
 
     for (const bare of [
+      "Individual",
       "Individual (Automatic Renewal)",
       "Family (Automatic Renewal) (Monthly)",
+      "Premium Family (Monthly)",
+      "Individual (12 Months)",
+      "Family (Auto-Renewing)",
       "Premier (Monthly)",
       "Standard Plan (Annual)",
       "Pro Monthly Subscription",
@@ -94,6 +101,8 @@ describe("verified receipt goods", () => {
     for (const specific of [
       "Northstar Bundle Premier (Monthly)",
       "Pro Series Impact Driver",
+      "Pro 1",
+      "Auto Plus",
       "Family Size Rolled Oats",
       "Stainless Steel Whisk",
     ]) {
@@ -104,5 +113,7 @@ describe("verified receipt goods", () => {
       namesStock("Cloud: @@planStorageCapacity@@ Storage Plan Monthly"),
     ).toBe(false);
     expect(namesStock("Pro Series Impact Driver")).toBe(true);
+    expect(namesStock("Pro 1")).toBe(true);
+    expect(namesStock("Auto Plus")).toBe(true);
   });
 });

@@ -185,7 +185,7 @@ private struct ProductJourneySummaryView: View {
 
     private var ownPhotos: Int { product.attachments.filter { $0.source == .own }.count }
     private var isService: Bool {
-        ["services", "software"].contains(categoryFeature ?? "")
+        ["services", "software", "subscriptions"].contains(categoryFeature ?? "")
     }
 
     private var categoryFeature: String? {

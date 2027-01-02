@@ -25,6 +25,7 @@ import { digestValue } from "~/domains/financial-transaction/server/policy/booki
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { findUnstatedVariants } from "~/domains/product/server/repo/proven-identity";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { isAmbiguousReceiptTitle } from "~/domains/purchase-import/server/policy/receipt-product";
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
 import {
   canonicalOrderId,
@@ -955,13 +956,15 @@ async function enrichLines(
               (!line.measured && item.productQuantity !== line.packCount)
             )
               return "skipped";
+            const ambiguousTitle = isAmbiguousReceiptTitle(name);
+            if (ambiguousTitle && !url && !sku) return "ambiguous";
             const found = await findProductMatch(
               tx,
               member,
               {
                 ...(url ? { url } : {}),
                 identifiers: sku ? [{ kind: "sku", value: sku }] : [],
-                title: name,
+                ...(ambiguousTitle ? {} : { title: name }),
               },
               { vendorIds, exactVendorIds: [vendorId] },
             );
@@ -974,6 +977,8 @@ async function enrichLines(
               )
                 return "ambiguous";
               known = found;
+            } else if (ambiguousTitle) {
+              return "ambiguous";
             } else if (sku && !url) {
               // A SKU is kept only beside a listing, so a Product made without
               // one would lose it.

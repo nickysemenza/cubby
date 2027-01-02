@@ -1074,6 +1074,7 @@ async function weighListing(
   const isNamed = (existing: string) =>
     evidence.standsAlone &&
     !isCut(item.name) &&
+    !titleAmbiguous &&
     namesakes.every(([code]) => code === existing) &&
     rows.some(
       (row) => row.shortcode === existing && sameWords(item.name, row.name),

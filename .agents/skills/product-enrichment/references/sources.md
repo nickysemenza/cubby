@@ -53,7 +53,8 @@ the whole file.
   reference.** That price is often the multipack/case listing (5.7× on a foam
   brush, 2.6× on a spray can); it is not uniformly high, so verify per item
   rather than blanket-clearing. The name is often a retailer SEO title too.
-- The `product_image` gap requires live inventory and an applicable Product.
+- The `product_image` gap applies to researched non-commodity, non-service
+  Products (including durables, software, and subscriptions).
   Follow the [Product quality rules](../SKILL.md#product-quality-rules).
 - Run parallel enrichment agents on disjoint vendor sets, each with its own
   browser tab id, and verify every agent's writes with SQL afterwards. Prompt
