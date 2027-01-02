@@ -85,6 +85,8 @@ struct MealStockBreakdown: View {
                     stockRows(covered, on: stock.date)
                 }
             }
+            Text(StockCopy.planningNote)
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -123,11 +125,11 @@ private struct StockIngredient: View {
                 HStack {
                     Text(item.name).fontWeight(.medium)
                     Spacer()
-                    Text(status).foregroundStyle(.secondary)
+                    statusPill
                 }
                 VStack(alignment: .leading) {
                     Text(item.name).fontWeight(.medium)
-                    Text(status).foregroundStyle(.secondary)
+                    statusPill
                 }
             }
             ViewThatFits(in: .horizontal) {
@@ -140,6 +142,9 @@ private struct StockIngredient: View {
             }
             .font(.caption).monospacedDigit()
 
+            if let note {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(item.earlierMeals, id: \.mealId) { earlier in
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     RecordReferenceLink(
@@ -181,6 +186,25 @@ private struct StockIngredient: View {
         case .unknown, .unrecognized: StockCopy.unknownStock
         case .staple: StockCopy.assumedStaple
         case .covered: StockCopy.covered
+        }
+    }
+
+    private var statusPill: some View {
+        let tone: StatusPill.Tone =
+            switch item.status {
+            case .missing: .warning
+            case .covered: .positive
+            case .staple, .unknown, .unrecognized: .neutral
+            }
+        return StatusPill(text: status, tone: tone)
+    }
+
+    private var note: String? {
+        switch item.status {
+        case .unknown, .unrecognized:
+            item.need == nil ? StockCopy.missingQuantity : StockCopy.unavailableStock
+        case .staple: StockCopy.stapleAssumption
+        case .missing, .covered: nil
         }
     }
 

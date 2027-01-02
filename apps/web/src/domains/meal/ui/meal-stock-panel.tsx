@@ -13,10 +13,12 @@ import {
   useUnitSystemPreference,
 } from "~/lib/quantity-presentation";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
+import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Grid } from "~/ui/surfaces/grid";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -24,11 +26,12 @@ import { stockRangeText } from "./meal-format";
 import { ShoppingOmissionNote } from "./shopping-omission-note";
 
 const copy = SHARED_COPY.mealStock;
-const openSections = [
-  { status: "missing", title: copy.missingGroup },
-  { status: "unknown", title: copy.checkStock },
-  { status: "staple", title: copy.assumedOnHand },
-] as const;
+const badgeByStatus = {
+  missing: "warning",
+  unknown: "info",
+  staple: "secondary",
+  covered: "positive",
+} as const;
 
 function StockRows({
   items,
@@ -56,19 +59,19 @@ function StockRows({
           staple: copy.assumedStaple,
           covered: copy.covered,
         }[item.status];
+        const note =
+          item.status === "unknown"
+            ? item.need == null
+              ? copy.missingQuantity
+              : copy.unavailableStock
+            : item.status === "staple"
+              ? copy.stapleAssumption
+              : null;
         return (
           <li key={item.key} className="space-y-2 py-2.5">
             <Row align="baseline" justify="between" gap="sm" wrap>
               <span className="font-medium">{item.name}</span>
-              <span
-                className={
-                  item.status === "missing"
-                    ? "font-medium text-warning-ink"
-                    : "text-muted-foreground"
-                }
-              >
-                {status}
-              </span>
+              <Badge variant={badgeByStatus[item.status]}>{status}</Badge>
             </Row>
             <dl className="m-0 grid grid-cols-3 gap-2 text-xs">
               {[
@@ -88,6 +91,9 @@ function StockRows({
                 </div>
               ))}
             </dl>
+            {note && (
+              <p className="m-0 text-xs text-muted-foreground">{note}</p>
+            )}
             {item.earlierMeals.length > 0 && (
               <ul
                 aria-label="Earlier meals using this stock"
@@ -130,6 +136,29 @@ function MealStockList({
   stock: MealStockOut;
   preference: UnitSystemPreference;
 }) {
+  const sections = (
+    [
+      { status: "missing", title: copy.missingGroup },
+      { status: "unknown", title: copy.checkStock },
+      { status: "staple", title: copy.assumedOnHand },
+    ] as const
+  ).map(({ status, title }) => {
+    const items = stock.items.filter((item) => item.status === status);
+    if (!items.length) return null;
+    return (
+      <section
+        key={status}
+        aria-label={title}
+        className="border-t border-border pt-2"
+      >
+        <h4 className="m-0 text-xs font-medium text-muted-foreground">
+          {title}
+        </h4>
+        <StockRows items={items} preference={preference} date={stock.date} />
+      </section>
+    );
+  });
+  const [missing, ...checks] = sections;
   const covered = stock.items.filter((item) => item.status === "covered");
   return (
     <Stack gap="md">
@@ -143,30 +172,17 @@ function MealStockList({
               {copy.noShortages}
             </p>
           )}
-          {openSections.map(({ status, title }) => {
-            const items = stock.items.filter((item) => item.status === status);
-            if (!items.length) return null;
-            return (
-              <section
-                key={status}
-                aria-label={title}
-                className="border-t border-border pt-2"
-              >
-                <h4 className="m-0 text-xs font-medium text-muted-foreground">
-                  {title}
-                </h4>
-                <StockRows
-                  items={items}
-                  preference={preference}
-                  date={stock.date}
-                />
-              </section>
-            );
-          })}
+          {missing}
+          {checks.some(Boolean) && (
+            <Grid cols="pair" gap="md">
+              {checks}
+            </Grid>
+          )}
           {covered.length > 0 && (
             <Disclosure
               summary={copy.covered}
               meta={formatCount(covered.length)}
+              className="rounded-md border border-border p-3"
               keepFolded
             >
               <StockRows
@@ -176,6 +192,9 @@ function MealStockList({
               />
             </Disclosure>
           )}
+          <p className="m-0 text-xs text-muted-foreground">
+            {copy.planningNote}
+          </p>
         </>
       )}
     </Stack>
