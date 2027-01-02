@@ -114,3 +114,46 @@ it("schedules another paced retry after a failed wake enqueue", async () => {
     clock.mockRestore();
   }
 });
+
+it("wakes the Run executor on upstream 429 so the household refusal cutoff records", async () => {
+  const { actor, enqueue } = actorFixture();
+  vi.spyOn(actor, "searchOrders").mockResolvedValue({
+    ok: false,
+    code: "shop_rate_limited",
+    source: "http_429",
+    retryAfterMs: 60_000,
+    detail: "429 from Shop",
+  });
+  await actor.onAlarm(now);
+  expect(enqueue).toHaveBeenCalledTimes(1);
+  expect(
+    await actor.consumePrefetchedOrders(
+      pending.runId,
+      pending.request,
+      pending.generation,
+    ),
+  ).toMatchObject({
+    state: "ready",
+    response: { ok: false, code: "shop_rate_limited", source: "http_429" },
+  });
+});
+
+it("routes legacy backfill prefetches to the Run executor without calling Shop", async () => {
+  const { actor, enqueue } = actorFixture();
+  actor.shop.cancelFetch(pending.runId, pending.generation);
+  actor.shop.schedulePendingFetch({
+    runId: "synthetic-backfill-run",
+    generation: 2,
+    mode: "incremental",
+    request: { filters: { status: "all" } },
+    readyAt: now,
+  });
+  const searchSpy = vi.spyOn(actor, "searchOrders");
+  enqueue.mockResolvedValueOnce(true);
+  await actor.onAlarm(now);
+  expect(searchSpy).not.toHaveBeenCalled();
+  expect(enqueue).toHaveBeenCalledWith(
+    expect.objectContaining({ runId: "synthetic-backfill-run" }),
+  );
+  expect(actor.shop.listPendingFetches()).toEqual([]);
+});

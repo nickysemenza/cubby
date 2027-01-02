@@ -5,6 +5,7 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  needsYouCandidates,
   needsYouQuestion,
   needsYouQuestionStatus,
   needsYouQuestionUrgency,
@@ -108,7 +109,7 @@ type EvaluateDuplicateIdsOptions = {
   readonly onBudgetHit?: (report: DuplicateBudgetHitReport) => void;
 };
 
-type EvaluateDuplicateIdsResult = {
+export type EvaluateDuplicateIdsResult = {
   readonly entity: ShortcodeEntity;
   readonly skippedInactive: boolean;
   readonly scannedCandidates: number;
@@ -633,6 +634,64 @@ export async function sweepRegisteredDuplicatesPage(
   };
 }
 
+const MAX_PARTNER_EXPANSION_IDS = 250;
+
+function extractOpenRowMemberIds(row: NeedsYouQuestionRow): string[] {
+  const ids = new Set<string>([row.primaryEntityId]);
+  if (row.secondaryEntityId) {
+    ids.add(row.secondaryEntityId);
+  }
+  for (const candidate of needsYouCandidates(row.metadata)) {
+    ids.add(candidate.id);
+  }
+  const meta = parseLikelyDuplicateMetadata(row.metadata);
+  if (meta) {
+    for (const id of extractMetadataMemberIds(meta.members)) {
+      ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
+function extractDetectedMemberIds(
+  item: DetectedDuplicate<
+    DuplicateCandidateBase<string>,
+    DuplicateEvidenceItem,
+    string
+  >,
+): readonly string[] {
+  return item.candidate.kind === "pair"
+    ? [item.candidate.leftId, item.candidate.rightId]
+    : [item.candidate.targetId, ...item.candidate.donorIds];
+}
+
+async function loadOpenDuplicateQuestionsTouchingIds(
+  db: Database,
+  entity: ShortcodeEntity,
+  targetIds: readonly string[],
+): Promise<NeedsYouQuestionRow[]> {
+  if (targetIds.length === 0) return [];
+  return repositoryQueries(db)
+    .select()
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+        eq(needsYouQuestion.primaryEntity, entity),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        or(
+          inArray(needsYouQuestion.primaryEntityId, targetIds),
+          inArray(needsYouQuestion.secondaryEntityId, targetIds),
+          sql`EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(coalesce(${needsYouQuestion.metadata}->'candidates', '[]'::jsonb)) AS c(elem)
+            WHERE c.elem->>'id' = ANY(${textArrayParam(targetIds)})
+          )`,
+        ),
+      ),
+    );
+}
+
 /**
  * Evaluate duplicate candidates touching specific record ids for one registered
  * type (for import paths to call incrementally). Respects `entry.active` unless
@@ -665,36 +724,84 @@ export async function evaluateDuplicateIds(
     };
   }
 
-  const detected = await entry.detector.detect(db, {
+  // Load existing open duplicate rows touching `uniqueIds` first so any partner
+  // records (e.g., the surviving side of a soft-deleted, cancelled, or edited
+  // pair or 3-way split-charge group) are re-evaluated alongside `uniqueIds`.
+  const openTouchingInitial = await loadOpenDuplicateQuestionsTouchingIds(
+    db,
+    entry.entity,
+    uniqueIds,
+  );
+  const evalIdSet = new Set<string>(uniqueIds);
+  const partnerIds: string[] = [];
+  for (const row of openTouchingInitial) {
+    for (const memberId of extractOpenRowMemberIds(row)) {
+      if (evalIdSet.has(memberId)) continue;
+      if (partnerIds.length >= MAX_PARTNER_EXPANSION_IDS) break;
+      evalIdSet.add(memberId);
+      partnerIds.push(memberId);
+    }
+    if (partnerIds.length >= MAX_PARTNER_EXPANSION_IDS) break;
+  }
+
+  let evalIds =
+    partnerIds.length > 0 ? [...uniqueIds, ...partnerIds] : uniqueIds;
+  let openScope =
+    partnerIds.length > 0
+      ? await loadOpenDuplicateQuestionsTouchingIds(db, entry.entity, evalIds)
+      : openTouchingInitial;
+
+  let detected = await entry.detector.detect(db, {
     kind: "ids",
-    ids: uniqueIds,
+    ids: evalIds,
   });
 
-  const openTouchingIds = await repositoryQueries(db)
-    .select()
-    .from(needsYouQuestion)
-    .where(
-      and(
-        eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
-        eq(needsYouQuestion.primaryEntity, entry.entity),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        or(
-          inArray(needsYouQuestion.primaryEntityId, uniqueIds),
-          inArray(needsYouQuestion.secondaryEntityId, uniqueIds),
-          sql`EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements(coalesce(${needsYouQuestion.metadata}->'candidates', '[]'::jsonb)) AS c(elem)
-            WHERE c.elem->>'id' = ANY(${textArrayParam(uniqueIds)})
-          )`,
-        ),
-      ),
+  // If a newly detected match or split-charge group touches peers outside
+  // `evalIds` that already participate in other open duplicate rows (e.g., a
+  // newly formed 3-way group subsuming an existing open pair, or a new match
+  // contesting an existing proof pair), include those peers so their open rows
+  // reconcile in the same pass.
+  const detectedPeerIds: string[] = [];
+  const seenDetectedPeers = new Set<string>();
+  for (const item of detected.results) {
+    if (item.rank === "none") continue;
+    for (const memberId of extractDetectedMemberIds(item)) {
+      if (evalIdSet.has(memberId) || seenDetectedPeers.has(memberId)) continue;
+      if (detectedPeerIds.length >= MAX_PARTNER_EXPANSION_IDS) break;
+      seenDetectedPeers.add(memberId);
+      detectedPeerIds.push(memberId);
+    }
+    if (detectedPeerIds.length >= MAX_PARTNER_EXPANSION_IDS) break;
+  }
+
+  if (detectedPeerIds.length > 0) {
+    const openTouchingPeers = await loadOpenDuplicateQuestionsTouchingIds(
+      db,
+      entry.entity,
+      detectedPeerIds,
     );
+    const openScopeIds = new Set(openScope.map((row) => row.id));
+    const hasAdditionalOpenRows = openTouchingPeers.some(
+      (row) => !openScopeIds.has(row.id),
+    );
+    if (hasAdditionalOpenRows) {
+      evalIds = [...evalIds, ...detectedPeerIds];
+      const mergedOpen = new Map<string, NeedsYouQuestionRow>();
+      for (const row of openScope) mergedOpen.set(row.id, row);
+      for (const row of openTouchingPeers) mergedOpen.set(row.id, row);
+      openScope = [...mergedOpen.values()];
+      detected = await entry.detector.detect(db, {
+        kind: "ids",
+        ids: evalIds,
+      });
+    }
+  }
 
   const outcome = await reconcileDetectedDuplicates(
     db,
     entry,
     detected.results,
-    openTouchingIds,
+    openScope,
     {
       budgetWarned: false,
       onBudgetHit: options.onBudgetHit,

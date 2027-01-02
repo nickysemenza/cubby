@@ -98,7 +98,7 @@ export function buildProductCandidatePairsSql(
     const la = sql.identifier(a);
     const lb = sql.identifier(b);
     return sql`NOT (${la}.maker_brand_id IS NOT NULL AND ${lb}.maker_brand_id IS NOT NULL AND ${la}.maker_brand_id <> ${lb}.maker_brand_id)
-      AND NOT (${la}.maker_brand_id IS NOT NULL AND ${la}.maker_brand_id = ${lb}.maker_brand_id AND ${la}.group_key IS NOT NULL AND ${la}.group_key = ${lb}.group_key)`;
+      AND NOT (${la}.maker_brand_id IS NOT NULL AND ${lb}.maker_brand_id IS NOT NULL AND ${la}.maker_brand_id = ${lb}.maker_brand_id AND ${la}.group_key IS NOT NULL AND ${lb}.group_key IS NOT NULL AND ${la}.group_key = ${lb}.group_key)`;
   };
 
   return sql`

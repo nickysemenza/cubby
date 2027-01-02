@@ -17,19 +17,25 @@ import {
   shipmentObservationInput,
   type RecordShipmentEvidenceInput,
 } from "@cubby/schemas/shipment-evidence";
-import { type ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
+import {
+  shipmentTrackingComparisonKey,
+  type ShipmentExtraTrackingNumberRemovals,
+} from "@cubby/schemas/shipment-fields";
 import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { resolveShipmentsPurchasesFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
 import {
   carrierCaptureEvidence,
   deliveryFieldCodes,
 } from "~/domains/shipment/server/repo/carrier-evidence";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {
   insertShipmentObservationWithIdentity,
   lockShipmentWrites,
@@ -907,6 +913,307 @@ export async function convergeShipmentDeliveriesPage(
 
 /** Maximum Shipments handled by one linking transaction. */
 const CONVERGE_CHUNK = 10;
+const MAX_TARGETED_SHIPMENT_WALKS = 10;
+
+type TargetedShipmentHints = {
+  shipmentIds?: readonly ShipmentId[];
+  purchaseIds?: readonly PurchaseId[];
+  trackingNumbers?: readonly string[];
+  orderKeys?: readonly string[];
+  emailIds?: readonly EmailId[];
+};
+
+/**
+ * Targeted equivalent of `convergeShipmentsPage` + `convergeShipmentDeliveriesPage`
+ * for a set of changed Shipments, Purchases, tracking numbers, or order keys.
+ * Resolves candidate unlinked Shipments (iterating up to sibling-walk limit so
+ * multi-package sibling chains converge identically to the full pass), then
+ * runs delivery-mail convergence for every touched Purchase.
+ */
+export async function convergeTargetedShipments(
+  db: Database,
+  hints: TargetedShipmentHints,
+): Promise<{
+  linked: boolean;
+  linkedShipmentIds: ShipmentId[];
+  touchedPurchaseIds: PurchaseId[];
+  incomplete: boolean;
+}> {
+  const seedShipmentIds = new Set<ShipmentId>(hints.shipmentIds ?? []);
+  const touchedPurchaseIds = new Set<PurchaseId>(hints.purchaseIds ?? []);
+  const trackingKeys = new Set<string>(
+    (hints.trackingNumbers ?? [])
+      .map((value) => shipmentTrackingComparisonKey(value))
+      .filter((value) => value.length > 0),
+  );
+  const orderKeys = new Set<string>(
+    (hints.orderKeys ?? [])
+      .map((value) => normalizeOrderKey(value))
+      .filter((value) => value.length > 0),
+  );
+  const emailIds = new Set<EmailId>(hints.emailIds ?? []);
+
+  if (
+    !seedShipmentIds.size &&
+    !touchedPurchaseIds.size &&
+    !trackingKeys.size &&
+    !orderKeys.size &&
+    !emailIds.size
+  ) {
+    return {
+      linked: false,
+      linkedShipmentIds: [],
+      touchedPurchaseIds: [],
+      incomplete: false,
+    };
+  }
+
+  const expandSeedsFromPurchases = async (
+    purchaseIds: readonly PurchaseId[],
+  ) => {
+    if (!purchaseIds.length) return;
+    const { rows } = await getDb(db).execute<{
+      order_id: string | null;
+      shipment_id: string | null;
+      shipment_order_id: string | null;
+      tracking_number: string | null;
+      extra_tracking_numbers: { trackingNumber?: string | null }[] | null;
+      email_id: string | null;
+    }>(sql`
+      SELECT
+        p."orderId" AS order_id,
+        s.id::text AS shipment_id,
+        s."orderId" AS shipment_order_id,
+        s."trackingNumber" AS tracking_number,
+        s."extraTrackingNumbers" AS extra_tracking_numbers,
+        epl."emailId"::text AS email_id
+      FROM "Purchase" p
+      LEFT JOIN "Shipment" s ON s."purchaseId" = p.id AND ${notDeleted("s")}
+      LEFT JOIN "EmailPurchaseLink" epl ON epl."purchaseId" = p.id
+      WHERE p.id = ANY(${columnArrayParam([...purchaseIds])})
+    `);
+    for (const row of rows) {
+      if (row.order_id?.trim()) {
+        const key = normalizeOrderKey(row.order_id);
+        if (key) orderKeys.add(key);
+      }
+      if (row.shipment_order_id?.trim()) {
+        const key = normalizeOrderKey(row.shipment_order_id);
+        if (key) orderKeys.add(key);
+      }
+      if (row.shipment_id)
+        seedShipmentIds.add(parseEntityId("shipment", row.shipment_id));
+      if (row.tracking_number) {
+        const norm = shipmentTrackingComparisonKey(row.tracking_number);
+        if (norm) trackingKeys.add(norm);
+      }
+      for (const extra of row.extra_tracking_numbers ?? []) {
+        if (!extra?.trackingNumber) continue;
+        const norm = shipmentTrackingComparisonKey(extra.trackingNumber);
+        if (norm) trackingKeys.add(norm);
+      }
+      if (row.email_id) emailIds.add(parseEntityId("email", row.email_id));
+    }
+    if (emailIds.size) {
+      const { rows: trRows } = await getDb(db).execute<{
+        normalized_number: string;
+      }>(sql`
+        SELECT DISTINCT etr."normalizedNumber" AS normalized_number
+        FROM "EmailTrackingRef" etr
+        WHERE etr."emailId" = ANY(${columnArrayParam([...emailIds])})
+      `);
+      for (const row of trRows) {
+        const norm = shipmentTrackingComparisonKey(row.normalized_number);
+        if (norm) trackingKeys.add(norm);
+      }
+    }
+  };
+
+  const findCandidateUnlinkedShipments = async (): Promise<{
+    ids: ShipmentId[];
+    hitCap: boolean;
+  }> => {
+    const predicates: ReturnType<typeof sql>[] = [];
+    if (seedShipmentIds.size) {
+      predicates.push(
+        sql`s.id = ANY(${columnArrayParam([...seedShipmentIds])})`,
+      );
+    }
+    if (trackingKeys.size) {
+      const trackingList = [...trackingKeys];
+      predicates.push(sql`(
+        ${shipmentTrackingComparisonKeySql(sql`coalesce(s."trackingNumber", '')`)} = ANY(${textArrayParam(trackingList)})
+        OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(coalesce(s."extraTrackingNumbers", '[]'::jsonb)) AS et(elem)
+          WHERE ${shipmentTrackingComparisonKeySql(sql`coalesce(et.elem->>'trackingNumber', '')`)} = ANY(${textArrayParam(trackingList)})
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM "ShipmentObservation" so
+          LEFT JOIN "ShipmentObservationCapture" soc ON soc."observationId" = so.id
+          JOIN "ShipmentSourceCapture" ssc
+            ON ssc.id = so."sourceCaptureId" OR ssc.id = soc."captureId"
+          WHERE so."shipmentId" = s.id
+            AND ${shipmentTrackingComparisonKeySql(sql`coalesce(ssc.source->>'trackingNumber', '')`)} = ANY(${textArrayParam(trackingList)})
+        )
+      )`);
+    }
+    if (orderKeys.size) {
+      const orderKeyList = [...orderKeys];
+      predicates.push(sql`(
+        ${normalizedOrderIdSql(sql`coalesce(s."orderId", '')`)} = ANY(${textArrayParam(orderKeyList)})
+        OR EXISTS (
+          SELECT 1
+          FROM "ShipmentObservation" so
+          LEFT JOIN "ShipmentObservationCapture" soc ON soc."observationId" = so.id
+          JOIN "ShipmentSourceCapture" ssc
+            ON ssc.id = so."sourceCaptureId" OR ssc.id = soc."captureId"
+          LEFT JOIN "Email" e ON e.id = ssc."emailId" AND ${notDeleted("e")}
+          LEFT JOIN "ShopOrder" sh ON sh.id = ssc."shopOrderId" AND ${notDeleted("sh")}
+          WHERE so."shipmentId" = s.id
+            AND (
+              (e.id IS NOT NULL AND jsonb_typeof(e."orderKeys") = 'array' AND e."orderKeys" ?| ${textArrayParam(orderKeyList)})
+              OR (sh.id IS NOT NULL AND (
+                ${normalizedOrderIdSql(sql`coalesce(sh."displayName", '')`)} = ANY(${textArrayParam(orderKeyList)})
+                OR ${normalizedOrderIdSql(sql`coalesce(sh."shopOrderId", '')`)} = ANY(${textArrayParam(orderKeyList)})
+                OR ${normalizedOrderIdSql(sql`coalesce(sh."shopifyOrderId", '')`)} = ANY(${textArrayParam(orderKeyList)})
+              ))
+              OR EXISTS (
+                SELECT 1
+                FROM unnest(${textArrayParam(orderKeyList)}) AS k(val)
+                WHERE length(k.val) >= 4
+                  AND ssc."searchText" IS NOT NULL
+                  AND position(upper(regexp_replace(k.val, '\\s', '', 'g')) in ssc."searchText") > 0
+              )
+            )
+        )
+      )`);
+    }
+    if (touchedPurchaseIds.size) {
+      predicates.push(sql`EXISTS (
+        SELECT 1
+        FROM "ShipmentObservation" so
+        LEFT JOIN "ShipmentObservationCapture" soc ON soc."observationId" = so.id
+        JOIN "ShipmentSourceCapture" ssc
+          ON ssc.id = so."sourceCaptureId" OR ssc.id = soc."captureId"
+        JOIN "ShopOrder" sh ON sh.id = ssc."shopOrderId" AND ${notDeleted("sh")}
+        WHERE so."shipmentId" = s.id
+          AND sh."linkedPurchaseId" = ANY(${columnArrayParam([...touchedPurchaseIds])})
+      )`);
+    }
+    if (emailIds.size) {
+      predicates.push(sql`EXISTS (
+        SELECT 1
+        FROM "ShipmentObservation" so
+        LEFT JOIN "ShipmentObservationCapture" soc ON soc."observationId" = so.id
+        JOIN "ShipmentSourceCapture" ssc
+          ON ssc.id = so."sourceCaptureId" OR ssc.id = soc."captureId"
+        WHERE so."shipmentId" = s.id
+          AND ssc."emailId" = ANY(${columnArrayParam([...emailIds])})
+      )`);
+    }
+    if (!predicates.length) return { ids: [], hitCap: false };
+    const MAX_CANDIDATES = 250;
+    const { rows } = await getDb(db).execute<{ id: string }>(sql`
+      SELECT DISTINCT s.id::text AS id
+      FROM "Shipment" s
+      WHERE ${notDeleted("s")}
+        AND s."purchaseId" IS NULL
+        AND s."purchaseAssociationReviewed" = false
+        AND (${sql.join(predicates, sql` OR `)})
+      ORDER BY id
+      LIMIT ${MAX_CANDIDATES + 1}
+    `);
+    return {
+      ids: rows
+        .slice(0, MAX_CANDIDATES)
+        .map((row) => parseEntityId("shipment", row.id)),
+      hitCap: rows.length > MAX_CANDIDATES,
+    };
+  };
+
+  await expandSeedsFromPurchases([...touchedPurchaseIds]);
+  let anyLinked = false;
+  let incomplete = false;
+  const linkedShipmentIds = new Set<ShipmentId>();
+
+  for (let walk = 0; walk < MAX_TARGETED_SHIPMENT_WALKS; walk += 1) {
+    const { ids: candidateIds, hitCap } =
+      await findCandidateUnlinkedShipments();
+    if (hitCap) incomplete = true;
+    if (!candidateIds.length) break;
+    const linkedThisWalk = await linkResolvableShipments(db, candidateIds);
+    if (!linkedThisWalk) break;
+    anyLinked = true;
+    if (walk === MAX_TARGETED_SHIPMENT_WALKS - 1) incomplete = true;
+    const newlyLinked = await getDb(db)
+      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(
+        and(
+          inArray(shipment.id, candidateIds),
+          notDeleted(shipment),
+          isNotNull(shipment.purchaseId),
+        ),
+      );
+    const addedPurchases: PurchaseId[] = [];
+    for (const row of newlyLinked) {
+      linkedShipmentIds.add(row.id);
+      if (row.purchaseId && !touchedPurchaseIds.has(row.purchaseId)) {
+        touchedPurchaseIds.add(row.purchaseId);
+        addedPurchases.push(row.purchaseId);
+      }
+    }
+    if (addedPurchases.length) await expandSeedsFromPurchases(addedPurchases);
+  }
+
+  // Include already-linked seed shipments for delivery & shipment_emails convergence.
+  if (seedShipmentIds.size) {
+    const alreadyLinked = await getDb(db)
+      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(
+        and(
+          inArray(shipment.id, [...seedShipmentIds]),
+          notDeleted(shipment),
+          isNotNull(shipment.purchaseId),
+        ),
+      );
+    for (const row of alreadyLinked) {
+      linkedShipmentIds.add(row.id);
+      if (row.purchaseId) touchedPurchaseIds.add(row.purchaseId);
+    }
+  }
+
+  const purchaseList = [...touchedPurchaseIds];
+  if (purchaseList.length) {
+    let afterMail: DeliveredMailCursor | undefined;
+    for (let page = 0; page < 20; page += 1) {
+      const pending = await pendingDeliveredOrderMailPage(db, {
+        purchaseIds: purchaseList,
+        after: afterMail,
+      });
+      await convergeDeliveredOrderMail(db, {
+        purchaseIds: purchaseList,
+        pendingPage: pending.items,
+      });
+      if (!pending.next) {
+        afterMail = undefined;
+        break;
+      }
+      afterMail = pending.next;
+    }
+    if (afterMail) incomplete = true;
+  }
+
+  return {
+    linked: anyLinked,
+    linkedShipmentIds: [...linkedShipmentIds],
+    touchedPurchaseIds: purchaseList,
+    incomplete,
+  };
+}
 
 export async function editShipmentObservation(
   db: Database,

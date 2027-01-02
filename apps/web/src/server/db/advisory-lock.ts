@@ -26,7 +26,9 @@ type AdvisoryLockNamespace =
   | "purchase-gap"
   | "source-reminder"
   | "product-rating"
-  | "wardrobe";
+  | "wardrobe"
+  | "shop-history-allowance"
+  | "targeted-repair";
 
 /**
  * The text a transaction lock hashes. Suggestion slots that guard the same

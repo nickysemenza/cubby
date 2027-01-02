@@ -31,6 +31,7 @@ const {
   admitReceipts,
   admitDaily,
   discoverPurchases,
+  runTargetedRepair,
 } = vi.hoisted(() => ({
   admitStart: vi.fn(
     async (
@@ -52,6 +53,22 @@ const {
         claim: DirectPageClaim,
       ) => Promise<DirectPageResult>
     >(),
+  runTargetedRepair: vi.fn(async () => ({
+    ran: true,
+    fallbackToFull: false,
+    more: false,
+    phases: {
+      unsettledEmailsChecked: 0,
+      fxSnapped: 0,
+      shipmentsLinked: 0,
+      shopOrdersLinked: 0,
+      shipmentEmailsReconciled: 0,
+      financeMerged: 0,
+      financeBooked: 0,
+      financeQuestionsOpened: 0,
+      duplicatesChanged: 0,
+    },
+  })),
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- the ownership tests time a walk's first admissions without a database.
 vi.mock("~/domains/fx/server/repo/fx-snap", () => ({
@@ -73,6 +90,8 @@ vi.mock("~/server/generic/push/repo/admission", () => ({
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- scripted pages count duplicate and overlapping work.
 vi.mock("~/server/workflows/catch-up", () => ({ discoverPurchases }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates targeted-wake gate behavior without Postgres.
+vi.mock("~/server/workflows/targeted-repair", () => ({ runTargetedRepair }));
 
 const POOL = "purchase_discovery";
 const PAGES = 12;
@@ -93,6 +112,7 @@ const request = (
   ...(manual ? { manual } : {}),
 });
 const MAIL = () => request({ wake: "mail" });
+const targetedAt = (at: number) => request({ wake: "targeted", at });
 const repairAt = (at: number) => request({ wake: "repair", at });
 /** The daily start this Worker's cron sends. An older one sent `request()`. */
 const START = () => request({ wake: "sweep" });
@@ -826,6 +846,119 @@ describe("purchase discovery ownership", () => {
     await sim.minutes(10);
     expect(quietHoursEnd()).not.toBeNull();
     expect(sim.walks.at(-1)).toEqual(EVERY_PAGE);
+    await sim.idle();
+  });
+
+  it("runs a targeted wake without starting a full sweep", async () => {
+    runTargetedRepair.mockClear();
+    const sim = simulate();
+    sim.send(targetedAt(Date.now()));
+    await sim.minutes(5);
+    expect(runTargetedRepair).toHaveBeenCalledTimes(1);
+    expect(sim.walks).toEqual([]);
+    await sim.idle();
+  });
+
+  it("does not start a second full walk when a targeted wake lands during a full sweep", async () => {
+    runTargetedRepair.mockClear();
+    const sim = simulate();
+    sim.send(START());
+    sim.onPage((page) => {
+      if (page === 3 && sim.walks.length === 1) {
+        sim.at(1, () => sim.send(targetedAt(Date.now())));
+      }
+    });
+    await sim.minutes(10);
+    expect(sim.stats.peak).toBe(1);
+    expect(sim.walks).toEqual([EVERY_PAGE]);
+    expect(runTargetedRepair).toHaveBeenCalledTimes(1);
+    await sim.idle();
+  });
+
+  it("falls back to a full sweep when targeted repair signals overflow", async () => {
+    runTargetedRepair.mockClear();
+    runTargetedRepair.mockResolvedValueOnce({
+      ran: false,
+      fallbackToFull: true,
+      more: false,
+      phases: {
+        unsettledEmailsChecked: 0,
+        fxSnapped: 0,
+        shipmentsLinked: 0,
+        shopOrdersLinked: 0,
+        shipmentEmailsReconciled: 0,
+        financeMerged: 0,
+        financeBooked: 0,
+        financeQuestionsOpened: 0,
+        duplicatesChanged: 0,
+      },
+    });
+    const sim = simulate();
+    sim.send(targetedAt(Date.now()));
+    await sim.minutes(10);
+    expect(runTargetedRepair).toHaveBeenCalledTimes(1);
+    expect(sim.walks).toEqual([EVERY_PAGE]);
+    await sim.idle();
+  });
+
+  it("marks only scheduled sweeps as scheduledMorning, not routine repair wakes", async () => {
+    const seenScheduledFlags: boolean[] = [];
+    const sim = simulate();
+    const baseImpl = discoverPurchases.getMockImplementation()!;
+    discoverPurchases.mockImplementation(async (db, raw, claim) => {
+      const cursor = (raw ?? {}) as { scheduledMorning?: boolean };
+      seenScheduledFlags.push(Boolean(cursor.scheduledMorning));
+      return baseImpl(db, raw, claim);
+    });
+
+    sim.send(repairAt(Date.now()));
+    await sim.minutes(10);
+    expect(seenScheduledFlags.length).toBeGreaterThan(0);
+    expect(seenScheduledFlags.every((flag) => !flag)).toBe(true);
+
+    seenScheduledFlags.length = 0;
+    sim.send(START());
+    await sim.minutes(10);
+    expect(seenScheduledFlags.length).toBeGreaterThan(0);
+    expect(seenScheduledFlags[0]).toBe(true);
+    await sim.idle();
+  });
+
+  it("preserves a paginated mail-only pass when a targeted wake arrives mid-flight", async () => {
+    runTargetedRepair.mockClear();
+    const sim = simulate();
+    const seenMailPages: number[] = [];
+    discoverPurchases.mockImplementation(async (_db, raw, claim) => {
+      const cursor = (raw ?? {}) as { mailOnly?: boolean; mailPage?: number };
+      await claim.renew();
+      expect(cursor.mailOnly).toBe(true);
+      const page = cursor.mailPage ?? 0;
+      seenMailPages.push(page);
+      if (page === 0) {
+        sim.at(1, () => sim.send(targetedAt(Date.now())));
+        return { cursor: { mailOnly: true, mailPage: 1 }, done: false };
+      }
+      return { cursor: null, done: true };
+    });
+
+    sim.send(MAIL());
+    await sim.minutes(10);
+    expect(seenMailPages).toEqual([0, 1]);
+    expect(runTargetedRepair).toHaveBeenCalledTimes(1);
+    await sim.idle();
+  });
+
+  it("does not trigger a spurious mail-only pass when a scheduled sweep arrives during an active full walk", async () => {
+    const sim = simulate();
+    sim.send(repairAt(Date.now()));
+    sim.onPage((page) => {
+      if (page === 2 && sim.walks.length === 1) {
+        sim.at(1, () => sim.send(START()));
+      }
+    });
+    await sim.minutes(10);
+    expect(sim.walks).toEqual([EVERY_PAGE]);
+    expect(sim.mailPasses).toEqual([]);
     await sim.idle();
   });
 });

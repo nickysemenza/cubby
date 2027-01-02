@@ -1,4 +1,4 @@
-import type { RunId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
 import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -73,6 +73,23 @@ async function createMember() {
     kind: "member",
     userId: ctx.actor.userId,
   });
+}
+
+async function seedFreshShopSyncs(partyId: LedgerPartyId) {
+  const now = new Date();
+  for (const mode of ["tracking", "incremental"] as const) {
+    const id = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "shop_sync",
+      trigger: "scheduled",
+      ledgerPartyId: partyId,
+      execution: false,
+      input: { kind: "shop_sync", mode, from: "2026-01-01", to: "2026-01-01" },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", startedAt: now, endedAt: now })
+      .where(eq(run.id, id));
+  }
 }
 
 async function mailRun({
@@ -470,10 +487,12 @@ it.each([
 ])(
   "keeps the dated Shop checkpoint without a receipt on $label",
   async ({ pagination }) => {
-    await createMember();
+    const member = await createMember();
+    await seedFreshShopSyncs(member.id);
     const id = await ensureRun(ctx.db, ctx.actor, {
       purpose: "shop_sync",
       trigger: "manual",
+      ledgerPartyId: member.id,
       execution: false,
       input: {
         kind: "shop_sync",
@@ -502,6 +521,14 @@ it.each([
       pagination,
     });
     const account = fromPartial<ExternalAccountRpc>({
+      status: async () => ({
+        connected: true,
+        authMode: "device",
+        accountEmail: "shop@example.test",
+        issue: null,
+        retryAfterMs: 0,
+        device: null,
+      }),
       consumePrefetchedOrders: async () => ({ state: "none" }),
       searchOrders: async (): Promise<ShopRead<ShopOrders>> => ({
         ok: true,
@@ -538,10 +565,12 @@ it.each([
 it.each(["missing binding", "rejected send"])(
   "retries summary handoff after a Shop completion and a %s",
   async (failure) => {
-    await createMember();
+    const member = await createMember();
+    await seedFreshShopSyncs(member.id);
     const id = await ensureRun(ctx.db, ctx.actor, {
       purpose: "shop_sync",
       trigger: "manual",
+      ledgerPartyId: member.id,
       execution: false,
       input: { kind: "shop_sync", mode: "backfill", scope: "all" },
     });
@@ -550,6 +579,14 @@ it.each(["missing binding", "rejected send"])(
       data: { orders: [], shipments: [], pagination: { has_next_page: false } },
     }));
     const account = fromPartial<ExternalAccountRpc>({
+      status: async () => ({
+        connected: true,
+        authMode: "device",
+        accountEmail: "shop@example.test",
+        issue: null,
+        retryAfterMs: 0,
+        device: null,
+      }),
       consumePrefetchedOrders: async () => ({ state: "none" }),
       searchOrders,
       cancelPendingFetch: async () => {},
@@ -1249,7 +1286,7 @@ it.each([
 ] as const)(
   "still admits receipts after an import when %s fails",
   async (probe) => {
-    await createMember();
+    const member = await createMember();
     await atHouseholdTime(NOON, async () => {
       const id = await ensureRun(ctx.db, ctx.actor, {
         purpose: "mail_import",
@@ -1286,7 +1323,7 @@ it.each([
         .mockRejectedValue(new Error("synthetic statement timeout"));
       const receipts = vi
         .spyOn(purchaseGap, "admitReceipts")
-        .mockResolvedValue(undefined);
+        .mockResolvedValue(0);
       const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
       await expect(
         withCfEnv(
@@ -1302,7 +1339,10 @@ it.each([
         ),
       ).resolves.toMatchObject({ status: "terminal", runStatus: "completed" });
       expect(look).toHaveBeenCalledOnce();
-      expect(receipts).toHaveBeenCalledExactlyOnceWith(ctx.db, false);
+      expect(receipts).toHaveBeenCalledExactlyOnceWith(ctx.db, false, {
+        purchaseIds: [],
+        ledgerPartyIds: [member.id],
+      });
     });
   },
 );

@@ -57,7 +57,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
+import { recordTargetedRepairHints } from "~/server/workflows/targeted-repair";
 
 import { classifySessionMail } from "./gmail/session-classification";
 
@@ -230,13 +230,10 @@ export const purchaseImportHandlers = implementOperationDomain(
           context.actorContext,
         );
         if (!result.replayed) {
-          await publishBackgroundTasks(db, [
-            {
-              kind: "maintenance.purchase-discovery",
-              wake: "repair",
-              requestedAt: new Date().toISOString(),
-            },
-          ]);
+          await recordTargetedRepairHints(db, {
+            senders: [result.sender],
+            vendorIds: result.restoredVendorIds,
+          });
         }
         return result;
       });

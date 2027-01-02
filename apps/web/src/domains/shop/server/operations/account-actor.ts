@@ -249,6 +249,24 @@ export class ShopAccountActor implements ShopAccountRpc {
       .filter((entry) => entry.readyAt <= now)
       .sort(comparePendingFetches)[0];
     if (!due) return;
+    // Legacy backfill alarms (undated `status: "all"` or dated history windows)
+    // must route back through the step executor so the daily Shop history
+    // allowance and household refusal cutoff gate every older-page fetch.
+    const isBackfillPrefetch =
+      due.mode === "backfill" ||
+      due.request.filters?.status === "all" ||
+      due.request.filters?.date?.to !== undefined;
+    if (isBackfillPrefetch) {
+      if (await this.enqueueRunWake(due.runId)) {
+        this.shop.deletePendingFetch(due.runId, due.generation);
+      } else {
+        this.shop.schedulePendingFetch({
+          ...due,
+          readyAt: Math.max(due.readyAt, Date.now() + ALARM_FETCH_PACE_MS),
+        });
+      }
+      return;
+    }
     const isCurrent = () =>
       this.shop.pendingFetch(due.runId, due.generation, due.request);
     const fetchedAt = Date.now();
@@ -273,7 +291,11 @@ export class ShopAccountActor implements ShopAccountRpc {
       return;
     }
     if (!isCurrent()) return;
-    if (!response.ok && response.code === "shop_rate_limited") {
+    if (
+      !response.ok &&
+      response.code === "shop_rate_limited" &&
+      response.source === "local_gate"
+    ) {
       const nextReady = Date.now() + response.retryAfterMs;
       const nextMorning = quietHoursEndAt(nextReady);
       this.shop.schedulePendingFetch({

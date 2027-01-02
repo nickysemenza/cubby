@@ -220,7 +220,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
-import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
+import { recordTargetedRepairHints } from "~/server/workflows/targeted-repair";
 
 import {
   assertCreatedVendorIdentity,
@@ -3893,14 +3893,12 @@ async function commitInRun(
           items.some(
             (item) => item.outcome === "created" || item.outcome === "updated",
           )
-        )
-          await publishBackgroundTasks(database, [
-            {
-              kind: "maintenance.purchase-discovery",
-              wake: "repair",
-              requestedAt: new Date().toISOString(),
-            },
-          ]);
+        ) {
+          await recordTargetedRepairHints(database, {
+            purchaseIds: purchases.map((row) => row.id),
+            productIds: [...createdProductIds],
+          });
+        }
         const requiresReview =
           scope.purpose !== "shop_sync" &&
           scope.purpose !== "mail_import" &&

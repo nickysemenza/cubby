@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { buildActorContext } from "@cubby/schemas/context";
 import {
+  parseEntityId,
   runEntityId,
   userId,
   type PurchaseId,
@@ -1703,13 +1704,12 @@ async function resetExpiredFullHistoryCursor(
     },
   );
   if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
-  const delaySeconds = await scheduleShopPendingFetchWithBackstop(
-    ctx,
-    buildShopSearchRequest(ctx.parsedInput.mode, resetCursor),
-    readyAt,
-    backstopAt,
-    "shop_cursor_reset",
-  );
+  // Never schedule an unguarded DO prefetch on full-history cursor reset;
+  // requeue through the step executor so daily allowance and refusal gates run.
+  const delaySeconds = await requeueRunStep(ctx.row.id, "shop_sync", {
+    delaySeconds: Math.min(secondsUntil(readyAt, 5), MAX_QUEUE_DELAY_SECONDS),
+    reason: "shop_cursor_reset",
+  });
   log.warn("shop_sync_cursor_reset", {
     runId: ctx.row.id,
     pagesFetched: ctx.priorCounts.pagesFetched,
@@ -1919,6 +1919,17 @@ async function handleShopRateLimited(
     },
   );
   if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
+  if (ctx.parsedInput.mode === "backfill") {
+    const delaySeconds = await requeueRunStep(ctx.row.id, "shop_sync", {
+      delaySeconds: Math.min(secondsUntil(readyAt, 5), MAX_QUEUE_DELAY_SECONDS),
+      reason: "shop_rate_limited_backfill",
+    });
+    return {
+      status: "waiting",
+      delaySeconds,
+      detail: response.detail ?? "shop_rate_limited",
+    };
+  }
   const delaySeconds = await scheduleShopPendingFetchWithBackstop(
     ctx,
     request,
@@ -1930,6 +1941,36 @@ async function handleShopRateLimited(
     status: "waiting",
     delaySeconds,
     detail: response.detail ?? "shop_rate_limited",
+  };
+}
+
+async function pauseShopSyncForAuth(
+  ctx: ShopStepContext,
+  dispatchError: string,
+): Promise<{ kind: "result"; result: ExecuteRunStepJobResult }> {
+  const paused = await pauseShopSyncRunCas(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    ctx.expectedStepSeq,
+    {
+      status: "paused_auth",
+      failureCode: "shop_auth_required",
+      dispatchError,
+      cursor: ctx.page,
+      summary: ctx.priorSummary,
+    },
+  );
+  if (!paused) {
+    return {
+      kind: "result",
+      result: { status: "skipped", detail: "checkpoint_advanced" },
+    };
+  }
+  await cancelPendingShopFetch(ctx);
+  return {
+    kind: "result",
+    result: { status: "paused", detail: "shop_auth_required" },
   };
 }
 
@@ -1948,7 +1989,10 @@ async function fetchShopPage(
     { maxAttempts: 2 },
   ).catch((): ShopPrefetchState => ({ state: "none" }));
   if (prefetch.state === "pending") {
-    if (prefetch.readyAt > Date.now() - SHOP_PREFETCH_STALL_MS) {
+    if (
+      ctx.parsedInput.mode !== "backfill" &&
+      prefetch.readyAt > Date.now() - SHOP_PREFETCH_STALL_MS
+    ) {
       return {
         kind: "result",
         result: await awaitShopPrefetch(
@@ -1980,6 +2024,77 @@ async function fetchShopPage(
     }
   }
   const ready = prefetch.state === "ready" ? prefetch : null;
+  if (ready === null && ctx.parsedInput.mode === "backfill") {
+    const accountStatus = await ctx.account.status().catch(() => null);
+    if (accountStatus?.connected === false) {
+      return pauseShopSyncForAuth(
+        ctx,
+        accountStatus.issue ?? "Shop authorization expired. Connect again.",
+      );
+    }
+    const { claimShopHistoryPageAttempt } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop backfill checks daily history allowance (#5075).
+      await import("~/domains/shop/server/repo/history-allowance");
+    const claim = await claimShopHistoryPageAttempt(
+      ctx.db,
+      ctx.row.ledgerPartyId!,
+      {
+        attemptKey: `${ctx.row.id}:${ctx.generation}:${ctx.expectedStepSeq}:${ctx.page.consecutiveFailures ?? 0}`,
+      },
+    );
+    if (!claim.allowed) {
+      if (claim.reason === "attempt_in_flight") {
+        return {
+          kind: "result",
+          result: { status: "skipped", detail: "attempt_in_flight" },
+        };
+      }
+      const retryAtMs = claim.retryAt.getTime();
+      const existingWaitMs = waitingUntilIso
+        ? Date.parse(waitingUntilIso)
+        : Number.NaN;
+      if (
+        Number.isFinite(existingWaitMs) &&
+        existingWaitMs > Date.now() + 1_000 &&
+        Math.abs(existingWaitMs - retryAtMs) < 60_000
+      ) {
+        return {
+          kind: "result",
+          result: { status: "skipped", detail: claim.reason },
+        };
+      }
+      const saved = await saveShopWaitMetaCas(
+        ctx.db,
+        ctx.row.id,
+        ctx.generation,
+        ctx.expectedStepSeq,
+        {
+          failureCode: null,
+          waitingUntil: claim.retryAt.toISOString(),
+          backstopAt: new Date(
+            retryAtMs + SHOP_PREFETCH_BACKSTOP_MS,
+          ).toISOString(),
+        },
+      );
+      if (!saved) {
+        return {
+          kind: "result",
+          result: { status: "skipped", detail: "checkpoint_advanced" },
+        };
+      }
+      const delaySeconds = await requeueRunStep(ctx.row.id, "shop_sync", {
+        delaySeconds: Math.min(
+          secondsUntil(retryAtMs, 5),
+          MAX_QUEUE_DELAY_SECONDS,
+        ),
+        reason: `shop_history_${claim.reason}`,
+      });
+      return {
+        kind: "result",
+        result: { status: "waiting", delaySeconds, detail: claim.reason },
+      };
+    }
+  }
   let fetchedAt = new Date(ready?.fetchedAt ?? Date.now());
   try {
     const response =
@@ -1997,30 +2112,10 @@ async function fetchShopPage(
   } catch (error) {
     const accountStatus = await ctx.account.status().catch(() => null);
     if (accountStatus?.connected === false || isShopAuthError(error)) {
-      const paused = await pauseShopSyncRunCas(
-        ctx.db,
-        ctx.row.id,
-        ctx.generation,
-        ctx.expectedStepSeq,
-        {
-          status: "paused_auth",
-          failureCode: "shop_auth_required",
-          dispatchError: accountStatus?.issue ?? getErrorMessage(error),
-          cursor: ctx.page,
-          summary: ctx.priorSummary,
-        },
+      return pauseShopSyncForAuth(
+        ctx,
+        accountStatus?.issue ?? getErrorMessage(error),
       );
-      if (!paused) {
-        return {
-          kind: "result",
-          result: { status: "skipped", detail: "checkpoint_advanced" },
-        };
-      }
-      await cancelPendingShopFetch(ctx);
-      return {
-        kind: "result",
-        result: { status: "paused", detail: "shop_auth_required" },
-      };
     }
     return {
       kind: "result",
@@ -2266,7 +2361,7 @@ async function commitShopSyncPage(
 
 async function scheduleShopBackfillPace(
   ctx: ShopStepContext,
-  nextCursor: ShopSyncCursor,
+  _nextCursor: ShopSyncCursor,
 ): Promise<ExecuteRunStepJobResult> {
   const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
   const quietEnd = quietHoursEndAt(rawReadyAt);
@@ -2286,13 +2381,13 @@ async function scheduleShopBackfillPace(
   if (!waitSaved) {
     return { status: "skipped", detail: "checkpoint_advanced" };
   }
-  const delaySeconds = await scheduleShopPendingFetchWithBackstop(
-    ctx,
-    buildShopSearchRequest(ctx.parsedInput.mode, nextCursor),
-    readyAt,
-    backstopAt,
-    "shop_backfill_pace",
-  );
+  // Requeue through the step executor rather than scheduling an unguarded DO
+  // prefetch so the daily Shop history allowance and household refusal cutoff
+  // gate every older-page attempt.
+  const delaySeconds = await requeueRunStep(ctx.row.id, "shop_sync", {
+    delaySeconds: Math.min(secondsUntil(readyAt, 5), MAX_QUEUE_DELAY_SECONDS),
+    reason: "shop_backfill_pace",
+  });
   return { status: "waiting", delaySeconds, detail: "shop_backfill_pace" };
 }
 
@@ -2449,6 +2544,16 @@ async function executeShopSyncStep(
   if (fetched.kind === "result") return fetched.result;
   const { response } = fetched;
   if (!response.ok) {
+    if (
+      response.code === "upstream_response_rejected" ||
+      (response.code === "shop_rate_limited" &&
+        response.source !== "local_gate")
+    ) {
+      const { recordShopHistoryRefusal } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop refusals record daily history cutoff (#5075).
+        await import("~/domains/shop/server/repo/history-allowance");
+      await recordShopHistoryRefusal(ctx.db);
+    }
     return response.code === "upstream_response_rejected"
       ? handleShopUpstreamRejected(ctx, response.detail)
       : handleShopRateLimited(ctx, request, response);
@@ -2840,16 +2945,55 @@ export async function executeRunStepJob(
           error: error instanceof Error ? error.message : String(error),
         });
       }
-    // An import may have linked a receipt, and a repair that ended leaves room to
-    // read the next.
-    if (
-      (completed && purpose === "mail_import") ||
-      (outcome.status === "terminal" && purpose === "purchase_repair")
+    // An import may have linked a receipt (scoped to its touched Purchases),
+    // and a receipt-gap repair that ended leaves room to read the next.
+    if (completed && purpose === "mail_import") {
+      const { rows: linkedPurchases } = await getDb(db).execute<{
+        purchase_id: string;
+      }>(sql`
+        SELECT DISTINCT src."purchaseId"::text AS purchase_id
+        FROM (
+          SELECT epl."purchaseId"
+          FROM "Email" e
+          JOIN "EmailPurchaseLink" epl ON epl."emailId" = e.id
+          WHERE e."runId" = ${runId}::uuid
+            AND ${notDeleted("e")}
+          UNION
+          SELECT obs."purchaseId"
+          FROM "SourceOrderObservation" obs
+          WHERE obs."purchaseId" IS NOT NULL
+            AND (
+              obs."runId" = ${runId}::uuid
+              OR obs."emailId" IN (
+                SELECT e.id FROM "Email" e
+                WHERE e."runId" = ${runId}::uuid AND ${notDeleted("e")}
+              )
+            )
+        ) src
+      `);
+      const purchaseIds = linkedPurchases.map((entry) =>
+        parseEntityId("purchase", entry.purchase_id),
+      );
+      const { admitReceipts } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that finish no such Run skip the browser repair graph (#5075).
+        await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
+      await admitReceipts(db, false, {
+        purchaseIds,
+        ...(row.ledgerPartyId ? { ledgerPartyIds: [row.ledgerPartyId] } : {}),
+      });
+    } else if (
+      outcome.status === "terminal" &&
+      purpose === "purchase_repair" &&
+      row.clientKey?.startsWith("receipt-gap:")
     ) {
       const { admitReceipts } =
         // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that finish no such Run skip the browser repair graph (#5075).
         await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
-      await admitReceipts(db, !completed);
+      await admitReceipts(
+        db,
+        !completed,
+        row.ledgerPartyId ? { ledgerPartyIds: [row.ledgerPartyId] } : undefined,
+      );
     }
     return outcome;
   });

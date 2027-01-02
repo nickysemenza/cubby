@@ -360,7 +360,7 @@ export async function snapForeignPurchasesFxInTransaction(
  * failure is reported, never thrown, since this follows an already-committed
  * write. Returns how many Purchases changed.
  */
-async function snapForeignPurchasesFx(
+export async function snapForeignPurchasesFx(
   db: Database,
   purchaseIds: readonly PurchaseId[],
   actor: ActorContext,

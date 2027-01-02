@@ -41,7 +41,10 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
   setSender: async (context, input) => {
     const receipt = await withTransactionDatabase(context.db, async (db) => {
       const saved = await setSenderAttribution(db, input, context.actorContext);
-      await wakeSenderRecheck(db);
+      await wakeSenderRecheck(db, {
+        senders: [input.sender],
+        vendorIds: saved.affectedVendorIds,
+      });
       return saved;
     });
     return {

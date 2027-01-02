@@ -74,6 +74,10 @@ import type {
   DirectPageResult,
   PageJson,
 } from "~/server/workflows/background-tasks/direct-page";
+import {
+  clearTargetedRepairHintsBefore,
+  recordMorningSweepCatches,
+} from "~/server/workflows/targeted-repair";
 
 const log = createLogger("catch-up");
 const ORPHAN_HOSTED_RUN_AGE_MS = 2 * 60_000;
@@ -382,6 +386,12 @@ const discoveryCursor = z.object({
   mailOnly: z.boolean().default(false),
   /** Mail of any age may be ready, such as after a Mail import slot freed up. */
   mailWanted: z.boolean().default(false),
+  /** Whether this full walk is the scheduled daily morning pass (records morning misses). */
+  scheduledMorning: z.boolean().default(false),
+  /** Actionable changes found during this full pass, by phase (for morning-miss tracking). */
+  morningCatches: z
+    .record(z.string(), z.number().int().nonnegative())
+    .default({}),
 });
 
 type DiscoveryCursor = z.infer<typeof discoveryCursor>;
@@ -410,11 +420,18 @@ const startPhase = (
   phaseFirst: false,
   mailOnly: false,
   mailWanted: sweep?.mailWanted ?? false,
+  scheduledMorning: sweep?.scheduledMorning ?? false,
+  morningCatches: sweep?.morningCatches ?? {},
 });
 
 type SweepMetadata = Pick<
   DiscoveryCursor,
-  "sweepStartedAt" | "mailPassAt" | "mailWanted" | "prioritySenders"
+  | "sweepStartedAt"
+  | "mailPassAt"
+  | "mailWanted"
+  | "prioritySenders"
+  | "scheduledMorning"
+  | "morningCatches"
 >;
 
 type ConvergencePhase =
@@ -481,12 +498,21 @@ async function runConvergencePhase(
             kind: "continue",
             next: startPhase(nextPhase, cursor.deferredMail, sweep),
           };
+    const recordCatch = (count: number) => {
+      if (count > 0) {
+        sweep.morningCatches = {
+          ...sweep.morningCatches,
+          [phase]: (sweep.morningCatches[phase] ?? 0) + count,
+        };
+      }
+    };
     switch (phase) {
       case "shipments": {
         const page = await convergeShipmentsPage(
           db,
           cursor.after ? parseEntityId("shipment", cursor.after) : null,
         );
+        if (page.linked) recordCatch(1);
         const linked = cursor.shipmentLinked || page.linked;
         const walks = cursor.shipmentWalks + (page.after ? 0 : 1);
         // A package can resolve only through a sibling linked after its turn, and
@@ -533,6 +559,7 @@ async function runConvergencePhase(
             kind: "return",
             next: {
               ...cursor,
+              morningCatches: sweep.morningCatches,
               after: after.afterShipment,
               deliveredMailAfter: after.afterMail,
             },
@@ -545,6 +572,7 @@ async function runConvergencePhase(
           db,
           cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
           claim,
+          { onLinked: recordCatch },
         );
         return continueAfter(after);
       }
@@ -555,6 +583,7 @@ async function runConvergencePhase(
         );
         report({ counts: { candidates: page.emailIds.length } });
         if (page.emailIds.length > 0) {
+          recordCatch(page.emailIds.length);
           await reconcileEmails(db, page.emailIds);
         }
         return continueAfter(page.nextAfter);
@@ -570,10 +599,12 @@ async function runConvergencePhase(
         const converged = await convergePhotoPurchaseDuplicatesPage(db, {
           after: cursor.photoAfter,
         });
+        const photoChanged = converged.merged + converged.questionsOpened;
+        recordCatch(photoChanged);
         report({
           counts: {
             candidates: converged.scanned,
-            changed: converged.merged + converged.questionsOpened,
+            changed: photoChanged,
             skipped: converged.skippedBlocked + converged.skippedDistinct,
           },
         });
@@ -581,7 +612,11 @@ async function runConvergencePhase(
         return converged.nextAfter
           ? {
               kind: "return",
-              next: { ...cursor, photoAfter: converged.nextAfter },
+              next: {
+                ...cursor,
+                morningCatches: sweep.morningCatches,
+                photoAfter: converged.nextAfter,
+              },
             }
           : continueAfter(null);
       }
@@ -595,12 +630,14 @@ async function runConvergencePhase(
             : phase === "p2p_reimbursements"
               ? await convergeP2pReimbursementsPage(db, options)
               : await convergeRefundsPage(db, options);
+        const financeChanged =
+          "booked" in converged
+            ? converged.booked
+            : converged.merged + converged.questionsOpened;
+        recordCatch(financeChanged);
         report({
           counts: {
-            changed:
-              "booked" in converged
-                ? converged.booked
-                : converged.merged + converged.questionsOpened,
+            changed: financeChanged,
             skipped: converged.skipped,
           },
         });
@@ -613,7 +650,11 @@ async function runConvergencePhase(
         return next
           ? {
               kind: "return",
-              next: { ...cursor, financeAfter: next },
+              next: {
+                ...cursor,
+                morningCatches: sweep.morningCatches,
+                financeAfter: next,
+              },
             }
           : {
               kind: "continue",
@@ -626,14 +667,16 @@ async function runConvergencePhase(
           cursor: cursor.likelyDuplicatesAfter,
         });
         if (swept.page) {
+          const dupChanged =
+            swept.page.opened +
+            swept.page.reopened +
+            swept.page.updated +
+            swept.page.closed;
+          recordCatch(dupChanged);
           report({
             counts: {
               candidates: swept.page.scannedCandidates,
-              changed:
-                swept.page.opened +
-                swept.page.reopened +
-                swept.page.updated +
-                swept.page.closed,
+              changed: dupChanged,
               unchanged: swept.page.unchanged,
               skipped: swept.page.suppressedByBudget,
             },
@@ -645,7 +688,11 @@ async function runConvergencePhase(
         return swept.nextCursor
           ? {
               kind: "return",
-              next: { ...cursor, likelyDuplicatesAfter: swept.nextCursor },
+              next: {
+                ...cursor,
+                morningCatches: sweep.morningCatches,
+                likelyDuplicatesAfter: swept.nextCursor,
+              },
             }
           : {
               kind: "continue",
@@ -764,6 +811,8 @@ export async function discoverPurchases(
     mailPassAt: cursor.mailPassAt ?? cursor.sweepStartedAt,
     mailWanted: cursor.mailWanted,
     prioritySenders: cursor.prioritySenders,
+    scheduledMorning: cursor.scheduledMorning,
+    morningCatches: { ...cursor.morningCatches },
   };
   const errors: unknown[] = [];
   const page = (
@@ -910,6 +959,14 @@ export async function discoverPurchases(
     }
     errors.push(...mail.errors);
     sweep.prioritySenders = mail.prioritySenders;
+    const unsettledAdmitted = mail.unsettledAdmitted ?? 0;
+    if (unsettledAdmitted > 0) {
+      sweep.morningCatches = {
+        ...sweep.morningCatches,
+        unsettled_emails:
+          (sweep.morningCatches.unsettled_emails ?? 0) + unsettledAdmitted,
+      };
+    }
     const next: DiscoveryCursor = {
       ...startPhase(
         mail.pending.done ? "unsettled_emails" : "pending_emails",
@@ -976,6 +1033,19 @@ export async function discoverPurchases(
           async (report) => {
             report({ counts: { pages: 1 } });
             await expireBrowserEvidenceApprovals(db);
+            if (sweep.scheduledMorning) {
+              await recordMorningSweepCatches(db, sweep.morningCatches).catch(
+                (error: unknown) => {
+                  log.warn("morning_sweep_catches_record_failed", { error });
+                },
+              );
+            }
+            await clearTargetedRepairHintsBefore(
+              db,
+              sweep.sweepStartedAt,
+            ).catch((error: unknown) => {
+              log.warn("targeted_repair_clear_after_sweep_failed", { error });
+            });
           },
         );
         // The recheck stopped for want of a slot. It also covers mail tried

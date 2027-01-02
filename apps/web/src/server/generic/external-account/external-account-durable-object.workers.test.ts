@@ -193,15 +193,14 @@ describe("Shop on ExternalAccountDurableObject", () => {
     const runId = crypto.randomUUID();
     const request = {
       filters: {
-        status: "all" as const,
-        date: { from: "2026-01-01", to: "2026-01-14" },
+        date: { from: "2026-01-01" },
       },
       pagination: { limit: 10 },
     };
     await stub.schedulePendingFetch({
       runId,
       generation: 1,
-      mode: "backfill",
+      mode: "incremental",
       request,
       readyAt: Date.now() + 1_000,
     });
@@ -241,8 +240,7 @@ describe("Shop on ExternalAccountDurableObject", () => {
     const runId = crypto.randomUUID();
     const request = {
       filters: {
-        status: "all" as const,
-        date: { from: "2026-02-01", to: "2026-02-02" },
+        date: { from: "2026-02-01" },
       },
       pagination: { limit: 10 },
     };
@@ -250,7 +248,7 @@ describe("Shop on ExternalAccountDurableObject", () => {
       stub.schedulePendingFetch({
         runId,
         generation,
-        mode: "backfill",
+        mode: "incremental",
         request,
         readyAt: Date.now() + 1_000,
       });

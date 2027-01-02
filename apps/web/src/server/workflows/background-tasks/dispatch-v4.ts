@@ -1029,7 +1029,54 @@ async function runPurchaseDiscovery(
           ),
         };
     }
-    const runPage = async (cursor: PageJson | null, claim: DirectPageClaim) => {
+    const runPage = async (
+      cursor: PageJson | null,
+      claim: DirectPageClaim,
+    ): Promise<DirectPageResult> => {
+      let targetedFallback = false;
+      if (
+        cursor &&
+        typeof cursor === "object" &&
+        !Array.isArray(cursor) &&
+        cursor.targeted === true
+      ) {
+        if (cursor.mailWanted === true) {
+          const { targeted: _t, mailWanted: _m, ...savedMailCursor } = cursor;
+          const mail = await discoverPurchases(
+            db,
+            { ...savedMailCursor, phase: "pending_emails", mailOnly: true },
+            claim,
+          );
+          if (!mail.done) {
+            return {
+              ...mail,
+              cursor: {
+                ...(mail.cursor &&
+                typeof mail.cursor === "object" &&
+                !Array.isArray(mail.cursor)
+                  ? mail.cursor
+                  : {}),
+                targeted: true,
+                mailWanted: true,
+              },
+            };
+          }
+        }
+        const { runTargetedRepair } =
+          await import("~/server/workflows/targeted-repair");
+        const targeted = await runTargetedRepair(db, claim);
+        if (targeted.fallbackToFull) {
+          // Hints overflowed, a broad write arrived, or a targeted phase hit
+          // its cap/deadline: fall back to the full walk.
+          targetedFallback = true;
+          cursor = null;
+        } else {
+          return {
+            cursor: targeted.more ? { targeted: true } : null,
+            done: !targeted.more,
+          };
+        }
+      }
       const fxCursor =
         cursor &&
         typeof cursor === "object" &&
@@ -1038,6 +1085,16 @@ async function runPurchaseDiscovery(
           ? cursor
           : null;
       if (cursor === null || fxCursor) {
+        // Stamp sweepStartedAt BEFORE fx_snap and receipts run so hints
+        // arriving after those phases are never cleared at sweep end.
+        const sweepStartedAt =
+          typeof fxCursor?.sweepStartedAt === "string"
+            ? fxCursor.sweepStartedAt
+            : new Date().toISOString();
+        const scheduledMorning =
+          typeof fxCursor?.scheduledMorning === "boolean"
+            ? fxCursor.scheduledMorning
+            : owned.scheduled === true && !owned.manual && !targetedFallback;
         const after =
           typeof fxCursor?.after === "string" ? fxCursor.after : null;
         const { next } = await observeDatabasePhase(
@@ -1056,6 +1113,8 @@ async function runPurchaseDiscovery(
             cursor: {
               phase: "fx_snap",
               after: next,
+              sweepStartedAt,
+              scheduledMorning,
               ...(mailWanted && { mailWanted }),
             },
             done: false,
@@ -1066,8 +1125,10 @@ async function runPurchaseDiscovery(
           "retained_classification",
           () => admitRetainedMailClassification(db, claim.fenced),
         );
-        await observeDatabasePhase("purchase_discovery", "receipts", () =>
-          admitReceipts(db),
+        const receiptsAdmitted = await observeDatabasePhase(
+          "purchase_discovery",
+          "receipts",
+          () => admitReceipts(db),
         );
         if (
           await observeDatabasePhase(
@@ -1077,7 +1138,15 @@ async function runPurchaseDiscovery(
           )
         )
           await enqueueBackgroundJob({ version: 4, kind: "push_deliver" });
-        cursor = mailWanted ? { phase: "pending_emails", mailWanted } : null;
+        cursor = {
+          phase: "pending_emails",
+          sweepStartedAt,
+          scheduledMorning,
+          ...(mailWanted && { mailWanted }),
+          ...(receiptsAdmitted > 0
+            ? { morningCatches: { receipts: receiptsAdmitted } }
+            : {}),
+        };
       }
       const page = await discoverPurchases(db, cursor, claim);
       mailWaits = page.mailWaits === true;
@@ -1129,8 +1198,12 @@ function discoveryStepCursor(
   messageCursor: PageJson | null,
   owned: Extract<SweepClaimResult, { status: "owned" }>,
 ): PageJson | null {
-  if (owned.restart)
-    return owned.full ? null : { phase: "pending_emails", mailOnly: true };
+  if (owned.restart) {
+    if (owned.full) return null;
+    if (owned.targeted)
+      return { targeted: true, ...(owned.mail ? { mailWanted: true } : {}) };
+    return { phase: "pending_emails", mailOnly: true };
+  }
   if (
     !messageCursor ||
     typeof messageCursor !== "object" ||
@@ -1138,7 +1211,7 @@ function discoveryStepCursor(
   )
     return messageCursor;
   const { chain: _chain, ...position } = messageCursor;
-  return owned.mail && owned.full
+  return owned.mail && (owned.full || owned.targeted)
     ? { ...position, mailWanted: true }
     : position;
 }
@@ -1264,7 +1337,6 @@ async function runScheduledJob(
             skipZeroWorkNewMail: true,
           });
         }
-        await wakeCloudImageJobs();
         break;
       }
       case "tracking-link-poll":
@@ -1634,15 +1706,20 @@ async function runDerivedDrainJob(
           const [
             { loadDuplicateTypeRegistry },
             { evaluateCapturedDuplicateWrites },
+            { recordTargetedHintsFromDerivedWrites },
           ] = await Promise.all([
             import("~/server/entity-kernel/plugins"),
             import("~/server/generic/duplicates/incremental"),
+            import("~/server/workflows/targeted-repair"),
           ]);
+          const broadTableSet = new Set(broadTables);
           await evaluateCapturedDuplicateWrites(
             db,
             await loadDuplicateTypeRegistry(),
             writes,
+            broadTableSet,
           );
+          await recordTargetedHintsFromDerivedWrites(db, writes, broadTableSet);
         },
       }),
     );

@@ -658,8 +658,9 @@ describe("Shipment retained evidence", () => {
           data,
         }),
       // Constant O(1) across 3 and 16 shipments (includes the 4 app-owned
-      // shipment-identity guard statements replacing the PG triggers).
-      { statements: 24, parameters: 14 },
+      // shipment-identity guard statements replacing the PG triggers and 3
+      // O(1) targeted-repair hint statements).
+      { statements: 27, parameters: 14 },
     );
     const saved = await snapshot(ctx.db);
     expect(saved).toEqual(singles);
