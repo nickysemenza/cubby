@@ -25,8 +25,9 @@ import { heatBucket } from "~/ui/data-ink/heat-scale";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
-  flattenMatrixTree,
+  filterMatrixRows,
   type MatrixTreeNode,
+  toggleMatrixSelection,
 } from "~/ui/data-ink/matrix/matrix-tree";
 import {
   type CrossTabFooterRow,
@@ -334,28 +335,14 @@ export function LocationCategoryMatrix() {
 
   const tree = useMatrixTreeState(treeNodes, { expandRoots: true });
 
-  const queryTerm = search.trim().toLowerCase();
   const rows = useMemo(
     () =>
-      flattenMatrixTree(treeNodes, {
+      filterMatrixRows(treeNodes, {
         expandedIds: tree.expandedIds,
-        expandMatchingAncestors: queryTerm.length > 0,
-        predicate:
-          queryTerm.length > 0 || onlyWithStock
-            ? (node) => {
-                if (
-                  queryTerm &&
-                  !node.data.name.toLowerCase().includes(queryTerm) &&
-                  !node.data.id.toLowerCase().includes(queryTerm)
-                ) {
-                  return false;
-                }
-                if (onlyWithStock) {
-                  return (rollup.locationTotals.get(node.id)?.entries ?? 0) > 0;
-                }
-                return true;
-              }
-            : undefined,
+        query: search,
+        scopeFilter: onlyWithStock
+          ? (node) => (rollup.locationTotals.get(node.id)?.entries ?? 0) > 0
+          : undefined,
         compare: (a, b) => {
           const aMetric = rollup.locationTotals.get(a.id);
           const bMetric = rollup.locationTotals.get(b.id);
@@ -375,7 +362,7 @@ export function LocationCategoryMatrix() {
     [
       treeNodes,
       tree.expandedIds,
-      queryTerm,
+      search,
       onlyWithStock,
       metricMode,
       rollup.locationTotals,
@@ -515,6 +502,7 @@ export function LocationCategoryMatrix() {
               type="button"
               size="xs"
               variant={onlyWithStock ? "default" : "outline"}
+              aria-pressed={onlyWithStock}
               onClick={() => setOnlyWithStock((current) => !current)}
             >
               Only with stock
@@ -546,7 +534,7 @@ export function LocationCategoryMatrix() {
               rows={rows}
               columns={columns}
               valueModeLabel={metricMode === "valuation" ? "$" : "#"}
-              hasActiveFilter={queryTerm.length > 0}
+              hasActiveFilter={search.trim().length > 0}
               getRowExportLabel={(row) => row.data.name}
               leadingColumns={[
                 {
@@ -641,13 +629,7 @@ export function LocationCategoryMatrix() {
               selection={selection}
               onClearSelection={() => setSelection(null)}
               onSelect={(next) =>
-                setSelection((current) =>
-                  current &&
-                  current.rowId === next.rowId &&
-                  current.columnKey === next.columnKey
-                    ? null
-                    : next,
-                )
+                setSelection((current) => toggleMatrixSelection(current, next))
               }
               footer={footer}
               emptyMessage="No locations match the current filter."

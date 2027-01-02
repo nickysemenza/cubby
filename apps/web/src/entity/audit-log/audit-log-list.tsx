@@ -43,6 +43,8 @@ import { AuditRecordRow } from "./audit-log-entry";
 import { foldAuditEntries } from "./audit-log-fold";
 import { CubbyFieldActions } from "./cubby-field-actions";
 
+export type ActivityFilter = ReturnType<typeof useActivityFilter>[0];
+
 export interface AuditLogListOperations {
   list: typeof auditLog.list;
 }
@@ -163,6 +165,11 @@ interface AuditLogListProps {
   operations?: AuditLogListOperations;
   /** Test seam for merge-undo actions rendered on merged audit rows. */
   mergeUndoOperations?: MergeUndoOperations;
+  /** Controlled activity filter state; defaults to internal filter state. */
+  filter?: ActivityFilter;
+  onFilterChange?: (next: ActivityFilter) => void;
+  /** Hide the built-in filter chips when an enclosing toolbar owns filtering. */
+  hideFilterChips?: boolean;
   /** Auth state is an external browser boundary, independent of the log query. */
   session?: AuditLogSession;
 }
@@ -251,6 +258,9 @@ export function AuditLogList({
   limit = 20,
   operations = productionOperations,
   mergeUndoOperations,
+  filter: controlledFilter,
+  onFilterChange,
+  hideFilterChips = false,
   session: suppliedSession,
 }: AuditLogListProps) {
   const authSession = authClient.useSession();
@@ -263,7 +273,12 @@ export function AuditLogList({
     isAuthenticated: hydrated && !!authSession.data?.user,
     isPending: authSession.isPending,
   };
-  const [filter, setFilter] = useActivityFilter();
+  const [internalFilter, setInternalFilter] = useActivityFilter();
+  const filter = controlledFilter ?? internalFilter;
+  const setFilter = (next: ActivityFilter) => {
+    if (controlledFilter === undefined) setInternalFilter(next);
+    onFilterChange?.(next);
+  };
   const [show, setShow] = useRecordActivityShow();
   const query = activityFilterQuery(filter);
   const {
@@ -479,7 +494,7 @@ export function AuditLogList({
 
   return (
     <Stack gap="sm">
-      {record ? (
+      {hideFilterChips ? null : record ? (
         <RecordActivityChips
           show={show}
           onChange={setShow}

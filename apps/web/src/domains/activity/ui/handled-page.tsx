@@ -1,4 +1,5 @@
-import { auditEntitySchema } from "@cubby/schemas/audit";
+import { auditEntitySchema, auditLogActionSchema } from "@cubby/schemas/audit";
+import type { Entity } from "@cubby/schemas/entity";
 import {
   WAYFINDING_DOMAINS,
   WAYFINDING_DOMAIN_PRESENTATION,
@@ -6,18 +7,22 @@ import {
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { OrderScope } from "@cubby/schemas/values/filter";
-import { useState } from "react";
+import type { ColumnFiltersState } from "@tanstack/react-table";
+import { useMemo, useState } from "react";
 
 import {
   useHouseholdPulse,
   useMarkActivitySeen,
 } from "~/domains/home/ui/household-pulse";
+import { useActivityFilter } from "~/entity/audit-log/activity-filter";
 import {
+  type ActivityFilter,
   AuditLogList,
   type AuditLogSession,
 } from "~/entity/audit-log/audit-log-list";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { OrderScopePicker } from "~/entity/components/order-scope-picker";
+import { EntityIcon } from "~/entity/entities";
 import { Page } from "~/entity/page/page";
 import { FindSuggestionsDialog } from "~/entity/suggestions/find-suggestions-dialog";
 import {
@@ -25,10 +30,21 @@ import {
   useRunningSweep,
 } from "~/entity/suggestions/sweep-status";
 import { formatInstant } from "~/lib/date-format";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import {
+  type Filter,
+  type FilterBarField,
+  filterStateToBarFilters,
+} from "~/ui/data-ink/table/filter-bar-core";
+import { DomainDot } from "~/ui/domain/icon-tile";
 import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option-types";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Button } from "~/ui/primitives/button";
-import { Row } from "~/ui/surfaces/row";
+import {
+  domainForEntity,
+  domainWayfinding,
+} from "~/ui/surfaces/domain-wayfinding";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -54,6 +70,73 @@ const WHO_OPTIONS = [
   { value: "cubby", label: "Cubby" },
 ];
 
+const ACTION_OPTIONS = [
+  { value: "create", label: "Created" },
+  { value: "update", label: "Updated" },
+  { value: "delete", label: "Deleted" },
+];
+
+const WRITER_OPTIONS = [
+  { value: "people", label: "People" },
+  { value: "agents", label: "Agents" },
+];
+
+const EMPTY_WRITERS: ActivityFilter["writers"] = new Set();
+
+const ACTION_FIELD: FilterBarField = {
+  key: "action",
+  label: "Action",
+  type: "multiselect",
+  valueType: "enum",
+  options: ACTION_OPTIONS,
+};
+
+const WRITER_FIELD: FilterBarField = {
+  key: "writer",
+  label: "Writer",
+  type: "multiselect",
+  valueType: "enum",
+  options: WRITER_OPTIONS,
+};
+
+const DOMAIN_FIELD: FilterBarField = {
+  key: "domain",
+  label: "Domain",
+  type: "select",
+  valueType: "enum",
+  options: DOMAIN_OPTIONS,
+};
+
+/** Domain-grouped `shelf: "index"` options for a list of entity kinds. */
+export function domainEntityFilterOptions(
+  entities: readonly Entity[],
+): PickerOption[] {
+  return entities.map((entity) => {
+    const domain = domainForEntity(entity);
+    return {
+      value: entity,
+      label: entityRoster[entity].plural,
+      icon: (
+        <EntityIcon entity={entity} className="size-3.5 shrink-0" aria-hidden />
+      ),
+      group: domain
+        ? {
+            id: domain,
+            label: domainWayfinding(domain).label,
+            order: WAYFINDING_DOMAINS.indexOf(domain),
+          }
+        : {
+            id: "other",
+            label: "Records & system",
+            order: WAYFINDING_DOMAINS.length,
+          },
+      groupLeading: domain ? (
+        <DomainDot domain={domain} className="size-1.5" />
+      ) : undefined,
+    };
+  });
+}
+
 /** One receipts log by household day: what people, agents and Cubby changed. */
 export function HandledPage({
   search,
@@ -66,6 +149,7 @@ export function HandledPage({
   session?: AuditLogSession;
 }) {
   const [finding, setFinding] = useState(false);
+  const [activityFilter, setActivityFilter] = useActivityFilter();
   const runningSweep = useRunningSweep(!search.sweep);
   const sweep = search.sweep ?? runningSweep;
   const cubbyOnly = search.status === "automatic";
@@ -73,8 +157,92 @@ export function HandledPage({
   const recordCode = record?.code;
   const orders: OrderScope = search.orders ?? "mine";
   const scopedOrders = recordCode ? undefined : orders;
-  const kinds = kindsOn(search.domain);
+  const kinds = useMemo(() => kindsOn(search.domain), [search.domain]);
   const domainKinds = search.domain ? kinds : undefined;
+  const cubbyFilter = useMemo<ActivityFilter>(
+    () => ({ actions: activityFilter.actions, writers: EMPTY_WRITERS }),
+    [activityFilter.actions],
+  );
+  const filterFields = useMemo<FilterBarField[]>(() => {
+    if (cubbyOnly) return [ACTION_FIELD];
+    return [
+      DOMAIN_FIELD,
+      {
+        key: "entityKind",
+        label: "Record kind",
+        type: "select",
+        valueType: "enum",
+        shelf: "index",
+        omnibarScopeLabel: "Kind",
+        shelfLabel: "Record kinds",
+        allOption: { label: "All records" },
+        options: domainEntityFilterOptions(kinds),
+      },
+      ACTION_FIELD,
+      WRITER_FIELD,
+    ];
+  }, [cubbyOnly, kinds]);
+  const barFilters = useMemo(() => {
+    const columnFilters: ColumnFiltersState = [];
+    if (!cubbyOnly && search.domain) {
+      columnFilters.push({ id: "domain", value: search.domain });
+    }
+    if (!cubbyOnly && search.entityKind) {
+      columnFilters.push({ id: "entityKind", value: search.entityKind });
+    }
+    if (activityFilter.actions.size > 0) {
+      columnFilters.push({
+        id: "action",
+        value: [...activityFilter.actions],
+      });
+    }
+    if (!cubbyOnly && activityFilter.writers.size > 0) {
+      columnFilters.push({
+        id: "writer",
+        value: [...activityFilter.writers],
+      });
+    }
+    return filterStateToBarFilters(columnFilters, filterFields);
+  }, [
+    activityFilter.actions,
+    activityFilter.writers,
+    cubbyOnly,
+    filterFields,
+    search.domain,
+    search.entityKind,
+  ]);
+  const handleFiltersChange = (nextFilters: Filter[]) => {
+    const byField = new Map(
+      nextFilters.map((filter) => [filter.field, filter]),
+    );
+    const nextActions = new Set(
+      (byField.get("action")?.values ?? []).flatMap((value) => {
+        const parsed = auditLogActionSchema.safeParse(value);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    );
+    if (cubbyOnly) {
+      setActivityFilter((previous) => ({ ...previous, actions: nextActions }));
+      return;
+    }
+    const nextDomain = wayfindingDomain.safeParse(
+      byField.get("domain")?.values[0],
+    ).data;
+    const domainChanged = nextDomain !== search.domain;
+    const nextEntityKind = domainChanged
+      ? undefined
+      : auditEntitySchema.safeParse(byField.get("entityKind")?.values[0]).data;
+    if (domainChanged || nextEntityKind !== search.entityKind) {
+      onSearch({ domain: nextDomain, entityKind: nextEntityKind }, true);
+    }
+    const nextWriters = new Set(
+      (byField.get("writer")?.values ?? []).filter(
+        (value): value is "people" | "agents" =>
+          value === "people" || value === "agents",
+      ),
+    );
+    setActivityFilter({ actions: nextActions, writers: nextWriters });
+  };
   const pulse = useHouseholdPulse();
   const fresh =
     pulse.data?.data?.handledDigest.items.reduce(
@@ -131,71 +299,42 @@ export function HandledPage({
             onClear={() => onSearch({ since: undefined }, true)}
           />
         ) : null}
-        <Row gap="sm" align="center" wrap>
-          {recordCode ? null : (
-            <OrderScopePicker
-              value={orders}
-              onValueChange={(next) =>
-                onSearch({ orders: next === "mine" ? undefined : next }, true)
-              }
-            />
-          )}
-          <Picker
-            mode="segmented"
-            label="Changed by"
-            compact
-            options={WHO_OPTIONS}
-            value={cubbyOnly ? "cubby" : "all"}
-            onValueChange={(value) =>
-              onSearch(
-                value === "cubby"
-                  ? { status: "automatic" }
-                  : { status: undefined },
-                true,
-              )
-            }
-          />
-          {cubbyOnly ? null : (
+        <FilterBar
+          fields={filterFields}
+          filters={barFilters}
+          onChange={handleFiltersChange}
+          defaultShelfOpen={false}
+          leadingSlot={
             <>
+              {recordCode ? null : (
+                <OrderScopePicker
+                  value={orders}
+                  onValueChange={(next) =>
+                    onSearch(
+                      { orders: next === "mine" ? undefined : next },
+                      true,
+                    )
+                  }
+                />
+              )}
               <Picker
-                mode="choose"
-                label="Domain"
-                placeholder="All domains"
-                clearable
-                options={DOMAIN_OPTIONS}
-                value={search.domain ?? null}
+                mode="segmented"
+                label="Changed by"
+                compact
+                options={WHO_OPTIONS}
+                value={cubbyOnly ? "cubby" : "all"}
                 onValueChange={(value) =>
                   onSearch(
-                    {
-                      domain: wayfindingDomain.safeParse(value).data,
-                      entityKind: undefined,
-                    },
+                    value === "cubby"
+                      ? { status: "automatic" }
+                      : { status: undefined },
                     true,
                   )
                 }
-                className="w-40"
-              />
-              <Picker
-                mode="choose"
-                label="Record kind"
-                placeholder="All records"
-                clearable
-                options={kinds.map((kind) => ({
-                  value: kind,
-                  label: entityRoster[kind].plural,
-                }))}
-                value={search.entityKind ?? null}
-                onValueChange={(value) =>
-                  onSearch(
-                    { entityKind: auditEntitySchema.safeParse(value).data },
-                    true,
-                  )
-                }
-                className="w-44"
               />
             </>
-          )}
-        </Row>
+          }
+        />
         {cubbyOnly ? (
           <AuditLogList
             cubbyChanges
@@ -204,6 +343,8 @@ export function HandledPage({
             createdAtFrom={search.since}
             showEntityLink
             entityId={recordCode}
+            filter={cubbyFilter}
+            hideFilterChips
             session={session}
           />
         ) : (
@@ -215,6 +356,9 @@ export function HandledPage({
             entityId={recordCode}
             orders={scopedOrders}
             createdAtFrom={search.since}
+            filter={activityFilter}
+            onFilterChange={setActivityFilter}
+            hideFilterChips
             session={session}
           />
         )}

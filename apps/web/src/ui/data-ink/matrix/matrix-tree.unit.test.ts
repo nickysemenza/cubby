@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   collectBranchIds,
+  filterMatrixRows,
   flattenMatrixTree,
   type MatrixTreeNode,
+  toggleMatrixSelection,
 } from "./matrix-tree";
 
 type Item = { name: string; flagged?: boolean };
@@ -113,5 +115,84 @@ describe("flattenMatrixTree", () => {
       "produce",
       "tools",
     ]);
+  });
+});
+
+describe("filterMatrixRows", () => {
+  it("matches by name or id case-insensitively and expands ancestors for queries", () => {
+    const byName = filterMatrixRows(SAMPLE, {
+      expandedIds: new Set(),
+      query: "  veg ",
+    });
+    expect(byName.map((row) => [row.id, row.matched, row.expanded])).toEqual([
+      ["food", false, true],
+      ["produce", false, true],
+      ["veg", true, false],
+    ]);
+
+    const byId = filterMatrixRows(SAMPLE, {
+      expandedIds: new Set(),
+      query: "DRILLS",
+    });
+    expect(byId.map((row) => row.id)).toEqual(["tools", "drills"]);
+  });
+
+  it("applies scopeFilter without auto-expanding ancestors when query is empty", () => {
+    const scoped = filterMatrixRows(SAMPLE, {
+      expandedIds: new Set(),
+      query: "",
+      scopeFilter: (node) => Boolean(node.data.flagged),
+    });
+    expect(scoped.map((row) => [row.id, row.expanded])).toEqual([
+      ["food", false],
+    ]);
+
+    const scopedWithQuery = filterMatrixRows(SAMPLE, {
+      expandedIds: new Set(),
+      query: "produce",
+      scopeFilter: (node) => Boolean(node.data.flagged),
+    });
+    expect(scopedWithQuery).toEqual([]);
+  });
+
+  it("supports custom getName selectors", () => {
+    const custom: MatrixTreeNode<{ label: string }>[] = [
+      { id: "r1", parentId: null, data: { label: "Kitchen" } },
+      { id: "r2", parentId: "r1", data: { label: "Pantry" } },
+    ];
+    const rows = filterMatrixRows(custom, {
+      expandedIds: new Set(),
+      query: "pantry",
+      getName: (node) => node.data.label,
+    });
+    expect(rows.map((row) => row.id)).toEqual(["r1", "r2"]);
+  });
+});
+
+describe("toggleMatrixSelection", () => {
+  it("selects a cell, switches cells, and clears when toggled again", () => {
+    const first = toggleMatrixSelection(null, {
+      rowId: "food",
+      columnKey: "q1",
+    });
+    expect(first).toEqual({ rowId: "food", columnKey: "q1" });
+
+    const switchedCol = toggleMatrixSelection(first, {
+      rowId: "food",
+      columnKey: "q2",
+    });
+    expect(switchedCol).toEqual({ rowId: "food", columnKey: "q2" });
+
+    const switchedRow = toggleMatrixSelection(switchedCol, {
+      rowId: "tools",
+      columnKey: "q2",
+    });
+    expect(switchedRow).toEqual({ rowId: "tools", columnKey: "q2" });
+
+    const cleared = toggleMatrixSelection(switchedRow, {
+      rowId: "tools",
+      columnKey: "q2",
+    });
+    expect(cleared).toBeNull();
   });
 });

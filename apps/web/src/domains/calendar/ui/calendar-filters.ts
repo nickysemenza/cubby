@@ -28,23 +28,45 @@ import {
   calendarMembersFilterCore,
 } from "./calendar-search";
 
-function calendarEntityFilterCores(
+export function withCalendarEntityPrimarySearch<T>(
   queryClient: QueryClient,
   kind: EntityCalendarSourceKind,
-): readonly FilterSpecCore[] {
+  buildPrimary: (primary: {
+    columnId: string;
+    kind: "text";
+    placeholder: string;
+  }) => T,
+  getSpecs: (
+    queryClient: QueryClient,
+    entity: ReturnType<typeof calendarSourceEntity>,
+  ) => readonly T[],
+): readonly T[] {
   const entity = calendarSourceEntity(kind);
   const primary = entityMetadata(queryClient, entity).summary.primarySearch;
   return [
     ...(primary
       ? [
-          {
+          buildPrimary({
             columnId: primary.key,
-            kind: "text" as const,
-          },
+            kind: "text",
+            placeholder: primary.placeholder,
+          }),
         ]
       : []),
-    ...getEntityFilterCores(queryClient, entity),
+    ...getSpecs(queryClient, entity),
   ];
+}
+
+function calendarEntityFilterCores(
+  queryClient: QueryClient,
+  kind: EntityCalendarSourceKind,
+): readonly FilterSpecCore[] {
+  return withCalendarEntityPrimarySearch(
+    queryClient,
+    kind,
+    ({ columnId, kind: specKind }) => ({ columnId, kind: specKind }),
+    getEntityFilterCores,
+  );
 }
 
 export type CalendarFilters = CalendarFiltersInput &

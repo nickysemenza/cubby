@@ -124,4 +124,57 @@ describe("useScopedHotkeys", () => {
     );
     add.mockRestore();
   });
+
+  it("fires Alt chords only when allowAlt is true", () => {
+    mount(`<main><p id="text">hi</p></main>`);
+    const omittedHandler = vi.fn(() => true);
+    const falseHandler = vi.fn(() => true);
+    const altHandler = vi.fn(() => true);
+    renderHook(() => {
+      useScopedHotkeys(omittedHandler);
+      useScopedHotkeys(falseHandler, { allowAlt: false });
+      useScopedHotkeys(altHandler, { allowAlt: true });
+    });
+
+    const shiftAltF = press($("#text"), "F", { altKey: true, shiftKey: true });
+    const altK = press($("#text"), "k", { altKey: true });
+
+    expect(shiftAltF.defaultPrevented).toBe(true);
+    expect(altK.defaultPrevented).toBe(true);
+    expect(omittedHandler).not.toHaveBeenCalled();
+    expect(falseHandler).not.toHaveBeenCalled();
+    expect(altHandler).toHaveBeenCalledTimes(2);
+  });
+
+  it("still suppresses allowAlt chords inside editable fields and unrelated dialogs or modals", () => {
+    mount(
+      `<input id="field" /><div contenteditable="true" id="editable">e</div><div role="dialog" id="dialog"><p id="in-dialog">d</p></div><div aria-modal="true" id="modal"><p id="modal-text">m</p></div><p id="outside">o</p>`,
+    );
+    const handler = vi.fn(() => true);
+    renderHook(() => useScopedHotkeys(handler, { allowAlt: true }));
+
+    expect(
+      press($("#field"), "F", { altKey: true, shiftKey: true })
+        .defaultPrevented,
+    ).toBe(false);
+    expect(press($("#editable"), "k", { altKey: true }).defaultPrevented).toBe(
+      false,
+    );
+    expect(
+      press($("#in-dialog"), "F", { altKey: true, shiftKey: true })
+        .defaultPrevented,
+    ).toBe(false);
+    expect(
+      press($("#outside"), "F", { altKey: true, shiftKey: true })
+        .defaultPrevented,
+    ).toBe(false);
+    expect(handler).not.toHaveBeenCalled();
+
+    $("#modal").remove();
+    expect(
+      press($("#outside"), "F", { altKey: true, shiftKey: true })
+        .defaultPrevented,
+    ).toBe(true);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
 });

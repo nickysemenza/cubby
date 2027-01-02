@@ -321,4 +321,35 @@ describe("AuditLogList", () => {
     fireEvent.click(screen.getByRole("button", { name: "Technical details" }));
     expect(screen.getByText("fdc_id, old_import_key")).toBeVisible();
   });
+
+  it("supports controlled filter state and hides built-in chips when requested", async () => {
+    const inputs: unknown[] = [];
+    const operations: AuditLogListOperations = {
+      list: auditLog.list.withTransport(async ({ input }) => {
+        inputs.push(input);
+        return { entries: [] };
+      }),
+    };
+    render(
+      <AuditLogList
+        operations={operations}
+        session={authenticatedSession}
+        filter={{
+          actions: new Set(["update"]),
+          writers: new Set(["agents"]),
+        }}
+        hideFilterChips
+      />,
+      { wrapper: harness.wrapper },
+    );
+    expect(await screen.findByText("No changes match.")).toBeVisible();
+    expect(screen.queryByRole("group", { name: "Action" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Writer" })).toBeNull();
+    expect(inputs).toContainEqual(
+      expect.objectContaining({
+        action: ["update"],
+        channel: ["mcp", "system"],
+      }),
+    );
+  });
 });

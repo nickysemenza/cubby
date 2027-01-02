@@ -257,7 +257,9 @@ export function FilterToggleShelf({
             }}
             className={cn(
               "relative inline-flex min-h-6 items-center gap-1 rounded-chip border text-xs font-medium outline-none select-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
-              prefixOnly ? "px-1" : "px-1.5",
+              prefixOnly
+                ? "justify-center px-1 pointer-coarse:min-w-11"
+                : "px-1.5",
               shown
                 ? "border-primary bg-link-surface text-foreground-strong"
                 : prefixOnly

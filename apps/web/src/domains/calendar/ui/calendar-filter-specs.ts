@@ -17,6 +17,7 @@ import {
 } from "~/entity/filter-specs";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 
+import { withCalendarEntityPrimarySearch } from "./calendar-filters";
 import {
   CALENDAR_KINDS_FILTER,
   calendarFilterKey,
@@ -28,22 +29,16 @@ export function calendarEntityFilterSpecs(
   queryClient: QueryClient,
   kind: EntityCalendarSourceKind,
 ): readonly FilterSpec[] {
-  const entity = calendarSourceEntity(kind);
-  const primary = entityMetadata(queryClient, entity).summary.primarySearch;
-  return [
-    ...(primary
-      ? [
-          {
-            columnId: primary.key,
-            kind: "text" as const,
-            placeholder: primary.placeholder,
-            label: "Search",
-            icon: "search" as const,
-          },
-        ]
-      : []),
-    ...getEntityFilters(queryClient, entity),
-  ];
+  return withCalendarEntityPrimarySearch(
+    queryClient,
+    kind,
+    (primary) => ({
+      ...primary,
+      label: "Search",
+      icon: "search" as const,
+    }),
+    getEntityFilters,
+  );
 }
 
 /** Namespacing changes addresses and labels, never the source's filter rules. */
@@ -55,7 +50,7 @@ const calendarFilterSpecs = (
     kind: "multiselect",
     label: "Show",
     icon: "kind" as const,
-    placeholder: "Filter by item kind...",
+    placeholder: "Filter by item kind…",
     options: calendarKinds.map((kind) => ({
       value: kind,
       label:

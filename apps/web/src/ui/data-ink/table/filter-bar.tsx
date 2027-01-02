@@ -1646,6 +1646,7 @@ function OmnibarScopeToken({
   shelfOpen,
   armed,
   showHotkey,
+  standalone = false,
   onToggleShelf,
   onClear,
 }: {
@@ -1654,6 +1655,7 @@ function OmnibarScopeToken({
   shelfOpen: boolean;
   armed: boolean;
   showHotkey: boolean;
+  standalone?: boolean;
   onToggleShelf: () => void;
   onClear: () => void;
 }) {
@@ -1668,8 +1670,11 @@ function OmnibarScopeToken({
   return (
     <span
       className={cn(
-        "inline-flex min-h-6 max-w-64 min-w-0 shrink-0 items-stretch overflow-hidden rounded-chip border text-xs max-sm:min-h-8 pointer-coarse:min-h-11",
-        active ? "border-primary bg-sheet" : "border-border bg-sheet",
+        "inline-flex max-w-64 min-w-0 shrink-0 items-stretch overflow-hidden border bg-sheet text-xs pointer-coarse:min-h-11",
+        standalone
+          ? "min-h-(--input-height) rounded-control max-sm:min-h-11"
+          : "min-h-6 rounded-chip max-sm:min-h-8",
+        active ? "border-primary" : "border-border",
         armed && "ring-2 ring-ring",
       )}
     >
@@ -1983,7 +1988,7 @@ export function FilterBar({
     [chipFields],
   );
 
-  const hasOmnibar = Boolean(searchField) || indexFields.length > 0;
+  const hasOmnibar = Boolean(searchField);
   const inlineToggleFields = hasOmnibar ? [] : toggleFields;
   const belowShelfFields = useMemo(
     () =>
@@ -2234,19 +2239,41 @@ export function FilterBar({
       </Popover>
     ) : null;
 
-  const portaledChips = (
-    <ActiveFilterChips
-      filters={filters}
-      fields={fields}
-      panelFields={panelFields}
-      onChange={onChange}
-      searchKey={searchKey}
-      resultCount={resultCount}
-      onEditorChange={onEditorChange}
-      armedChipKey={effectiveArmedKey}
-      excludeSides={excludedSides.size > 0 ? excludedSides : undefined}
+  const activeChipsProps = {
+    filters,
+    fields,
+    panelFields,
+    onChange,
+    searchKey,
+    resultCount,
+    onEditorChange,
+    armedChipKey: effectiveArmedKey,
+    excludeSides: excludedSides.size > 0 ? excludedSides : undefined,
+  };
+
+  const inlineChips =
+    chipsTarget === undefined ? (
+      <ActiveFilterChips
+        {...activeChipsProps}
+        hideAddButton
+        hideResultCount
+        className="flex-initial"
+      />
+    ) : null;
+
+  const scopeTokens = indexFields.map((field, idx) => (
+    <OmnibarScopeToken
+      key={field.key}
+      field={field}
+      filter={filtersByField.get(field.key)}
+      shelfOpen={shelfOpen}
+      armed={effectiveArmedKey === `scope:${field.key}`}
+      showHotkey={hotkeys && idx === 0 && !showOuterShelfToggle}
+      standalone={!hasOmnibar}
+      onToggleShelf={() => setShelfOpen((open) => !open)}
+      onClear={() => clearIncludedSide(field)}
     />
-  );
+  ));
 
   const shelfVisible =
     belowShelfFields.length > 0 &&
@@ -2257,7 +2284,7 @@ export function FilterBar({
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {leadingSlot}
 
-        {hasOmnibar ? (
+        {hasOmnibar && searchField ? (
           <div
             role={searchRoleLabel ? "search" : undefined}
             aria-label={searchRoleLabel}
@@ -2268,69 +2295,38 @@ export function FilterBar({
               aria-hidden
               className="size-3.5 shrink-0 text-muted-foreground"
             />
-
-            {indexFields.map((field, idx) => (
-              <OmnibarScopeToken
-                key={field.key}
-                field={field}
-                filter={filtersByField.get(field.key)}
-                shelfOpen={shelfOpen}
-                armed={effectiveArmedKey === `scope:${field.key}`}
-                showHotkey={hotkeys && idx === 0 && !showOuterShelfToggle}
-                onToggleShelf={() => setShelfOpen((open) => !open)}
-                onClear={() => clearIncludedSide(field)}
-              />
-            ))}
-
-            {chipsTarget === undefined ? (
-              <ActiveFilterChips
-                filters={filters}
-                fields={fields}
-                panelFields={panelFields}
-                onChange={onChange}
-                searchKey={searchKey}
-                resultCount={resultCount}
-                onEditorChange={onEditorChange}
-                armedChipKey={effectiveArmedKey}
-                excludeSides={
-                  excludedSides.size > 0 ? excludedSides : undefined
-                }
-                hideAddButton
-                hideResultCount
-                className="flex-initial"
-              />
-            ) : null}
-
-            {searchField ? (
-              <FilterBarSearchInput
-                inputRef={searchInputRef}
-                field={searchField}
-                placeholder={searchPlaceholder}
-                value={currentSearchText}
-                committedValue={searchValue}
-                submitMode={searchSubmitMode}
-                hotkeys={hotkeys}
-                removableChips={removableChips}
-                armedChipKey={armedChipKey}
-                effectiveArmedKey={effectiveArmedKey}
-                panelOpen={panel !== null}
-                shelfOpen={shelfOpen}
-                shelfPinned={shelfPinned}
-                hasCollapsibleShelf={hasCollapsibleShelf}
-                onClearArmedChip={() => setArmedChipKey(null)}
-                onArmChip={(key) => setArmedChipKey(key)}
-                onChangeText={(next) => {
-                  if (searchSubmitMode === "submit") setSearchDraft(next);
-                  else setValues(searchField, [next]);
-                }}
-                onSubmit={handleSubmitSearch}
-                onClear={handleClearSearch}
-                onClosePanel={() => setPanel(null)}
-                onCloseShelf={() => setShelfOpen(false)}
-              />
-            ) : null}
+            {scopeTokens}
+            {inlineChips}
+            <FilterBarSearchInput
+              inputRef={searchInputRef}
+              field={searchField}
+              placeholder={searchPlaceholder}
+              value={currentSearchText}
+              committedValue={searchValue}
+              submitMode={searchSubmitMode}
+              hotkeys={hotkeys}
+              removableChips={removableChips}
+              armedChipKey={armedChipKey}
+              effectiveArmedKey={effectiveArmedKey}
+              panelOpen={panel !== null}
+              shelfOpen={shelfOpen}
+              shelfPinned={shelfPinned}
+              hasCollapsibleShelf={hasCollapsibleShelf}
+              onClearArmedChip={() => setArmedChipKey(null)}
+              onArmChip={(key) => setArmedChipKey(key)}
+              onChangeText={(next) => {
+                if (searchSubmitMode === "submit") setSearchDraft(next);
+                else setValues(searchField, [next]);
+              }}
+              onSubmit={handleSubmitSearch}
+              onClear={handleClearSearch}
+              onClosePanel={() => setPanel(null)}
+              onCloseShelf={() => setShelfOpen(false)}
+            />
           </div>
-        ) : null}
+        ) : (
+          scopeTokens
+        )}
 
         {inlineToggleFields.map((field) => (
           <FilterToggleShelf
@@ -2367,7 +2363,7 @@ export function FilterBar({
 
         {filterPopoverButton}
 
-        {!hasOmnibar && chipsTarget === undefined ? portaledChips : null}
+        {!hasOmnibar ? inlineChips : null}
 
         {hasAnyActive ? (
           <button
@@ -2394,7 +2390,9 @@ export function FilterBar({
         />
       ) : null}
 
-      {chipsTarget ? createPortal(portaledChips, chipsTarget) : null}
+      {chipsTarget
+        ? createPortal(<ActiveFilterChips {...activeChipsProps} />, chipsTarget)
+        : null}
     </div>
   );
 }

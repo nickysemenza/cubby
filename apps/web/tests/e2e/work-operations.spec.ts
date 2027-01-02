@@ -78,9 +78,9 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
 
   await page.setViewportSize({ width: 1440, height: 1100 });
   await gotoAuthenticatedPage(page, "/work?tab=decide");
-  await expect(page.getByRole("combobox", { name: "State" })).toContainText(
-    "Decisions",
-  );
+  await expect(
+    page.getByRole("button", { name: "State: Decisions" }),
+  ).toBeVisible();
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
   await gotoAuthenticatedPage(page, "/system/background");

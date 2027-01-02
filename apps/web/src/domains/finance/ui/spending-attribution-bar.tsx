@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/ledger-party";
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
 import { cn } from "cn";
+import type { KeyboardEvent, MouseEvent } from "react";
 
 import { formatPlotValue } from "~/domains/plot/ui/plot-format";
 import { seriesDisplayLabel } from "~/domains/plot/ui/plot-legend";
@@ -165,6 +166,19 @@ interface PermutationPreset {
   label: string;
   keys: string[];
   effective?: boolean;
+}
+
+function partySelectButtonProps(onSelect: (solo: boolean) => void) {
+  return {
+    "aria-keyshortcuts": "Alt+Enter",
+    onClick: (event: MouseEvent<HTMLButtonElement>) => onSelect(event.altKey),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (event.altKey && event.key === "Enter") {
+        event.preventDefault();
+        if (!event.repeat) onSelect(true);
+      }
+    },
+  };
 }
 
 function buildPermutationPresets(
@@ -337,14 +351,9 @@ export function SpendingAttributionBar({
               key={party.key}
               type="button"
               aria-pressed={active}
-              aria-keyshortcuts="Alt+Enter"
-              onClick={(e) => handlePartyClick(party, e.altKey)}
-              onKeyDown={(e) => {
-                if (e.altKey && e.key === "Enter") {
-                  e.preventDefault();
-                  if (!e.repeat) handlePartyClick(party, true);
-                }
-              }}
+              {...partySelectButtonProps((solo) =>
+                handlePartyClick(party, solo),
+              )}
               title={
                 isSplitHousehold
                   ? `${party.label} is split evenly across members · click to return to raw ${party.label}`
@@ -386,7 +395,8 @@ export function SpendingAttributionBar({
                 <Button
                   size="xs"
                   variant="ghost"
-                  className="h-7 gap-1 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
+                  mobileSize="compact"
+                  className="min-h-7 gap-1 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:min-h-11"
                 >
                   <span>Permutations</span>
                   <ChevronDownIcon className="size-3" aria-hidden="true" />
@@ -481,7 +491,7 @@ export function SpendingAttributionRibbon({
             <button
               key={party.key}
               type="button"
-              onClick={(e) => onSelectParty(party, e.altKey)}
+              {...partySelectButtonProps((solo) => onSelectParty(party, solo))}
               aria-label={segmentLabel}
               title={segmentLabel}
               className="h-full transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -502,7 +512,7 @@ export function SpendingAttributionRibbon({
             <button
               key={party.key}
               type="button"
-              onClick={(e) => onSelectParty(party, e.altKey)}
+              {...partySelectButtonProps((solo) => onSelectParty(party, solo))}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-xs transition-opacity hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                 !active && "opacity-45",

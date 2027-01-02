@@ -14,7 +14,7 @@ import {
   type HierarchicalSheetColumn,
 } from "~/ui/data-ink/matrix/hierarchical-sheet";
 import {
-  flattenMatrixTree,
+  filterMatrixRows,
   type FlattenedMatrixRow,
   type MatrixTreeNode,
 } from "~/ui/data-ink/matrix/matrix-tree";
@@ -130,24 +130,31 @@ function UnifiedCategoryTreeSheet() {
       isSpendingDescendant,
     } = workspace;
 
+    const makeProductTreeNode = (
+      cat: ProductCategoryRow,
+      parentId: string | null,
+    ): MatrixTreeNode<UnifiedCategoryNodeData> => {
+      const metrics = productSubtreeMetrics.get(cat.id);
+      return {
+        id: cat.id,
+        parentId,
+        data: {
+          kind: "product",
+          record: cat,
+          products: fieldValueOf(cat.fields.productCount) ?? 0,
+          expenses: metrics?.count ?? 0,
+          netCents: metrics?.netCents ?? 0,
+          unpricedCount: metrics?.unpricedCount ?? 0,
+          hasGap: hasProductGap(cat),
+          hasDivergence: hasSpendDivergence(cat.id),
+        },
+      };
+    };
+
     if (axis === "item-first") {
-      return productRows.map((cat) => {
-        const metrics = productSubtreeMetrics.get(cat.id);
-        return {
-          id: cat.id,
-          parentId: cat.parentId ?? null,
-          data: {
-            kind: "product",
-            record: cat,
-            products: fieldValueOf(cat.fields.productCount) ?? 0,
-            expenses: metrics?.count ?? 0,
-            netCents: metrics?.netCents ?? 0,
-            unpricedCount: metrics?.unpricedCount ?? 0,
-            hasGap: hasProductGap(cat),
-            hasDivergence: hasSpendDivergence(cat.id),
-          },
-        };
-      });
+      return productRows.map((cat) =>
+        makeProductTreeNode(cat, cat.parentId ?? null),
+      );
     }
 
     const result: MatrixTreeNode<UnifiedCategoryNodeData>[] = [];
@@ -182,7 +189,6 @@ function UnifiedCategoryTreeSheet() {
     const unmappedCats: ProductCategoryRow[] = [];
     for (const cat of productRows) {
       const effSpcId = cat.spendingCategoryMapping?.category?.id ?? null;
-      const metrics = productSubtreeMetrics.get(cat.id);
       if (!effSpcId) {
         unmappedCats.push(cat);
         continue;
@@ -195,20 +201,7 @@ function UnifiedCategoryTreeSheet() {
       const attachedParent =
         parentCat && parentEffSpcId === effSpcId ? parentCat.id : effSpcId;
 
-      result.push({
-        id: cat.id,
-        parentId: attachedParent,
-        data: {
-          kind: "product",
-          record: cat,
-          products: fieldValueOf(cat.fields.productCount) ?? 0,
-          expenses: metrics?.count ?? 0,
-          netCents: metrics?.netCents ?? 0,
-          unpricedCount: metrics?.unpricedCount ?? 0,
-          hasGap: hasProductGap(cat),
-          hasDivergence: hasSpendDivergence(cat.id),
-        },
-      });
+      result.push(makeProductTreeNode(cat, attachedParent));
     }
 
     if (unmappedCats.length > 0) {
@@ -240,25 +233,11 @@ function UnifiedCategoryTreeSheet() {
 
       const unmappedIds = new Set(unmappedCats.map((cat) => cat.id));
       for (const cat of unmappedCats) {
-        const metrics = productSubtreeMetrics.get(cat.id);
         const parentId =
           cat.parentId && unmappedIds.has(cat.parentId)
             ? cat.parentId
             : UNMAPPED_BUCKET_ID;
-        result.push({
-          id: cat.id,
-          parentId,
-          data: {
-            kind: "product",
-            record: cat,
-            products: fieldValueOf(cat.fields.productCount) ?? 0,
-            expenses: metrics?.count ?? 0,
-            netCents: metrics?.netCents ?? 0,
-            unpricedCount: metrics?.unpricedCount ?? 0,
-            hasGap: hasProductGap(cat),
-            hasDivergence: hasSpendDivergence(cat.id),
-          },
-        });
+        result.push(makeProductTreeNode(cat, parentId));
       }
     }
 
@@ -289,34 +268,28 @@ function UnifiedCategoryTreeSheet() {
 
   const tree = useMatrixTreeState(nodes);
 
-  const queryTerm = search.trim().toLowerCase();
-  const hasActiveFilter = queryTerm.length > 0 || filter !== "all";
-
   const rows = useMemo(
     () =>
-      flattenMatrixTree(nodes, {
+      filterMatrixRows(nodes, {
         expandedIds: tree.expandedIds,
-        expandMatchingAncestors: queryTerm.length > 0,
-        predicate: hasActiveFilter
-          ? (node) => {
-              const name =
-                node.data.kind === "unmapped-bucket"
-                  ? node.data.name
-                  : node.data.record.name;
-              if (
-                queryTerm &&
-                !name.toLowerCase().includes(queryTerm) &&
-                !node.id.toLowerCase().includes(queryTerm)
-              ) {
-                return false;
-              }
-              if (filter === "overrides") {
-                return node.data.kind === "product" && node.data.hasDivergence;
-              }
-              if (filter === "gaps") {
-                return node.data.kind !== "unmapped-bucket" && node.data.hasGap;
-              }
-              if (filter === "empty") {
+        query: search,
+        getName: (node) =>
+          node.data.kind === "unmapped-bucket"
+            ? node.data.name
+            : node.data.record.name,
+        scopeFilter:
+          filter !== "all"
+            ? (node) => {
+                if (filter === "overrides") {
+                  return (
+                    node.data.kind === "product" && node.data.hasDivergence
+                  );
+                }
+                if (filter === "gaps") {
+                  return (
+                    node.data.kind !== "unmapped-bucket" && node.data.hasGap
+                  );
+                }
                 return (
                   node.data.kind !== "unmapped-bucket" &&
                   (node.data.kind !== "spending" ||
@@ -325,9 +298,7 @@ function UnifiedCategoryTreeSheet() {
                   node.data.expenses === 0
                 );
               }
-              return true;
-            }
-          : undefined,
+            : undefined,
         compare: (a, b) => {
           // Keep Spending categories before Item categories under the same parent,
           // and keep the Unmapped bucket at the bottom of roots.
@@ -347,14 +318,7 @@ function UnifiedCategoryTreeSheet() {
           return aName.localeCompare(bName);
         },
       }),
-    [
-      nodes,
-      tree.expandedIds,
-      hasActiveFilter,
-      queryTerm,
-      filter,
-      workspace.spendingRollupReady,
-    ],
+    [nodes, tree.expandedIds, search, filter, workspace.spendingRollupReady],
   );
 
   const openDrawer = (rowId: string, tab: LinkedRecordsTab) => {
@@ -554,46 +518,34 @@ function UnifiedCategoryTreeSheet() {
           type="button"
           size="xs"
           variant={filter === "all" ? "default" : "outline"}
+          aria-pressed={filter === "all"}
           onClick={() => setFilter("all")}
         >
           All
         </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant={filter === "overrides" ? "default" : "outline"}
-          onClick={() => {
-            const next = filter === "overrides" ? "all" : "overrides";
-            setFilter(next);
-            if (next !== "all") tree.expandAll();
-          }}
-        >
-          Spend overrides ({formatCount(filterCounts.overrides)})
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant={filter === "gaps" ? "default" : "outline"}
-          onClick={() => {
-            const next = filter === "gaps" ? "all" : "gaps";
-            setFilter(next);
-            if (next !== "all") tree.expandAll();
-          }}
-        >
-          Policy &amp; map gaps ({formatCount(filterCounts.gaps)})
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant={filter === "empty" ? "default" : "outline"}
-          onClick={() => {
-            const next = filter === "empty" ? "all" : "empty";
-            setFilter(next);
-            if (next !== "all") tree.expandAll();
-          }}
-        >
-          Empty ({formatCount(filterCounts.empty)})
-        </Button>
+        {(
+          [
+            ["overrides", "Spend overrides", filterCounts.overrides],
+            ["gaps", "Policy & map gaps", filterCounts.gaps],
+            ["empty", "Empty", filterCounts.empty],
+          ] as const
+        ).map(([mode, label, count]) => (
+          <Button
+            key={mode}
+            type="button"
+            size="xs"
+            variant={filter === mode ? "default" : "outline"}
+            aria-pressed={filter === mode}
+            className="tabular-nums"
+            onClick={() => {
+              const next = filter === mode ? "all" : mode;
+              setFilter(next);
+              if (next !== "all") tree.expandAll();
+            }}
+          >
+            {label} ({formatCount(count)})
+          </Button>
+        ))}
       </div>
 
       {workspace.error && <QueryError query={workspace} />}

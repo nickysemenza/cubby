@@ -656,6 +656,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
                 type="button"
                 aria-pressed={filterActive}
                 onClick={() => setInventoryOnly((value) => !value)}
+                className="tabular-nums"
               >
                 In inventory ({inventoryCount})
               </Button>
@@ -1546,24 +1547,15 @@ function SearchRow({
         </span>
         <div className="pointer-events-none relative z-10 min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
-            <Link
-              {...getSearchResultRoute(item)}
-              onClick={() => onOpen(item.id)}
-              onPointerEnter={(event) => {
-                if (event.pointerType !== "touch") onPrefetch(previewRow);
-              }}
-              onPointerLeave={(event) => {
-                if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
-              }}
-              onFocus={() => {
-                onSelect(item.id);
-                onPrefetch(previewRow);
-              }}
-              onBlur={() => onPrefetchEnd(previewRow)}
-              className="pointer-events-auto inline-block min-w-0 truncate text-sm font-medium text-foreground hover:text-primary"
-            >
-              <HighlightMatch text={item.title} terms={queryTerms} />
-            </Link>
+            <SearchResultTitleLink
+              item={item}
+              previewRow={previewRow}
+              queryTerms={queryTerms}
+              onSelect={onSelect}
+              onOpen={onOpen}
+              onPrefetch={onPrefetch}
+              onPrefetchEnd={onPrefetchEnd}
+            />
             {foldLabel ? (
               <button
                 type="button"
@@ -1616,6 +1608,45 @@ function SearchRow({
         </ProductFamilyRegion>
       ) : null}
     </div>
+  );
+}
+
+function SearchResultTitleLink({
+  item,
+  previewRow,
+  queryTerms,
+  onSelect,
+  onOpen,
+  onPrefetch,
+  onPrefetchEnd,
+}: {
+  item: SearchResultGroup["primary"];
+  previewRow: SearchPreviewRow;
+  queryTerms: readonly string[];
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
+  onPrefetch: SearchPreviewHandler;
+  onPrefetchEnd: SearchPreviewHandler;
+}) {
+  return (
+    <Link
+      {...getSearchResultRoute(item)}
+      onClick={() => onOpen(item.id)}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== "touch") onPrefetch(previewRow);
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
+      }}
+      onFocus={() => {
+        onSelect(item.id);
+        onPrefetch(previewRow);
+      }}
+      onBlur={() => onPrefetchEnd(previewRow)}
+      className="pointer-events-auto inline-block min-w-0 truncate text-sm font-medium text-foreground hover:text-primary"
+    >
+      <HighlightMatch text={item.title} terms={queryTerms} />
+    </Link>
   );
 }
 
@@ -1763,24 +1794,15 @@ function ProductSearchRow({
         </span>
         <div className="pointer-events-none relative z-10 min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
-            <Link
-              {...getSearchResultRoute(group.primary)}
-              onClick={() => onOpen(group.primary.id)}
-              onPointerEnter={(event) => {
-                if (event.pointerType !== "touch") onPrefetch(previewRow);
-              }}
-              onPointerLeave={(event) => {
-                if (event.pointerType !== "touch") onPrefetchEnd(previewRow);
-              }}
-              onFocus={() => {
-                onSelect(group.primary.id);
-                onPrefetch(previewRow);
-              }}
-              onBlur={() => onPrefetchEnd(previewRow)}
-              className="pointer-events-auto inline-block min-w-0 truncate text-sm font-medium text-foreground hover:text-primary"
-            >
-              <HighlightMatch text={group.primary.title} terms={queryTerms} />
-            </Link>
+            <SearchResultTitleLink
+              item={group.primary}
+              previewRow={previewRow}
+              queryTerms={queryTerms}
+              onSelect={onSelect}
+              onOpen={onOpen}
+              onPrefetch={onPrefetch}
+              onPrefetchEnd={onPrefetchEnd}
+            />
             {foldLabel ? (
               <button
                 type="button"

@@ -86,13 +86,12 @@ export function flattenMatrixTree<T>(
 
   const parents = matrixParents(nodes);
   const childrenByParent = new Map<string | null, MatrixTreeNode<T>[]>();
-  const pushChild = (parentId: string | null, node: MatrixTreeNode<T>) => {
-    const list = childrenByParent.get(parentId);
-    if (list) list.push(node);
+  for (const node of nodes) {
+    const parentId = parents.get(node.id) ?? null;
+    const siblings = childrenByParent.get(parentId);
+    if (siblings) siblings.push(node);
     else childrenByParent.set(parentId, [node]);
-  };
-
-  for (const node of nodes) pushChild(parents.get(node.id) ?? null, node);
+  }
 
   if (compare) {
     for (const siblings of childrenByParent.values()) {
@@ -175,4 +174,79 @@ export function collectBranchIds<T>(
     if (parent !== null) branches.add(parent);
   }
   return [...branches];
+}
+
+interface FilterMatrixRowsOptions<T> {
+  expandedIds: ReadonlySet<string>;
+  /** Raw search string; trimmed and matched case-insensitively against node name and id. */
+  query?: string;
+  getName?: (node: MatrixTreeNode<T>) => string;
+  /** Optional standing scope filter; keeps branches collapsible unless `query` is active. */
+  scopeFilter?: (node: MatrixTreeNode<T>) => boolean;
+  /** Sibling comparator within each parent. */
+  compare?: (a: MatrixTreeNode<T>, b: MatrixTreeNode<T>) => number;
+}
+
+/**
+ * Flatten a matrix tree with optional text search (auto-expanding matching
+ * ancestors) and an optional standing scope filter (preserving collapsibility).
+ */
+export function filterMatrixRows<T extends { name: string }>(
+  nodes: readonly MatrixTreeNode<T>[],
+  options: FilterMatrixRowsOptions<T>,
+): FlattenedMatrixRow<T>[];
+export function filterMatrixRows<T>(
+  nodes: readonly MatrixTreeNode<T>[],
+  options: FilterMatrixRowsOptions<T> & {
+    getName: (node: MatrixTreeNode<T>) => string;
+  },
+): FlattenedMatrixRow<T>[];
+export function filterMatrixRows<T>(
+  nodes: readonly MatrixTreeNode<T>[],
+  options: FilterMatrixRowsOptions<T>,
+): FlattenedMatrixRow<T>[] {
+  const { expandedIds, query = "", getName, scopeFilter, compare } = options;
+  const queryTerm = query.trim().toLowerCase();
+  const hasQuery = queryTerm.length > 0;
+  const resolveName = (node: MatrixTreeNode<T>): string =>
+    getName
+      ? getName(node)
+      : typeof node.data === "object" &&
+          node.data !== null &&
+          "name" in node.data &&
+          typeof node.data.name === "string"
+        ? node.data.name
+        : "";
+  return flattenMatrixTree(nodes, {
+    expandedIds,
+    expandMatchingAncestors: hasQuery,
+    predicate:
+      hasQuery || scopeFilter
+        ? (node) => {
+            if (
+              hasQuery &&
+              !resolveName(node).toLowerCase().includes(queryTerm) &&
+              !node.id.toLowerCase().includes(queryTerm)
+            ) {
+              return false;
+            }
+            return scopeFilter ? scopeFilter(node) : true;
+          }
+        : undefined,
+    compare,
+  });
+}
+
+/**
+ * Toggle a matrix selection: clicking the active cell/row/column clears it,
+ * otherwise replaces it with `next`.
+ */
+export function toggleMatrixSelection<
+  T extends { rowId: string | null; columnKey: string | null },
+>(current: T | null, next: T): T | null {
+  return current &&
+    current.rowId === next.rowId &&
+    current.columnKey === next.columnKey
+    ? null
+    : next;
 }
