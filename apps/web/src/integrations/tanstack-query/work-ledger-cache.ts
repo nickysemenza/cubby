@@ -77,8 +77,11 @@ function updateRows(
       // Rows beyond the loaded window will arrive through the next cursor.
       let end = start;
       if (boundary) {
-        while (sorted[end] && comparePosition(sorted[end].at, boundary) <= 0)
+        let entry = sorted[end];
+        while (entry && comparePosition(entry.at, boundary) <= 0) {
           end++;
+          entry = sorted[end];
+        }
       } else if (page === last) end = sorted.length;
       const items = sorted.slice(start, end).map(({ row }) => row);
       start = end;
