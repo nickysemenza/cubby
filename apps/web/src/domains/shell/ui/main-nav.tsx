@@ -37,26 +37,29 @@ export function MainNav({ onSearchClick }: { onSearchClick: () => void }) {
         </Link>
       </nav>
       <Row align="center" gap="sm" className="ml-auto shrink-0">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onSearchClick}
-          onPointerEnter={preloadCommandMenu}
-          onFocus={preloadCommandMenu}
-          onTouchStart={preloadCommandMenu}
-          className="hidden h-8 px-2 md:flex"
-          title="Search"
-        >
-          <SearchIcon className="size-3.5" />
-          <span className="sr-only">Search</span>
-        </Button>
+        {authed && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onSearchClick}
+            onPointerEnter={preloadCommandMenu}
+            onFocus={preloadCommandMenu}
+            onTouchStart={preloadCommandMenu}
+            className="hidden h-8 px-2 md:flex"
+            aria-keyshortcuts="Meta+K Control+K"
+            title="Search"
+          >
+            <SearchIcon className="size-3.5" />
+            <span className="sr-only">Search</span>
+          </Button>
+        )}
         {!authed && (
           <Link
             to="/auth/$authView"
             params={{ authView: "sign-in" }}
             className="inline-flex min-h-11 items-center rounded-full px-2 text-sm font-medium text-foreground-strong transition-colors hover:bg-fill-2 md:min-h-8"
           >
-            Sign In
+            Sign in
           </Link>
         )}
       </Row>

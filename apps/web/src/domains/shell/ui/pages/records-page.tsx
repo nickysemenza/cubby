@@ -143,24 +143,43 @@ export function RecordsPage() {
                   id={`${headingId}-${topic.id}`}
                   className="flex h-7 items-center gap-2 px-2 text-sm font-semibold text-foreground-strong"
                 >
-                  {topic.domain && (
-                    <DomainDot domain={topic.domain} className="size-[7px]" />
-                  )}
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex size-5 shrink-0 items-center justify-center"
+                  >
+                    {topic.domain ? (
+                      <DomainDot domain={topic.domain} />
+                    ) : (
+                      <span className="size-2 rounded-full bg-muted-foreground" />
+                    )}
+                  </span>
                   {topic.label}
                 </h2>
                 <ul>
                   {topic.lists.map(({ item, actions }) => (
-                    <li key={String(item.to)} className="flex items-center">
-                      <PageRow item={item} countFor={countFor} />
-                      {actions.map((action) => (
-                        <Link
-                          key={String(action.to)}
-                          {...navItemLinkProps(action, false)}
-                          className="flex min-h-11 shrink-0 items-center px-2 text-xs text-link hover:underline md:min-h-8"
-                        >
-                          {action.label}
-                        </Link>
-                      ))}
+                    <li key={String(item.to)}>
+                      <div className="flex items-center">
+                        <PageRow item={item} countFor={countFor} />
+                      </div>
+                      {actions.length > 0 && (
+                        <div className="flex items-center gap-2 px-2">
+                          <span
+                            aria-hidden="true"
+                            className="size-5 shrink-0"
+                          />
+                          <div className="flex flex-wrap items-center gap-x-3">
+                            {actions.map((action) => (
+                              <Link
+                                key={String(action.to)}
+                                {...navItemLinkProps(action, false)}
+                                className="inline-flex min-h-11 items-center text-xs text-link hover:underline md:min-h-7"
+                              >
+                                {action.label}
+                              </Link>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>

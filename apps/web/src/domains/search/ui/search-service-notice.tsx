@@ -25,7 +25,7 @@ export function SearchServiceNotice({
   if (!visible) return null;
   if (error instanceof SearchDeadlineError) {
     return (
-      <output className="flex items-center justify-between gap-2 rounded-sm border border-border/80 px-3 py-2 text-xs">
+      <output className="flex items-center justify-between gap-2 border-0 bg-transparent px-0 py-1 text-xs">
         <span>
           {title} did not finish within {SEARCH_DEADLINE_LABEL}. Results are
           incomplete.
@@ -45,7 +45,7 @@ export function SearchServiceNotice({
   }
   if (status === "unavailable") {
     return (
-      <div className="rounded-sm border border-border/80 bg-muted/20 px-3 py-2">
+      <div className="border-0 bg-transparent px-0 py-1">
         <Row align="center" justify="between" gap="sm">
           <Description size="xs">
             {title} is temporarily unavailable

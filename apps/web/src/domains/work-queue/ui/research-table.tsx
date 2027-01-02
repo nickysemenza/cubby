@@ -370,7 +370,7 @@ export function ResearchTable({
       aria-label="Research records"
       role="table"
       className="research-table"
-      containerClassName="rounded-xl border border-hairline bg-card"
+      containerClassName="rounded-sheet border border-hairline bg-card"
     >
       <TableHeader role="rowgroup">
         <TableRow role="row">
@@ -450,7 +450,7 @@ export function ResearchTable({
                   {row.score === null ? (
                     <span className="text-muted-foreground">Not assessed</span>
                   ) : (
-                    <span className="font-mono">
+                    <span className="font-mono tabular-nums">
                       {row.score}
                       <span className="text-muted-foreground"> / 100</span>
                     </span>

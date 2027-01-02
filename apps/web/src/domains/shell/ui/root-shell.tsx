@@ -66,7 +66,9 @@ function RootShell() {
     select: (state) => state.location.pathname,
   });
   const nativeAuth =
-    Boolean(nativeWorkspaceParam) && pathname.startsWith("/auth/");
+    Boolean(nativeWorkspaceParam) &&
+    pathname.startsWith("/auth/") &&
+    pathname !== "/auth/native";
   const nativeWorkspace =
     nativeAuth || isNativeWorkspacePage(pathname, nativeWorkspaceParam);
   const buildMetadata = rootRoute.useLoaderData();
@@ -142,7 +144,16 @@ function RootShell() {
               className="w-full min-w-0 [--app-chrome-bottom:0px] [--app-chrome-top:0px]"
             >
               <NativeWorkspaceBridge />
-              {!nativeAuth && routeContent}
+              {nativeAuth ? (
+                <div className="flex min-h-dvh flex-col items-center justify-center gap-2 px-4 py-8 text-center">
+                  <h1 className="heading-page">Sign in required</h1>
+                  <p className="text-sm text-muted-foreground">
+                    Waiting for Cubby to continue sign-in…
+                  </p>
+                </div>
+              ) : (
+                routeContent
+              )}
             </main>
           ) : workspace ? (
             <AuthenticatedAppShell
@@ -319,7 +330,7 @@ function NavigationProgress() {
       className="absolute inset-x-0 bottom-0 h-0.5 overflow-hidden"
     >
       {visible && (
-        <div className="h-full w-2/5 animate-[progress-travel_1.5s_linear_infinite] bg-primary motion-reduce:animate-none" />
+        <div className="progress-indeterminate h-full w-2/5 bg-primary" />
       )}
     </div>
   );

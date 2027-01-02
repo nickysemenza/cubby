@@ -349,7 +349,7 @@ export function SourceSyncCard({
   return (
     <section
       aria-label={`${name} sync`}
-      className="@container/sync overflow-hidden rounded-sheet border border-border/70 bg-well/30"
+      className="@container/sync overflow-hidden rounded-well bg-well/50"
     >
       <div
         aria-hidden

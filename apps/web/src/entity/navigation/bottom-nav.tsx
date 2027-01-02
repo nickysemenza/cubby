@@ -38,7 +38,7 @@ function BottomNavItem({
       className={cn(
         // A quiet Field Guide tab: cobalt identifies the current route;
         // color never substitutes for the visible label or aria-current state.
-        "relative flex min-h-[48px] min-w-[48px] flex-1 flex-col items-center justify-center gap-1 transition-colors active:bg-muted/60",
+        "relative flex min-h-12 min-w-12 flex-1 flex-col items-center justify-center gap-1 transition-colors active:bg-muted/60",
         active
           ? "text-primary before:absolute before:inset-x-2 before:top-0 before:h-0.5 before:bg-primary"
           : "text-muted-foreground hover:text-foreground",
@@ -112,7 +112,9 @@ export function BottomNav({
             {publicNavItems.map((item) => (
               <BottomNavItem
                 key={item.to}
-                item={item}
+                item={
+                  item.to === "/" && !authed ? { ...item, label: "Home" } : item
+                }
                 active={
                   pathname === item.to || pathname.startsWith(`${item.to}/`)
                 }

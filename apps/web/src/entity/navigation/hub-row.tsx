@@ -2,6 +2,10 @@ import { Link, type LinkProps, useRouterState } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import {
+  OVERFLOW_FADE_X,
+  useOverflowFade,
+} from "~/lib/hooks/use-overflow-fade";
 import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 import type { Icon } from "~/ui/icon";
 
@@ -39,11 +43,15 @@ function RouteTabs({
     current.label,
     { scrollActiveIntoView: true },
   );
+  useOverflowFade(containerRef);
   return (
     <nav
       aria-label={label}
       ref={containerRef}
-      className="relative flex min-w-0 [scrollbar-width:none] items-stretch gap-1 overflow-x-auto overscroll-x-contain"
+      className={cn(
+        "relative flex min-w-0 [scrollbar-width:none] items-stretch gap-1 overflow-x-auto overscroll-x-contain",
+        OVERFLOW_FADE_X,
+      )}
     >
       {tabs.map((tab) => {
         const active = tab.label === current.label;

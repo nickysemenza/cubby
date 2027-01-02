@@ -61,7 +61,7 @@ function InspectorChildButton({
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+      className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-well px-2.5 py-1.5 text-left text-xs hover:bg-accent"
     >
       {leading}
       <div className="min-w-0 flex-1">
@@ -270,7 +270,7 @@ export function SearchInspectorPane({
         )}
 
         {showMatchCallout ? (
-          <div className="rounded-sm border border-border/80 bg-background/80 px-2.5 py-2 text-xs">
+          <div className="rounded-sm border border-border/80 bg-well px-2.5 py-2 text-xs">
             <div className="text-2xs font-medium text-muted-foreground">
               {getSearchMatchText(matchHit)}
             </div>
@@ -313,7 +313,7 @@ export function SearchInspectorPane({
                   key={sibling.primary.id}
                   type="button"
                   onClick={() => onSelect(sibling.primary)}
-                  className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                  className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-well px-2.5 py-1.5 text-left text-xs hover:bg-accent"
                 >
                   <FoldedSiblingRowContent sibling={sibling} compact />
                 </button>
@@ -330,7 +330,7 @@ export function SearchInspectorPane({
             <button
               type="button"
               onClick={() => onSelect(group.linkedProduct!)}
-              className="flex w-full items-center gap-2 rounded-sm border border-border bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+              className="flex w-full items-center gap-2 rounded-sm border border-border bg-well px-2.5 py-1.5 text-left text-xs hover:bg-accent"
             >
               <SearchResultMedia item={group.linkedProduct} />
               <span className="min-w-0 flex-1 truncate font-medium text-foreground">

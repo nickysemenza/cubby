@@ -88,7 +88,7 @@ function DocsLayout() {
         <Disclosure summary="Browse documentation">
           <nav
             aria-label="Documentation"
-            className="max-h-[60vh] overflow-y-auto"
+            className="max-h-[60dvh] overflow-y-auto overscroll-contain"
           >
             <DocsNavigation activeSlug={currentSlug} />
           </nav>
@@ -96,12 +96,12 @@ function DocsLayout() {
       </Panel>
       <nav
         aria-label="Documentation"
-        className="hidden lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-6rem)] lg:w-56 lg:shrink-0 lg:overflow-y-auto"
+        className="hidden overscroll-contain lg:sticky lg:top-20 lg:block lg:max-h-[calc(100dvh-6rem)] lg:w-56 lg:shrink-0 lg:overflow-y-auto"
       >
         <DocsNavigation activeSlug={currentSlug} />
       </nav>
 
-      <div className="min-w-0 flex-1 text-sm leading-6 [&_li]:leading-6 [&_p]:max-w-prose [&_p]:leading-6">
+      <div className="min-w-0 flex-1 text-sm leading-6 [&_li]:max-w-prose [&_li]:leading-6 [&_p]:max-w-prose [&_p]:leading-6">
         <Outlet />
       </div>
     </div>

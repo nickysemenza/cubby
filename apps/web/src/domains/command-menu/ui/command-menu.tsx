@@ -58,6 +58,7 @@ import { CloseIcon } from "~/ui/icons/close.gen";
 import { EqualsIcon } from "~/ui/icons/equals.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import {
   CommandDialog,
   CommandGroup,
@@ -484,17 +485,18 @@ export function GlobalCommandMenu({
                       />
                     ) : null}
                     {hasSearch ? (
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-xs"
                         aria-label="Clear search"
                         onClick={() => {
                           setSearch("");
                           searchInputRef.current?.focus();
                         }}
-                        className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-well hover:text-foreground"
                       >
                         <CloseIcon className="size-3.5" />
-                      </button>
+                      </Button>
                     ) : null}
                   </div>
                 ) : undefined

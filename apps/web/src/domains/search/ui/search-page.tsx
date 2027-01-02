@@ -566,7 +566,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
 
   return (
     <Stack gap="md" className="mx-auto w-full max-w-7xl px-2 py-2 sm:px-4">
-      <div className="sticky top-[var(--app-chrome-top)] z-20 -mx-2 space-y-1.5 border-b border-border bg-background/95 px-2 pb-2 backdrop-blur-xs sm:-mx-4 sm:px-4">
+      <div className="sticky top-(--app-chrome-top) z-20 -mx-2 space-y-1.5 border-b border-border bg-canvas px-2 pb-2 sm:-mx-4 sm:px-4">
         <div className="relative">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -595,17 +595,18 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
               />
             ) : null}
             {hasQuery ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-xs"
                 aria-label="Clear search"
                 onClick={() => {
                   setDraft("");
                   inputElementRef.current?.focus();
                 }}
-                className="rounded-sm p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <CloseIcon className="size-3.5" />
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
@@ -1331,7 +1332,7 @@ function SearchModeTabs({
   return (
     <fieldset
       aria-label="Search result sections"
-      className="inline-flex shrink-0 items-center gap-0.5 rounded-sm border border-border bg-muted/30 p-0.5"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-control bg-fill-2 p-0.5"
     >
       {tabs.map((tab) => {
         const active = mode === tab.id;
@@ -1343,10 +1344,10 @@ function SearchModeTabs({
             aria-pressed={active}
             onClick={() => onChange(tab.id)}
             className={cn(
-              "inline-flex items-center gap-1 rounded-[3px] px-2 py-1 text-xs font-medium transition-colors duration-100",
+              "inline-flex items-center justify-center gap-1 rounded-inner-control px-2 py-1 text-xs font-medium transition-colors duration-(--brand-motion-fast) ease-cozy outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:min-w-11",
               active
-                ? "bg-background text-foreground shadow-2xs"
-                : "text-muted-foreground hover:text-foreground",
+                ? "bg-sheet text-foreground-strong shadow-sheet"
+                : "text-foreground-secondary hover:text-foreground",
             )}
           >
             {Icon ? <Icon className="size-3 shrink-0" /> : null}
