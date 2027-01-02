@@ -47,18 +47,13 @@ import {
   writeNightSnapshot,
 } from "~/server/observability/snapshot-cache";
 
+import { errorText } from "./kernel-diagnostics";
 import { readCronGate } from "./read-cron-gate";
 
 const SCHEDULED_JOBS: readonly ScheduledJobDescriptor[] = [
   ...LIVE_SCHEDULED_JOB_DESCRIPTORS,
   ...STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
 ];
-
-const ERROR_TEXT_MAX_CHARS = 16 * 1024;
-
-/** Credentials are scrubbed before the diagnostic length cap. */
-const errorText = (raw: string | null | undefined) =>
-  raw ? raw.slice(0, ERROR_TEXT_MAX_CHARS) : null;
 
 const msIso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();
@@ -79,8 +74,7 @@ const recentRunRowSchema = z.object({
 export const scheduledJobRunsSnapshotSchema = z.object({
   runs: z.array(recentRunRowSchema),
 });
-type RecentJobRunRow = z.infer<typeof recentRunRowSchema>;
-type RecentRunRow = RecentJobRunRow;
+type RecentRunRow = z.infer<typeof recentRunRowSchema>;
 
 const JOB_RUN_PURPOSES: Partial<Record<string, string>> = {
   "mailbox-discovery": runPurpose.enum.mail_discovery,

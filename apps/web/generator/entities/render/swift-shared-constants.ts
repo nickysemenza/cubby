@@ -142,13 +142,6 @@ const swiftLabels = (labels: Record<string, string>): string =>
     )
     .join("\n");
 
-/**
- * Renders the constants and vocabulary the native app must not restate: the
- * image-transform rungs and media host, the household time zone, and each
- * wayfinding line's title and SF Symbol. Everything here is read from the
- * same declaration the web client imports, so the two cannot drift. The app's
- * marketing version is the server's compatibility minimum.
- */
 /** A plain string becomes a constant; one with `{name}` slots becomes a function. */
 const copyMember = (name: string, template: string) => {
   const slots = [
@@ -168,6 +161,12 @@ const copyGroup = (group: string, entries: Readonly<Record<string, string>>) =>
     "    }",
   ].join("\n");
 
+/**
+ * Renders the constants and vocabulary the native app must not restate: the
+ * image-transform rungs and media host, the household time zone, and each
+ * wayfinding line's title and SF Symbol. Everything here is read from the
+ * same declaration the web client imports, so the two cannot drift.
+ */
 export const renderSwiftSharedConstants = (): EntityArtifacts[] => {
   const domainCases = (property: "label" | "icon") =>
     WAYFINDING_DOMAINS.map(

@@ -428,7 +428,7 @@ it("links only to sections the entity has", () => {
     // @ts-expect-error -- only a recipe has a workflow section
     recordSectionLink(entity, "VEN-TEST", "workflow");
   };
-  expect(either).toBeTypeOf("function");
+  expect(() => either("vendor")).not.toThrow();
 });
 
 describe("planDetailPage golden vectors (shared with Swift)", () => {

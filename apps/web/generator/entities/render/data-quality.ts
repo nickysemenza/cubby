@@ -1,6 +1,7 @@
 import { dataQualityTierWeight } from "@cubby/schemas/data-quality-facets";
 import { tsModule, tsReference } from "../../artifacts.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
+import { kebab } from "../derive.ts";
 
 type ScoredEntity = CompiledEntity & {
   dataQuality: NonNullable<CompiledEntity["dataQuality"]>;
@@ -44,8 +45,7 @@ export const renderDataQualityArtifacts = (
   const facetsOf = (entity: ScoredEntity): string[] => [
     ...new Set(entity.dataQuality.checks.map((check) => check.facet)),
   ];
-  const checksModule = (key: string) =>
-    key.replace(/([a-z0-9])([A-Z])/gu, "$1-$2").toLowerCase();
+  const checksModule = kebab;
 
   return [
     {

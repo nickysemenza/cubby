@@ -9,6 +9,7 @@ import {
 import { ENTITY_SCHEMA_BINDINGS } from "../../src/server/generated/entity-bindings.gen.ts";
 import { toWire } from "../../src/lib/operation-wire.ts";
 import { tsModule } from "../artifacts.ts";
+import { unwrapZodSchema } from "../entities/compile.ts";
 import type {
   CompiledEntity,
   EntityArtifacts,
@@ -73,17 +74,9 @@ const stringValues = (node: SchemaNode): string[] | null | "string" => {
   return values.flatMap((value) => (Array.isArray(value) ? value : []));
 };
 
-const unwrap = (schema: z.ZodType): z.ZodType => {
-  let inner: z.core.$ZodType = schema;
-  while (
-    inner instanceof z.ZodOptional ||
-    inner instanceof z.ZodNullable ||
-    inner instanceof z.ZodDefault
-  )
-    inner = inner.unwrap();
-  // SAFETY: every wrapper above unwraps to a Zod v4 schema.
-  return inner as z.ZodType;
-};
+const unwrap = (schema: z.ZodType): z.ZodType =>
+  // SAFETY: every wrapper unwrapped by unwrapZodSchema is a Zod v4 schema.
+  unwrapZodSchema(schema) as z.ZodType;
 
 const classify = (
   schema: z.ZodType,

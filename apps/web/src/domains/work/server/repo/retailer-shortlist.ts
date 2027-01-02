@@ -102,7 +102,8 @@ function retailerBlocker(
       };
 }
 
-const minorToDollars = (minor: number): number => Math.round(minor) / 100;
+export const minorToDollars = (minor: number): number =>
+  Math.round(minor) / 100;
 
 /** Rank distinct verified sessions before pagination. Never infer a buyer from a vendor's account list. */
 export async function readRetailerShortlist(

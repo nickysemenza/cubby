@@ -31,6 +31,7 @@ import { publicProductListingUrl } from "~/domains/product/server/repo/public-pr
 import { eligiblePublicResearchProducts } from "~/domains/product/server/repo/unattended-product-research";
 import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
 import { researchHistoryRecords } from "~/domains/work/server/repo/quality-work";
+import { productOutcomes as captureReasons } from "~/domains/work/server/repo/work-attempts";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -139,15 +140,6 @@ function researchHistory(member: CaptureMember, entity?: string) {
     ) SELECT * FROM (${researchHistoryRecords(member.ledgerPartyId, entity)}) visible`;
 }
 
-const captureReasons = {
-  verified: "Cubby verified the exact product.",
-  unresolved: "Cubby could not verify the exact product.",
-  sign_in: "The store requires sign-in.",
-  challenge: "The store is showing a security check.",
-  identity: "Cubby could not confirm the store account or item.",
-  timeout: "The browser did not return evidence in time.",
-  stale_source: "The receipt or product changed during research.",
-} satisfies Record<z.output<typeof productCaptureResult>, string>;
 const memberBlockers = new Set([
   ...captureStopCode.options,
   "sign_in",

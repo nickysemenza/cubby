@@ -27,12 +27,16 @@ export const renderRelationArtifacts = (
     throw new EntityDeclarationError("Relation mutation keys must be unique.");
   }
 
+  const distinctByModuleExport = (
+    refs: readonly RelationMutation["itemSchema"][],
+  ) => [
+    ...new Map(
+      refs.map((ref) => [`${ref.module}#${ref.export}`, ref] as const),
+    ).values(),
+  ];
+
   const distinctRefs = (refs: readonly RelationMutation["itemSchema"][]) =>
-    [
-      ...new Map(
-        refs.map((ref) => [`${ref.module}#${ref.export}`, ref] as const),
-      ).values(),
-    ]
+    distinctByModuleExport(refs)
       .sort((left, right) =>
         `${left.module}#${left.export}`.localeCompare(
           `${right.module}#${right.export}`,
@@ -49,14 +53,9 @@ export const renderRelationArtifacts = (
   const relationListRelations = [
     ...new Set(relationLists.map(({ relation }) => relation)),
   ];
-  const distinctListRowSchemas = [
-    ...new Map(
-      relationLists.map(({ rowSchema }) => [
-        `${rowSchema.module}#${rowSchema.export}`,
-        rowSchema,
-      ]),
-    ).values(),
-  ];
+  const distinctListRowSchemas = distinctByModuleExport(
+    relationLists.map(({ rowSchema }) => rowSchema),
+  );
 
   const mutationSpecsFor = (audience: "browser" | "mcp" | null) =>
     (audience === null

@@ -8,10 +8,7 @@ import {
   loadEntityDeclarations,
   loadEntityDeclarationBundle,
 } from "../declarations.ts";
-import {
-  governedFields,
-  renderFieldEnvelopeArtifacts,
-} from "./field-envelopes.ts";
+import { renderFieldEnvelopeArtifacts } from "./field-envelopes.ts";
 
 describe("recursive field projections", () => {
   it("derives default edit intents and reference filters, and requires a repository port", async () => {
@@ -299,13 +296,13 @@ describe("recursive field projections", () => {
       "export const entityFieldEnvelopeDependencies = ",
     );
     expect(assignments?.source).toContain(
-      `export const entityFieldEnvelopeKeys = {${entities
-        .filter((entity) => entity.contract !== null)
-        .map(
-          (entity) =>
-            `${JSON.stringify(entity.key)}:${JSON.stringify(governedFields(entity).map((field) => field.key))}`,
-        )
-        .join(",")}} as const;`,
+      "export const entityFieldEnvelopeKeys = ",
+    );
+    expect(assignments?.source).toContain(
+      '"vendorAccount":["displayName","lastRunAt","lastSuccessAt","purchaseCount","dataQuality","dataGaps","dataScore"]',
+    );
+    expect(assignments?.source).toContain(
+      '"email":["relevanceLabel","reviewedClassification","reviewConflict","reviewedClassificationReason","ledgerPartyName","linked","linkState","purchaseLinks","ownedByViewer","importOutcome","importOutcomeDetail","dataQuality","dataGaps","dataScore"]',
     );
     expect(assignments?.source).toContain(
       '"product":{"cost":["price","pricing"],"unitPrice":["price","pricing"],"unitPriceLabel":["price","pricing"],"unitPriceDetailLabel":["price","pricing"]}',

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { generatedHeader } from "../artifacts.ts";
 import type { EntityArtifacts } from "../entities/declarations.ts";
 import type { NativeContract, NativeJsonSchema } from "./native-ir.ts";
@@ -9,11 +10,7 @@ import {
 
 type Schema = NativeJsonSchema;
 const pascal = (name: string): string =>
-  name
-    .replace(/Schema$/u, "")
-    .split(/[^A-Za-z0-9]+/u)
-    .map((part) => (part ? `${part[0]!.toUpperCase()}${part.slice(1)}` : ""))
-    .join("");
+  pascalCase(name.replace(/Schema$/u, ""));
 const isAnonymousName = (name: string): boolean =>
   /^Schema[0-9a-f]{8}/u.test(name);
 const isAnonymousRef = (ref: string): boolean =>
@@ -385,6 +382,13 @@ export function renderSwiftModels(contract: NativeContract): SwiftModels {
       references.set(ref, swiftType);
       return swiftType;
     }
+    const pinDeclared = (target: string, source: Schema, nominal: boolean) => {
+      if (nominal && source["x-swift-nominal"] === true)
+        nominalPinned.add(target);
+      if (source["x-native-codable"] === true) codablePinned.add(target);
+      if (source["x-native-constructible"] === true)
+        constructiblePinned.add(target);
+    };
     if (isAnonymousRef(ref)) {
       const inline = inlineAnonymous(schema);
       if (inline !== undefined) {
@@ -394,15 +398,10 @@ export function renderSwiftModels(contract: NativeContract): SwiftModels {
       const name = anonymousName(schema);
       references.set(ref, name);
       depend(name);
-      if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
-      if (schema["x-native-codable"] === true) codablePinned.add(name);
-      if (schema["x-native-constructible"] === true)
-        constructiblePinned.add(name);
+      pinDeclared(name, schema, true);
       const result = emit(schema, name);
       if (result !== name) {
-        if (schema["x-native-codable"] === true) codablePinned.add(result);
-        if (schema["x-native-constructible"] === true)
-          constructiblePinned.add(result);
+        pinDeclared(result, schema, false);
         references.set(ref, result);
         return result;
       }
@@ -413,15 +412,10 @@ export function renderSwiftModels(contract: NativeContract): SwiftModels {
     );
     references.set(ref, name);
     depend(name);
-    if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
-    if (schema["x-native-codable"] === true) codablePinned.add(name);
-    if (schema["x-native-constructible"] === true)
-      constructiblePinned.add(name);
+    pinDeclared(name, schema, true);
     const result = emit(schema, name);
     if (result !== name) {
-      if (schema["x-native-codable"] === true) codablePinned.add(result);
-      if (schema["x-native-constructible"] === true)
-        constructiblePinned.add(result);
+      pinDeclared(result, schema, false);
       claimDeclaration(name, schema);
       declarations.set(name, `public typealias ${name} = ${result}`);
     }

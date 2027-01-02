@@ -540,13 +540,10 @@ const validateEnumField = (
       field.display.valueOptions)
   ) {
     const options = field.control?.options ?? field.display.valueOptions ?? [];
-    let read: unknown = field.validation.read;
-    while (
-      read instanceof z.ZodOptional ||
-      read instanceof z.ZodNullable ||
-      read instanceof z.ZodDefault
-    )
-      read = read.unwrap();
+    const read =
+      field.validation.read !== null
+        ? unwrapFieldSchema(field.validation.read)
+        : null;
     if (options.length === 0)
       throw new EntityDeclarationError(
         `${fieldContext}: declare enum options and presentation.`,
@@ -2289,8 +2286,6 @@ const parseDeclaration = (declared: DeclarationObject, context: string) => {
   return declaration;
 };
 
-// One compiler pass keeps cross-field capability errors attached to the exact
-// entity declaration rather than losing context across partial validators.
 const classificationPolicyGapKinds = (
   policies: EntityDeclarationMetadata["capabilities"]["classificationPolicies"],
   context: string,
@@ -2326,6 +2321,35 @@ const assertPolicyGapChecksExist = (
   }
 };
 
+const BASE_FILTER_DESCRIPTOR = {
+  field: null,
+  optionsRef: null,
+  optionsKey: null,
+  label: null,
+  schemaDescription: null,
+  deriveSchema: false,
+  schemaFromRead: false,
+  brandRef: null,
+  expandRef: null,
+  schemaRef: null,
+  stored: null,
+  anyOf: null,
+  derived: null,
+  range: null,
+  nullable: null,
+  sentinels: null,
+  match: null,
+  exclude: null,
+  subtree: null,
+  currentMember: false,
+  singleValue: null,
+  exclusiveGroup: null,
+  aliasOf: null,
+} satisfies Omit<
+  FilterDescriptor,
+  "columnId" | "urlKey" | "kind" | "placeholder" | "options" | "wire"
+>;
+
 /**
  * The Inherited / Set here filter each `resolution.inherit` field implies;
  * its derived value is compiled in `compileListFields`.
@@ -2338,8 +2362,8 @@ const inheritanceFilterDescriptors = (
     const key = inheritanceSourceKey(field.key);
     return [
       {
+        ...BASE_FILTER_DESCRIPTOR,
         columnId: key,
-        field: null,
         urlKey: key,
         kind: "multiselect",
         placeholder: `Filter ${field.label.toLowerCase()} source...`,
@@ -2347,28 +2371,10 @@ const inheritanceFilterDescriptors = (
           value,
           label: INHERITANCE_SOURCE_LABELS[value],
         })),
-        optionsRef: null,
-        optionsKey: null,
         label: `${field.label} source`,
         schemaDescription: `inherited: the ${field.label.toLowerCase()} comes from its sources; set: this record decides it, including an explicit none`,
         deriveSchema: true,
-        schemaFromRead: false,
-        brandRef: null,
-        expandRef: null,
-        schemaRef: null,
-        stored: null,
-        anyOf: null,
         derived: key,
-        range: null,
-        nullable: null,
-        sentinels: null,
-        match: null,
-        exclude: null,
-        subtree: null,
-        currentMember: false,
-        singleValue: null,
-        exclusiveGroup: null,
-        aliasOf: null,
         wire: { kind: "param", name: key },
       },
     ];
@@ -2388,8 +2394,8 @@ const phaseFilterDescriptors = (
   );
   return [
     {
+      ...BASE_FILTER_DESCRIPTOR,
       columnId: PHASE_GROUPING_KEY,
-      field: null,
       urlKey: PHASE_GROUPING_KEY,
       kind: "multiselect",
       placeholder: "Filter by phase...",
@@ -2397,8 +2403,6 @@ const phaseFilterDescriptors = (
         value,
         label: LIST_PHASE_LABELS[value],
       })),
-      optionsRef: null,
-      optionsKey: null,
       label: "Phase",
       // The enum names the phases; this says only what places a record in one.
       schemaDescription: [
@@ -2408,23 +2412,7 @@ const phaseFilterDescriptors = (
           : [`older: finished over ${state.recentDays} days ago`]),
       ].join("; "),
       deriveSchema: true,
-      schemaFromRead: false,
-      brandRef: null,
-      expandRef: null,
-      schemaRef: null,
-      stored: null,
-      anyOf: null,
       derived: PHASE_GROUPING_KEY,
-      range: null,
-      nullable: null,
-      sentinels: null,
-      match: null,
-      exclude: null,
-      subtree: null,
-      currentMember: false,
-      singleValue: null,
-      exclusiveGroup: null,
-      aliasOf: null,
       wire: { kind: "param", name: PHASE_GROUPING_KEY },
     },
   ];
@@ -2722,87 +2710,43 @@ const compileParsedEntity = (
       `${context}.filters.audit requires an auditable entity.`,
     );
   }
+  const auditPresets = [
+    { value: "30d", label: "Last 30 days" },
+    { value: "90d", label: "Last 90 days" },
+    { value: "ytd", label: "Year to date" },
+    { value: "1y", label: "Last 12 months" },
+  ];
   const auditDescriptors: FilterDescriptor[] = filterAudit
-    ? [
-        {
-          columnId: "createdAt",
-          field: null,
-          urlKey: "createdAt",
-          kind: "range",
-          placeholder: "Filter by created date...",
-          options: [
-            { value: "30d", label: "Last 30 days" },
-            { value: "90d", label: "Last 90 days" },
-            { value: "ytd", label: "Year to date" },
-            { value: "1y", label: "Last 12 months" },
-          ],
-          optionsRef: null,
-          optionsKey: null,
-          label: null,
-          schemaDescription: null,
-          deriveSchema: false,
-          schemaFromRead: false,
-          brandRef: null,
-          schemaRef: null,
-          stored: null,
-          anyOf: null,
-          derived: null,
-          range: null,
-          expandRef: {
-            module: "~/entity/filter-behavior",
-            export: "resolveCreatedDate",
+    ? (
+        [
+          {
+            columnId: "createdAt",
+            placeholder: "Filter by created date...",
+            expandExport: "resolveCreatedDate",
+            from: "createdFrom",
+            to: "createdTo",
           },
-          nullable: null,
-          sentinels: null,
-          match: null,
-          exclude: null,
-          subtree: null,
-          currentMember: false,
-          singleValue: null,
-          exclusiveGroup: null,
-          aliasOf: null,
-          wire: { kind: "range", from: "createdFrom", to: "createdTo" },
-        },
-        {
-          columnId: "updatedAt",
-          field: null,
-          urlKey: "updatedAt",
-          kind: "range",
-          placeholder: "Filter by updated date...",
-          options: [
-            { value: "30d", label: "Last 30 days" },
-            { value: "90d", label: "Last 90 days" },
-            { value: "ytd", label: "Year to date" },
-            { value: "1y", label: "Last 12 months" },
-          ],
-          optionsRef: null,
-          optionsKey: null,
-          label: null,
-          schemaDescription: null,
-          deriveSchema: false,
-          schemaFromRead: false,
-          brandRef: null,
-          schemaRef: null,
-          stored: null,
-          anyOf: null,
-          derived: null,
-          range: null,
-          expandRef: {
-            module: "~/entity/filter-behavior",
-            export: "resolveUpdatedDate",
+          {
+            columnId: "updatedAt",
+            placeholder: "Filter by updated date...",
+            expandExport: "resolveUpdatedDate",
+            from: "updatedFrom",
+            to: "updatedTo",
           },
-          nullable: null,
-          sentinels: null,
-          match: null,
-          exclude: null,
-          subtree: null,
-          currentMember: false,
-          singleValue: null,
-          exclusiveGroup: null,
-          aliasOf: null,
-          wire: { kind: "range", from: "updatedFrom", to: "updatedTo" },
+        ] as const
+      ).map(({ columnId, placeholder, expandExport, from, to }) => ({
+        ...BASE_FILTER_DESCRIPTOR,
+        columnId,
+        urlKey: columnId,
+        kind: "range",
+        placeholder,
+        options: auditPresets,
+        expandRef: {
+          module: "~/entity/filter-behavior",
+          export: expandExport,
         },
-      ]
+        wire: { kind: "range", from, to },
+      }))
     : [];
   const filterDescriptorsWithAudit = [
     ...filterDescriptors,
@@ -3117,7 +3061,7 @@ const imagePolicyField = (
   return field;
 };
 
-const imagePolicyPathTarget = (
+export const imagePolicyPathTarget = (
   entities: readonly CompiledEntity[],
   source: CompiledEntity,
   path: readonly string[],
@@ -3298,7 +3242,7 @@ type ConditionalImageIngressChoice = Exclude<
 
 /** `allowInTypeGuards` (`vite.config.ts`) permits `typeof` only inside a declared type
  * predicate — this is the one place that decodes the union so nothing downstream re-checks it. */
-const isConditionalChoice = (
+export const isConditionalChoice = (
   choice: ImageIngressRoute["choice"],
 ): choice is ConditionalImageIngressChoice => typeof choice === "object";
 

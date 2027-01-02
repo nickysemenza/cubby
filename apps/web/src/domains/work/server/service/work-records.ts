@@ -5,7 +5,6 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
   countAllListEntities,
-  findFallbackShortcodesSlice,
   findMemberVisibleSlice,
 } from "~/domains/work/server/repo/work-records";
 import {
@@ -20,7 +19,6 @@ import {
   type WorkRecordBrowseItem,
   type WorkRecordBrowseOut,
   type WorkRecordCountsOut,
-  type WorkRecordEntity,
 } from "~/domains/work/work-records.contract";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -342,13 +340,11 @@ async function readNonSearchableEntitySlice(
         memberPartyId,
       );
     case "fallback": {
-      const { shortcodes, totalCount } = await findFallbackShortcodesSlice(
+      const { shortcodes, totalCount } = await findMemberVisibleSlice(
         context.db,
         entity,
-        query,
-        offset,
-        take,
         memberPartyId,
+        { query, offset, take },
       );
       const items = await hydrateByShortcodes(
         context,
@@ -393,13 +389,11 @@ async function countNonSearchableEntityMatches(
       return page.meta.totalCount ?? 0;
     }
     case "fallback": {
-      const { totalCount } = await findFallbackShortcodesSlice(
+      const { totalCount } = await findMemberVisibleSlice(
         context.db,
         entity,
-        query,
-        0,
-        0,
         memberPartyId,
+        { query, offset: 0, take: 0 },
       );
       return totalCount;
     }
@@ -457,6 +451,35 @@ async function searchSingleListEntity(
     pageSize,
     memberPartyId,
   );
+}
+
+function intersectPageSlices<T>(
+  items: readonly T[],
+  getCount: (item: T) => number,
+  pageIndex: number,
+  pageSize: number,
+): Array<{ item: T; offset: number; take: number }> {
+  const pageStart = pageIndex * pageSize;
+  const pageEnd = pageStart + pageSize;
+  let cursor = 0;
+  const slices: Array<{ item: T; offset: number; take: number }> = [];
+  for (const item of items) {
+    const count = getCount(item);
+    if (count <= 0) continue;
+    const start = cursor;
+    const end = cursor + count;
+    cursor = end;
+    if (end <= pageStart) continue;
+    if (start >= pageEnd) break;
+    const sliceStart = Math.max(0, pageStart - start);
+    const sliceEnd = Math.min(count, pageEnd - start);
+    slices.push({
+      item,
+      offset: sliceStart,
+      take: sliceEnd - sliceStart,
+    });
+  }
+  return slices;
 }
 
 export async function browseWorkRecords(
@@ -535,37 +558,18 @@ export async function browseWorkRecords(
         "Linked USDA foods could not be loaded right now; local records are shown below.",
       );
     }
-    const pageStart = pageIndex * pageSize;
-    const pageEnd = pageStart + pageSize;
-    let cursor = 0;
-    const slices: Array<{
-      entity: WorkRecordEntity;
-      offset: number;
-      take: number;
-    }> = [];
-
-    for (const entity of WORK_RECORD_ORDER) {
-      const count =
+    const slices = intersectPageSlices(
+      WORK_RECORD_ORDER,
+      (entity) =>
         entity === "usda-food"
           ? (summary.usdaLinked.count ?? 0)
-          : (summary.counts[entity] ?? 0);
-      if (count <= 0) continue;
-      const entityStart = cursor;
-      const entityEnd = cursor + count;
-      cursor = entityEnd;
-      if (entityEnd <= pageStart) continue;
-      if (entityStart >= pageEnd) break;
-      const sliceStart = Math.max(0, pageStart - entityStart);
-      const sliceEnd = Math.min(count, pageEnd - entityStart);
-      slices.push({
-        entity,
-        offset: sliceStart,
-        take: sliceEnd - sliceStart,
-      });
-    }
+          : (summary.counts[entity] ?? 0),
+      pageIndex,
+      pageSize,
+    );
 
     const pages = await mapConcurrently(slices, 3, async (slice) => {
-      if (slice.entity === "usda-food") {
+      if (slice.item === "usda-food") {
         try {
           return (await readLinkedUsdaSlice(context, slice.offset, slice.take))
             .items;
@@ -580,7 +584,7 @@ export async function browseWorkRecords(
       return (
         await readEntitySlice(
           context,
-          slice.entity,
+          slice.item,
           slice.offset,
           slice.take,
           {},
@@ -694,32 +698,15 @@ export async function browseWorkRecords(
   ];
 
   const totalCount = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
-  const pageStart = pageIndex * pageSize;
-  const pageEnd = pageStart + pageSize;
-  let cursor = 0;
-  const slices: Array<{
-    bucket: SearchBucket;
-    offset: number;
-    take: number;
-  }> = [];
-
-  for (const bucket of buckets) {
-    const bucketStart = cursor;
-    const bucketEnd = cursor + bucket.count;
-    cursor = bucketEnd;
-    if (bucketEnd <= pageStart) continue;
-    if (bucketStart >= pageEnd) break;
-    const sliceStart = Math.max(0, pageStart - bucketStart);
-    const sliceEnd = Math.min(bucket.count, pageEnd - bucketStart);
-    slices.push({
-      bucket,
-      offset: sliceStart,
-      take: sliceEnd - sliceStart,
-    });
-  }
+  const slices = intersectPageSlices(
+    buckets,
+    (bucket) => bucket.count,
+    pageIndex,
+    pageSize,
+  );
 
   const hydratedSlices = await mapConcurrently(slices, 3, async (slice) => {
-    if (slice.bucket.kind === "lexical") {
+    if (slice.item.kind === "lexical") {
       const hits = await findLexicalSearchCandidates(
         context.db,
         {
@@ -738,7 +725,7 @@ export async function browseWorkRecords(
       });
       return hydrateByShortcodes(context, refs);
     }
-    if (slice.bucket.kind === "usda") {
+    if (slice.item.kind === "usda") {
       try {
         return (
           await readLinkedUsdaSlice(context, slice.offset, slice.take, query)
@@ -754,7 +741,7 @@ export async function browseWorkRecords(
     return (
       await readNonSearchableEntitySlice(
         context,
-        slice.bucket.entity,
+        slice.item.entity,
         query,
         slice.offset,
         slice.take,

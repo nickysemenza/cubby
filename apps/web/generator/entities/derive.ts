@@ -37,7 +37,7 @@ const samePath = (left: readonly Step[], right: readonly Step[]) =>
       step.direction === right[index]?.direction,
   );
 
-const kebab = (value: string) =>
+export const kebab = (value: string) =>
   value
     .trim()
     .replace(/([a-z0-9])([A-Z])/gu, "$1-$2")
@@ -113,7 +113,7 @@ const addInverseRelations = ({ views, gaps }: DeriveState) => {
 
 const addBackFilters = ({ views, gaps }: DeriveState) => {
   // Back-filters: a `many` relation over one incoming FK is scoped on its
-  // target by that FK column, which #1248's stored id filters serve without
+  // target by that FK column, which stored id filters serve without
   // repository code.
   for (const owner of views.values()) {
     for (const relation of owner.relations) {

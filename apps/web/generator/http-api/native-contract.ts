@@ -57,10 +57,17 @@ const collectReachable = (roots: Iterable<z.ZodType>): Set<z.ZodType> => {
   return seen;
 };
 
+interface ProjectedContractOperation {
+  inputKind: NativeCatalogEntry["input"];
+  bodySchema?: z.ZodType;
+  outputSchema: z.ZodType;
+}
+
 const projectContractSchemas = (
   contracts: readonly LoadedContract[],
   operationIds?: ReadonlySet<string>,
-) => {
+): Map<string, ProjectedContractOperation> => {
+  const projected = new Map<string, ProjectedContractOperation>();
   for (const { contract } of contracts) {
     for (const [member, definition] of Object.entries(contract.ops)) {
       if (definition.kind === "subscription") continue;
@@ -78,9 +85,15 @@ const projectContractSchemas = (
         );
       const input =
         definition.nativeModels?.input === "json" ? z.json() : sourceInput;
-      if (!hasNoInput(input)) {
+      const inputKind: NativeCatalogEntry["input"] = hasNoInput(input)
+        ? "none"
+        : isNullInput(input)
+          ? "null"
+          : "body";
+      let bodySchema: z.ZodType | undefined;
+      if (inputKind !== "none") {
         try {
-          toWire(input, "input");
+          bodySchema = toWire(input, "input");
         } catch (error) {
           throw new Error(`${id}: unsupported input wire shape`, {
             cause: error,
@@ -90,15 +103,18 @@ const projectContractSchemas = (
       let output =
         definition.nativeModels?.output === "json" ? z.json() : sourceOutput;
       if (definition.operationWire?.nullable) output = output.nullable();
+      let outputSchema: z.ZodType;
       try {
-        toWire(output, "output");
+        outputSchema = toWire(output, "output");
       } catch (error) {
         throw new Error(`${id}: unsupported output wire shape`, {
           cause: error,
         });
       }
+      projected.set(id, { inputKind, bodySchema, outputSchema });
     }
   }
+  return projected;
 };
 
 const registerNamedSchemas = (
@@ -145,34 +161,17 @@ const registerRecordSchemas = (
   return projectedRecords;
 };
 
-interface CollectNativeContractOptions {
-  /**
-   * When true (default), only operations declaring `native` on their contract
-   * are projected into `operations` and `models`; all HTTP operations remain in
-   * `catalog`. Pass `false` in isolated synthetic unit tests that omit `native`.
-   */
-  readonly onlyNative?: boolean;
-}
-
-/**
- * Collect the native Apple contract IR from operation contracts. Every HTTP
- * query and mutation is validated with `toWire` and listed in `catalog`; only
- * native-declared operations and standalone `records` are serialized through
- * `z.toJSONSchema` into `operations` and `models`.
- */
 export function collectNativeContract(
   contracts: readonly LoadedContract[],
   records: ReadonlyMap<string, z.ZodType> = new Map(),
   named: ReadonlyMap<string, z.ZodType> = new Map(),
   operationIds?: readonly string[],
-  options: CollectNativeContractOptions = {},
 ): NativeContract {
-  const onlyNative = options.onlyNative ?? true;
   const registries = createRegistries();
   const allowedOperations =
     operationIds === undefined ? undefined : new Set(operationIds);
 
-  projectContractSchemas(contracts, allowedOperations);
+  const projected = projectContractSchemas(contracts, allowedOperations);
 
   const catalog: NativeCatalogEntry[] = [];
   const commands: NativeWorkflowCommand[] = [];
@@ -193,24 +192,11 @@ export function collectNativeContract(
       if (definition.kind === "subscription") continue;
       const id = `${contract.domain}.${member}`;
       if (allowedOperations && !allowedOperations.has(id)) continue;
-      const sourceInput = definition.operationWire?.input ?? definition.input;
-      const sourceOutput =
-        definition.operationWire?.output ?? definition.output;
-      if (
-        !(sourceInput instanceof z.ZodType) ||
-        !(sourceOutput instanceof z.ZodType)
-      )
-        throw new Error(
-          `${id}: operation input and output must be Zod schemas`,
-        );
-
-      const inputSchema =
-        definition.nativeModels?.input === "json" ? z.json() : sourceInput;
-      const inputKind: NativeCatalogEntry["input"] = hasNoInput(inputSchema)
-        ? "none"
-        : isNullInput(inputSchema)
-          ? "null"
-          : "body";
+      const {
+        inputKind,
+        bodySchema: projectedBody,
+        outputSchema,
+      } = projected.get(id)!;
       catalog.push({ id, kind: definition.kind, input: inputKind });
 
       if (definition.kind === "mutation" && definition.command) {
@@ -231,34 +217,13 @@ export function collectNativeContract(
       }
 
       const nativeDecl = definition.native;
-      if (onlyNative && nativeDecl === undefined) continue;
+      if (nativeDecl === undefined) continue;
 
       const name = id
         .split(".")
         .map((part) => part[0]!.toUpperCase() + part.slice(1))
         .join("");
-      let bodySchema: z.ZodType | undefined;
-      if (inputKind === "body") {
-        try {
-          bodySchema = toWire(inputSchema, "input");
-        } catch (error) {
-          throw new Error(`${id}: unsupported input wire shape`, {
-            cause: error,
-          });
-        }
-      }
-      let outputSource =
-        definition.nativeModels?.output === "json" ? z.json() : sourceOutput;
-      if (definition.operationWire?.nullable)
-        outputSource = outputSource.nullable();
-      let outputSchema: z.ZodType;
-      try {
-        outputSchema = toWire(outputSource, "output");
-      } catch (error) {
-        throw new Error(`${id}: unsupported output wire shape`, {
-          cause: error,
-        });
-      }
+      const bodySchema = inputKind === "body" ? projectedBody : undefined;
 
       const method =
         typeof nativeDecl === "object" ? nativeDecl.method : undefined;

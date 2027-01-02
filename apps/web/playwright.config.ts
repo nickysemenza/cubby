@@ -5,9 +5,6 @@ import { prepareE2EProcessEnvironment } from "./tooling/e2e/e2e-process-env";
 
 prepareE2EProcessEnvironment();
 
-/**
- * See https://playwright.dev/docs/test-configuration.
- */
 const isCI = !!process.env.CI;
 
 export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
@@ -22,7 +19,6 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
   /* Global setup prepares the immutable Worker config and database template. */
   globalSetup: "./tests/e2e/support/e2e-global-setup.ts",
 
-  /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
   forbidOnly: isCI,
@@ -38,7 +34,6 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
   /* Name the slowest spec files after the run; per-test page-load time is
      the `e2e-navigation-ms` annotation in the HTML report. */
   reportSlowTests: { max: 10, threshold: 60_000 },
-  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
   /* CI shards annotate failures and keep their traces in test-results;
      unsharded CI runs (purchase import) keep an HTML report. */
   reporter: isCI
@@ -52,10 +47,8 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
     // HD capture adds CPU work; opt-in review runs use the CI timing budget.
     timeout: isCI || process.env.CUBBY_E2E_VIDEO === "1" ? 15000 : 5000,
   },
-  /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
     ...devices["Desktop Chrome"],
-    /* Base URL to use in actions like `await page.goto('/')`. */
     baseURL: "http://localhost:3001",
     // The app's reduced-motion stylesheet removes animation and transition
     // waits from UI acceptance flows; animation quality is not this gate's
@@ -111,6 +104,4 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
       testMatch: "**/purchase-import-run.spec.ts",
     },
   ],
-
-  /* Each Playwright worker owns its database, object storage, and harness. */
 });

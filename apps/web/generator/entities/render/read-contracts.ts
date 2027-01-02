@@ -1,4 +1,5 @@
 import { tsModule, tsReference } from "../../artifacts.ts";
+import { entityContractName } from "../contracts.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import { entityProjectionMaps } from "./capabilities.ts";
 import { renderBrowserReadContracts } from "./browser-read-contracts.ts";
@@ -13,9 +14,7 @@ export const renderEntityReadArtifacts = (
       projections.list.some((entity) => entity.key === key),
   );
   const data = reads.map((entity): EntityArtifacts => {
-    const name = entity.key.replaceAll(/-([a-z])/gu, (_, letter: string) =>
-      letter.toUpperCase(),
-    );
+    const name = entityContractName(entity.key);
     const filter = entity.filterSchema;
     return {
       relativePath: `apps/web/src/entity/generated/entity-read-data.${entity.key}.gen.ts`,
