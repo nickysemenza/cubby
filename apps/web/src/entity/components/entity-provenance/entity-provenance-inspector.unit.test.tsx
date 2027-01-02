@@ -357,7 +357,6 @@ const explained = (
   facet: "identity",
   kind: "missing",
   weight: 1,
-  scoreCap: 100,
   state,
   stateLabel:
     state === "gap"
@@ -396,8 +395,8 @@ function syntheticExplanation(): FieldExplanationOutput {
       exempt: 1,
       weightedScore: null,
       scoreCap: null,
-      expectedWeight: 3,
-      satisfiedWeight: 2,
+      totalWeight: 3,
+      earnedWeight: 2,
       summary: "1 unresolved: Category.",
       checks: [
         explained("product_name", "Name", "satisfied"),

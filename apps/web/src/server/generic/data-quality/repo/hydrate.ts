@@ -208,8 +208,6 @@ export const buildQualityBreakdown = (
     scoreHalved,
     weightedScore: null,
     scoreCap,
-    expectedWeight: counts.totalWeight,
-    satisfiedWeight: counts.earnedWeight,
     summary: missingSummary(
       terms,
       counts.score,
@@ -242,7 +240,6 @@ export const buildQualityBreakdown = (
         kind: dataCheckKind[check],
         weight: dataCheckWeight[check],
         tier: dataCheckTier[check],
-        scoreCap: 100,
         state,
         stateLabel: qualityCheckStateLabel(check, state, reasons.get(check)),
         weightLabel: weightLabelFor(check),

@@ -52,7 +52,7 @@ struct EntityDetailConcurrencyTests {
               "qualityBreakdown":{
                 "passed":3,"missing":1,"exempt":0,"score":75,"status":"needs_data",
                 "earnedWeight":3,"totalWeight":4,
-                "weightedScore":75,"scoreCap":null,"expectedWeight":4,"satisfiedWeight":3,
+                "weightedScore":75,"scoreCap":null,
                 "summary":"1 gap","checks":[]
               },
               "rule":{"id":"quality","revision":1,"description":"Quality check"},
@@ -79,7 +79,7 @@ struct EntityDetailConcurrencyTests {
                 "passed":0,"missing":0,"exempt":0,"score":null,"blankReason":"\(blankReason)",
                 "status":"not_assessed","weightedScore":null,"scoreCap":null,
                 "earnedWeight":0,"totalWeight":0,
-                "expectedWeight":0,"satisfiedWeight":0,"summary":"Waiting to finish before scoring.",
+                "summary":"Waiting to finish before scoring.",
                 "checks":[]
               },
               "rule":{"id":"quality","revision":1,"description":"Quality check"},

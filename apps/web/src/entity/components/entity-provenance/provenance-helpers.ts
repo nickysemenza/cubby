@@ -116,7 +116,7 @@ export function checksForFact(
 /** A fact's combined contribution: what its checks earn or hold back. */
 export function factContribution(
   checks: readonly ExplainedCheck[],
-  counts: { passed: number; missing: number; expectedWeight?: number },
+  counts: { passed: number; missing: number; totalWeight?: number },
 ): { state: ContributionState; points: number } | null {
   const parts = checks.map((check) => contributionOf(check, counts));
   const counted = parts.filter((part) => part.state !== "diagnostic");

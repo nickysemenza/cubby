@@ -74,7 +74,7 @@ struct RecordStoryTests {
                 {
                   "passed":0,"missing":0,"exempt":0,"score":100,"status":"complete",
                   "earnedWeight":0,"totalWeight":0,
-                  "weightedScore":null,"scoreCap":null,"expectedWeight":0,"satisfiedWeight":0,
+                  "weightedScore":null,"scoreCap":null,
                   "summary":"Verified","checks":[]
                 }
                 """.utf8))
@@ -153,7 +153,7 @@ struct RecordStoryTests {
                 {
                   "passed":0,"missing":1,"exempt":0,"score":null,"status":"defect",
                   "earnedWeight":0,"totalWeight":0,
-                  "weightedScore":null,"scoreCap":null,"expectedWeight":0,"satisfiedWeight":0,
+                  "weightedScore":null,"scoreCap":null,
                   "summary":"Failed · 4 of 5 saved","checks":[]
                 }
                 """.utf8))

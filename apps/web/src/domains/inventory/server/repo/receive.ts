@@ -194,5 +194,5 @@ export const receiveExpenseInventory = async (
         "INVENTORY_STALE",
         "The selected stock changed while receiving. Review the stock and try again.",
       );
-    return { item, resolvedArrivedFindings: 0 };
+    return { item };
   });

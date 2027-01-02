@@ -6,11 +6,11 @@
  * Dispatch TestFlight on main and confirm compatible builds are available
  * on iOS and macOS before raising the minimum in a separate change.
  */
-export const APPLE_CLIENT_MINIMUM_VERSION = "2.72.0";
+export const APPLE_CLIENT_MINIMUM_VERSION = "2.73.0";
 
 /**
  * The marketing version TestFlight builds carry; each upload gets a new build
  * number, so a routine release needs no change here. Must not be older than
  * {@link APPLE_CLIENT_MINIMUM_VERSION}.
  */
-export const APPLE_MARKETING_VERSION = "2.72.0";
+export const APPLE_MARKETING_VERSION = "2.73.0";
