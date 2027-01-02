@@ -4,7 +4,7 @@ import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { useMemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnostics";
@@ -24,6 +24,7 @@ import { maintenance } from "~/integrations/tanstack-query/generated/domains/mai
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import {
   StaticTable,
@@ -325,10 +326,22 @@ export function ProvidersDetailView({
   provider: ProviderDetailId;
   onProviderChange: (next: ProviderDetailId) => void;
 }) {
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   const scope = useMemberScope();
   const { read, refresh } = useSourcesSnapshot();
   const overview = read.data;
   const data = overview?.data ?? null;
+  const clientQuietHoursUntil = quietHoursEnd(new Date(now));
+  const quietHoursActive = Boolean(
+    overview?.meta.nightMode ||
+    overview?.meta.quietHoursActive ||
+    clientQuietHoursUntil,
+  );
+  const effectiveQuietHoursUntil =
+    overview?.meta.quietHoursUntil ??
+    clientQuietHoursUntil?.toISOString() ??
+    null;
 
   const panels = data
     ? ({
@@ -378,7 +391,11 @@ export function ProvidersDetailView({
         </Stack>
       ) : (
         <FreshnessStrip
-          meta={overview.meta}
+          meta={{
+            ...overview.meta,
+            quietHoursActive,
+            quietHoursUntil: effectiveQuietHoursUntil,
+          }}
           refreshing={refresh.isPending}
           onRefresh={() => refresh.mutate()}
         />
@@ -391,11 +408,9 @@ export function ProvidersDetailView({
       {overview && data ? (
         <ProviderGatesSection
           providerGates={data.providerGates}
-          quietHoursActive={
-            overview.meta.nightMode || overview.meta.quietHoursActive
-          }
+          quietHoursActive={quietHoursActive}
           onClearedGate={() => {
-            if (!overview.meta.nightMode && !overview.meta.quietHoursActive) {
+            if (!quietHoursActive) {
               refresh.mutate();
             }
           }}

@@ -381,7 +381,7 @@ export async function resolveDeliveredOrderMailEvidence(
       ? options.precomputed.states
       : await loadShipmentDeliveryStates(db, reached.shipmentIds);
   const hasOpen = reached.shipmentIds.some(
-    (id) => states.get(id)?.lifecycle === "active",
+    (id) => deliveryStateFor(states, id)?.lifecycle === "active",
   );
   if (!hasOpen) return null;
 

@@ -7,6 +7,7 @@ import type {
 import { entityExternalIdKind } from "@cubby/schemas/external-id";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runPurpose } from "@cubby/schemas/run-fields";
+import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -311,7 +312,13 @@ export async function shopOrderOperatorReport(
 
   const parcelRows: ReportRecordRow[] = [...parcels.entries()].map(
     ([tracking, items]): ReportRecordRow => {
-      const shipment = shipments.find((row) => row.trackingNumber === tracking);
+      const trackingKey = shipmentTrackingComparisonKey(tracking);
+      const shipment = shipments.find((row) => {
+        if (row.trackingNumber === null) return false;
+        return trackingKey.length > 0
+          ? shipmentTrackingComparisonKey(row.trackingNumber) === trackingKey
+          : row.trackingNumber === tracking;
+      });
       return {
         entity: shipment ? "shipment" : null,
         id: shipment?.shortcode ?? null,

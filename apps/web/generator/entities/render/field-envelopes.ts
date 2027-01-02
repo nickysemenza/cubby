@@ -124,16 +124,20 @@ const wrapNonNullable = (
 const hasReadPath = (
   schema: z.core.$ZodType,
   path: readonly string[],
+  seen = new Set<z.core.$ZodType>(),
 ): boolean => {
-  if (
-    schema instanceof z.ZodLazy ||
-    schema instanceof z.ZodNullable ||
-    schema instanceof z.ZodOptional
-  )
-    return hasReadPath(schema.unwrap(), path);
-  if (schema instanceof z.ZodArray) return hasReadPath(schema.element, path);
+  if (schema instanceof z.ZodLazy) {
+    if (seen.has(schema)) return false;
+    const next = new Set(seen);
+    next.add(schema);
+    return hasReadPath(schema.unwrap(), path, next);
+  }
+  if (schema instanceof z.ZodNullable || schema instanceof z.ZodOptional)
+    return hasReadPath(schema.unwrap(), path, seen);
+  if (schema instanceof z.ZodArray)
+    return hasReadPath(schema.element, path, seen);
   if (schema instanceof z.ZodDiscriminatedUnion)
-    return schema.options.some((option) => hasReadPath(option, path));
+    return schema.options.some((option) => hasReadPath(option, path, seen));
   const [key, ...remaining] = path;
   if (key === undefined) return schema instanceof z.ZodObject;
   if (!(schema instanceof z.ZodObject)) return false;

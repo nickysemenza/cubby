@@ -1,7 +1,14 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import type { OperationWireValue } from "~/lib/operation-result";
@@ -251,11 +258,17 @@ describe("ProvidersDetailView expired provider gate clearing", () => {
   let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
   let restore: (() => void) | undefined;
 
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-30T18:00:00.000Z"));
+  });
+
   afterEach(() => {
     restore?.();
     restore = undefined;
     harness?.dispose();
     harness = undefined;
+    vi.useRealTimers();
   });
 
   it("clears an expired rate-limited provider block via maintenance.clearProviderGate", async () => {

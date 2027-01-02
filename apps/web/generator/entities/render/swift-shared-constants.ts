@@ -105,9 +105,10 @@ import {
   readR2PublicUrl,
 } from "#web/tooling/workerd/cloudflare-public-config.ts";
 import { generatedHeader } from "../../artifacts.ts";
+import { swiftStringLiteral } from "../../http-api/swift-wire-match.ts";
 import type { EntityArtifacts } from "../declarations.ts";
 
-const swiftString = (value: string): string => JSON.stringify(value);
+const swiftString = swiftStringLiteral;
 
 /** What Apple can open; web-only destinations stay out of the Swift. */
 const appleSections = SIDEBAR_SECTIONS.map((section) => {

@@ -1044,13 +1044,19 @@ export function renderSwiftModels(
     domains.set(name, used);
     for (const child of dependencies.get(name) ?? []) mark(child, domain);
   };
+  const markType = (typeExpr: string, domain: string) => {
+    for (const [token] of typeExpr.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
+      if (declarations.has(token)) mark(token, domain);
+    }
+  };
   for (const operation of contract.operations) {
     for (const key of [operation.body, operation.output]) {
-      if (key) mark(refType(`native://${key}`), operation.id.split(".")[0]!);
+      if (key)
+        markType(refType(`native://${key}`), operation.id.split(".")[0]!);
     }
   }
   for (const key of contract.records)
-    mark(refType(`native://${key}`), "shared");
+    markType(refType(`native://${key}`), "shared");
   // Any declaration with 0 or >1 domain uses lands in `shared`; propagate
   // `shared` to every declaration its source text names so `CubbyAPIShared`
   // is self-contained and never references a type in a domain sub-target.

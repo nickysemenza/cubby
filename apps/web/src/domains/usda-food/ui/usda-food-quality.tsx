@@ -179,6 +179,7 @@ export function UsdaFoodChecklistTab({
     >
       {checks.map((check) => {
         const missing = check.state === "gap";
+        const exempt = check.state === "excepted";
         return (
           <li key={check.check} className="grid min-w-0 gap-1 py-2">
             <div className="flex flex-wrap items-baseline gap-x-2">
@@ -190,7 +191,7 @@ export function UsdaFoodChecklistTab({
                   missing ? "text-warning-ink" : "text-muted-foreground"
                 }
               >
-                {missing ? "Missing" : "Passed"}
+                {missing ? "Missing" : exempt ? "Exempt" : "Passed"}
               </span>
               <span className="text-muted-foreground tabular-nums">
                 {check.weightLabel} · {check.weight}{" "}

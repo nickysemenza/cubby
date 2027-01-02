@@ -65,7 +65,7 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
           prompts.kindSubjects.length > 0 ||
           prompts.p2pSubjects.length > 0 ||
           prompts.duplicateSubjects.length > 0;
-        const budget = {
+        let effectiveBudget = {
           maxCostMicros: DEFAULT_TRIAGE_MAX_COST_MICROS,
           spentCostMicros: { value: 0 },
         };
@@ -75,10 +75,21 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
             preloaded = await resolveBankTriagePrompts(
               context.db,
               prompts,
-              budget,
+              effectiveBudget,
             );
           } catch (error) {
             if (!(error instanceof WorkDeferredError)) throw error;
+            // Funding stopped new model calls; still load cached Answer rows
+            // with zero paid budget so already-paid classifications apply.
+            effectiveBudget = {
+              maxCostMicros: 0,
+              spentCostMicros: { value: 0 },
+            };
+            preloaded = await resolveBankTriagePrompts(
+              context.db,
+              prompts,
+              effectiveBudget,
+            );
           }
         }
         return acceptStatementHistory(
@@ -92,7 +103,7 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
               ? {
                   aiTriage: {
                     judge: createBankTriageJudge(context.db, { preloaded }),
-                    budget,
+                    budget: effectiveBudget,
                   },
                 }
               : {}),

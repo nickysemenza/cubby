@@ -231,12 +231,16 @@ export function QualityPage({
       ),
   });
   const overview = read.data;
-  const clientQuietHours = Boolean(quietHoursEnd(new Date(now)));
+  const clientQuietHoursUntil = quietHoursEnd(new Date(now));
   const quietHours = Boolean(
     overview?.meta.nightMode ||
     overview?.meta.quietHoursActive ||
-    clientQuietHours,
+    clientQuietHoursUntil,
   );
+  const effectiveQuietHoursUntil =
+    overview?.meta.quietHoursUntil ??
+    clientQuietHoursUntil?.toISOString() ??
+    null;
   const staleAt = overview?.meta.stale ? overview.meta.computedAt : null;
   const attempted = useRef<string | null>(null);
   const { mutate, isPending } = refresh;
@@ -252,8 +256,8 @@ export function QualityPage({
     attempted.current = staleAt;
     mutate();
   }, [quietHours, staleAt, isPending, mutate, view]);
-  const until = overview?.meta.quietHoursUntil
-    ? ` until ${formatInstant(overview.meta.quietHoursUntil, "clock")} PT`
+  const until = effectiveQuietHoursUntil
+    ? ` until ${formatInstant(effectiveQuietHoursUntil, "clock")} PT`
     : "";
 
   return (
@@ -287,7 +291,11 @@ export function QualityPage({
             <QueryError query={read} title="data quality" />
           ) : null}
           <FreshnessStrip
-            meta={overview.meta}
+            meta={{
+              ...overview.meta,
+              quietHoursActive: quietHours,
+              quietHoursUntil: effectiveQuietHoursUntil,
+            }}
             refreshing={refresh.isPending}
             onRefresh={() => refresh.mutate()}
           />
@@ -316,7 +324,7 @@ export function QualityPage({
               size="page"
               icon={NightModeIcon}
               description={
-                overview.meta.quietHoursActive
+                quietHours
                   ? `Quiet hours are active${until}. Live reads resume after quiet hours.`
                   : "Refresh to compute the first snapshot."
               }

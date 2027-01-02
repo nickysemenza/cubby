@@ -30,9 +30,12 @@ export const EMPTY_TOKEN_TWEAKS: TokenTweaks = {
 
 const STORAGE_KEY = "cubby:ui-catalog:token-tweaks:v1";
 
-function parseUnitNumber(raw: string, unit: "px" | "ms"): number {
-  const numeric = Number.parseInt(raw.slice(0, -unit.length), 10);
-  return Number.isFinite(numeric) ? numeric : 0;
+function parseUnitNumber(raw: string, unit: "px" | "ms"): number | null {
+  if (!raw.endsWith(unit)) return null;
+  const body = raw.slice(0, -unit.length);
+  if (!/^-?\d+$/u.test(body)) return null;
+  const numeric = Number.parseInt(body, 10);
+  return Number.isSafeInteger(numeric) ? numeric : null;
 }
 
 export const TWEAKABLE_RADII: readonly MetricSliderSpec[] = tokenCatalog.radii
@@ -76,7 +79,7 @@ export const TWEAKABLE_MOTIONS: readonly MetricSliderSpec[] = MOTION_TOKENS.map(
     token,
     label,
     unit: "ms" as const,
-    defaultValue: parseUnitNumber(tokens.values[token], "ms"),
+    defaultValue: parseUnitNumber(tokens.values[token], "ms") ?? 0,
     min: 0,
     max: 500,
     step: 10,
@@ -123,7 +126,8 @@ export function effectiveMetricValue(
   spec: MetricSliderSpec,
 ): number {
   const override = tweaks.values[spec.token];
-  return override ? parseUnitNumber(override, spec.unit) : spec.defaultValue;
+  const parsed = override ? parseUnitNumber(override, spec.unit) : null;
+  return parsed ?? spec.defaultValue;
 }
 
 export function withColorTweak(
@@ -273,9 +277,9 @@ export function loadStoredTokenTweaks(): TokenTweaks {
         record.values as Record<string, unknown>,
       )) {
         const spec = byToken.get(token as keyof typeof tokens.values);
-        if (!spec || typeof value !== "string" || !value.endsWith(spec.unit))
-          continue;
+        if (!spec || typeof value !== "string") continue;
         const parsedNum = parseUnitNumber(value, spec.unit);
+        if (parsedNum === null) continue;
         next = withMetricTweak(next, spec, parsedNum);
       }
     }

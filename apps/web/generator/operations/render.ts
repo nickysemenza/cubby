@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { globSync } from "node:fs";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -127,13 +127,29 @@ const OVERRIDES_ROOT = fileURLToPath(
   ),
 );
 
+const OVERRIDE_EXCLUDE = [
+  "**/*.{test,spec}.*",
+  "**/.lint-fixture-*",
+  "**/.lint-fixture-*/**",
+];
+
 /** One browser domain module per contract, so a route bundles only its own. */
 const renderOperationDomains = async (): Promise<EntityArtifacts[]> => {
-  const overrides = new Set(
-    readdirSync(OVERRIDES_ROOT)
-      .filter((file) => file.endsWith(".ts"))
-      .map((file) => file.replace(/\.ts$/u, "")),
-  );
+  const overrideFiles = globSync("**/*.{ts,tsx,js,jsx}", {
+    cwd: OVERRIDES_ROOT,
+    exclude: OVERRIDE_EXCLUDE,
+  })
+    .map((file) => file.replaceAll("\\", "/"))
+    .sort();
+  const overrides = new Map<string, string>();
+  for (const file of overrideFiles) {
+    const key = file.replace(/\.(?:ts|tsx|js|jsx)$/u, "");
+    if (overrides.has(key))
+      throw new Error(
+        `Duplicate operation-overrides module for ${key}: ${overrides.get(key)} and ${file}.`,
+      );
+    overrides.set(key, file);
+  }
   const contracts = (await loadContracts()).filter(
     ({ exportName, contract }) => {
       if (contract.browserDomain !== false) return true;
@@ -150,10 +166,10 @@ const renderOperationDomains = async (): Promise<EntityArtifacts[]> => {
   const names = new Set(
     contracts.map(({ exportName }) => exportName.replace(/Contract$/u, "")),
   );
-  for (const override of overrides)
+  for (const [override, file] of overrides)
     if (!names.has(override))
       throw new Error(
-        `operation-overrides/${override}.ts does not match a browser contract.`,
+        `operation-overrides/${file} does not match a browser contract.`,
       );
   return contracts.map(({ exportName, module }) => {
     const name = exportName.replace(/Contract$/u, "");

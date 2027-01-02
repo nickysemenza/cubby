@@ -116,7 +116,9 @@ export function statementEffectiveMovement(
       movementClass: "loan_unknown",
       reviewReason: "Loan account binding requires review.",
     };
-  const text = canonicalDescriptor(input.description ?? input.merchant ?? "");
+  const text =
+    canonicalDescriptor(input.description ?? "") ||
+    canonicalDescriptor(input.merchant ?? "");
   const interest =
     text === "interest on esc" || /\bescrow interest\b/.test(text);
   const refund = text === "escrow refund";

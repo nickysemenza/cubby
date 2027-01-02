@@ -80,7 +80,7 @@ export function foodSourceTierCase(column: string): string {
 // `column` is a fixed column name (not a bind surface); bind
 // `matchQualityBindings` in SQL appearance order.
 export function matchQualityCase(column: string): string {
-  const normalized = `replace(replace(${column}, ', ', ' '), ',', ' ')`;
+  const normalized = `trim(replace(replace(replace(replace(${column}, ',', ' '), '  ', ' '), '  ', ' '), '  ', ' '))`;
   return (
     `CASE WHEN ${normalized} = ? COLLATE NOCASE THEN 0` +
     ` WHEN substr(${normalized}, 1, ?) = ? COLLATE NOCASE AND substr(${normalized}, ?, 1) = ' ' THEN 1` +

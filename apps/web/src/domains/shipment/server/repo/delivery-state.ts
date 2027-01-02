@@ -286,6 +286,7 @@ export function deriveEffectiveDeliveryStatus(
 /** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
 export const shipmentObservationDaySql = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
   WHEN o.event->'time'->>'kind' = ${"date"} THEN (o.event->'time'->>'value')::date
+  WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN (((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
   WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END`;
 
 const datedDeliveryForecast = sql`e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL`;
@@ -336,10 +337,7 @@ export const shipmentObservationRowsSql = sql`
     o.event->'time'->>'kind' AS "timeKind",
     o.event->'time'->>'value' AS "timeValue",
     o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate} AS forecast,
-    CASE
-      WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN (((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
-      ELSE ${shipmentObservationDaySql}
-    END AS day,
+    ${shipmentObservationDaySql} AS day,
     CASE
       WHEN o.event->'time'->>'kind' = ${"instant"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamptz"}) THEN (o.event->'time'->>'value')::timestamptz
       WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN ((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz
@@ -607,13 +605,13 @@ export async function loadShopOrderEffectiveDeliveryStatuses(
           JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
           JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
             AND s.purpose <> ${shipmentPurpose.enum.return}
-          WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])})
+          WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])}) AND ${notDeleted("so")}
           UNION
           SELECT so.id::text, s.id::text
           FROM "ShopOrder" so
           JOIN "Shipment" s ON s."purchaseId" = so."linkedPurchaseId" AND ${notDeleted("s")}
             AND s.purpose <> ${shipmentPurpose.enum.return}
-          WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])})`,
+          WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])}) AND ${notDeleted("so")}`,
         "objects",
       ),
     );

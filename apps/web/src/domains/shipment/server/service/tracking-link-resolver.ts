@@ -70,7 +70,7 @@ function hasTrackingCue(candidate: TrackingLinkCandidate, url: URL): boolean {
   return (
     TRACKING_ANCHOR_CUE.test(candidate.text) &&
     !isUnsafeTrackingTarget(url) &&
-    !/un-?subscribe|cancel|review|survey|log-?in|sign-?in|edit/iu.test(
+    !/un-?subscribe|cancel|review|survey|log-?in|sign-?in|\bedit\b/iu.test(
       candidate.text,
     )
   );

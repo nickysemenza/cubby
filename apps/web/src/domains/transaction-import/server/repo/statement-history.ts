@@ -781,12 +781,15 @@ async function reconcileAssumedTransactions(
       coalesce(src."sourceCategory", ft."sourceCategory") AS "sourceCategory",
       coalesce(src."rawDescription", ft."rawDescription") AS "rawDescription",
       coalesce(src.merchant, ft.merchant) AS merchant,
-      EXISTS (
-        SELECT 1 FROM "Decision" d
+      coalesce((
+        SELECT d.kind = ${"set"}
+        FROM "Decision" d
         WHERE d.channel = ${"assignment"} AND d.slot = ${"kind"}
           AND d.subject IN ('financialTransaction:' || ft.id,
             'bank:' || src."ownerId", 'sourceTransactionRecord:' || src."ownerId")
-      ) AS "hasKindDecision",
+        ORDER BY d.at DESC, d.id DESC
+        LIMIT 1
+      ), false) AS "hasKindDecision",
       (EXISTS (
         SELECT 1 FROM "Expense" e
         WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}

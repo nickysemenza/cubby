@@ -65,4 +65,35 @@ describe("statement effective movement", () => {
       effectiveAmountMinor: -10000n,
     });
   });
+
+  it("falls back to merchant when description is empty or whitespace", () => {
+    const loan = {
+      providerVendorNames: ["Example Lender"],
+      proven: true,
+    };
+    expect(
+      statementEffectiveMovement({
+        providerAmountMinor: -150000n,
+        description: "",
+        merchant: "Payment",
+        loan,
+      }),
+    ).toMatchObject({
+      movementClass: "loan_payment",
+      effectiveAmountMinor: -150000n,
+      reviewReason: null,
+    });
+    expect(
+      statementEffectiveMovement({
+        providerAmountMinor: 2500n,
+        description: "   ",
+        merchant: "Escrow refund",
+        loan,
+      }),
+    ).toMatchObject({
+      movementClass: "escrow_refund",
+      effectiveAmountMinor: -2500n,
+      reviewReason: null,
+    });
+  });
 });

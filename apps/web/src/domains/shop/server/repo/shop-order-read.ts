@@ -20,17 +20,10 @@ import {
   shopOrderSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.shopOrder.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  expense,
-  product,
-  shipment,
-  shipmentObservation,
-  shipmentObservationCapture,
-  shipmentSourceCapture,
-  shopOrder,
-} from "~/server/db/schema";
+import { expense, product, shopOrder } from "~/server/db/schema";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -129,34 +122,48 @@ const loadShopOrderProducts = async (
   return out;
 };
 
-export function shopOrderShipments(
+const shopOrderShipmentRow = z.object({
+  shopOrderId: z.string().nullable(),
+  shortcode: z.string(),
+  name: z.string(),
+  trackingNumber: z.string().nullable(),
+});
+
+export async function shopOrderShipments(
   db: Database | DrizzleTransaction,
   orderIds: ShopOrderId[],
 ) {
-  return unwrapDb(db)
-    .selectDistinct({
-      shopOrderId: shipmentSourceCapture.shopOrderId,
-      shortcode: shipment.shortcode,
-      name: shipment.name,
-      trackingNumber: shipment.trackingNumber,
-    })
-    .from(shipmentSourceCapture)
-    .innerJoin(
-      shipmentObservationCapture,
-      eq(shipmentObservationCapture.captureId, shipmentSourceCapture.id),
-    )
-    .innerJoin(
-      shipmentObservation,
-      eq(shipmentObservation.id, shipmentObservationCapture.observationId),
-    )
-    .innerJoin(shipment, eq(shipment.id, shipmentObservation.shipmentId))
-    .where(
-      and(
-        inArray(shipmentSourceCapture.shopOrderId, orderIds),
-        notDeleted(shipment),
-      ),
-    )
-    .orderBy(asc(shipment.shortcode));
+  if (orderIds.length === 0) return [];
+  const { rows } = await unwrapDb(db).execute<Record<string, unknown>>(
+    sql`SELECT DISTINCT
+        c."shopOrderId"::text AS "shopOrderId",
+        s.shortcode,
+        s.name,
+        s."trackingNumber"
+      FROM "ShipmentSourceCapture" c
+      JOIN LATERAL (
+        SELECT link."observationId"
+        FROM "ShipmentObservationCapture" link
+        WHERE link."captureId" = c.id
+        UNION
+        SELECT original.id
+        FROM "ShipmentObservation" original
+        WHERE original."sourceCaptureId" = c.id
+      ) observations ON true
+      JOIN "ShipmentObservation" o ON o.id = observations."observationId"
+      JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+      WHERE c."shopOrderId" = ANY(${columnArrayParam(orderIds)})
+      ORDER BY s.shortcode ASC`,
+  );
+  return z
+    .array(shopOrderShipmentRow)
+    .parse(rows)
+    .map((row) => ({
+      ...row,
+      shopOrderId: row.shopOrderId
+        ? parseEntityId("shopOrder", row.shopOrderId)
+        : null,
+    }));
 }
 
 const loadShopOrderShipments = async (
