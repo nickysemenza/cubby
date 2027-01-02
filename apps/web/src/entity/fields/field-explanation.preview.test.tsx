@@ -131,7 +131,7 @@ it("loads on demand, retries a failed read and expands bounded evidence without 
   );
   releaseFailure();
   const retry = await screen.findByRole("button", {
-    name: "Retry explanation",
+    name: "Retry",
   });
   expect(
     screen.getByText(/Synthetic explanation temporarily unavailable/),

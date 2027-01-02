@@ -376,6 +376,7 @@ function SearchChromeSpecimen() {
         <SearchInspectorPane
           variant="page"
           group={selected ? SEARCH_GROUP : null}
+          livePreview={false}
           onSelect={() => {}}
         />
       </Demo>

@@ -83,11 +83,14 @@ export function SearchInspectorPane({
   group,
   onSelect,
   variant = "command",
+  livePreview = true,
   className,
 }: {
   group: SearchResultGroup | null;
   onSelect: (item: SearchDestination) => void;
   variant?: "command" | "page";
+  /** Set false for static catalog specimens so dwell never queries a backend record. */
+  livePreview?: boolean;
   className?: string;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -286,7 +289,9 @@ export function SearchInspectorPane({
           <SearchPreviewFacts item={primary} />
         ) : null}
 
-        {dwellKey === activeKey && isBrowserRoutedEntity(primary.entityKind) ? (
+        {livePreview &&
+        dwellKey === activeKey &&
+        isBrowserRoutedEntity(primary.entityKind) ? (
           <EntityPreviewContent
             key={`${primary.entityKind}:${primary.id}`}
             entity={primary.entityKind}

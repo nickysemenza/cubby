@@ -68,6 +68,7 @@ export function DisplayMenu({
               type="button"
               variant="outline"
               size="sm"
+              aria-description={customized ? "Customized" : undefined}
               className="relative h-(--input-height) shrink-0 gap-1.5 text-sm"
             />
           }
@@ -75,14 +76,11 @@ export function DisplayMenu({
           <OptionsIcon className="size-3.5" />
           Display
           {customized && (
-            <>
-              <span
-                aria-hidden
-                data-display-customized=""
-                className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary"
-              />
-              <span className="sr-only"> (customized)</span>
-            </>
+            <span
+              aria-hidden
+              data-display-customized=""
+              className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary"
+            />
           )}
         </PopoverTrigger>
         <PopoverContent align="end" className="flex w-72 flex-col gap-1 p-2">

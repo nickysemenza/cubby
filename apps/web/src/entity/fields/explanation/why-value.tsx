@@ -615,7 +615,9 @@ export function WhyValue({
         ) : trigger ? (
           <PopoverTrigger
             aria-expanded={expanded}
-            render={<Button size="xs" variant="ghost" />}
+            render={
+              <Button size="xs" variant="ghost" aria-label={triggerLabel} />
+            }
           >
             {trigger}
           </PopoverTrigger>

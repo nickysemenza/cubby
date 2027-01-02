@@ -560,9 +560,9 @@ it("fits populated declared money, count, date and identifier columns", async ()
   );
   expect(dateLines).toHaveLength(2);
   expect(dateLines?.[0]).toBeVisible();
-  expect(dateLines?.[0]).toHaveTextContent("Sep 3");
+  expect(dateLines?.[0]).toHaveTextContent("Sep 3 ’25");
   expect(dateLines?.[1]).toBeVisible();
-  expect(dateLines?.[1]?.textContent).toMatch(/^’25 · \d+y ago$/);
+  expect(dateLines?.[1]?.textContent).toMatch(/^\d+y ago$/);
   expect(row?.querySelector('[data-column-id="cost"]')).toHaveTextContent(
     "$12.00",
   );
