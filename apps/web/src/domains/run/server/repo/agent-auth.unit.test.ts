@@ -4,18 +4,18 @@ import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
 import {
   PURCHASE_AGENT_DELEGATION_ISSUER,
   isPurchaseAgentDelegationToken,
+  issuePurchaseAgentDelegation,
+  verifyPurchaseAgentDelegation,
+  type PurchaseAgentDelegationClaims,
 } from "~/server/lib/agent-delegation-token";
 
 import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
   clearPurchaseAgentOAuthCookie,
   createPurchaseAgentOAuthState,
-  issuePurchaseAgentDelegation,
   purchaseAgentAuthorizeURL,
   purchaseAgentOAuthCookie,
-  verifyPurchaseAgentDelegation,
   verifyPurchaseAgentOAuthState,
-  type PurchaseAgentDelegationClaims,
 } from "./agent-auth";
 
 const secret = "test-secret-with-more-than-enough-entropy";
