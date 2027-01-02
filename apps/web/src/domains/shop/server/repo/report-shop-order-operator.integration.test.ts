@@ -127,9 +127,9 @@ describe("shopOrder.operator soft-deleted linked Purchase visibility", () => {
       buildOperatorBaseline(ctx.db, "purchase", linked.shortcode),
       shopOrderOperatorReport(ctx.db, id),
     ]);
-    expect(record?.orderStatusToken).toBe("Recorded");
+    expect("orderStatusToken" in (record ?? {})).toBe(false);
     const stored = buildStoredRecord("shopOrder", record ?? {});
-    expect(stored.fields.orderStatusToken).toBe("Recorded");
+    expect("orderStatusToken" in stored.fields).toBe(false);
     if (!payload.ok) throw new Error("Expected a Shop order payload");
     expect(payload.data.rawPayload).toEqual({
       nested: [{ href: "https://shop.example/path?locale=en" }],

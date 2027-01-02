@@ -21,6 +21,7 @@ import {
 import {
   fieldExplanationInput,
   fieldExplanationOutput,
+  type FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
 import {
   fieldResolutionSchema,
@@ -736,12 +737,22 @@ async function loadExplanationSnapshot(
   const fieldKey = field.key;
   const readKey = field.readKey ?? fieldKey;
   if (entity === "usda-food") {
-    const projection = await loadProjection(
-      context,
-      entity,
-      input.entityId,
-      input.surface,
-    );
+    let projection: JsonRecord;
+    let usdaBreakdown: FieldExplanationOutput["qualityBreakdown"];
+    if (fieldKey === "dataQuality" && context.usdaService?.explainFoodQuality) {
+      const id = z.coerce.number().int().positive().parse(input.entityId);
+      const explained = await context.usdaService.explainFoodQuality(id);
+      if (!explained) throw new Error("Entity was not found");
+      projection = asJsonRecord(explained.food);
+      usdaBreakdown = explained.breakdown;
+    } else {
+      projection = await loadProjection(
+        context,
+        entity,
+        input.entityId,
+        input.surface,
+      );
+    }
     return {
       projection,
       sourceProjection: projection,
@@ -752,7 +763,7 @@ async function loadExplanationSnapshot(
       resolutionEvidence: null,
       resolutionEvidenceTruncated: false,
       resetPreview: null,
-      qualityBreakdown: undefined,
+      qualityBreakdown: usdaBreakdown,
       currentQualityControls: undefined,
       currentQualityValues: undefined,
     };

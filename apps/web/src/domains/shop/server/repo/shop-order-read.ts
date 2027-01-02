@@ -186,10 +186,6 @@ const shopOrderScaffold = listScaffold("shopOrder", shopOrder, {
   read: {
     media: true,
     columns: {
-      // Keep the real token in storage for order matching.
-      orderStatusToken: sql<
-        string | null
-      >`CASE WHEN ${shopOrder.orderStatusToken} IS NOT NULL THEN 'Recorded' END`,
       total: amountColumn(shopOrder.total),
       lineSum: amountColumn(shopOrder.lineSum),
       unitemizedDelta: amountColumn(shopOrder.unitemizedDelta),

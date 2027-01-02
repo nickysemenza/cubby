@@ -7,11 +7,10 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { recipe } from "~/server/db/retained-tables";
-import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { atMost, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const RECIPE_QUALITY_RULES_VERSION = 4;
+const RECIPE_QUALITY_RULES_VERSION = 5;
 
 const recipeColumn = (column: string) =>
   sql`"Recipe".${sql.identifier(column)}`;
@@ -26,7 +25,6 @@ export const recipeChecks = defineStoredEntityChecks({
     costCoverageTotal: "costable ingredient count",
   },
   checks: {
-    recipe_display_image: { pass: { hasDisplayImage: true } },
     recipe_ingredients: {
       when: { cookbookId: null },
       pass: { hasIngredientLines: true },
@@ -119,10 +117,6 @@ async function loadRecipeQualityRecords(
             ''
           )`)}
       )`,
-      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
-        "recipe",
-        recipeColumn("id"),
-      )}`,
     })
     .from(recipe)
     .where(

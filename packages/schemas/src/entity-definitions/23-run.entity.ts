@@ -134,6 +134,12 @@ const RUN_STATUS_OPTIONS = [
 }[];
 const quietRunStatusOptions = withQuiet(RUN_STATUS_OPTIONS, "completed");
 
+/** Target-result verification applies only to completed, unretired Runs. */
+const completedUnretiredRun = {
+  status: "completed",
+  retiredAt: null,
+} as const;
+
 export default defineEntity(
   {
     key: "run",
@@ -1432,6 +1438,131 @@ export default defineEntity(
           ]),
           { table: "PhotoRunImage", match: { runId: "id" } },
           { table: "RunOperation", match: { runId: "id" } },
+          // Verified target tables read by `checks/run.ts` (Decision also
+          // drives its synchronous trigger-maintained DecisionCurrentState
+          // projection, which has no standalone UUID `id` column).
+          {
+            table: "Purchase",
+            match: { id: "id" },
+            columns: [
+              "orderId",
+              "statedTotalMinor",
+              "date",
+              "vendorId",
+              "runId",
+              "deletedAt",
+            ],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "Expense",
+            match: { id: "id" },
+            columns: [
+              "purchaseId",
+              "productId",
+              "name",
+              "costMinor",
+              "lineBasis",
+              "productQuantity",
+              "productQuantityUnit",
+              "deletedAt",
+            ],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "Product",
+            match: { id: "id" },
+            columns: [
+              "name",
+              "model",
+              "brandId",
+              "categoryId",
+              "size",
+              "color",
+              "deletedAt",
+            ],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "Email",
+            match: { id: "id" },
+            columns: ["orderMailId", "checksum", "status", "deletedAt"],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "EmailPurchaseLink",
+            match: { id: "id" },
+            columns: ["emailId", "purchaseId", "kind"],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "SourceOrderObservation",
+            match: { id: "id" },
+            columns: ["runId", "emailId", "purchaseId"],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "EntityAttachment",
+            match: { id: "id" },
+            columns: [
+              "entityKind",
+              "entityId",
+              "imageId",
+              "purpose",
+              "deletedAt",
+            ],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "EntityExternalId",
+            match: { id: "id" },
+            columns: [
+              "entityKind",
+              "entityId",
+              "source",
+              "kind",
+              "externalId",
+              "deletedAt",
+            ],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "InventoryEntry",
+            match: { id: "id" },
+            columns: ["shortcode", "productId", "deletedAt"],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "Image",
+            match: { id: "id" },
+            columns: ["deletedAt"],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "BrowserOrderLocator",
+            match: { id: "id" },
+            columns: [
+              "ledgerPartyId",
+              "vendorId",
+              "orderKey",
+              "orderId",
+              "purchaseId",
+              "detailUrl",
+              "verifiedAt",
+            ],
+            targetWhere: completedUnretiredRun,
+          },
+          {
+            table: "BrowserRepairProposal",
+            match: { runId: "id" },
+            columns: ["runId", "status", "purchaseId", "productId"],
+          },
+          {
+            table: "Decision",
+            match: { id: "id" },
+            columns: ["channel", "subject", "slot", "field", "kind", "value"],
+            targetWhere: completedUnretiredRun,
+          },
         ],
         checks: [
           {

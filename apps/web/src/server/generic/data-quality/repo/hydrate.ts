@@ -18,6 +18,7 @@ import {
   dataExceptionReasonLabel,
   qualityScoringOptionsFor,
   scoredEntities,
+  type QualityEntity,
   type QualityTerm,
   qualityStatusOf,
   qualityCheckStateLabel,
@@ -151,7 +152,7 @@ export const buildQualityBreakdown = (
   unresolvedChecks: readonly DataCheck[],
   activeExceptions: readonly DataCheck[],
   recorded: readonly DataQualityException[] = [],
-  entity?: ScoredEntity,
+  entity?: QualityEntity,
   options?: EvaluateRowOptions,
 ): z.infer<typeof qualityBreakdown> => {
   const reasons = new Map(

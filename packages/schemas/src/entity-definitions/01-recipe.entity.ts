@@ -1816,6 +1816,7 @@ const entity = defineEntity(
         },
       },
       dataQuality: {
+        displayImage: false,
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
           {

@@ -11,7 +11,7 @@ import {
   dataChecksByEntity,
   dataQualityExceptionEntities,
   scoredEntities,
-  type ScoredEntity,
+  type QualityEntity,
 } from "./generated/data-quality-checks.gen";
 import type { QualityScoringOptions } from "./data-quality-score";
 import { anyShortcodeSchema, runShortcode } from "./identifier-fields";
@@ -34,9 +34,11 @@ export {
   dataQualityExceptionEntities,
   dataQualityFacets,
   relatedDataQualityEntities,
+  qualityEntities,
   scoredEntities,
   type DataCheck,
   type DataCheckOf,
+  type QualityEntity,
   type ScoredEntity,
 } from "./generated/data-quality-checks.gen";
 export {
@@ -100,12 +102,12 @@ export const isDefectDataCheck = (check: DataCheck): boolean =>
 export const RUN_VERIFIED_RESULT_CHECK: DataCheck = "run_target_outcomes";
 
 /** True for system types whose declared checks are all weight-0 problem checks. */
-export const isProblemOnlyEntity = (entity: ScoredEntity): boolean =>
+export const isProblemOnlyEntity = (entity: QualityEntity): boolean =>
   !dataChecksByEntity[entity].options.some((check) => dataCheckAssessed[check]);
 
 /** Single-owner entity scoring options shared by TS, SQL, hydration, and System Quality. */
 export const qualityScoringOptionsFor = (
-  entity: ScoredEntity,
+  entity: QualityEntity,
 ): QualityScoringOptions => {
   if (entity === "run") {
     return {

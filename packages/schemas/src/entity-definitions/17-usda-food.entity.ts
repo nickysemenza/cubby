@@ -14,6 +14,7 @@ import {
   nutritionInfo,
 } from "@cubby/schemas/usda-food";
 import { z } from "zod";
+import { dataQuality } from "../data-quality-shape.js";
 import { rawProductOutput as productTopLevelOut } from "../product-raw-read.js";
 const entity = defineEntity(
   {
@@ -275,16 +276,55 @@ const entity = defineEntity(
       countable: false,
       softDelete: false,
       mcp: ["get", "list"],
+      dataQuality: {
+        displayImage: false,
+        checks: [
+          {
+            id: "usda_food_release",
+            facet: "provenance",
+            tier: "essential",
+            label: "USDA release",
+            satisfiedLabel: "USDA release found",
+            placement: { section: "source" },
+            message: "Active USDA release metadata is missing for this food.",
+          },
+          {
+            id: "usda_food_revision",
+            facet: "identity",
+            tier: "essential",
+            label: "Food revision",
+            satisfiedLabel: "Food revision found",
+            placement: { section: "source" },
+            message:
+              "This food revision was not found in the active USDA release.",
+          },
+          {
+            id: "usda_food_nutrient_basis",
+            facet: "content",
+            tier: "core",
+            label: "Nutrient basis",
+            satisfiedLabel: "Nutrient basis known",
+            placement: { section: "nutrition" },
+            message:
+              "The nutrient basis (per 100 g or per 100 mL) could not be determined.",
+          },
+        ],
+      },
     },
     extensions: { ports: {} },
   },
   undefined,
   (base) => ({
-    output: base,
+    output: base.extend({
+      dataQuality: dataQuality.optional(),
+    }),
     list: base.extend({
       nutritionInfo: foodSummaryCompact.shape.nutritionInfo,
+      dataQuality: dataQuality.optional(),
     }),
-    detail: base,
+    detail: base.extend({
+      dataQuality: dataQuality.optional(),
+    }),
   }),
 );
 

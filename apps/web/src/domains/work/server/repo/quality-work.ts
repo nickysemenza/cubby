@@ -101,7 +101,7 @@ const sharedCatalogDetails: Partial<
   Record<ScoredEntity, readonly DataCheck[]>
 > = {
   product: ["product_name", "product_cutout", "product_display_image"],
-  vendor: ["vendor_display_image", "vendor_order_evidence_conflict"],
+  vendor: ["vendor_order_evidence_conflict"],
 };
 
 function qualityRouting(entity: ScoredEntity, id: SQL) {

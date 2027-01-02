@@ -18,7 +18,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
 import { vendor } from "~/server/db/retained-tables";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
-import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { hasDisplayableAttachmentRoleSql } from "~/server/generic/data-quality/repo/builders";
 import {
   type Condition,
@@ -54,7 +53,7 @@ const availableOrderEvidence = sqlEnumList(vendorOrderEvidence, [
 
 const individualKind = sqlEnumConstant(vendorKind, vendorKind.enum.individual);
 
-const VENDOR_QUALITY_RULES_VERSION = 4;
+const VENDOR_QUALITY_RULES_VERSION = 5;
 
 const livePurchases = (t: typeof vendor, visible?: PurchaseVisibility) => sql`
   SELECT 1 FROM "Purchase" dq_vendor_purchase
@@ -135,10 +134,6 @@ export const vendorChecks = defineStoredEntityChecks({
     brandsProducts: "brand of a product",
   },
   checks: {
-    vendor_display_image: {
-      when: { kind: not(vendorKind.enum.individual) },
-      pass: { hasDisplayImage: true },
-    },
     vendor_order_evidence: {
       when: { hasPurchase: true },
       pass: { orderEvidence: present },
@@ -187,10 +182,6 @@ async function loadVendorQualityRecords(
       hasSeveralPurchases: sql<boolean>`${hasSeveralPurchases(vendor)}`,
       brandsProducts: sql<boolean>`${brandsProducts(vendor)}`,
       hasLogo: sql<boolean>`${hasDisplayableLogo(vendor)}`,
-      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
-        "vendor",
-        outer(vendor.id),
-      )}`,
     })
     .from(vendor)
     .where(

@@ -6,25 +6,33 @@ type ScoredEntity = CompiledEntity & {
   dataQuality: NonNullable<CompiledEntity["dataQuality"]>;
 };
 
-export const scoredEntitiesFor = (
+export const qualityEntitiesFor = (
   entities: readonly CompiledEntity[],
 ): ScoredEntity[] =>
   entities.filter(
     (entity): entity is ScoredEntity => entity.dataQuality !== null,
   );
 
+export const scoredEntitiesFor = (
+  entities: readonly CompiledEntity[],
+): ScoredEntity[] =>
+  qualityEntitiesFor(entities).filter(
+    (entity) => entity.descriptor.dbTable !== null,
+  );
+
 /**
  * `data-quality-checks.gen.ts`: every declared check as one global enum plus
  * the per-check facts (`facet`, `weight`, `kind`, `label`, `message`, owning
  * entity) and per-entity rosters. `@cubby/schemas/data-quality` composes its
- * public schemas from this leaf; the web registry proves every check id has a
- * SQL binding against it.
+ * public schemas from this leaf; the web registry proves every stored check id
+ * has a SQL/TS binding against it.
  */
 export const renderDataQualityArtifacts = (
   entities: readonly CompiledEntity[],
 ): EntityArtifacts[] => {
+  const quality = qualityEntitiesFor(entities);
   const scored = scoredEntitiesFor(entities);
-  const checks = scored.flatMap((entity) =>
+  const checks = quality.flatMap((entity) =>
     entity.dataQuality.checks.map((check) => ({
       entity: entity.key,
       ...check,
@@ -70,6 +78,10 @@ export const renderDataQualityArtifacts = (
         ],
         consts: [
           {
+            name: "qualityEntities",
+            value: quality.map((entity) => entity.key),
+          },
+          {
             name: "scoredEntities",
             value: scored.map((entity) => entity.key),
           },
@@ -82,7 +94,7 @@ export const renderDataQualityArtifacts = (
             name: "dataChecksByEntityIds",
             exported: false,
             value: Object.fromEntries(
-              scored.map((entity) => [
+              quality.map((entity) => [
                 entity.key,
                 entity.dataQuality.checks.map(({ id }) => id),
               ]),
@@ -91,7 +103,7 @@ export const renderDataQualityArtifacts = (
           {
             name: "dataCheckEntity",
             value: byCheck((check) => check.entity),
-            satisfies: "Record<DataCheck, ScoredEntity>",
+            satisfies: "Record<DataCheck, QualityEntity>",
           },
           {
             name: "dataCheckFacet",
@@ -165,26 +177,26 @@ export const renderDataQualityArtifacts = (
           {
             name: "dataQualityFacets",
             value: Object.fromEntries(
-              scored.map((entity) => [entity.key, facetsOf(entity)]),
+              quality.map((entity) => [entity.key, facetsOf(entity)]),
             ),
-            satisfies: "Record<ScoredEntity, readonly DataQualityFacetName[]>",
+            satisfies: "Record<QualityEntity, readonly DataQualityFacetName[]>",
           },
           {
             name: "relatedDataQualityEntities",
             value: Object.fromEntries(
-              scored.map((entity) => [entity.key, entity.dataQuality.related]),
+              quality.map((entity) => [entity.key, entity.dataQuality.related]),
             ),
-            satisfies: "Record<ScoredEntity, readonly ScoredEntity[]>",
+            satisfies: "Record<QualityEntity, readonly ScoredEntity[]>",
           },
           {
             name: "dataQualityExceptionEntities",
             value: Object.fromEntries(
-              scored.map((entity) => [
+              quality.map((entity) => [
                 entity.key,
                 entity.dataQuality.exceptions,
               ]),
             ),
-            satisfies: "Record<ScoredEntity, boolean>",
+            satisfies: "Record<QualityEntity, boolean>",
           },
         ],
         bindings: [
@@ -201,6 +213,10 @@ export const renderDataQualityArtifacts = (
         ],
         types: [
           {
+            name: "QualityEntity",
+            target: "ElementOf<typeof qualityEntities>",
+          },
+          {
             name: "ScoredEntity",
             target: "ElementOf<typeof scoredEntities>",
           },
@@ -210,7 +226,7 @@ export const renderDataQualityArtifacts = (
           },
           {
             name: "DataCheckOf",
-            params: "E extends ScoredEntity",
+            params: "E extends QualityEntity",
             target: "EntityDataCheckOf<typeof dataChecksByEntity, E>",
           },
         ],

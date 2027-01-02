@@ -19,7 +19,7 @@ describe("projectMemberRecordChecks", () => {
           family: "research",
           executor: "agent",
           reason: "Free-form synthetic gap prose https://example.test/raw",
-          reasonKeys: ["vendor_display_image", "vendor_account_member"],
+          reasonKeys: ["vendor_logo", "vendor_account_member"],
           owners: [
             {
               id: ledgerPartyShortcode.parse("LPY-2ABC"),
@@ -29,9 +29,8 @@ describe("projectMemberRecordChecks", () => {
           shared: false,
           gaps: [
             {
-              check: "vendor_display_image",
-              message:
-                "Add a display image for Private synthetic account name.",
+              check: "vendor_logo",
+              message: "Add a logo for Private synthetic account name.",
             },
           ],
           dataQuality: null,
@@ -56,7 +55,7 @@ describe("projectMemberRecordChecks", () => {
           family: "account",
           executor: "human",
           reason: "Another private sentence",
-          reasonKeys: ["vendor_display_image", "account-verification"],
+          reasonKeys: ["vendor_logo", "account-verification"],
           owners: [],
           shared: false,
           gaps: [],
@@ -99,11 +98,7 @@ describe("projectMemberRecordChecks", () => {
       entity: "vendorAccount",
       id: "VACCT-2ABC",
       href: "/vendor-accounts/VACCT-2ABC",
-      checks: [
-        "account-verification",
-        "vendor_account_member",
-        "vendor_display_image",
-      ],
+      checks: ["account-verification", "vendor_account_member", "vendor_logo"],
       counts: {
         checks: 3,
         rows: 2,

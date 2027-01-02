@@ -124,6 +124,7 @@ export const compileDataQuality = (
   hasFilterSchema: boolean,
   context: string,
   policyGapKinds: Readonly<Record<string, "missing" | "defect">> = {},
+  hasDbTable = true,
 ): CompiledDataQualityResult => {
   const reserved = [DATA_QUALITY_FIELD, DATA_GAPS_FIELD, DATA_SCORE_FIELD];
   const declaredReserved = fieldModel.fields.find((field) =>
@@ -167,11 +168,11 @@ export const compileDataQuality = (
     throw new EntityDeclarationError(
       `${context}.capabilities.dataQuality owns ${DATA_QUALITY_FIELD}, ${DATA_GAPS_FIELD}, ${DATA_SCORE_FIELD} and ${DATA_QUALITY_SORT}; remove the hand-declared copy.`,
     );
-  if (!hasContract)
+  if (!hasContract && hasDbTable)
     throw new EntityDeclarationError(
       `${context}.capabilities.dataQuality needs a contract (quality is an output field).`,
     );
-  if (fieldModel.sort === null)
+  if (fieldModel.sort === null && hasDbTable)
     throw new EntityDeclarationError(
       `${context}.capabilities.dataQuality needs model.sort (quality is a sort).`,
     );
@@ -348,10 +349,13 @@ export const compileDataQuality = (
         dataScoreField,
       ],
       output: [...fieldModel.output, DATA_QUALITY_FIELD],
-      sort: {
-        ...sort,
-        fields: [...sort.fields, DATA_QUALITY_SORT],
-      },
+      sort:
+        hasDbTable && sort
+          ? {
+              ...sort,
+              fields: [...sort.fields, DATA_QUALITY_SORT],
+            }
+          : sort,
     },
     // An entity with no `filters.schema` has no list-filter surface to bind
     // the descriptors to (cookbook's browser is not a kernel list), so it

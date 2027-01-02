@@ -245,7 +245,6 @@ export default defineEntity(
             "myshopifyDomain",
             "shopifyShopId",
             "shopifyOrderId",
-            "orderStatusToken",
             "financialChecksum",
           ],
         },
@@ -344,11 +343,10 @@ export default defineEntity(
         nullableText("myshopifyDomain", { listHidden: true }),
         nullableText("shopifyShopId", { listHidden: true }),
         nullableText("shopifyOrderId", { listHidden: true }),
-        nullableText(
-          "orderStatusToken",
-          { listHidden: true },
-          "Order page token",
-        ),
+        readField("orderStatusToken", z.string().nullable(), {
+          column: true,
+          output: false,
+        }),
         readField("placedAt", dateTime.nullable(), {
           column: true,
           display: {

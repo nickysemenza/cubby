@@ -50,6 +50,7 @@ import { publicFieldEnvelopeRow } from "~/server/generic/derived/repo/public-rea
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { requireActor } from "~/server/http/request-context";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createProductFixture,
@@ -60,6 +61,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { storedEntryFor } from "./entry";
 import { loadDataQualities, loadQualityBreakdown } from "./hydrate";
 import { scoreBandSql, scoreSql, statusSql } from "./sql";
+import { qualityDirtyExistsSql } from "./stored";
 
 describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", () => {
   const ctx = withTestDb();
@@ -1662,5 +1664,112 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       "gap",
     );
     expect(byId.get(bothDatedId)?.shipment_tracking_progress).toBe("pass");
+  });
+
+  it("invalidates a verified Run snapshot automatically when a verified target mutates", async () => {
+    const member = await seedMemberParty();
+    const db = unwrapDb(ctx.db);
+    const started = new Date("2026-12-10T11:55:00Z");
+    const ended = new Date("2026-12-10T12:00:00Z");
+
+    const vendorId = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic Run Invalidation Vendor",
+    );
+    const v = await readVendorById(ctx.db, vendorId);
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic Run Invalidation Project",
+      defaultTrade: "building",
+    });
+    const targetPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: v.id,
+      defaultProjectId: project.id,
+      date: "2026-12-01",
+      orderId: "SYN-INVALIDATE-ORIG",
+      statedTotal: 55,
+    });
+    const targetPurchaseId = parseEntityId("purchase", targetPurchase.entityId);
+
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "purchase_validation",
+      trigger: "manual",
+      status: "completed",
+      ledgerPartyId: member.id,
+      clientKey: `syn-invalidate:${crypto.randomUUID()}`,
+    });
+    await db
+      .update(run)
+      .set({ startedAt: started, endedAt: ended, status: "completed" })
+      .where(eq(run.id, runId));
+    await db.insert(runOperation).values({
+      runId,
+      operationId: `validate:${targetPurchaseId}`,
+      kind: "target_outcome",
+      state: "completed",
+      inputFingerprint: "f".repeat(64),
+      startedAt: started,
+      completedAt: ended,
+      result: runTargetOutcomeReceipt.parse({
+        target: {
+          entityKind: "purchase",
+          entityId: targetPurchaseId,
+          workKey: "validate-invalidate",
+          state: "completed",
+          outcome: "updated",
+          warning: null,
+          diff: { orderId: { to: "SYN-INVALIDATE-ORIG" } },
+          completedAt: ended.toISOString(),
+          targetFingerprint: "f".repeat(64),
+        },
+      }),
+    });
+
+    // Publish initial clean snapshot and clear dirty targets so snapshot fast-path is clean.
+    await publishQualityFixtures(ctx.db, "run");
+    await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+    const brandedRunId = parseEntityId("run", runId);
+    const beforeClean = await db.execute<{ stale: boolean }>(
+      sql`SELECT ${qualityDirtyExistsSql("run")} AS stale`,
+    );
+    expect(beforeClean.rows[0]?.stale).toBe(false);
+    expect(
+      (await loadDataQualities(ctx.db, "run", [brandedRunId], "live")).get(
+        brandedRunId,
+      ),
+    ).toMatchObject({ score: 100, status: "complete" });
+
+    // Mutate the verified target Purchase WITHOUT touching or manually republishing the Run.
+    await db
+      .update(purchase)
+      .set({ orderId: "SYN-INVALIDATE-DRIFTED" })
+      .where(eq(purchase.id, targetPurchaseId));
+
+    // Target mutation immediately marks Run quality stale and drops live score from 100.
+    const afterMutate = await db.execute<{ stale: boolean }>(
+      sql`SELECT ${qualityDirtyExistsSql("run")} AS stale`,
+    );
+    expect(afterMutate.rows[0]?.stale).toBe(true);
+    expect(
+      (await loadDataQualities(ctx.db, "run", [brandedRunId], "live")).get(
+        brandedRunId,
+      ),
+    ).toMatchObject({
+      score: null,
+      status: "defect",
+      blankReason: "failed",
+    });
+
+    // Draining captured derived writes refreshes the stored Run snapshot automatically.
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(
+      (await loadDataQualities(ctx.db, "run", [brandedRunId], "stored")).get(
+        brandedRunId,
+      ),
+    ).toMatchObject({
+      score: null,
+      status: "defect",
+      blankReason: "failed",
+    });
   });
 });

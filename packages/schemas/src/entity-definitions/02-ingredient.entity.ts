@@ -1065,7 +1065,7 @@ const entity = defineEntity(
               "An open question for a household member needs a decision on this ingredient.",
           },
         ],
-        displayImage: true,
+        displayImage: false,
       },
     },
     extensions: {

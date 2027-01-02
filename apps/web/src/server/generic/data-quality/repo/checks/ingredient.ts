@@ -9,7 +9,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { ingredient } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
 import { loadIngredientQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
 import { not } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
@@ -21,7 +20,7 @@ import {
   siblingPriceVerdict,
 } from "./food-mapping-signals";
 
-const INGREDIENT_QUALITY_RULES_VERSION = 4;
+const INGREDIENT_QUALITY_RULES_VERSION = 5;
 
 const ingredientColumn = (column: string) =>
   sql`"Ingredient".${sql.identifier(column)}`;
@@ -38,7 +37,6 @@ export const ingredientChecks = defineStoredEntityChecks({
     hasOpenNeedsYou: "has open question",
   },
   checks: {
-    ingredient_display_image: { pass: { hasDisplayImage: true } },
     ingredient_product: {
       when: {
         usedByOwnRecipe: true,
@@ -184,10 +182,6 @@ async function loadIngredientRows(
         WHERE dq_ingredient_product."ingredientId" = ${ingredientColumn("id")}
           AND ${notDeleted("dq_ingredient_product")}
       )`,
-      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
-        "ingredient",
-        ingredientColumn("id"),
-      )}`,
       hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(
         "ingredient",
         ingredientColumn("id"),

@@ -334,20 +334,13 @@ describe("data quality: list filters, sort and hydration agree", () => {
         ])
       ).map(({ entityId, checks }) => [
         entityId,
-        [
-          checks.vendor_logo,
-          checks.vendor_website,
-          checks.vendor_display_image,
-        ],
+        [checks.vendor_logo, checks.vendor_website],
       ]),
     );
     expect(states).toEqual(
       new Map([
-        [business.entityId, ["gap", "gap", "gap"]],
-        [
-          individual.entityId,
-          ["not_applicable", "not_applicable", "not_applicable"],
-        ],
+        [business.entityId, ["gap", "gap"]],
+        [individual.entityId, ["not_applicable", "not_applicable"]],
       ]),
     );
   });

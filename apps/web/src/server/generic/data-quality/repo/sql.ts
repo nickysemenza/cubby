@@ -16,6 +16,7 @@ import {
   type QualityScoringOptions,
   type QualityTerm,
   relatedDataQualityEntities,
+  scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
@@ -473,13 +474,16 @@ export const relatedGapCondition = (
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => {
   const target = dataCheckEntity[check];
-  const link = storedEntryFor(entity).related?.[target];
-  if (!link || link.detailOnly)
+  const scoredTarget = scoredEntities.find((kind) => kind === target);
+  if (!scoredTarget)
     throw new Error(`${entity} does not roll up ${target} list quality.`);
+  const link = storedEntryFor(entity).related?.[scoredTarget];
+  if (!link || link.detailOnly)
+    throw new Error(`${entity} does not roll up ${scoredTarget} list quality.`);
   const probe = JSON.stringify({ [check]: entityQualityCheckState.enum.gap });
   return group(sql`EXISTS (
     SELECT 1 FROM (${link.pairs((ownerId) => sql`${ownerId} = ${t.id}`)}) pairs
-    JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${target} AND dq."rulesVersion" = ${storedEntryFor(target).rulesVersion}
+    JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${scoredTarget} AND dq."rulesVersion" = ${storedEntryFor(scoredTarget).rulesVersion}
     WHERE jsonb_path_exists(dq.checks, '$.* ? (@ == "gap")')
       AND dq.checks @> ${probe}::jsonb
   )`);
