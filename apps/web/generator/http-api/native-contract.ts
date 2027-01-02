@@ -63,6 +63,50 @@ interface ProjectedContractOperation {
   outputSchema: z.ZodType;
 }
 
+type ContractOpDefinition = LoadedContract["contract"]["ops"][string];
+
+const toWireOrThrow = (
+  id: string,
+  direction: "input" | "output",
+  schema: z.ZodType,
+): z.ZodType => {
+  try {
+    return toWire(schema, direction);
+  } catch (error) {
+    throw new Error(`${id}: unsupported ${direction} wire shape`, {
+      cause: error,
+    });
+  }
+};
+
+const projectOperationSchema = (
+  id: string,
+  definition: ContractOpDefinition,
+): ProjectedContractOperation => {
+  const sourceInput = definition.operationWire?.input ?? definition.input;
+  const sourceOutput = definition.operationWire?.output ?? definition.output;
+  if (
+    !(sourceInput instanceof z.ZodType) ||
+    !(sourceOutput instanceof z.ZodType)
+  ) {
+    throw new Error(`${id}: operation input and output must be Zod schemas`);
+  }
+  const input =
+    definition.nativeModels?.input === "json" ? z.json() : sourceInput;
+  const inputKind: NativeCatalogEntry["input"] = hasNoInput(input)
+    ? "none"
+    : isNullInput(input)
+      ? "null"
+      : "body";
+  const bodySchema =
+    inputKind === "none" ? undefined : toWireOrThrow(id, "input", input);
+  let output =
+    definition.nativeModels?.output === "json" ? z.json() : sourceOutput;
+  if (definition.operationWire?.nullable) output = output.nullable();
+  const outputSchema = toWireOrThrow(id, "output", output);
+  return { inputKind, bodySchema, outputSchema };
+};
+
 const projectContractSchemas = (
   contracts: readonly LoadedContract[],
   operationIds?: ReadonlySet<string>,
@@ -73,45 +117,7 @@ const projectContractSchemas = (
       if (definition.kind === "subscription") continue;
       const id = `${contract.domain}.${member}`;
       if (operationIds && !operationIds.has(id)) continue;
-      const sourceInput = definition.operationWire?.input ?? definition.input;
-      const sourceOutput =
-        definition.operationWire?.output ?? definition.output;
-      if (
-        !(sourceInput instanceof z.ZodType) ||
-        !(sourceOutput instanceof z.ZodType)
-      )
-        throw new Error(
-          `${id}: operation input and output must be Zod schemas`,
-        );
-      const input =
-        definition.nativeModels?.input === "json" ? z.json() : sourceInput;
-      const inputKind: NativeCatalogEntry["input"] = hasNoInput(input)
-        ? "none"
-        : isNullInput(input)
-          ? "null"
-          : "body";
-      let bodySchema: z.ZodType | undefined;
-      if (inputKind !== "none") {
-        try {
-          bodySchema = toWire(input, "input");
-        } catch (error) {
-          throw new Error(`${id}: unsupported input wire shape`, {
-            cause: error,
-          });
-        }
-      }
-      let output =
-        definition.nativeModels?.output === "json" ? z.json() : sourceOutput;
-      if (definition.operationWire?.nullable) output = output.nullable();
-      let outputSchema: z.ZodType;
-      try {
-        outputSchema = toWire(output, "output");
-      } catch (error) {
-        throw new Error(`${id}: unsupported output wire shape`, {
-          cause: error,
-        });
-      }
-      projected.set(id, { inputKind, bodySchema, outputSchema });
+      projected.set(id, projectOperationSchema(id, definition));
     }
   }
   return projected;

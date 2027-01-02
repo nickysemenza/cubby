@@ -393,7 +393,7 @@ type ListSelection<Row> =
 
 const isSearchableEntity = entityMembership(searchableEntities).has;
 const isScoredEntity = entityMembership(scoredEntities).has;
-const listSearchSchema = z
+export const listSearchSchema = z
   .object({ searchQuery: z.string().trim().min(1).max(100).optional() })
   .passthrough();
 const listIdsSchema = z

@@ -520,14 +520,13 @@ export function useLocalCatalogSearch(
   const scopeEligible = !entityKind || isCatalogSyncEntity(entityKind);
   const active = hasLocalData && scopeEligible && trimmed.length > 0;
 
+  const { version } = snapshot;
   const result = useMemo(() => {
-    if (!active) return null;
+    if (!active || !Number.isFinite(version)) return null;
     const provider = defaultRuntime.getActiveProvider();
     if (!provider) return null;
     return provider.search(trimmed, { entityKind, limit });
-    // snapshot.version invalidates the local search index when the external store updates.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, entityKind, limit, snapshot.version, trimmed]);
+  }, [active, entityKind, limit, trimmed, version]);
 
   return {
     active,

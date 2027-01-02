@@ -89,7 +89,7 @@ async function photoFieldKey(
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-function eligibleProductChanges(
+export function eligibleProductChanges(
   changes: PhotoGroupReview["productChanges"],
 ): Array<[string, z.JSONType]> {
   const result: Array<[string, z.JSONType]> = [];

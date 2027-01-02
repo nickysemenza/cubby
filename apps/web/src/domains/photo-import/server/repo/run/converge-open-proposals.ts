@@ -41,9 +41,9 @@ import {
 } from "@cubby/schemas/photo-import-run";
 import { combineLegacySize } from "@cubby/schemas/size";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import { z } from "zod";
 
 import {
+  eligibleProductChanges,
   photoBrandCreateInputFingerprint,
   photoProductSuggestions,
   verifiedGtinsOf,
@@ -854,27 +854,15 @@ const suggestionKey = (review: PhotoGroupReview | null | undefined) =>
       .sort((a, b) => a.field.localeCompare(b.field)),
   );
 
-function eligibleChangeFields(
-  changes: PhotoGroupReview["productChanges"],
-): Array<[string, z.JSONType]> {
-  const result: Array<[string, z.JSONType]> = [];
-  for (const [field, raw] of Object.entries(changes ?? {})) {
-    if (
-      raw === undefined ||
-      field === "brandCreate" ||
-      field === "externalIds" ||
-      (field === "brandId" && changes?.brandCreate)
-    )
-      continue;
-    result.push([field, z.json().parse(raw)]);
-  }
-  return result;
-}
-
-function bindingReviewPreview(
+function buildBindingReviewDraft(
   row: ProposalRow,
   plan: Extract<Plan, { kind: "bind" }>,
-): { changed: boolean; hasEligibleChanges: boolean } {
+): {
+  previous: PhotoGroupReview | null;
+  productChanges: PhotoGroupReview["productChanges"];
+  next: PhotoGroupReview;
+  sameTarget: boolean;
+} {
   const { binding } = plan;
   const previous = plan.review;
   const productChanges = Object.keys(binding.productChanges).length
@@ -894,7 +882,17 @@ function bindingReviewPreview(
   const sameTarget =
     row.productKind === "existing" &&
     row.productId === binding.winner.productId;
-  const eligible = eligibleChangeFields(productChanges);
+  return { previous, productChanges, next, sameTarget };
+}
+
+function bindingReviewPreview(
+  row: ProposalRow,
+  plan: Extract<Plan, { kind: "bind" }>,
+): { changed: boolean; hasEligibleChanges: boolean } {
+  const { binding } = plan;
+  const { previous, productChanges, next, sameTarget } =
+    buildBindingReviewDraft(row, plan);
+  const eligible = eligibleProductChanges(productChanges);
   if (!sameTarget) {
     return { changed: true, hasEligibleChanges: eligible.length > 0 };
   }
@@ -933,24 +931,7 @@ async function prepareBindingReview(
   plan: Extract<Plan, { kind: "bind" }>,
 ): Promise<{ stored: PhotoGroupReview; changed: boolean }> {
   const { binding } = plan;
-  const previous = plan.review;
-  const productChanges = Object.keys(binding.productChanges).length
-    ? binding.productChanges
-    : undefined;
-  const next: PhotoGroupReview = {
-    ...(previous ?? {
-      observedName: binding.observedIdentity.name ?? row.groupKey,
-      unresolvedReason: null,
-      stockIntent: row.inventory ? "receive" : "evidence",
-    }),
-    observedIdentity: binding.observedIdentity,
-    provenMatch: binding.provenMatch,
-    productChanges,
-    confirmation: null,
-  };
-  const sameTarget =
-    row.productKind === "existing" &&
-    row.productId === binding.winner.productId;
+  const { previous, next, sameTarget } = buildBindingReviewDraft(row, plan);
   await stageExistingProductReview(db, {
     productCode: binding.provenMatch.productId,
     review: next,
@@ -1214,38 +1195,13 @@ function mayProveAgainst(
   );
 }
 
-/**
- * Pre-bind and re-stage open photo proposals. With `productIds`, narrow
- * new-Product proposals to likely matches. Recheck all pre-bound proposals
- * because a changed Product can become a rival to an existing match.
- */
-export async function convergeOpenPhotoProposalsForProducts(
+async function loadOpenProposalCandidates(
   db: Database,
   options: {
-    productIds?: readonly ProductId[];
+    productIds: readonly ProductId[] | null;
     runIds?: readonly RunId[];
-    dryRun?: boolean;
-    /** Null drains the selected snapshot without rescanning changed proposals. */
-    batchSize?: number | null;
-  } = {},
-): Promise<ConvergeOpenPhotoProposalsResult> {
-  const result: ConvergeOpenPhotoProposalsResult = {
-    scanned: 0,
-    preBound: 0,
-    restaged: 0,
-    skipped: 0,
-    remaining: 0,
-  };
-  if (options.productIds && options.productIds.length === 0) return result;
-  if (options.runIds && options.runIds.length === 0) return result;
-  const batchSize =
-    options.batchSize === null
-      ? Infinity
-      : Math.max(1, Math.min(options.batchSize ?? DEFAULT_BATCH_SIZE, 500));
-  const productIds = options.productIds
-    ? [...new Set(options.productIds)]
-    : null;
-
+  },
+): Promise<Array<{ row: ProposalRow }>> {
   // Always load all pre-bound proposals alongside `create` rows when
   // `productIds` is supplied: a newly created or edited rival Product B can
   // make a pre-bound proposal targeting live Product A ambiguous and require
@@ -1277,14 +1233,88 @@ export async function convergeOpenPhotoProposalsForProducts(
       asc(photoGroupProposal.groupKey),
     );
 
-  const targets = productIds ? await loadTargetIdentities(db, productIds) : [];
-  const candidates = rows.filter(({ row }) =>
-    productIds && row.productKind === "create"
+  const targets = options.productIds
+    ? await loadTargetIdentities(db, options.productIds)
+    : [];
+  return rows.filter(({ row }) =>
+    options.productIds && row.productKind === "create"
       ? mayProveAgainst(row, targets)
       : true,
   );
-  const runIds = [...new Set(candidates.map(({ row }) => row.runId))];
-  const contexts = await loadRunContexts(db, runIds);
+}
+
+async function convergeProposalCandidate(
+  db: Database,
+  row: ProposalRow,
+  ctx: RunContext,
+  dryRun: boolean,
+): Promise<Outcome> {
+  try {
+    // A read-only plan first so a no-op never opens a write transaction.
+    const plan = await planRow(db, row, ctx);
+    if (plan.kind === "skip") return "skipped";
+    if (plan.kind === "bind") {
+      const preview = bindingReviewPreview(row, plan);
+      if (!preview.changed && (dryRun || !preview.hasEligibleChanges)) {
+        return "skipped";
+      }
+    }
+    if (dryRun) {
+      return plan.kind === "bind" && row.productKind === "create"
+        ? "preBound"
+        : "restaged";
+    }
+    return await convergeRow(db, ctx, row.id);
+  } catch (error) {
+    log.warn("Open photo proposal convergence skipped a proposal", {
+      runId: row.runId,
+      groupKey: row.groupKey,
+      error: String(error),
+    });
+    return "skipped";
+  }
+}
+
+/**
+ * Pre-bind and re-stage open photo proposals. With `productIds`, narrow
+ * new-Product proposals to likely matches. Recheck all pre-bound proposals
+ * because a changed Product can become a rival to an existing match.
+ */
+export async function convergeOpenPhotoProposalsForProducts(
+  db: Database,
+  options: {
+    productIds?: readonly ProductId[];
+    runIds?: readonly RunId[];
+    dryRun?: boolean;
+    /** Null drains the selected snapshot without rescanning changed proposals. */
+    batchSize?: number | null;
+  } = {},
+): Promise<ConvergeOpenPhotoProposalsResult> {
+  const result: ConvergeOpenPhotoProposalsResult = {
+    scanned: 0,
+    preBound: 0,
+    restaged: 0,
+    skipped: 0,
+    remaining: 0,
+  };
+  if (options.productIds?.length === 0 || options.runIds?.length === 0) {
+    return result;
+  }
+  const batchSize =
+    options.batchSize === null
+      ? Infinity
+      : Math.max(1, Math.min(options.batchSize ?? DEFAULT_BATCH_SIZE, 500));
+  const productIds = options.productIds
+    ? [...new Set(options.productIds)]
+    : null;
+  const candidates = await loadOpenProposalCandidates(db, {
+    productIds,
+    runIds: options.runIds,
+  });
+  const contexts = await loadRunContexts(db, [
+    ...new Set(candidates.map(({ row }) => row.runId)),
+  ]);
+  const dryRun = Boolean(options.dryRun);
   let changed = false;
   let index = 0;
   for (
@@ -1295,44 +1325,11 @@ export async function convergeOpenPhotoProposalsForProducts(
     const { row } = candidates[index]!;
     result.scanned += 1;
     const ctx = contexts.get(row.runId);
-    if (!ctx) {
-      result.skipped += 1;
-      continue;
-    }
-    try {
-      // A read-only plan first so a no-op never opens a write transaction.
-      const plan = await planRow(db, row, ctx);
-      if (plan.kind === "skip") {
-        result.skipped += 1;
-        continue;
-      }
-      if (plan.kind === "bind") {
-        const preview = bindingReviewPreview(row, plan);
-        if (
-          !preview.changed &&
-          (options.dryRun || !preview.hasEligibleChanges)
-        ) {
-          result.skipped += 1;
-          continue;
-        }
-      }
-      if (options.dryRun) {
-        if (plan.kind === "bind" && row.productKind === "create")
-          result.preBound += 1;
-        else result.restaged += 1;
-        continue;
-      }
-      const outcome = await convergeRow(db, ctx, row.id);
-      result[outcome] += 1;
-      if (outcome !== "skipped") changed = true;
-    } catch (error) {
-      result.skipped += 1;
-      log.warn("Open photo proposal convergence skipped a proposal", {
-        runId: row.runId,
-        groupKey: row.groupKey,
-        error: String(error),
-      });
-    }
+    const outcome = ctx
+      ? await convergeProposalCandidate(db, row, ctx, dryRun)
+      : "skipped";
+    result[outcome] += 1;
+    if (!dryRun && outcome !== "skipped") changed = true;
   }
   result.remaining = candidates.length - index;
   if (changed) log.info("Converged open photo proposals", { ...result });

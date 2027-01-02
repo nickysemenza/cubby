@@ -572,6 +572,23 @@ export const createOuting = defineMutationWriter({
 
 type OutingUpdateData = OutingUpdateInput["data"];
 
+async function lockActiveOutingOrThrow(
+  tx: DrizzleTransaction,
+  shortcode: OutingShortcode,
+) {
+  const resolvedId = await resolveOrThrow(tx, "outing", shortcode);
+  const [existing] = await tx
+    .select()
+    .from(outing)
+    .where(and(eq(outing.id, resolvedId), notDeleted(outing)))
+    .limit(1)
+    .for("update");
+  if (!existing) {
+    throw createAppError("OUTING_NOT_FOUND", `Outing not found: ${shortcode}`);
+  }
+  return existing;
+}
+
 export const updateOuting = defineMutationWriter({
   entity: "outing",
   readById: outingCrud.getByID,
@@ -583,19 +600,8 @@ export const updateOuting = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const id = await withTransaction(db, async (tx) => {
-      const resolvedId = await resolveOrThrow(tx, "outing", shortcode);
-      const [existing] = await tx
-        .select()
-        .from(outing)
-        .where(and(eq(outing.id, resolvedId), notDeleted(outing)))
-        .limit(1)
-        .for("update");
-      if (!existing) {
-        throw createAppError(
-          "OUTING_NOT_FOUND",
-          `Outing not found: ${shortcode}`,
-        );
-      }
+      const existing = await lockActiveOutingOrThrow(tx, shortcode);
+      const resolvedId = existing.id;
       const nextStart = data.startDate ?? existing.startDate;
       const nextEnd =
         data.endDate !== undefined ? data.endDate : existing.endDate;
@@ -691,19 +697,8 @@ export async function upsertOutingSet(
   outing: Awaited<ReturnType<typeof readOutingById>>;
 }> {
   const { outingUuid, setUuid } = await withTransaction(db, async (tx) => {
-    const resolvedOutingId = await resolveOrThrow(tx, "outing", input.outingId);
-    const [parentOuting] = await tx
-      .select({ id: outing.id, placeId: outing.placeId })
-      .from(outing)
-      .where(and(eq(outing.id, resolvedOutingId), notDeleted(outing)))
-      .limit(1)
-      .for("update");
-    if (!parentOuting) {
-      throw createAppError(
-        "OUTING_NOT_FOUND",
-        `Outing not found: ${input.outingId}`,
-      );
-    }
+    const parentOuting = await lockActiveOutingOrThrow(tx, input.outingId);
+    const resolvedOutingId = parentOuting.id;
 
     const placeOverrideId = input.set.placeOverrideId
       ? await resolveOrThrow(tx, "place", input.set.placeOverrideId)

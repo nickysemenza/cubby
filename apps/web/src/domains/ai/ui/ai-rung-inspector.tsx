@@ -76,6 +76,57 @@ function RateValue({ value }: { value: number | null }) {
   return <span title={`Exact: ${formatAiCost(value)} / 1M`}>{compact}</span>;
 }
 
+type FundedLiveStatus = Extract<
+  LadderPivotLeafRow["liveStatus"],
+  { kind: "funded" }
+>;
+
+function describeFundedStatus(
+  status: FundedLiveStatus,
+  compact: boolean,
+): { color: string; icon: "success" | "pending" | "error"; label: string } {
+  switch (status.blocker) {
+    case null:
+      return { color: "var(--positive)", icon: "success", label: "Usable" };
+    case "provider_refused": {
+      const label = status.until
+        ? `${compact ? "Refused ·" : "Refused until"} ${formatInstant(status.until, "monthDayTime")}`
+        : compact
+          ? "Refused"
+          : "Refused by provider";
+      return { color: "var(--destructive)", icon: "error", label };
+    }
+    case "plan_limit": {
+      const label = status.until
+        ? `${compact ? "Limit ·" : "Usage limit · resets"} ${formatInstant(status.until, "monthDayTime")}`
+        : "Usage limit";
+      return {
+        color: status.until ? "var(--warning)" : "var(--destructive)",
+        icon: status.until ? "pending" : "error",
+        label,
+      };
+    }
+    case "disconnected":
+      return {
+        color: "var(--destructive)",
+        icon: "error",
+        label: "Disconnected",
+      };
+    case "needs_reauthorization":
+      return {
+        color: "var(--destructive)",
+        icon: "error",
+        label: compact ? "Reconnect" : "Needs reauthorization",
+      };
+  }
+}
+
+function renderStatusIcon(icon: "success" | "pending" | "error") {
+  if (icon === "success") return <SuccessIcon weight="fill" />;
+  if (icon === "pending") return <PendingIcon weight="fill" />;
+  return <ErrorIcon weight="fill" />;
+}
+
 export function RungStatusPill({
   leaf,
   compact = false,
@@ -92,12 +143,11 @@ export function RungStatusPill({
     );
   }
   if (status.kind === "postpaid") {
+    const isWorkersAi = status.billingChannel === "workers_ai_postpaid";
     if (compact) {
       return (
         <span className="text-2xs whitespace-nowrap text-muted-foreground">
-          {status.billingChannel === "workers_ai_postpaid"
-            ? "Workers AI postpaid"
-            : "BYOK postpaid"}
+          {isWorkersAi ? "Workers AI postpaid" : "BYOK postpaid"}
         </span>
       );
     }
@@ -107,76 +157,16 @@ export function RungStatusPill({
         color="var(--positive)"
         icon={<SuccessIcon weight="fill" />}
       >
-        {status.billingChannel === "workers_ai_postpaid"
-          ? "Postpaid · free pool"
-          : "BYOK postpaid"}
+        {isWorkersAi ? "Postpaid · free pool" : "BYOK postpaid"}
       </EnumPill>
     );
   }
-  switch (status.blocker) {
-    case null:
-      return (
-        <EnumPill
-          optionRole="status"
-          color="var(--positive)"
-          icon={<SuccessIcon weight="fill" />}
-        >
-          Usable
-        </EnumPill>
-      );
-    case "provider_refused":
-      return (
-        <EnumPill
-          optionRole="status"
-          color="var(--destructive)"
-          icon={<ErrorIcon weight="fill" />}
-        >
-          {status.until
-            ? `${compact ? "Refused ·" : "Refused until"} ${formatInstant(status.until, "monthDayTime")}`
-            : compact
-              ? "Refused"
-              : "Refused by provider"}
-        </EnumPill>
-      );
-    case "plan_limit":
-      return (
-        <EnumPill
-          optionRole="status"
-          color={status.until ? "var(--warning)" : "var(--destructive)"}
-          icon={
-            status.until ? (
-              <PendingIcon weight="fill" />
-            ) : (
-              <ErrorIcon weight="fill" />
-            )
-          }
-        >
-          {status.until
-            ? `${compact ? "Limit ·" : "Usage limit · resets"} ${formatInstant(status.until, "monthDayTime")}`
-            : "Usage limit"}
-        </EnumPill>
-      );
-    case "disconnected":
-      return (
-        <EnumPill
-          optionRole="status"
-          color="var(--destructive)"
-          icon={<ErrorIcon weight="fill" />}
-        >
-          Disconnected
-        </EnumPill>
-      );
-    case "needs_reauthorization":
-      return (
-        <EnumPill
-          optionRole="status"
-          color="var(--destructive)"
-          icon={<ErrorIcon weight="fill" />}
-        >
-          {compact ? "Reconnect" : "Needs reauthorization"}
-        </EnumPill>
-      );
-  }
+  const { color, icon, label } = describeFundedStatus(status, compact);
+  return (
+    <EnumPill optionRole="status" color={color} icon={renderStatusIcon(icon)}>
+      {label}
+    </EnumPill>
+  );
 }
 
 export function RungRefusalAction({

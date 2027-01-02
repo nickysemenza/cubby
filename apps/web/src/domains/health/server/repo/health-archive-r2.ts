@@ -1035,6 +1035,69 @@ export function isColdSampleMasked(
   return activeMonth === null || activeMonth !== monthKey;
 }
 
+export async function forEachUuidChunk(
+  uuids: readonly string[],
+  visit: (chunk: string[]) => Promise<void>,
+): Promise<void> {
+  for (let i = 0; i < uuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+    await visit(uuids.slice(i, i + UUID_QUERY_CHUNK_SIZE));
+  }
+}
+
+function selectStreamTombstones(
+  client: ReturnType<typeof getDb>,
+  streamId: number,
+  uuids: readonly string[],
+) {
+  return client
+    .select({
+      uuid: healthReadingTombstone.uuid,
+      activeMonthKey: healthReadingTombstone.activeMonthKey,
+    })
+    .from(healthReadingTombstone)
+    .where(
+      and(
+        eq(healthReadingTombstone.streamId, streamId),
+        inArray(healthReadingTombstone.uuid, uuids as string[]),
+      ),
+    );
+}
+
+export async function loadStreamHotBoundsAndTombstones(
+  client: ReturnType<typeof getDb>,
+  streamId: number,
+  uuids: readonly string[],
+): Promise<{
+  hotRows: Array<{ uuid: string; start: Date | null; end: Date | null }>;
+  tombstoneRows: Array<{ uuid: string; activeMonthKey: string | null }>;
+}> {
+  const hotRows: Array<{ uuid: string; start: Date | null; end: Date | null }> =
+    [];
+  const tombstoneRows: Array<{ uuid: string; activeMonthKey: string | null }> =
+    [];
+  await forEachUuidChunk(uuids, async (chunk) => {
+    const [hotChunk, tombstoneChunk] = await Promise.all([
+      client
+        .select({
+          uuid: healthReading.uuid,
+          start: healthReading.start,
+          end: healthReading.end,
+        })
+        .from(healthReading)
+        .where(
+          and(
+            eq(healthReading.streamId, streamId),
+            inArray(healthReading.uuid, chunk),
+          ),
+        ),
+      selectStreamTombstones(client, streamId, chunk),
+    ]);
+    for (const row of hotChunk) hotRows.push(row);
+    for (const row of tombstoneChunk) tombstoneRows.push(row);
+  });
+  return { hotRows, tombstoneRows };
+}
+
 export async function loadColdSampleMasks(
   client: ReturnType<typeof getDb>,
   streamId: number,
@@ -1046,8 +1109,7 @@ export async function loadColdSampleMasks(
   const uniqueUuids = [...new Set(uuids.map((uuid) => uuid.toLowerCase()))];
   const hotSet = new Set<string>();
   const tombstoneByUuid = new Map<string, string | null>();
-  for (let i = 0; i < uniqueUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
-    const chunk = uniqueUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+  await forEachUuidChunk(uniqueUuids, async (chunk) => {
     const [hotRows, tombstoneRows] = await Promise.all([
       client
         .select({ uuid: healthReading.uuid })
@@ -1058,24 +1120,13 @@ export async function loadColdSampleMasks(
             inArray(healthReading.uuid, chunk),
           ),
         ),
-      client
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, chunk),
-          ),
-        ),
+      selectStreamTombstones(client, streamId, chunk),
     ]);
     for (const row of hotRows) hotSet.add(row.uuid.toLowerCase());
     for (const row of tombstoneRows) {
       tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
     }
-  }
+  });
   return { hotSet, tombstoneByUuid };
 }
 
@@ -1958,18 +2009,7 @@ async function* iterateMonthHotSamples(
       .map((row) => row.uuid);
 
     const [tombstoneRows, partRows] = await Promise.all([
-      txClient
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, pageUuids),
-          ),
-        ),
+      selectStreamTombstones(txClient, streamId, pageUuids),
       multipartUuids.length > 0
         ? txClient
             .select({
@@ -2892,41 +2932,17 @@ export async function verifyAndRestoreHealthSegment(
     const existingLive = new Set<string>();
 
     if (uuids.length > 0) {
-      for (let i = 0; i < uuids.length; i += UUID_QUERY_CHUNK_SIZE) {
-        const chunk = uuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
-        const [existingReadings, tombstoneRows] = await Promise.all([
-          txClient
-            .select({ uuid: healthReading.uuid, start: healthReading.start })
-            .from(healthReading)
-            .where(
-              and(
-                eq(healthReading.streamId, seg.streamId),
-                inArray(healthReading.uuid, chunk),
-              ),
-            ),
-          txClient
-            .select({
-              uuid: healthReadingTombstone.uuid,
-              activeMonthKey: healthReadingTombstone.activeMonthKey,
-            })
-            .from(healthReadingTombstone)
-            .where(
-              and(
-                eq(healthReadingTombstone.streamId, seg.streamId),
-                inArray(healthReadingTombstone.uuid, chunk),
-              ),
-            ),
-        ]);
-        for (const row of tombstoneRows) {
-          const key = row.uuid.toLowerCase();
-          if (row.activeMonthKey === null) tombstoned.add(key);
-          else if (row.activeMonthKey !== seg.monthKey) movedElsewhere.add(key);
-        }
-        for (const row of existingReadings) {
-          const key = row.uuid.toLowerCase();
-          if (row.start === null) tombstoned.add(key);
-          else existingLive.add(key);
-        }
+      const { hotRows: existingReadings, tombstoneRows } =
+        await loadStreamHotBoundsAndTombstones(txClient, seg.streamId, uuids);
+      for (const row of tombstoneRows) {
+        const key = row.uuid.toLowerCase();
+        if (row.activeMonthKey === null) tombstoned.add(key);
+        else if (row.activeMonthKey !== seg.monthKey) movedElsewhere.add(key);
+      }
+      for (const row of existingReadings) {
+        const key = row.uuid.toLowerCase();
+        if (row.start === null) tombstoned.add(key);
+        else existingLive.add(key);
       }
     }
 

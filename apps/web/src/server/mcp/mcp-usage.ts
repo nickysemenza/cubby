@@ -270,6 +270,234 @@ interface McpUsageAggregateFilter {
   surface?: McpToolCallSurface;
 }
 
+function aggregateLifetimeTools(
+  lifetimeRows: readonly z.infer<typeof lifetimeToolRowSchema>[],
+) {
+  let observationStartedAt: Date | null = null;
+  const lifetimeByTool = new Map<
+    string,
+    {
+      toolName: string;
+      calls: number;
+      firstUsedAt: Date;
+      lastUsedAt: Date;
+      lastRelease: string;
+    }
+  >();
+  for (const row of lifetimeRows) {
+    if (!observationStartedAt || row.firstUsedAt < observationStartedAt) {
+      observationStartedAt = row.firstUsedAt;
+    }
+    const existing = lifetimeByTool.get(row.toolName);
+    if (!existing) {
+      lifetimeByTool.set(row.toolName, {
+        toolName: row.toolName,
+        calls: row.calls,
+        firstUsedAt: row.firstUsedAt,
+        lastUsedAt: row.lastUsedAt,
+        lastRelease: row.release,
+      });
+      continue;
+    }
+    existing.calls += row.calls;
+    if (row.firstUsedAt < existing.firstUsedAt) {
+      existing.firstUsedAt = row.firstUsedAt;
+    }
+    if (
+      row.lastUsedAt > existing.lastUsedAt ||
+      (row.lastUsedAt.getTime() === existing.lastUsedAt.getTime() &&
+        row.release > existing.lastRelease)
+    ) {
+      existing.lastUsedAt = row.lastUsedAt;
+      existing.lastRelease = row.release;
+    }
+  }
+  return { observationStartedAt, lifetimeTools: [...lifetimeByTool.values()] };
+}
+
+function aggregateDailyUsage(
+  hourlyRows: readonly z.infer<typeof hourlyRowSchema>[],
+) {
+  // Bucket UTC hours into America/Los_Angeles calendar days in TS so DST
+  // boundaries match the rest of Cubby's household-day reporting.
+  const dailyMap = new Map<
+    string,
+    {
+      toolName: string;
+      day: string;
+      success: number;
+      error: number;
+      total: number;
+    }
+  >();
+  for (const row of hourlyRows) {
+    const day = householdLocalDate(row.hourBucket);
+    const key = `${row.toolName}\0${day}`;
+    const existing = dailyMap.get(key);
+    if (!existing) {
+      dailyMap.set(key, {
+        toolName: row.toolName,
+        day,
+        success: row.success,
+        error: row.error,
+        total: row.total,
+      });
+      continue;
+    }
+    existing.success += row.success;
+    existing.error += row.error;
+    existing.total += row.total;
+  }
+  return [...dailyMap.values()].sort(
+    (a, b) =>
+      a.day.localeCompare(b.day) || a.toolName.localeCompare(b.toolName),
+  );
+}
+
+function aggregateUserUsage(
+  toolUserRows: readonly z.infer<typeof toolUserRowSchema>[],
+  directory: Awaited<ReturnType<typeof loadDirectoryMaps>>,
+) {
+  const userCounts = new Map<string, number>();
+  const toolUsers: Array<{
+    toolName: string;
+    id: string;
+    name: string | null;
+    email: string;
+  }> = [];
+  for (const row of toolUserRows) {
+    const member = directory.usersById.get(row.userId);
+    toolUsers.push({
+      toolName: row.toolName,
+      id: row.userId,
+      name: member?.name ?? null,
+      email: member?.email ?? row.userId,
+    });
+    userCounts.set(row.userId, (userCounts.get(row.userId) ?? 0) + row.calls);
+  }
+  const userBreakdown = [...userCounts.entries()]
+    .map(([id, count]) => {
+      const member = directory.usersById.get(id);
+      return {
+        key: id,
+        label: member?.name ?? member?.email ?? id,
+        count,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+  return { toolUsers, userBreakdown };
+}
+
+function aggregateClientUsage(
+  toolClientRows: readonly z.infer<typeof toolClientRowSchema>[],
+  directory: Awaited<ReturnType<typeof loadDirectoryMaps>>,
+) {
+  const clientCounts = new Map<
+    string,
+    { clientId: string | null; forwardedClient: string | null; count: number }
+  >();
+  const toolClients: Array<{
+    toolName: string;
+    id: string | null;
+    name: string | null;
+    forwardedClient: string | null;
+  }> = [];
+  for (const row of toolClientRows) {
+    const clientId = blobOrNull(row.clientId);
+    const forwardedClient = blobOrNull(row.forwardedClient);
+    toolClients.push({
+      toolName: row.toolName,
+      id: clientId,
+      name: clientId ? (directory.clientNamesById.get(clientId) ?? null) : null,
+      forwardedClient,
+    });
+    const bucketKey = forwardedClient
+      ? `${clientId ?? "unknown"}::${forwardedClient}`
+      : (clientId ?? "unknown");
+    const existing = clientCounts.get(bucketKey);
+    if (existing) {
+      existing.count += row.calls;
+    } else {
+      clientCounts.set(bucketKey, {
+        clientId,
+        forwardedClient,
+        count: row.calls,
+      });
+    }
+  }
+  const clientBreakdown = [...clientCounts.entries()]
+    .map(([key, entry]) => ({
+      key,
+      label: clientLabel(
+        entry.clientId,
+        entry.forwardedClient,
+        directory.clientNamesById,
+      ),
+      count: entry.count,
+    }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+  return { toolClients, clientBreakdown };
+}
+
+function aggregateSurfaceAndEntityUsage(
+  surfaceEntityRows: readonly z.infer<typeof surfaceEntityRowSchema>[],
+) {
+  const surfaceCounts = new Map<string, number>();
+  const entityCounts = new Map<string, number>();
+  for (const row of surfaceEntityRows) {
+    if (row.attributionOnly === 0) {
+      surfaceCounts.set(
+        row.surface,
+        (surfaceCounts.get(row.surface) ?? 0) + row.calls,
+      );
+    }
+    const entityKey = row.entity.length > 0 ? row.entity : unknownEntityKind;
+    entityCounts.set(entityKey, (entityCounts.get(entityKey) ?? 0) + row.calls);
+  }
+  const surfaceBreakdown = [...surfaceCounts.entries()]
+    .map(([key, count]) => ({
+      key,
+      label: surfaceLabel(key),
+      count,
+    }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+  const entityBreakdown = [...entityCounts.entries()]
+    .map(([key, count]) => ({
+      key,
+      label: key === unknownEntityKind ? "Unattributed" : key,
+      count,
+    }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+  return { surfaceBreakdown, entityBreakdown };
+}
+
+function aggregateErrorGroups(
+  errorGroupRows: readonly z.infer<typeof errorGroupRowSchema>[],
+) {
+  return errorGroupRows
+    .flatMap((row) => {
+      const surface = mcpToolCallSurfaceSchema.safeParse(row.surface);
+      if (!surface.success) return [];
+      const errorKind = mcpToolErrorKind.safeParse(row.errorKind);
+      return [
+        {
+          toolName: row.toolName,
+          action: blobOrNull(row.action),
+          surface: surface.data,
+          errorKind: errorKind.success ? errorKind.data : null,
+          errorReason: blobOrNull(row.errorReason),
+          count: row.calls,
+        },
+      ];
+    })
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        a.toolName.localeCompare(b.toolName) ||
+        (a.action ?? "").localeCompare(b.action ?? ""),
+    );
+}
+
 export async function getMcpUsageAggregateData(
   db: Database,
   filter: McpUsageAggregateFilter,
@@ -415,217 +643,31 @@ export async function getMcpUsageAggregateData(
     return emptyAggregateData();
   }
 
-  let observationStartedAt: Date | null = null;
-  const lifetimeByTool = new Map<
-    string,
-    {
-      toolName: string;
-      calls: number;
-      firstUsedAt: Date;
-      lastUsedAt: Date;
-      lastRelease: string;
-    }
-  >();
-  for (const row of lifetimeRows) {
-    if (!observationStartedAt || row.firstUsedAt < observationStartedAt) {
-      observationStartedAt = row.firstUsedAt;
-    }
-    const existing = lifetimeByTool.get(row.toolName);
-    if (!existing) {
-      lifetimeByTool.set(row.toolName, {
-        toolName: row.toolName,
-        calls: row.calls,
-        firstUsedAt: row.firstUsedAt,
-        lastUsedAt: row.lastUsedAt,
-        lastRelease: row.release,
-      });
-      continue;
-    }
-    existing.calls += row.calls;
-    if (row.firstUsedAt < existing.firstUsedAt) {
-      existing.firstUsedAt = row.firstUsedAt;
-    }
-    if (
-      row.lastUsedAt > existing.lastUsedAt ||
-      (row.lastUsedAt.getTime() === existing.lastUsedAt.getTime() &&
-        row.release > existing.lastRelease)
-    ) {
-      existing.lastUsedAt = row.lastUsedAt;
-      existing.lastRelease = row.release;
-    }
-  }
-
-  // Bucket UTC hours into America/Los_Angeles calendar days in TS so DST
-  // boundaries match the rest of Cubby's household-day reporting.
-  const dailyMap = new Map<
-    string,
-    {
-      toolName: string;
-      day: string;
-      success: number;
-      error: number;
-      total: number;
-    }
-  >();
-  for (const row of hourlyRows) {
-    const day = householdLocalDate(row.hourBucket);
-    const key = `${row.toolName}\0${day}`;
-    const existing = dailyMap.get(key);
-    if (!existing) {
-      dailyMap.set(key, {
-        toolName: row.toolName,
-        day,
-        success: row.success,
-        error: row.error,
-        total: row.total,
-      });
-      continue;
-    }
-    existing.success += row.success;
-    existing.error += row.error;
-    existing.total += row.total;
-  }
-  const daily = [...dailyMap.values()].sort(
-    (a, b) =>
-      a.day.localeCompare(b.day) || a.toolName.localeCompare(b.toolName),
+  const { observationStartedAt, lifetimeTools } =
+    aggregateLifetimeTools(lifetimeRows);
+  const { toolUsers, userBreakdown } = aggregateUserUsage(
+    toolUserRows,
+    directory,
   );
-
-  const userCounts = new Map<string, number>();
-  const toolUsers: Array<{
-    toolName: string;
-    id: string;
-    name: string | null;
-    email: string;
-  }> = [];
-  for (const row of toolUserRows) {
-    const member = directory.usersById.get(row.userId);
-    toolUsers.push({
-      toolName: row.toolName,
-      id: row.userId,
-      name: member?.name ?? null,
-      email: member?.email ?? row.userId,
-    });
-    userCounts.set(row.userId, (userCounts.get(row.userId) ?? 0) + row.calls);
-  }
-  const userBreakdown = [...userCounts.entries()]
-    .map(([id, count]) => {
-      const member = directory.usersById.get(id);
-      return {
-        key: id,
-        label: member?.name ?? member?.email ?? id,
-        count,
-      };
-    })
-    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
-
-  const clientCounts = new Map<
-    string,
-    { clientId: string | null; forwardedClient: string | null; count: number }
-  >();
-  const toolClients: Array<{
-    toolName: string;
-    id: string | null;
-    name: string | null;
-    forwardedClient: string | null;
-  }> = [];
-  for (const row of toolClientRows) {
-    const clientId = blobOrNull(row.clientId);
-    const forwardedClient = blobOrNull(row.forwardedClient);
-    toolClients.push({
-      toolName: row.toolName,
-      id: clientId,
-      name: clientId ? (directory.clientNamesById.get(clientId) ?? null) : null,
-      forwardedClient,
-    });
-    const bucketKey = forwardedClient
-      ? `${clientId ?? "unknown"}::${forwardedClient}`
-      : (clientId ?? "unknown");
-    const existing = clientCounts.get(bucketKey);
-    if (existing) {
-      existing.count += row.calls;
-    } else {
-      clientCounts.set(bucketKey, {
-        clientId,
-        forwardedClient,
-        count: row.calls,
-      });
-    }
-  }
-  const clientBreakdown = [...clientCounts.entries()]
-    .map(([key, entry]) => ({
-      key,
-      label: clientLabel(
-        entry.clientId,
-        entry.forwardedClient,
-        directory.clientNamesById,
-      ),
-      count: entry.count,
-    }))
-    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
-
-  const surfaceCounts = new Map<string, number>();
-  const entityCounts = new Map<string, number>();
-  for (const row of surfaceEntityRows) {
-    if (row.attributionOnly === 0) {
-      surfaceCounts.set(
-        row.surface,
-        (surfaceCounts.get(row.surface) ?? 0) + row.calls,
-      );
-    }
-    const entityKey = row.entity.length > 0 ? row.entity : unknownEntityKind;
-    entityCounts.set(entityKey, (entityCounts.get(entityKey) ?? 0) + row.calls);
-  }
-  const surfaceBreakdown = [...surfaceCounts.entries()]
-    .map(([key, count]) => ({
-      key,
-      label: surfaceLabel(key),
-      count,
-    }))
-    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
-
-  const entityBreakdown = [...entityCounts.entries()]
-    .map(([key, count]) => ({
-      key,
-      label: key === unknownEntityKind ? "Unattributed" : key,
-      count,
-    }))
-    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
-
-  const errorGroups = errorGroupRows
-    .flatMap((row) => {
-      const surface = mcpToolCallSurfaceSchema.safeParse(row.surface);
-      if (!surface.success) return [];
-      const errorKind = mcpToolErrorKind.safeParse(row.errorKind);
-      return [
-        {
-          toolName: row.toolName,
-          action: blobOrNull(row.action),
-          surface: surface.data,
-          errorKind: errorKind.success ? errorKind.data : null,
-          errorReason: blobOrNull(row.errorReason),
-          count: row.calls,
-        },
-      ];
-    })
-    .sort(
-      (a, b) =>
-        b.count - a.count ||
-        a.toolName.localeCompare(b.toolName) ||
-        (a.action ?? "").localeCompare(b.action ?? ""),
-    );
+  const { toolClients, clientBreakdown } = aggregateClientUsage(
+    toolClientRows,
+    directory,
+  );
+  const { surfaceBreakdown, entityBreakdown } =
+    aggregateSurfaceAndEntityUsage(surfaceEntityRows);
 
   return {
     observationStartedAt,
-    lifetimeTools: [...lifetimeByTool.values()],
+    lifetimeTools,
     periodTools: periodToolRows,
-    daily,
+    daily: aggregateDailyUsage(hourlyRows),
     toolUsers,
     toolClients,
     userBreakdown,
     clientBreakdown,
     surfaceBreakdown,
     entityBreakdown,
-    errorGroups,
+    errorGroups: aggregateErrorGroups(errorGroupRows),
   };
 }
 

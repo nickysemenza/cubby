@@ -1216,6 +1216,108 @@ function providerTotalMisalignment(
   );
 }
 
+type RatioFormulaNode = Extract<
+  PlotFormulaExpression["nodes"][number],
+  { op: "ratio" }
+>;
+
+interface FormulaTotalHelpers {
+  readonly observed: readonly number[];
+  readonly sumObserved: () => number;
+  readonly unavailable: (reason: string) => null;
+  readonly because: (why: string) => null;
+  readonly linearTotal: (
+    index: number,
+  ) => ReturnType<typeof tryEvaluateLinearProviderTotal>;
+  readonly misalignment: () => string | null;
+}
+
+function computeProviderRatioTotal(
+  rootNode: RatioFormulaNode,
+  refs: readonly PlotFormulaSourceSeries[],
+  hasPercentile: boolean,
+  multiplier: number,
+  helpers: FormulaTotalHelpers,
+): number | null {
+  if (
+    hasPercentile &&
+    !refs.every((s) => s.aggregation === "p50" || s.aggregation === "p90")
+  ) {
+    return helpers.because(
+      "ratio_of_sums mixes percentile and non-percentile series",
+    );
+  }
+  if (!hasPercentile && !refs.every((s) => s.aggregation === "avg")) {
+    return helpers.because(
+      "ratio_of_sums mixes averaged and non-averaged series",
+    );
+  }
+  const misaligned = helpers.misalignment();
+  if (misaligned) return helpers.unavailable(misaligned);
+  const num = helpers.linearTotal(rootNode.numerator);
+  const den = helpers.linearTotal(rootNode.denominator);
+  if (num.kind === "ok" && den.kind === "ok" && den.value !== 0) {
+    const total = (num.value / den.value) * multiplier;
+    return Number.isFinite(total) ? total : null;
+  }
+  return helpers.because(
+    hasPercentile
+      ? "percentiles cannot be summed or averaged across buckets"
+      : "averaged ratio inputs require linear provider totals",
+  );
+}
+
+function computeRatioFormulaTotal(
+  rootNode: RatioFormulaNode,
+  rootIndex: number,
+  subtree: readonly number[],
+  refs: readonly PlotFormulaSourceSeries[],
+  allNodes: readonly (readonly BucketResult[])[],
+  nodeInfos: readonly NodeStaticInfo[],
+  helpers: FormulaTotalHelpers,
+): number | null {
+  const hasPercentile = subtree.some(
+    (index) => index !== rootIndex && nodeInfos[index]!.isPercentile,
+  );
+  if (rootNode.mode !== "ratio_of_sums") {
+    // Explicit average_of_ratios mode: preserve equal-bucket-weight semantics for
+    // non-percentile series, but never average percentile ratios across buckets.
+    if (hasPercentile) {
+      return helpers.because("percentiles cannot be averaged across buckets");
+    }
+    return helpers.observed.length === 0
+      ? null
+      : helpers.sumObserved() / helpers.observed.length;
+  }
+
+  const multiplier = rootNode.scale === "percent" ? 100 : 1;
+  const hasAveraged = refs.some((s) => s.aggregation === "avg");
+  if (hasPercentile || hasAveraged) {
+    return computeProviderRatioTotal(
+      rootNode,
+      refs,
+      hasPercentile,
+      multiplier,
+      helpers,
+    );
+  }
+
+  const den = allNodes[rootNode.denominator]!;
+  let numSum = 0;
+  let denSum = 0;
+  allNodes[rootNode.numerator]!.forEach((bucket, b) => {
+    const nv = bucketValue(bucket);
+    const dv = bucketValue(den[b]!);
+    if (isObserved(nv) && isObserved(dv)) {
+      numSum += nv;
+      denSum += dv;
+    }
+  });
+  if (denSum === 0) return null;
+  const total = (numSum / denSum) * multiplier;
+  return Number.isFinite(total) ? total : null;
+}
+
 function computeFormulaTotal(
   expr: PlotFormulaExpression,
   allNodes: readonly (readonly BucketResult[])[],
@@ -1261,61 +1363,22 @@ function computeFormulaTotal(
     );
 
   if (rootNode.op === "ratio") {
-    const hasPercentile = subtree.some(
-      (index) => index !== rootIndex && nodeInfos[index]!.isPercentile,
+    return computeRatioFormulaTotal(
+      rootNode,
+      rootIndex,
+      subtree,
+      refs,
+      allNodes,
+      nodeInfos,
+      {
+        observed,
+        sumObserved,
+        unavailable,
+        because,
+        linearTotal,
+        misalignment,
+      },
     );
-    if (rootNode.mode !== "ratio_of_sums") {
-      // Explicit average_of_ratios mode: preserve equal-bucket-weight semantics for
-      // non-percentile series, but never average percentile ratios across buckets.
-      if (hasPercentile) {
-        return because("percentiles cannot be averaged across buckets");
-      }
-      return observed.length === 0 ? null : sumObserved() / observed.length;
-    }
-
-    const multiplier = rootNode.scale === "percent" ? 100 : 1;
-    const hasAveraged = refs.some((s) => s.aggregation === "avg");
-    if (hasPercentile || hasAveraged) {
-      if (
-        hasPercentile &&
-        !refs.every((s) => s.aggregation === "p50" || s.aggregation === "p90")
-      ) {
-        return because(
-          "ratio_of_sums mixes percentile and non-percentile series",
-        );
-      }
-      if (!hasPercentile && !refs.every((s) => s.aggregation === "avg")) {
-        return because("ratio_of_sums mixes averaged and non-averaged series");
-      }
-      const misaligned = misalignment();
-      if (misaligned) return unavailable(misaligned);
-      const num = linearTotal(rootNode.numerator);
-      const den = linearTotal(rootNode.denominator);
-      if (num.kind === "ok" && den.kind === "ok" && den.value !== 0) {
-        const total = (num.value / den.value) * multiplier;
-        return Number.isFinite(total) ? total : null;
-      }
-      return because(
-        hasPercentile
-          ? "percentiles cannot be summed or averaged across buckets"
-          : "averaged ratio inputs require linear provider totals",
-      );
-    }
-
-    const den = allNodes[rootNode.denominator]!;
-    let numSum = 0;
-    let denSum = 0;
-    allNodes[rootNode.numerator]!.forEach((bucket, b) => {
-      const nv = bucketValue(bucket);
-      const dv = bucketValue(den[b]!);
-      if (isObserved(nv) && isObserved(dv)) {
-        numSum += nv;
-        denSum += dv;
-      }
-    });
-    if (denSum === 0) return null;
-    const total = (numSum / denSum) * multiplier;
-    return Number.isFinite(total) ? total : null;
   }
 
   if (rootNode.op === "cumulative") return observed.at(-1) ?? null;

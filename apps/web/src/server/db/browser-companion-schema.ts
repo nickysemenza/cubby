@@ -37,7 +37,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { user } from "~/server/db/auth.schema";
-import { namedFk, pkUuid } from "~/server/db/schema-primitives";
+import { baseTimestamps, namedFk, pkUuid } from "~/server/db/schema-primitives";
 import { sqlEnumList } from "~/server/db/sql-enum";
 import {
   ledgerParty,
@@ -157,8 +157,7 @@ export const browserOrderLocator = pgTable(
     detailUrl: text("detailUrl"),
     verifiedAt: timestamp("verifiedAt", { mode: "date" }),
     receiptFingerprint: text("receiptFingerprint"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     namedFk(table.ledgerPartyId, ledgerParty.id),
@@ -205,9 +204,6 @@ export const browserProductEvidence = pgTable(
       .defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    namedFk(table.ledgerPartyId, ledgerParty.id),
-    namedFk(table.vendorId, vendor.id).onDelete("cascade"),
-    namedFk(table.productId, product.id).onDelete("cascade"),
     uniqueIndex("BrowserProductEvidence_member_product_url_key").on(
       table.ledgerPartyId,
       table.productId,
@@ -223,6 +219,9 @@ export const browserProductEvidence = pgTable(
       "BrowserProductEvidence_url_check",
       sql`${table.url} LIKE 'https://%'`,
     ),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.vendorId, vendor.id).onDelete("cascade"),
+    namedFk(table.productId, product.id).onDelete("cascade"),
   ],
 );
 
@@ -262,8 +261,7 @@ export const browserAgentCommand = pgTable(
     observation: jsonb("observation").$type<BrowserCommandObservation | null>(),
     errorCode: text("errorCode"),
     errorMessage: text("errorMessage"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    ...baseTimestamps(),
     completedAt: timestamp("completedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -322,8 +320,7 @@ export const browserRepairProposal = pgTable(
     proposalHash: text("proposalHash").notNull(),
     approvedActionIds: jsonb("approvedActionIds").$type<string[] | null>(),
     applyResult: jsonb("applyResult").$type<BrowserRepairApplySummary | null>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     namedFk(table.runId, run.id).onDelete("cascade"),

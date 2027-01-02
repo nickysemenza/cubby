@@ -92,6 +92,14 @@ export function UploadImageDialog({
     onSuccess: () => setUrl(""),
   });
 
+  const clearDraft = (id: string) => {
+    setDrafts((items) => {
+      const target = items.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.url);
+      return items.filter((item) => item.id !== id);
+    });
+  };
+
   const uploadDraft = async (draft: UploadDraft) => {
     if (removedDraftIdsRef.current.has(draft.id)) return;
     if (inFlightDraftIdsRef.current.has(draft.id)) return;
@@ -104,21 +112,13 @@ export function UploadImageDialog({
     try {
       const result = await uploadFile(draft.file, draft.uploadedImage);
       if (result.state === "complete") {
-        setDrafts((items) => {
-          const completed = items.find((item) => item.id === draft.id);
-          if (completed) URL.revokeObjectURL(completed.url);
-          return items.filter((item) => item.id !== draft.id);
-        });
+        clearDraft(draft.id);
         void invalidateOperationTags(queryClient, ripple.image);
         toast.success(`${result.image.filename} uploaded.`);
         return;
       }
       if (result.state === "in-flight") {
-        setDrafts((items) => {
-          const duplicate = items.find((item) => item.id === draft.id);
-          if (duplicate) URL.revokeObjectURL(duplicate.url);
-          return items.filter((item) => item.id !== draft.id);
-        });
+        clearDraft(draft.id);
         return;
       }
       setDrafts((items) =>
@@ -153,11 +153,7 @@ export function UploadImageDialog({
     if (inFlightDraftIdsRef.current.has(id)) return;
     removedDraftIdsRef.current.add(id);
     setViewingDraftIndex(null);
-    setDrafts((items) => {
-      const draft = items.find((item) => item.id === id);
-      if (draft) URL.revokeObjectURL(draft.url);
-      return items.filter((item) => item.id !== id);
-    });
+    clearDraft(id);
   };
 
   const handleImportUrl = () => {

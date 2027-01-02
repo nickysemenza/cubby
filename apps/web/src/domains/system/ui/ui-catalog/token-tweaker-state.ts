@@ -241,6 +241,49 @@ export function renderTokenDiffText(tweaks: TokenTweaks): string {
   return `packages/design-tokens/tokens.json overrides (${lines.length}):\n${lines.join("\n")}`;
 }
 
+function applyStoredColorTweaks(
+  base: TokenTweaks,
+  rawColors: unknown,
+): TokenTweaks {
+  if (!rawColors || typeof rawColors !== "object") return base;
+  let next = base;
+  for (const [role, entry] of Object.entries(
+    rawColors as Record<string, unknown>,
+  )) {
+    if (!(role in tokens.colors) || !entry || typeof entry !== "object")
+      continue;
+    const colorRole = role as ColorRoleName;
+    const pair = entry as Record<string, unknown>;
+    if (typeof pair.light === "string") {
+      next = withColorTweak(next, colorRole, "light", pair.light);
+    }
+    if (typeof pair.dark === "string") {
+      next = withColorTweak(next, colorRole, "dark", pair.dark);
+    }
+  }
+  return next;
+}
+
+function applyStoredValueTweaks(
+  base: TokenTweaks,
+  rawValues: unknown,
+): TokenTweaks {
+  if (!rawValues || typeof rawValues !== "object") return base;
+  const specs = [...TWEAKABLE_RADII, ...TWEAKABLE_SPACES, ...TWEAKABLE_MOTIONS];
+  const byToken = new Map(specs.map((spec) => [spec.token, spec]));
+  let next = base;
+  for (const [token, value] of Object.entries(
+    rawValues as Record<string, unknown>,
+  )) {
+    const spec = byToken.get(token as keyof typeof tokens.values);
+    if (!spec || typeof value !== "string") continue;
+    const parsedNum = parseUnitNumber(value, spec.unit);
+    if (parsedNum === null) continue;
+    next = withMetricTweak(next, spec, parsedNum);
+  }
+  return next;
+}
+
 export function loadStoredTokenTweaks(): TokenTweaks {
   if (typeof window === "undefined") return EMPTY_TOKEN_TWEAKS;
   try {
@@ -249,41 +292,11 @@ export function loadStoredTokenTweaks(): TokenTweaks {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return EMPTY_TOKEN_TWEAKS;
     const record = parsed as Record<string, unknown>;
-    let next = EMPTY_TOKEN_TWEAKS;
-    if (record.colors && typeof record.colors === "object") {
-      for (const [role, entry] of Object.entries(
-        record.colors as Record<string, unknown>,
-      )) {
-        if (!(role in tokens.colors) || !entry || typeof entry !== "object")
-          continue;
-        const colorRole = role as ColorRoleName;
-        const pair = entry as Record<string, unknown>;
-        if (typeof pair.light === "string") {
-          next = withColorTweak(next, colorRole, "light", pair.light);
-        }
-        if (typeof pair.dark === "string") {
-          next = withColorTweak(next, colorRole, "dark", pair.dark);
-        }
-      }
-    }
-    if (record.values && typeof record.values === "object") {
-      const specs = [
-        ...TWEAKABLE_RADII,
-        ...TWEAKABLE_SPACES,
-        ...TWEAKABLE_MOTIONS,
-      ];
-      const byToken = new Map(specs.map((spec) => [spec.token, spec]));
-      for (const [token, value] of Object.entries(
-        record.values as Record<string, unknown>,
-      )) {
-        const spec = byToken.get(token as keyof typeof tokens.values);
-        if (!spec || typeof value !== "string") continue;
-        const parsedNum = parseUnitNumber(value, spec.unit);
-        if (parsedNum === null) continue;
-        next = withMetricTweak(next, spec, parsedNum);
-      }
-    }
-    return next;
+    const withColors = applyStoredColorTweaks(
+      EMPTY_TOKEN_TWEAKS,
+      record.colors,
+    );
+    return applyStoredValueTweaks(withColors, record.values);
   } catch {
     // SILENT: corrupt or inaccessible sessionStorage falls back to default tokens.
     return EMPTY_TOKEN_TWEAKS;

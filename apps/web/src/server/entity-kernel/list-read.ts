@@ -19,7 +19,10 @@ import {
   publicFieldEnvelopeRows,
   selectedFieldEnvelopeSchema,
 } from "~/server/generic/derived/repo/public-read";
-import { withListGroupBy } from "~/server/generic/list/repo/list";
+import {
+  listSearchSchema,
+  withListGroupBy,
+} from "~/server/generic/list/repo/list";
 import type { ListReadPage } from "~/server/generic/list/repo/list-contracts";
 import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
@@ -69,9 +72,6 @@ const viewCountsInputSchema = z.object({
     z.object({ id: z.string(), filters: z.record(z.string(), z.unknown()) }),
   ),
 });
-const entityListSearchSchema = z
-  .object({ searchQuery: z.string().trim().min(1).max(100).optional() })
-  .passthrough();
 
 const inputSchema = z.object({
   filters: z.record(z.string(), z.unknown()),
@@ -174,7 +174,7 @@ export function defineListOperations<
       const pagination = input.pagination ?? { pageIndex: 0, pageSize: 50 };
       const nesting = parseNesting(binding, input.nesting);
       const scoped = await scopedFilters(context, input, nesting);
-      const searchQuery = entityListSearchSchema.parse(scoped).searchQuery;
+      const searchQuery = listSearchSchema.parse(scoped).searchQuery;
       const result = await withListReadTracing(
         { entity: binding.entity, fields: projection.length },
         () =>

@@ -297,6 +297,64 @@ type LinkRepointResult = {
   summed: number;
 };
 
+async function resolveLinkMergeCollision(
+  tx: DrizzleTransaction,
+  kind: EntityLinkKind,
+  declaration: (typeof ENTITY_LINK_KINDS)[EntityLinkKind],
+  collision: (typeof ENTITY_LINK_KINDS)[EntityLinkKind]["fromEnd"]["onMergeCollision"],
+  target: LinkRow,
+  absorbed: readonly LinkRow[],
+): Promise<number> {
+  switch (collision) {
+    case "dropLoser":
+      // Confirmation survives either end's merge, including duplicate links.
+      if (
+        !target.acquisitionConfirmed &&
+        absorbed.some((row) => row.acquisitionConfirmed)
+      ) {
+        await tx
+          .update(entityLink)
+          .set({ acquisitionConfirmed: true })
+          .where(eq(entityLink.id, target.id));
+      }
+      return 0;
+    case "dedupeEqualQuantityElseRefuse":
+      if (absorbed.some((row) => row.quantity !== target.quantity)) {
+        throw createAppError(
+          "PRODUCT_MERGE_COMPONENT_QUANTITY_MISMATCH",
+          `Merging would list one ${declaration.to} twice on a ${kind} link with different quantities; reconcile the quantities first.`,
+        );
+      }
+      return 0;
+    case "sumQuantity":
+      await tx
+        .update(entityLink)
+        .set({
+          quantity:
+            (target.quantity ?? 0) +
+            sumBy(absorbed, (row) => row.quantity ?? 0),
+        })
+        .where(eq(entityLink.id, target.id));
+      return absorbed.length;
+  }
+}
+
+async function assertNoAcyclicLinkCycle(
+  tx: DrizzleTransaction,
+  kind: EntityLinkKind,
+): Promise<void> {
+  const live = await tx
+    .select({ from: entityLink.fromEntityId, to: entityLink.toEntityId })
+    .from(entityLink)
+    .where(liveLinks(kind));
+  if (findDirectedDependencyCycles(live).length > 0) {
+    throw createAppError(
+      "DEPENDENCY_CYCLE",
+      `Merging would close a cycle of ${kind} links.`,
+    );
+  }
+}
+
 /**
  * Re-point one end of `kind` from merged-away entities onto the survivor,
  * resolving each collision with a live link the survivor already holds for
@@ -353,6 +411,11 @@ export async function repointLinkEnd(
       .map((row) => [otherOf(row), row] as const),
   );
   const losers = rows.filter((row) => ownOf(row) !== args.keepId);
+  const movePatch =
+    args.end === "from"
+      ? { fromEntityId: args.keepId }
+      : { toEntityId: args.keepId };
+
   for (const [other, group] of Object.entries(groupBy(losers, otherOf))) {
     // Both ends inside the merge set: after the repoint it names the survivor
     // twice. Same-kind links only (a kit and its part, two dependent tasks).
@@ -368,47 +431,19 @@ export async function repointLinkEnd(
     if (!keeper) {
       await tx
         .update(entityLink)
-        .set(
-          args.end === "from"
-            ? { fromEntityId: args.keepId }
-            : { toEntityId: args.keepId },
-        )
+        .set(movePatch)
         .where(eq(entityLink.id, first.id));
       result.moved += 1;
     }
     if (absorbed.length === 0) continue;
-    switch (collision) {
-      case "dropLoser":
-        // Confirmation survives either end's merge, including duplicate links.
-        if (
-          !target.acquisitionConfirmed &&
-          absorbed.some((row) => row.acquisitionConfirmed)
-        ) {
-          await tx
-            .update(entityLink)
-            .set({ acquisitionConfirmed: true })
-            .where(eq(entityLink.id, target.id));
-        }
-        break;
-      case "dedupeEqualQuantityElseRefuse":
-        if (absorbed.some((row) => row.quantity !== target.quantity))
-          throw createAppError(
-            "PRODUCT_MERGE_COMPONENT_QUANTITY_MISMATCH",
-            `Merging would list one ${declaration.to} twice on a ${args.kind} link with different quantities; reconcile the quantities first.`,
-          );
-        break;
-      case "sumQuantity":
-        await tx
-          .update(entityLink)
-          .set({
-            quantity:
-              (target.quantity ?? 0) +
-              sumBy(absorbed, (row) => row.quantity ?? 0),
-          })
-          .where(eq(entityLink.id, target.id));
-        result.summed += absorbed.length;
-        break;
-    }
+    result.summed += await resolveLinkMergeCollision(
+      tx,
+      args.kind,
+      declaration,
+      collision,
+      target,
+      absorbed,
+    );
     drop.push(...absorbed.map((row) => row.id));
   }
   if (drop.length > 0) {
@@ -419,15 +454,7 @@ export async function repointLinkEnd(
     result.dropped = drop.length - result.summed;
   }
   if (declaration.acyclic) {
-    const live = await tx
-      .select({ from: entityLink.fromEntityId, to: entityLink.toEntityId })
-      .from(entityLink)
-      .where(liveLinks(args.kind));
-    if (findDirectedDependencyCycles(live).length > 0)
-      throw createAppError(
-        "DEPENDENCY_CYCLE",
-        `Merging would close a cycle of ${args.kind} links.`,
-      );
+    await assertNoAcyclicLinkCycle(tx, args.kind);
   }
   return result;
 }

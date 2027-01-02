@@ -93,8 +93,10 @@ import {
   drainPendingHealthArchiveDeletions,
   ensureHealthOrigins,
   findCandidateLiveSegmentsForUuids,
+  forEachUuidChunk,
   isColdSampleMasked,
   loadColdSampleMasks,
+  loadStreamHotBoundsAndTombstones,
   monthKeyBounds,
   orderedArrayLiteral,
   parsePgUtcTimestamp,
@@ -1395,45 +1397,8 @@ async function applyHealthDeletions(
   bucket: R2Bucket | undefined,
 ) {
   const client = getDb(db);
-  const priorHot: Array<{
-    uuid: string;
-    start: Date | null;
-    end: Date | null;
-  }> = [];
-  const existingTombstones: Array<{
-    uuid: string;
-    activeMonthKey: string | null;
-  }> = [];
-
-  for (let i = 0; i < deletedIds.length; i += UUID_QUERY_CHUNK_SIZE) {
-    const chunk = deletedIds.slice(i, i + UUID_QUERY_CHUNK_SIZE);
-    const [hotChunk, tombstoneChunk] = await Promise.all([
-      client
-        .select({
-          uuid: reading.uuid,
-          start: reading.start,
-          end: reading.end,
-        })
-        .from(reading)
-        .where(
-          and(eq(reading.streamId, streamId), inArray(reading.uuid, chunk)),
-        ),
-      client
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, chunk),
-          ),
-        ),
-    ]);
-    for (const row of hotChunk) priorHot.push(row);
-    for (const row of tombstoneChunk) existingTombstones.push(row);
-  }
+  const { hotRows: priorHot, tombstoneRows: existingTombstones } =
+    await loadStreamHotBoundsAndTombstones(client, streamId, deletedIds);
 
   let delta = 0;
   let movedOrDeleted = false;
@@ -1457,15 +1422,14 @@ async function applyHealthDeletions(
   }
 
   // Remove any matching hot HealthReading / HealthReadingPart rows in bounded chunks.
-  for (let i = 0; i < deletedIds.length; i += UUID_QUERY_CHUNK_SIZE) {
-    const chunk = deletedIds.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+  await forEachUuidChunk(deletedIds, async (chunk) => {
     await client
       .delete(reading)
       .where(and(eq(reading.streamId, streamId), inArray(reading.uuid, chunk)));
     await client
       .delete(part)
       .where(and(eq(part.streamId, streamId), inArray(part.uuid, chunk)));
-  }
+  });
 
   // For deleted UUIDs that were NOT in hot HealthReading (and not already
   // permanently tombstoned), probe live R2 segments via Postgres Bloom filters.
@@ -2037,44 +2001,23 @@ async function loadUploadCandidateContext(
     });
   }
 
-  for (let i = 0; i < candidateSampleUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
-    const chunk = candidateSampleUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
-    const [tombstoneRows, priorRows] = await Promise.all([
-      client
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, chunk),
-          ),
-        ),
-      client
-        .select({
-          uuid: reading.uuid,
-          start: reading.start,
-          end: reading.end,
-        })
-        .from(reading)
-        .where(
-          and(eq(reading.streamId, streamId), inArray(reading.uuid, chunk)),
-        ),
-    ]);
-    for (const row of tombstoneRows) {
-      const uuid = row.uuid.toLowerCase();
-      if (row.activeMonthKey === null) tombstonedUuids.add(uuid);
-      else existingMoveMonthByUuid.set(uuid, row.activeMonthKey);
-    }
-    for (const prior of priorRows) {
-      if (prior.start) {
-        priorByUuid.set(prior.uuid.toLowerCase(), {
-          start: prior.start,
-          end: prior.end,
-        });
-      }
+  const { hotRows: priorRows, tombstoneRows } =
+    await loadStreamHotBoundsAndTombstones(
+      client,
+      streamId,
+      candidateSampleUuids,
+    );
+  for (const row of tombstoneRows) {
+    const uuid = row.uuid.toLowerCase();
+    if (row.activeMonthKey === null) tombstonedUuids.add(uuid);
+    else existingMoveMonthByUuid.set(uuid, row.activeMonthKey);
+  }
+  for (const prior of priorRows) {
+    if (prior.start) {
+      priorByUuid.set(prior.uuid.toLowerCase(), {
+        start: prior.start,
+        end: prior.end,
+      });
     }
   }
 
