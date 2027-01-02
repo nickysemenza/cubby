@@ -49,3 +49,12 @@ export async function putPresignedObject(
     throw new PresignedUploadError(response.status, detail);
   }
 }
+
+/** Revoke the matching draft's preview object URL and return the remaining drafts. */
+export function revokeAndRemoveUploadDraft<
+  T extends { id: string; url: string },
+>(items: readonly T[], id: string): T[] {
+  const target = items.find((item) => item.id === id);
+  if (target) URL.revokeObjectURL(target.url);
+  return items.filter((item) => item.id !== id);
+}

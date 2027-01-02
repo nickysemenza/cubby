@@ -18,7 +18,10 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
-import { putPresignedObject } from "~/lib/presigned-upload";
+import {
+  putPresignedObject,
+  revokeAndRemoveUploadDraft,
+} from "~/lib/presigned-upload";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { Picker } from "~/ui/forms/picker";
@@ -349,11 +352,9 @@ export function PendingImageUpload({
       try {
         const uploaded = await uploadFile(file, controller.signal);
         if (controller.signal.aborted) return;
-        setUploadDrafts((drafts) => {
-          const completed = drafts.find((draft) => draft.id === draftId);
-          if (completed) URL.revokeObjectURL(completed.url);
-          return drafts.filter((draft) => draft.id !== draftId);
-        });
+        setUploadDrafts((drafts) =>
+          revokeAndRemoveUploadDraft(drafts, draftId),
+        );
         replacePendingImages((current) =>
           current.some((image) => image.id === uploaded.id)
             ? current
@@ -454,11 +455,7 @@ export function PendingImageUpload({
 
   const removeUploadDraft = useCallback((draftId: string) => {
     uploadAbortsRef.current.get(draftId)?.abort();
-    setUploadDrafts((drafts) => {
-      const draft = drafts.find((item) => item.id === draftId);
-      if (draft) URL.revokeObjectURL(draft.url);
-      return drafts.filter((item) => item.id !== draftId);
-    });
+    setUploadDrafts((drafts) => revokeAndRemoveUploadDraft(drafts, draftId));
   }, []);
 
   const removeImage = useCallback(

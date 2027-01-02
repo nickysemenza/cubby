@@ -8,6 +8,7 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { revokeAndRemoveUploadDraft } from "~/lib/presigned-upload";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { LinkIcon } from "~/ui/icons/link.gen";
@@ -93,11 +94,7 @@ export function UploadImageDialog({
   });
 
   const clearDraft = (id: string) => {
-    setDrafts((items) => {
-      const target = items.find((item) => item.id === id);
-      if (target) URL.revokeObjectURL(target.url);
-      return items.filter((item) => item.id !== id);
-    });
+    setDrafts((items) => revokeAndRemoveUploadDraft(items, id));
   };
 
   const uploadDraft = async (draft: UploadDraft) => {

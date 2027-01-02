@@ -1063,6 +1063,32 @@ function selectStreamTombstones(
     );
 }
 
+async function forEachHotAndTombstoneChunk<TRow>(
+  client: ReturnType<typeof getDb>,
+  streamId: number,
+  uuids: readonly string[],
+  selectHot: (chunk: string[]) => Promise<TRow[]>,
+  onChunk: (
+    hotRows: TRow[],
+    tombstoneRows: Array<{ uuid: string; activeMonthKey: string | null }>,
+  ) => void,
+): Promise<void> {
+  await forEachUuidChunk(uuids, async (chunk) => {
+    const [hotChunk, tombstoneChunk] = await Promise.all([
+      selectHot(chunk),
+      selectStreamTombstones(client, streamId, chunk),
+    ]);
+    onChunk(hotChunk, tombstoneChunk);
+  });
+}
+
+function streamReadingWhere(streamId: number, chunk: string[]) {
+  return and(
+    eq(healthReading.streamId, streamId),
+    inArray(healthReading.uuid, chunk),
+  );
+}
+
 export async function loadStreamHotBoundsAndTombstones(
   client: ReturnType<typeof getDb>,
   streamId: number,
@@ -1075,8 +1101,11 @@ export async function loadStreamHotBoundsAndTombstones(
     [];
   const tombstoneRows: Array<{ uuid: string; activeMonthKey: string | null }> =
     [];
-  await forEachUuidChunk(uuids, async (chunk) => {
-    const [hotChunk, tombstoneChunk] = await Promise.all([
+  await forEachHotAndTombstoneChunk(
+    client,
+    streamId,
+    uuids,
+    (chunk) =>
       client
         .select({
           uuid: healthReading.uuid,
@@ -1084,17 +1113,12 @@ export async function loadStreamHotBoundsAndTombstones(
           end: healthReading.end,
         })
         .from(healthReading)
-        .where(
-          and(
-            eq(healthReading.streamId, streamId),
-            inArray(healthReading.uuid, chunk),
-          ),
-        ),
-      selectStreamTombstones(client, streamId, chunk),
-    ]);
-    for (const row of hotChunk) hotRows.push(row);
-    for (const row of tombstoneChunk) tombstoneRows.push(row);
-  });
+        .where(streamReadingWhere(streamId, chunk)),
+    (hotChunk, tombstoneChunk) => {
+      hotRows.push(...hotChunk);
+      tombstoneRows.push(...tombstoneChunk);
+    },
+  );
   return { hotRows, tombstoneRows };
 }
 
@@ -1109,24 +1133,22 @@ export async function loadColdSampleMasks(
   const uniqueUuids = [...new Set(uuids.map((uuid) => uuid.toLowerCase()))];
   const hotSet = new Set<string>();
   const tombstoneByUuid = new Map<string, string | null>();
-  await forEachUuidChunk(uniqueUuids, async (chunk) => {
-    const [hotRows, tombstoneRows] = await Promise.all([
+  await forEachHotAndTombstoneChunk(
+    client,
+    streamId,
+    uniqueUuids,
+    (chunk) =>
       client
         .select({ uuid: healthReading.uuid })
         .from(healthReading)
-        .where(
-          and(
-            eq(healthReading.streamId, streamId),
-            inArray(healthReading.uuid, chunk),
-          ),
-        ),
-      selectStreamTombstones(client, streamId, chunk),
-    ]);
-    for (const row of hotRows) hotSet.add(row.uuid.toLowerCase());
-    for (const row of tombstoneRows) {
-      tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
-    }
-  });
+        .where(streamReadingWhere(streamId, chunk)),
+    (hotRows, tombstoneRows) => {
+      for (const row of hotRows) hotSet.add(row.uuid.toLowerCase());
+      for (const row of tombstoneRows) {
+        tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
+      }
+    },
+  );
   return { hotSet, tombstoneByUuid };
 }
 

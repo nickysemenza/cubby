@@ -1388,6 +1388,18 @@ async function stageHealthPart(
     });
 }
 
+function partitionStreamTombstones(
+  rows: readonly { uuid: string; activeMonthKey: string | null }[],
+  tombstonedUuids: Set<string>,
+  movedActiveMonthByUuid: Map<string, string>,
+): void {
+  for (const row of rows) {
+    const uuid = row.uuid.toLowerCase();
+    if (row.activeMonthKey === null) tombstonedUuids.add(uuid);
+    else movedActiveMonthByUuid.set(uuid, row.activeMonthKey);
+  }
+}
+
 async function applyHealthDeletions(
   db: Database,
   streamId: number,
@@ -1415,11 +1427,11 @@ async function applyHealthDeletions(
   }
   const alreadyTombstoned = new Set<string>();
   const movedActiveMonthByUuid = new Map<string, string>();
-  for (const row of existingTombstones) {
-    const uuid = row.uuid.toLowerCase();
-    if (row.activeMonthKey === null) alreadyTombstoned.add(uuid);
-    else movedActiveMonthByUuid.set(uuid, row.activeMonthKey);
-  }
+  partitionStreamTombstones(
+    existingTombstones,
+    alreadyTombstoned,
+    movedActiveMonthByUuid,
+  );
 
   // Remove any matching hot HealthReading / HealthReadingPart rows in bounded chunks.
   await forEachUuidChunk(deletedIds, async (chunk) => {
@@ -2007,11 +2019,11 @@ async function loadUploadCandidateContext(
       streamId,
       candidateSampleUuids,
     );
-  for (const row of tombstoneRows) {
-    const uuid = row.uuid.toLowerCase();
-    if (row.activeMonthKey === null) tombstonedUuids.add(uuid);
-    else existingMoveMonthByUuid.set(uuid, row.activeMonthKey);
-  }
+  partitionStreamTombstones(
+    tombstoneRows,
+    tombstonedUuids,
+    existingMoveMonthByUuid,
+  );
   for (const prior of priorRows) {
     if (prior.start) {
       priorByUuid.set(prior.uuid.toLowerCase(), {
