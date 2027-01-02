@@ -486,6 +486,7 @@ function QueryTierFieldset<TData extends RowData>({
             optionHints={filterOptionHints}
           />
         </div>
+        {isPage && listQuery?.groupControl}
         {display}
         {isPage && <CopyViewLink />}
         {isPage && tabsTarget

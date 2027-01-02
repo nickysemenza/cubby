@@ -1,5 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 
+import {
+  LikelyPurchaser,
+  readLikelyPurchaserFields,
+} from "~/domains/finance/ui/likely-purchaser";
 import { PossibleVendor } from "~/domains/finance/ui/possible-vendor";
 import {
   EntityRefLink,
@@ -20,6 +24,24 @@ export const financialTransactionDetailFields = {
       value: renderSpendingCategorySummary(
         effectiveTransactionSpendingCategorySummary,
         true,
+      ),
+    };
+  },
+  "likely-purchaser": (transaction) => {
+    const { partyId, certainty, basis, label } = readLikelyPurchaserFields(
+      transaction.fields,
+    );
+    if (partyId === null && (!label || label.trim().length === 0)) {
+      return { value: undefined };
+    }
+    return {
+      value: (
+        <LikelyPurchaser
+          partyId={partyId}
+          certainty={certainty}
+          basis={basis}
+          label={label}
+        />
       ),
     };
   },
