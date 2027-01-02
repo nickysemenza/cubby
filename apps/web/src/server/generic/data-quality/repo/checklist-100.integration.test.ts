@@ -9,7 +9,10 @@ import { withFieldEnvelopes } from "@cubby/schemas/field-envelope";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type EmailId,
   type EntityId,
+  type ShipmentId,
+  type UserId,
 } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
@@ -25,7 +28,7 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/domains/vendor/server/repo/vendor";
-import type { Database } from "~/server/db";
+import type { DrizzleClient } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import {
@@ -69,11 +72,11 @@ import { qualityDirtyExistsSql } from "./stored";
 
 describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", () => {
   async function insertShipmentEmailEvidence(args: {
-    db: Database;
-    actorUserId: string;
-    emailRow: { id: string; shortcode: string };
+    db: DrizzleClient;
+    actorUserId: UserId;
+    emailRow: { id: EmailId; shortcode: string };
     checksum: string;
-    shipmentId: string;
+    shipmentId: ShipmentId;
     packageKey: string;
     occurrenceKey: string;
     fingerprint: string;
@@ -1271,7 +1274,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
     await db
       .update(shipmentSourceCapture)
       .set({ emailId: null })
-      .where(eq(shipmentSourceCapture.id, shipCapture!.id));
+      .where(eq(shipmentSourceCapture.id, shipCapture.id));
     expect(await readParity("run", shipMailRunId)).toEqual(
       parityOf({
         score: null,
