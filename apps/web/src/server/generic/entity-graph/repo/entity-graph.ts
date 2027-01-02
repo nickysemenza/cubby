@@ -8,6 +8,7 @@ import {
   type EntityRef,
 } from "@cubby/schemas/entity";
 import {
+  type EntityGraphBranch,
   type EntityGraphEdge,
   type EntityGraphInput,
   type EntityGraphNode,
@@ -21,11 +22,12 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
+import { isStatementTimeout } from "~/server/errors/db-errors";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import {
   compileTraversal,
@@ -50,6 +52,109 @@ const rowSchema = z.object({
 
 const MAX_GRAPH_NODES = 500;
 const MAX_GRAPH_EDGES = 1_000;
+const GRAPH_QUERY_DEADLINE_MS = 10_000;
+
+class GraphQueryDeadlineError extends Error {}
+
+export function isGraphDeadlineError(error: unknown): boolean {
+  return error instanceof GraphQueryDeadlineError || isStatementTimeout(error);
+}
+
+/**
+ * Run a multi-query entity-graph traversal inside a single transaction whose
+ * `statement_timeout` ratchets down to the remaining wall-clock deadline.
+ */
+export function withGraphDeadlineTransaction<T>(
+  db: Database,
+  work: (context: {
+    tx: DrizzleTransaction;
+    beforeQuery: () => Promise<void>;
+    remainingMs: () => number;
+  }) => Promise<T>,
+  deadlineMs = GRAPH_QUERY_DEADLINE_MS,
+): Promise<T> {
+  const deadline = Date.now() + deadlineMs;
+  return withTransaction(db, async (tx) => {
+    await tx.execute(
+      sql`SELECT set_config('statement_timeout', ${String(deadlineMs)}, true)`,
+    );
+    let appliedTimeoutMs = deadlineMs;
+    const beforeQuery = async () => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new GraphQueryDeadlineError();
+      if (appliedTimeoutMs - remaining < 500) return;
+      await tx.execute(
+        sql`SELECT set_config('statement_timeout', ${String(remaining)}, true)`,
+      );
+      appliedTimeoutMs = remaining;
+    };
+    return work({
+      tx,
+      beforeQuery,
+      remainingMs: () => Math.max(0, deadline - Date.now()),
+    });
+  });
+}
+
+/**
+ * Clip a graph branch at the first item whose node or incident edge was omitted
+ * by node/edge budgets, keeping pagination (`nextOffset`) aligned with the
+ * retained prefix.
+ */
+export function clipEntityGraphBranch(
+  branch: EntityGraphBranch,
+  options: {
+    nodeKeys: ReadonlySet<string>;
+    retainedEdges: ReadonlyMap<string, EntityGraphEdge>;
+    allEdges?: ReadonlyMap<string, EntityGraphEdge>;
+    requireIncidentEdge?: boolean;
+    baseOffset?: number;
+  },
+): EntityGraphBranch {
+  const { nodeKeys, retainedEdges, allEdges, requireIncidentEdge } = options;
+  const firstOmitted = branch.items.findIndex((item) => {
+    const itemKey = entityRefKey(item.entityKind, item.entityId);
+    if (!nodeKeys.has(itemKey)) return true;
+    let hasIncidentRetained = false;
+    for (const id of branch.edgeIds) {
+      const edge = retainedEdges.get(id) ?? allEdges?.get(id);
+      if (
+        edge === undefined ||
+        ![edge.source, edge.target].some(
+          (endpoint) =>
+            entityRefKey(endpoint.entityKind, endpoint.entityId) === itemKey,
+        )
+      ) {
+        continue;
+      }
+      if (!retainedEdges.has(id)) return true;
+      hasIncidentRetained = true;
+    }
+    return requireIncidentEdge ? !hasIncidentRetained : false;
+  });
+  const items =
+    firstOmitted < 0 ? branch.items : branch.items.slice(0, firstOmitted);
+  const itemKeys = new Set(
+    items.map((item) => entityRefKey(item.entityKind, item.entityId)),
+  );
+  return {
+    ...branch,
+    items,
+    edgeIds: branch.edgeIds.filter((id) => {
+      const edge = retainedEdges.get(id);
+      return (
+        edge !== undefined &&
+        [edge.source, edge.target].some((endpoint) =>
+          itemKeys.has(entityRefKey(endpoint.entityKind, endpoint.entityId)),
+        )
+      );
+    }),
+    nextOffset:
+      firstOmitted < 0
+        ? branch.nextOffset
+        : (options.baseOffset ?? 0) + firstOmitted,
+  };
+}
 
 type EntityGraphReadOptions = {
   includeImages: boolean;
@@ -546,46 +651,15 @@ export async function readEntityGraph(
         ),
     )
     .slice(0, MAX_GRAPH_EDGES);
-  const retainedEdges = new Set(outputEdges.map((edge) => edge.id));
-  const outputBranches = branches.map((branch) => {
-    const firstOmitted = branch.items.findIndex(
-      (item) =>
-        !nodeKeys.has(entityRefKey(item.entityKind, item.entityId)) ||
-        branch.edgeIds.some((id) => {
-          const edge = edges.get(id);
-          return (
-            edge &&
-            !retainedEdges.has(id) &&
-            [edge.source, edge.target].some(
-              (ref) =>
-                ref.entityKind === item.entityKind &&
-                ref.entityId === item.entityId,
-            )
-          );
-        }),
-    );
-    const items =
-      firstOmitted < 0 ? branch.items : branch.items.slice(0, firstOmitted);
-    return {
-      ...branch,
-      items,
-      edgeIds: branch.edgeIds.filter((id) => {
-        const edge = edges.get(id);
-        return (
-          retainedEdges.has(id) &&
-          edge &&
-          items.some((item) =>
-            [edge.source, edge.target].some(
-              (ref) =>
-                ref.entityKind === item.entityKind &&
-                ref.entityId === item.entityId,
-            ),
-          )
-        );
-      }),
-      nextOffset: firstOmitted < 0 ? branch.nextOffset : offset + firstOmitted,
-    };
-  });
+  const retainedEdgeMap = new Map(outputEdges.map((edge) => [edge.id, edge]));
+  const outputBranches = branches.map((branch) =>
+    clipEntityGraphBranch(branch, {
+      nodeKeys,
+      retainedEdges: retainedEdgeMap,
+      allEdges: edges,
+      baseOffset: offset,
+    }),
+  );
   let images: Awaited<ReturnType<typeof resolveEntityDisplayImages>> =
     new Map();
   if (options.includeImages && outputNodes.length > 0) {

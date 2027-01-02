@@ -63,25 +63,27 @@ export function validateCimdResourceUrl(input: RequestInfo | URL): URL {
 
 const BODY_FORBIDDEN_STATUSES = new Set([204, 205, 304]);
 
-async function readBoundedBody(
-  response: Response,
+/** Read a ReadableStream into a contiguous buffer, failing once `maxBytes` is crossed. */
+export async function readStreamWithLimit(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  onLimitExceeded: () => Error,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  if (!response.body) {
+  if (!body) {
     return new Uint8Array(new ArrayBuffer(0));
   }
-  const reader = response.body.getReader();
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!value) continue;
       total += value.byteLength;
-      if (total > MAX_CIMD_RESOURCE_BYTES) {
+      if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        throw new TypeError(
-          `CIMD resource response exceeded ${MAX_CIMD_RESOURCE_BYTES} byte limit`,
-        );
+        throw onLimitExceeded();
       }
       chunks.push(value);
     }
@@ -147,7 +149,14 @@ export function createCimdResourceFetcher({
         });
       }
 
-      const bytes = await readBoundedBody(response);
+      const bytes = await readStreamWithLimit(
+        response.body,
+        MAX_CIMD_RESOURCE_BYTES,
+        () =>
+          new TypeError(
+            `CIMD resource response exceeded ${MAX_CIMD_RESOURCE_BYTES} byte limit`,
+          ),
+      );
       return new Response(bytes, {
         status: response.status,
         statusText: response.statusText,

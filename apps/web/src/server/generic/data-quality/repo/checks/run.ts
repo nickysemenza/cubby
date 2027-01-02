@@ -281,10 +281,9 @@ const identifierFactValueSchema = z.object({
 const SETTLED_COMMIT_OUTCOMES = new Set(["created", "updated", "replayed"]);
 const ACTIVE_EMAIL_LINK_KINDS = ["accepted", "linked"] as const;
 const SETTLED_MAIL_JUDGMENTS = new Set(["imported", "linked", "unrelated"]);
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const guidSchema = z.guid();
 const isUuid = (value: string | null | undefined): value is string =>
-  typeof value === "string" && UUID_RE.test(value);
+  guidSchema.safeParse(value).success;
 const isNonEmptyText = (value: string | null | undefined): value is string =>
   hasText(value);
 

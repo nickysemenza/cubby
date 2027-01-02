@@ -151,11 +151,10 @@ export function parseCatalogDeltaCursor(
   const schemaVersion = Number(schemaVersionStr);
   if (!Number.isSafeInteger(schemaVersion) || schemaVersion <= 0) return null;
 
-  if (mode === "i" && (parts.length === 7 || parts.length === 8)) {
+  if (mode === "i" && parts.length === 8) {
     const xid = parseBigIntInRange(parts[5]!, MAX_PG_XID8);
     const revision = parseBigIntInRange(parts[6]!, MAX_PG_BIGINT);
-    const retainedRevision =
-      parts.length === 8 ? parseBigIntInRange(parts[7]!, MAX_PG_BIGINT) : 0n;
+    const retainedRevision = parseBigIntInRange(parts[7]!, MAX_PG_BIGINT);
     if (xid === null || revision === null || retainedRevision === null) {
       return null;
     }

@@ -8,14 +8,16 @@ import type {
   EntityGraphOutput,
   EntityGraphPath,
 } from "@cubby/schemas/entity-graph";
-import { sql } from "drizzle-orm";
 import { chunk } from "es-toolkit";
 
 import type { Database } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers/core";
-import { isStatementTimeout } from "~/server/errors/db-errors";
 
-import { readEntityGraph } from "./entity-graph";
+import {
+  clipEntityGraphBranch,
+  isGraphDeadlineError,
+  readEntityGraph,
+  withGraphDeadlineTransaction,
+} from "./entity-graph";
 
 type GraphExploreLimits = {
   maxNodes: number;
@@ -86,53 +88,15 @@ const uniqueBranches = (
   allSeenEdges: ReadonlyMap<string, EntityGraphEdge>,
 ): EntityGraphBranch[] => [
   ...new Map<string, EntityGraphBranch>(
-    branches.map((branch): [string, EntityGraphBranch] => {
-      const firstOmitted = branch.items.findIndex((item) => {
-        const itemKey = entityRefKey(item.entityKind, item.entityId);
-        if (!nodeKeys.has(itemKey)) return true;
-        let hasIncidentRetained = false;
-        for (const id of branch.edgeIds) {
-          const edge = edges.get(id) ?? allSeenEdges.get(id);
-          if (
-            edge === undefined ||
-            ![edge.source, edge.target].some(
-              (endpoint) =>
-                entityRefKey(endpoint.entityKind, endpoint.entityId) ===
-                itemKey,
-            )
-          ) {
-            continue;
-          }
-          if (!edges.has(id)) return true;
-          hasIncidentRetained = true;
-        }
-        return !hasIncidentRetained;
-      });
-      const items =
-        firstOmitted < 0 ? branch.items : branch.items.slice(0, firstOmitted);
-      const itemKeys = new Set(
-        items.map((item) => entityRefKey(item.entityKind, item.entityId)),
-      );
-      return [
-        branchKey(branch),
-        {
-          ...branch,
-          items,
-          edgeIds: branch.edgeIds.filter((id) => {
-            const edge = edges.get(id);
-            return (
-              edge !== undefined &&
-              [edge.source, edge.target].some((endpoint) =>
-                itemKeys.has(
-                  entityRefKey(endpoint.entityKind, endpoint.entityId),
-                ),
-              )
-            );
-          }),
-          nextOffset: firstOmitted < 0 ? branch.nextOffset : firstOmitted,
-        },
-      ];
-    }),
+    branches.map((branch): [string, EntityGraphBranch] => [
+      branchKey(branch),
+      clipEntityGraphBranch(branch, {
+        nodeKeys,
+        retainedEdges: edges,
+        allEdges: allSeenEdges,
+        requireIncidentEdge: true,
+      }),
+    ]),
   ).values(),
 ];
 
@@ -429,78 +393,32 @@ export async function exploreEntityGraph(
   };
 }
 
-const DEADLINE_MS = 10_000;
-class GraphExploreDeadlineError extends Error {}
-
 /** Explore a live entity neighborhood within one bounded transaction. */
 export async function getEntityGraphExplore(
   db: Database,
   input: EntityGraphExploreInput,
 ): Promise<EntityGraphExploreOutput> {
   const requestedDepth = input.depth ?? 1;
-  const deadline = Date.now() + DEADLINE_MS;
   try {
-    return await withTransaction(db, async (tx) => {
-      await tx.execute(
-        sql`SELECT set_config('statement_timeout', ${String(DEADLINE_MS)}, true)`,
-      );
-      let appliedTimeoutMs = DEADLINE_MS;
-      const beforeQuery = async () => {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) throw new GraphExploreDeadlineError();
-        if (appliedTimeoutMs - remaining < 500) return;
-        await tx.execute(
-          sql`SELECT set_config('statement_timeout', ${String(remaining)}, true)`,
-        );
-        appliedTimeoutMs = remaining;
-      };
-      return exploreEntityGraph(
-        input.root,
-        requestedDepth,
-        async (roots, pageSize) => {
-          try {
-            return await readEntityGraph(
-              tx,
-              { roots: [...roots], offset: 0, limit: pageSize },
-              {
-                includeImages: true,
-                beforeQuery,
-                isImageHydrationDeadline: (error) =>
-                  error instanceof GraphExploreDeadlineError ||
-                  isStatementTimeout(error),
-              },
-            );
-          } catch (error) {
-            if (
-              !(error instanceof GraphExploreDeadlineError) &&
-              !isStatementTimeout(error)
-            ) {
-              throw error;
-            }
-            return {
-              nodes: [],
-              edges: [],
-              branches: [],
-              truncated: true,
-            };
-          }
-        },
-        {
-          limits: { deadlineMs: Math.max(0, deadline - Date.now()) },
-          readCounts: async (roots) => {
+    return await withGraphDeadlineTransaction(
+      db,
+      ({ tx, beforeQuery, remainingMs }) =>
+        exploreEntityGraph(
+          input.root,
+          requestedDepth,
+          async (roots, pageSize) => {
             try {
               return await readEntityGraph(
                 tx,
-                { roots: [...roots], offset: 0, limit: 0 },
-                { includeImages: false, beforeQuery },
+                { roots: [...roots], offset: 0, limit: pageSize },
+                {
+                  includeImages: true,
+                  beforeQuery,
+                  isImageHydrationDeadline: isGraphDeadlineError,
+                },
               );
             } catch (error) {
-              if (
-                !(error instanceof GraphExploreDeadlineError) &&
-                !isStatementTimeout(error)
-              ) {
-                throw error;
-              }
+              if (!isGraphDeadlineError(error)) throw error;
               return {
                 nodes: [],
                 edges: [],
@@ -509,16 +427,30 @@ export async function getEntityGraphExplore(
               };
             }
           },
-        },
-      );
-    });
+          {
+            limits: { deadlineMs: remainingMs() },
+            readCounts: async (roots) => {
+              try {
+                return await readEntityGraph(
+                  tx,
+                  { roots: [...roots], offset: 0, limit: 0 },
+                  { includeImages: false, beforeQuery },
+                );
+              } catch (error) {
+                if (!isGraphDeadlineError(error)) throw error;
+                return {
+                  nodes: [],
+                  edges: [],
+                  branches: [],
+                  truncated: true,
+                };
+              }
+            },
+          },
+        ),
+    );
   } catch (error) {
-    if (
-      !(error instanceof GraphExploreDeadlineError) &&
-      !isStatementTimeout(error)
-    ) {
-      throw error;
-    }
+    if (!isGraphDeadlineError(error)) throw error;
     return {
       nodes: [],
       edges: [],

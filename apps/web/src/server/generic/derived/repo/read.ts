@@ -32,6 +32,7 @@ import type {
   StoredDerivedRead,
   CurrentReadFacts,
 } from "~/server/generic/derived/repo/read-context";
+import { collectContributingCaptureTables } from "~/server/generic/derived/repo/recompute-thresholds";
 
 export type {
   PageStoredMeta,
@@ -198,32 +199,6 @@ export function projectStoredValue(
 }
 
 /**
- * Every captured table a stored declaration reads, directly or through the
- * values it depends on, and their pending sweeps: a `DerivedDirtyTarget` row under
- * any of these names can change it.
- */
-function readTables(declaration: EntityStoredDerivedDeclaration): string[] {
-  // A view computes the value as it is read, so it is never behind a write.
-  if (declaration.snapshotSource?.view) return [];
-  const byTarget = new Map(
-    entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
-  );
-  const tables = new Set<string>();
-  const seen = new Set<string>();
-  const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
-    if (!entry || seen.has(entry.target)) return;
-    seen.add(entry.target);
-    tables.add(sweepMarker(entry.target));
-    for (const input of entry.inputs)
-      if (input.capture !== false) tables.add(input.table);
-    for (const dependency of entry.dependsOn)
-      visit(byTarget.get(`${dependency.entity}.${dependency.key}`));
-  };
-  visit(declaration);
-  return [...tables].sort();
-}
-
-/**
  * The stored values of `entity` that read something still waiting on the
  * derived drain or a sweep, with how long the oldest of it has waited.
  * Pending writes are not traced to records, so this is per value, not per
@@ -237,7 +212,9 @@ export async function readPendingDerived(
     .filter((declaration) => declaration.entity === entity)
     .map((declaration) => ({
       key: declaration.key,
-      tables: readTables(declaration),
+      tables: collectContributingCaptureTables(declaration, {
+        includeSweepMarkers: true,
+      }),
     }))
     .filter((entry) => entry.tables.length);
   if (!reads.length) return [];
@@ -313,7 +290,7 @@ export async function loadStoredDerived(
       FROM (VALUES ${sql.join(
         declarations.map(
           (declaration) =>
-            sql`(${declaration.key}::text, ${textArrayParam(readTables(declaration).map(toCompute))})`,
+            sql`(${declaration.key}::text, ${textArrayParam(collectContributingCaptureTables(declaration, { includeSweepMarkers: true }).map(toCompute))})`,
         ),
         sql`, `,
       )}) AS declared(key, computes))

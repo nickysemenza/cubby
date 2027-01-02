@@ -30,6 +30,7 @@ import {
   validateComputedResult,
   type DerivedComputed,
 } from "~/server/generic/derived/repo/compute";
+import { collectContributingCaptureTables } from "~/server/generic/derived/repo/recompute-thresholds";
 import {
   DERIVED_CATCH_UP_PASS,
   DERIVED_SNAPSHOT_PASS,
@@ -126,24 +127,7 @@ export function rebuildDeclarations(): readonly EntityStoredDerivedDeclaration[]
 export function contributingCaptureTables(
   declaration: EntityStoredDerivedDeclaration,
 ): string[] {
-  if (declaration.snapshotSource?.view) return [];
-  const byTarget = new Map(
-    entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
-  );
-  const tables = new Set<string>();
-  const seen = new Set<string>();
-  const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
-    if (!entry || seen.has(entry.target)) return;
-    seen.add(entry.target);
-    for (const input of entry.inputs) {
-      if (input.capture !== false) tables.add(input.table);
-    }
-    for (const dependency of entry.dependsOn) {
-      visit(byTarget.get(`${dependency.entity}.${dependency.key}`));
-    }
-  };
-  visit(declaration);
-  return [...tables].sort();
+  return collectContributingCaptureTables(declaration);
 }
 
 const workInputUnpublished = (
@@ -429,19 +413,13 @@ export async function publishRebuiltValues(
   throw new Error(`Missing writable snapshot: ${declaration.target}`);
 }
 
-/** Direct queue jobs do not maintain a singleton DO pass state. */
-async function rebuildActive(_db?: Database): Promise<boolean> {
-  return false;
-}
-
 /** A daytime check requests a fresh cycle after any resumed cycle. Repairs promote the current cycle. */
 export async function requestDerivedRebuild(
   db: Database,
-  options: { force?: boolean; runId?: string } = {},
+  options: { force?: boolean } = {},
 ): Promise<{ existing: boolean }> {
-  const existing = await rebuildActive(db);
   await enqueueRebuild(db, options);
-  return { existing };
+  return { existing: false };
 }
 
 const MAX_DIRTY_SEARCH_REFS = 100;
@@ -522,7 +500,7 @@ export async function requestDerivedCatchUp(
 
 async function enqueueRebuild(
   db: Database,
-  options: { force?: boolean; runId?: string },
+  options: { force?: boolean },
 ): Promise<boolean> {
   const force = options.force ?? true;
   let scheduled = false;

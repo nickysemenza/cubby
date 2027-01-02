@@ -2183,12 +2183,12 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(status.health).toBe("warning");
   });
 
-  it("carries explicit sourceVersion/capturedVersion on fences and fences catchUpQualityPage against concurrent source writes", async () => {
+  it("carries per-table source versions on fences and fences catchUpQualityPage against concurrent source writes", async () => {
     const db = unwrapDb(ctx.db);
     const item = await project("quality catchup fence");
     await drainAll();
 
-    // 1. Verify explicit sourceVersion / capturedVersion generation metadata.
+    // 1. Verify per-table source version generation metadata.
     await updateProjectCost(item.id, 250);
     const capturedRows = await readCapturedWrites(ctx.db, 100);
     const projectRow = capturedRows.find(
@@ -2200,8 +2200,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       ["Project"],
       capturedRows,
     );
-    expect(fence.sourceVersion).toBe(projectRow!.version);
-    expect(fence.capturedVersion).toBe(projectRow!.version);
     expect(fence.tableSourceVersions["table:Project"]).toBe(
       projectRow!.version,
     );

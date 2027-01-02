@@ -12,7 +12,6 @@ import {
   and,
   getColumnTable,
   getTableColumns,
-  getTableName,
   inArray,
 } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
@@ -24,10 +23,7 @@ import type { IncomingEdgeKey } from "~/server/db/entity-incoming-edges";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { currentWriteReceiptId } from "~/server/db/write-recorder";
-import {
-  loadPurchaseOrderIdentityGuard,
-  loadShipmentIdentityGuard,
-} from "~/server/entity-kernel/plugins";
+import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
 import { redirectAndTombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
 import { createAppError } from "~/server/errors/app-error";
@@ -36,7 +32,10 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { parseLinkEdgeKey } from "~/server/generic/entity-links/repo/entity-links";
 import type { RemovableEntity } from "~/server/generic/removal/repo/core";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
-import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
+import {
+  applyMergePolicy,
+  repointGuardedColumn,
+} from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { assertNoOrdinaryReferences } from "~/server/generic/removal/repo/ordinary-reference-guard";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -165,37 +164,12 @@ export const repointEdge = async <E extends Entity>(
   if (args.liveOnly) conditions.push(notDeleted(table));
 
   const where = and(...conditions);
-  const repointPatch = { [property]: args.to };
-  const rows = await writeRowsWithIdentityGuard(tx, {
+  return repointGuardedColumn(tx, {
     table,
-    change: { op: "update", where, patch: repointPatch },
-    loadGuards: loadShipmentIdentityGuard,
-    write: (target) =>
-      tx
-        .update(table)
-        .set(repointPatch)
-        .where(target)
-        .returning({ id: table.id }),
+    property,
+    targetId: args.to,
+    where,
   });
-  const movedIds = rows.map((row) => String(row.id));
-  if (
-    getTableName(table) === "Purchase" &&
-    movedIds.length > 0 &&
-    (property === "vendorId" ||
-      property === "orderId" ||
-      property === "deletedAt")
-  ) {
-    const { deferPurchaseVendorOrderIdentity } =
-      await loadPurchaseOrderIdentityGuard();
-    await deferPurchaseVendorOrderIdentity(
-      tx,
-      movedIds.map((purchaseId) => ({
-        purchaseId,
-        baseline: { kind: "update", before: null },
-      })),
-    );
-  }
-  return movedIds;
 };
 
 /**

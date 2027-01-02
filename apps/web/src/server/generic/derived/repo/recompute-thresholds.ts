@@ -1,3 +1,4 @@
+import { sweepMarker } from "~/server/db/derived-compute-names";
 import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
@@ -58,27 +59,48 @@ let cachedSearchMetadata: {
   targets: ReadonlySet<string>;
 } | null = null;
 
-function searchFreshnessMetadata() {
-  if (cachedSearchMetadata) return cachedSearchMetadata;
-  const declarations = entityStoredDerivedDeclarations();
-  const byTarget = new Map(declarations.map((entry) => [entry.target, entry]));
+/**
+ * Every captured source table `declaration` reads directly or transitively
+ * through `dependsOn` (excluding `capture: false` inputs and views).
+ * When `includeSweepMarkers` is set, also includes each visited declaration's
+ * sweep marker key.
+ */
+export function collectContributingCaptureTables(
+  declaration: EntityStoredDerivedDeclaration,
+  options?: { includeSweepMarkers?: boolean },
+): string[] {
+  if (declaration.snapshotSource?.view) return [];
+  const byTarget = new Map(
+    entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
+  );
   const tables = new Set<string>();
-  const targets = new Set<string>();
   const seen = new Set<string>();
-  const collectTables = (entry: EntityStoredDerivedDeclaration | undefined) => {
+  const includeSweepMarkers = options?.includeSweepMarkers === true;
+  const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
     if (!entry || seen.has(entry.target)) return;
     seen.add(entry.target);
+    if (includeSweepMarkers) tables.add(sweepMarker(entry.target));
     for (const input of entry.inputs) {
       if (input.capture !== false) tables.add(input.table);
     }
     for (const dependency of entry.dependsOn) {
-      collectTables(byTarget.get(`${dependency.entity}.${dependency.key}`));
+      visit(byTarget.get(`${dependency.entity}.${dependency.key}`));
     }
   };
-  for (const declaration of declarations) {
+  visit(declaration);
+  return [...tables].sort();
+}
+
+function searchFreshnessMetadata() {
+  if (cachedSearchMetadata) return cachedSearchMetadata;
+  const tables = new Set<string>();
+  const targets = new Set<string>();
+  for (const declaration of entityStoredDerivedDeclarations()) {
     if (declaration.rebuildPhase === "search") {
       targets.add(declaration.target);
-      collectTables(declaration);
+      for (const table of collectContributingCaptureTables(declaration)) {
+        tables.add(table);
+      }
     }
   }
   cachedSearchMetadata = { tables, targets };

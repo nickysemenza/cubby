@@ -9,6 +9,7 @@ import {
   getExecutionCtx,
   getSigningSecret,
 } from "~/server/cf-env";
+import { readStreamWithLimit } from "~/server/http/oauth/cimd-fetch";
 
 const GRANT_VERSION = 1;
 const GRANT_DOMAIN_PREFIX = "cubby-r2-grant-v1:";
@@ -280,40 +281,6 @@ function noStoreJson(
 
 class PayloadTooLargeError extends Error {}
 
-async function readBodyWithLimit(
-  request: Request,
-  maxBytes: number,
-): Promise<Uint8Array> {
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new PayloadTooLargeError(
-          `Upload exceeds ${maxBytes} byte grant limit`,
-        );
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
-}
-
 function parseContentLength(header: string | null): number | null | "invalid" {
   if (header === null) return null;
   const digits = header.trim();
@@ -524,7 +491,14 @@ export async function handleR2UploadRequest(
   } else {
     let bytes: Uint8Array;
     try {
-      bytes = await readBodyWithLimit(request, payload.maxBytes);
+      bytes = await readStreamWithLimit(
+        request.body,
+        payload.maxBytes,
+        () =>
+          new PayloadTooLargeError(
+            `Upload exceeds ${payload.maxBytes} byte grant limit`,
+          ),
+      );
     } catch (error) {
       if (error instanceof PayloadTooLargeError) {
         return noStoreJson(413, {

@@ -142,51 +142,39 @@ async function refreshDeclaration(
       fenced = true;
       break;
     }
+    let publishChunk: (tx: Database) => Promise<unknown>;
     if (isDerivedSink(compute)) {
       const prepared = await compute.prepare(db, chunk);
-      let published: boolean;
-      try {
-        published = await publishSnapshotPage(db, async (tx) => {
-          await fence?.(tx);
-          await publishFencedProjectionObligation(tx, revisionFence, () =>
-            compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT, {
-              exhaustivePass: options.exhaustivePass,
-            }),
-          );
-          assertInTime();
-          return true;
-        });
-      } catch (error) {
-        if (error instanceof StaleSourceRevision) published = false;
-        else throw error;
-      }
-      if (!published) {
-        fenced = true;
-        break;
-      }
-      publishedIds.push(...chunk);
+      publishChunk = (tx) =>
+        publishFencedProjectionObligation(tx, revisionFence, () =>
+          compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT, {
+            exhaustivePass: options.exhaustivePass,
+          }),
+        );
     } else {
       const values = await compute(db, chunk);
-      let published: boolean;
-      try {
-        published = await publishSnapshotPage(db, async (tx) => {
-          await fence?.(tx);
-          await publishRebuiltValues(tx, declaration, chunk, values, {
-            sourceRevisionFence: revisionFence,
-          });
-          assertInTime();
-          return true;
+      publishChunk = (tx) =>
+        publishRebuiltValues(tx, declaration, chunk, values, {
+          sourceRevisionFence: revisionFence,
         });
-      } catch (error) {
-        if (error instanceof StaleSourceRevision) published = false;
-        else throw error;
-      }
-      if (!published) {
-        fenced = true;
-        break;
-      }
-      publishedIds.push(...chunk);
     }
+    let published: boolean;
+    try {
+      published = await publishSnapshotPage(db, async (tx) => {
+        await fence?.(tx);
+        await publishChunk(tx);
+        assertInTime();
+        return true;
+      });
+    } catch (error) {
+      if (error instanceof StaleSourceRevision) published = false;
+      else throw error;
+    }
+    if (!published) {
+      fenced = true;
+      break;
+    }
+    publishedIds.push(...chunk);
   }
   return { publishedIds, fenced, contributingTables };
 }
