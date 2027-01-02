@@ -537,7 +537,9 @@ const mealStockItem = shoppingListItem
   .extend({
     key: z.string(),
     name: z.string(),
-    status: z.enum(["missing", "unknown", "staple", "covered"]),
+    status: z
+      .enum(["missing", "unknown", "staple", "covered"])
+      .meta({ id: "MealStockItemStatus" }),
     need: stockRangeOut.nullable(),
     available: stockRangeOut.nullable(),
     missing: stockRangeOut.nullable(),
@@ -550,7 +552,8 @@ const mealStockItem = shoppingListItem
         used: stockRangeOut,
       }),
     ),
-  });
+  })
+  .meta({ id: "MealStockItem" });
 export type MealStockItem = z.infer<typeof mealStockItem>;
 
 export const mealStockOut = z.object({
