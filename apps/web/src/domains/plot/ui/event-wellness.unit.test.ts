@@ -32,6 +32,15 @@ describe("wellnessQueryWindow", () => {
   });
 });
 
+describe("plainDateWeekday", () => {
+  it("throws RangeError on malformed, non-numeric, or invalid calendar dates", () => {
+    expect(() => plainDateWeekday("2030-ab-01")).toThrow(RangeError);
+    expect(() => plainDateWeekday("2030-01")).toThrow(RangeError);
+    expect(() => plainDateWeekday("2030-02-30")).toThrow(RangeError);
+    expect(() => plainDateWeekday("")).toThrow(RangeError);
+  });
+});
+
 describe("analyzeSleepAfterConcerts", () => {
   it("separates the paired concert mean from observed nights without a weekday baseline", () => {
     const result = analyzeSleepAfterConcerts({

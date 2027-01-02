@@ -348,9 +348,20 @@ export async function executePlotExpenseRows(
   const input = plotExpenseRowsInputSchema.parse(rawInput);
   const window = resolveDrillDateWindow(input);
 
-  const otherSegment = input.path?.find((s) => s.key === OTHER_BUCKET);
+  const path = input.path ?? [];
+  const pathDimensions: ExpensePlotDimension[] = path.map((s) => s.dimension);
+  const otherSegment = path.find((s) => s.key === OTHER_BUCKET);
   const hasOtherSegment = Boolean(otherSegment);
   const excludedKeyCount = otherSegment?.excludedKeys?.length ?? 0;
+  const hasEffectiveHouseholdSplit = Boolean(
+    input.filters?.effectiveHouseholdSplit,
+  );
+  const hasExplicitAttributionScope =
+    hasEffectiveHouseholdSplit ||
+    pathDimensions.includes("beneficiary") ||
+    pathDimensions.includes("funder") ||
+    Boolean(input.filters?.beneficiaries?.length) ||
+    Boolean(input.filters?.funders?.length);
 
   const emptyRowsOutput = (): PlotExpenseRowsOutput => ({
     mode: input.mode,
@@ -378,6 +389,8 @@ export async function executePlotExpenseRows(
       contributingRowCount: 0,
       allocatedNetCents: 0,
       receiptTotalCents: 0,
+      hasAttributionScope: hasExplicitAttributionScope,
+      effectiveHouseholdSplit: hasEffectiveHouseholdSplit,
     }),
     rows: [],
   });
@@ -395,8 +408,6 @@ export async function executePlotExpenseRows(
     return emptyRowsOutput();
   }
 
-  const path = input.path ?? [];
-  const pathDimensions: ExpensePlotDimension[] = path.map((s) => s.dimension);
   const categoryParent = pathDimensions.includes("spendingCategory")
     ? input.filters?.spendingCategoryParent
     : undefined;

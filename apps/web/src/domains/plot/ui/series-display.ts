@@ -161,6 +161,7 @@ interface SeriesDisplayNotes {
  */
 export function resolveSeriesDisplayNotes(opts: {
   entry: SeriesDisplayEntry | undefined;
+  panelTrendline?: PlotTrendlineMode;
   layout?: EffectivePlotLayout | "auto";
   sharedOverlayAxis?: boolean;
   compareMode?: PlotQueryOutput["compare"];
@@ -171,6 +172,7 @@ export function resolveSeriesDisplayNotes(opts: {
 }): SeriesDisplayNotes {
   const {
     entry,
+    panelTrendline,
     layout,
     sharedOverlayAxis,
     compareMode,
@@ -203,11 +205,12 @@ export function resolveSeriesDisplayNotes(opts: {
         : null;
 
   let trendlineNote: string | null = null;
-  if (entry?.trendline !== undefined && entry.trendline !== "none") {
+  const requestedTrendline = entry?.trendline ?? panelTrendline;
+  if (requestedTrendline !== undefined && requestedTrendline !== "none") {
     if (isNonLaneLayout) {
       trendlineNote =
         "Smoothing and fit overrides apply in synced lanes or overlay";
-    } else if (isModeledTrend && entry.trendline === "rolling") {
+    } else if (isModeledTrend && requestedTrendline === "rolling") {
       trendlineNote =
         "Rolling average skipped: series is already a modeled trend";
     }
@@ -257,6 +260,7 @@ export function resolveSeriesDisplay(opts: {
   const gapBridgeEligible = isGapBridgeEligible(series, useBar);
   const controlNotes = resolveSeriesDisplayNotes({
     entry,
+    panelTrendline: panel.trendline,
     layout,
     sharedOverlayAxis,
     compareMode: panel.compareMode,

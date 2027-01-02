@@ -610,4 +610,48 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
     expect(screen.getByText(/3m avg 185 lb/)).toBeTruthy();
     expect(screen.getByText("20 weigh-ins")).toBeTruthy();
   });
+
+  it("treats single-series count bar overlays as bar charts for scale and gap controls", () => {
+    const shipmentCount = makeSeries({
+      id: "ship:cnt",
+      requestId: "req_ship",
+      metric: "shipment.count",
+      label: "Shipments",
+      unit: "count",
+      missingPolicy: "gap",
+      aggregation: "count",
+      additive: true,
+      breakdownKey: null,
+      countNoun: ["shipment", "shipments"],
+      values: [4, null, 7],
+      total: 11,
+    });
+
+    render(
+      <PlotCanvas
+        data={makePlotData([shipmentCount])}
+        layout="overlay"
+        title="Shipment count"
+      />,
+    );
+
+    const chart = capturedCharts.at(-1)!;
+    const option = chart.option as {
+      series?: Array<{ type?: string }>;
+    };
+    expect(option.series?.[0]?.type).toBe("bar");
+
+    fireEvent.click(screen.getByRole("button", { name: "Chart options" }));
+    const logOption = screen.getByRole("menuitem", {
+      name: /Scale: Log \(positive only\)/i,
+    });
+    expect(logOption).toHaveAttribute("aria-disabled", "true");
+    expect(logOption).toHaveAttribute(
+      "title",
+      "Log scale is unavailable on bar charts",
+    );
+    expect(
+      screen.queryByRole("menuitem", { name: /Connect gaps/i }),
+    ).toBeNull();
+  });
 });

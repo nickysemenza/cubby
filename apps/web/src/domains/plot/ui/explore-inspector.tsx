@@ -261,12 +261,14 @@ export function resolveInspectorCrossPanelMatches(opts: {
       continue;
     }
 
-    const countLabel = `${resolution.matches.length} matching series`;
+    const seriesLabels = [
+      ...new Set(resolution.matches.map((m) => seriesDisplayLabel(m.series))),
+    ];
     results.push({
       panelId: panel.id,
       panelTitle,
-      seriesLabel: countLabel,
-      valueText: countLabel,
+      seriesLabel: seriesLabels.join(", "),
+      valueText: `${resolution.matches.length} matching series`,
     });
   }
 

@@ -1,9 +1,10 @@
 import type { PlotRankingsOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import * as echart from "~/ui/data-ink/echarts";
 
 import { resolveReportHighlight } from "../plot-report-linking";
 import {
@@ -632,11 +633,15 @@ describe("RankingReport", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByText(/Entered pool \(2\):/i)).toBeNull();
 
-    // Highlight toggle syncs across matrix and Tracked standings, and Clear highlight resets it.
+    // Highlight toggle syncs across matrix column/row headers and Tracked standings,
+    // without duplicating the rank prefix in column header aria-labels.
+    expect(
+      screen.queryByRole("button", { name: /Highlight #1 #1/i }),
+    ).toBeNull();
     const highlightBtns = screen.getAllByRole("button", {
       name: "Highlight #1 Synthetic Act A",
     });
-    expect(highlightBtns.length).toBeGreaterThanOrEqual(2);
+    expect(highlightBtns.length).toBeGreaterThanOrEqual(3);
     fireEvent.click(highlightBtns[0]!);
     for (const btn of highlightBtns) {
       expect(btn.getAttribute("aria-pressed")).toBe("true");
@@ -839,5 +844,37 @@ describe("RankingReport", () => {
     expect(
       screen.getByText(/Member One \(2 votes\) · Member Two \(2 votes\)/i),
     ).toBeTruthy();
+  });
+
+  it("pins and clears a comparison session via keyboard navigation on the bump chart", () => {
+    const capturedCharts: echart.EChartProps[] = [];
+    const spy = vi.spyOn(echart, "EChart").mockImplementation((props) => {
+      capturedCharts.push(props);
+      return <span aria-label={props.ariaLabel ?? "Mock chart"} />;
+    });
+    cleanups.push(() => spy.mockRestore());
+
+    renderWithHarness("ranking-evolution");
+
+    const bumpChart = capturedCharts.find(
+      (c) => c.keyboardNavigation?.label === "Comparison sessions",
+    );
+    expect(bumpChart).toBeDefined();
+
+    act(() => {
+      bumpChart!.keyboardNavigation!.onSelectBucket?.(0);
+    });
+
+    expect(screen.getByText(/Session 1 ·/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    const updatedBumpChart = [...capturedCharts]
+      .reverse()
+      .find((c) => c.keyboardNavigation?.label === "Comparison sessions");
+    expect(updatedBumpChart?.activeBucketIndex).toBe(0);
+
+    act(() => {
+      updatedBumpChart!.keyboardNavigation!.onClear?.();
+    });
+    expect(screen.queryByText(/Session 1 ·/i)).toBeNull();
   });
 });

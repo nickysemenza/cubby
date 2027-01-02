@@ -559,6 +559,7 @@ describe("resolveInspectorCrossPanelMatches", () => {
     const p3Match = matches.find((m) => m.panelId === "p3");
     // Overlapping net + gross requests must NEVER be summed ($620); show count instead.
     expect(p2Match?.valueText).toBe("2 matching series");
+    expect(p2Match?.seriesLabel).toBe("Net · Food, Gross · Food");
     // Disjoint slices within a single additive request may be summed ($120 + $180 = $300).
     expect(p3Match?.valueText).toBe("$300");
   });

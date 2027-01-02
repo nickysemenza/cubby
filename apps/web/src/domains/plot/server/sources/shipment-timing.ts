@@ -534,7 +534,12 @@ export function evaluateShipmentTiming(
   if (delivery.exactExclusion) {
     carrierTransit = { eligible: false, reason: delivery.exactExclusion };
   } else if (!delivery.exactInstant) {
-    carrierTransit = { eligible: false, reason: "coarse_delivery_time" };
+    carrierTransit = {
+      eligible: false,
+      reason: delivery.hasAnyNonEstimate
+        ? "coarse_delivery_time"
+        : "undatable_delivery",
+    };
   } else if (possession.exclusion) {
     carrierTransit = { eligible: false, reason: possession.exclusion };
   } else if (!possession.exactInstant) {

@@ -196,6 +196,10 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
       }),
     );
     expect(openPkg.cohortDay).toBeNull();
+    expect(openPkg.carrierTransit).toEqual({
+      eligible: false,
+      reason: "undatable_delivery",
+    });
   });
 
   it("excludes shipments shared by multiple distinct order dates", () => {

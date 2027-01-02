@@ -45,10 +45,10 @@ interface EntityPivotRawNode {
   readonly key: string;
   readonly label: string;
   /** Records behind `total`; the same number when the measure counts them. */
-  readonly count: number;
-  readonly total: number;
+  count: number;
+  total: number;
   readonly values: number[];
-  readonly overlapping: boolean;
+  overlapping: boolean;
 }
 
 export interface EntityPivotPeriodSnapshot {
@@ -155,43 +155,120 @@ export function indexGroupedQueryPeriod(input: {
   const timePosition = queryDimensionKeys.indexOf(dateField);
   const timeIsLast = timePosition === queryDimensionKeys.length - 1;
 
+  const registerNode = (
+    catPath: readonly string[],
+    label: string,
+    overlapping: boolean,
+    count: number,
+    total: number,
+  ): EntityPivotRawNode => {
+    const id = prefixId(catPath);
+    let node = nodes.get(id);
+    if (!node) {
+      const parentKey = prefixId(catPath.slice(0, -1));
+      const key = catPath.at(-1)!;
+      node = {
+        prefixKeys: catPath,
+        key,
+        label,
+        count,
+        total,
+        values: zeros(bucketCount),
+        overlapping,
+      };
+      nodes.set(id, node);
+      let children = childrenByParent.get(parentKey);
+      if (!children) {
+        children = [];
+        childrenByParent.set(parentKey, children);
+      }
+      children.push(id);
+    }
+    return node;
+  };
+
   // 1. Index every categorical prefix summary (depths 1..D) from `result.groups`.
   for (const summary of result.groups) {
-    if (timeIsLast && summary.path.length <= depth) {
-      const id = prefixId(summary.path);
-      const parentKey = prefixId(summary.path.slice(0, -1));
-      const key = summary.path.at(-1)!;
-      if (!nodes.has(id)) {
-        nodes.set(id, {
-          prefixKeys: summary.path,
-          key,
-          label: summary.label,
-          count: summary.count,
-          total: measured(summary),
-          values: zeros(bucketCount),
-          overlapping: summary.overlapping,
-        });
-        let children = childrenByParent.get(parentKey);
-        if (!children) {
-          children = [];
-          childrenByParent.set(parentKey, children);
+    if (
+      summary.path.length <= depth &&
+      (timePosition === -1 || summary.path.length <= timePosition)
+    ) {
+      if (
+        !arraysEqual(
+          queryDimensionKeys.slice(0, summary.path.length),
+          categoricalFields.slice(0, summary.path.length),
+        )
+      ) {
+        continue;
+      }
+      registerNode(
+        summary.path,
+        summary.label,
+        summary.overlapping,
+        summary.count,
+        measured(summary),
+      );
+      continue;
+    }
+
+    if (!timeIsLast && timePosition !== -1) {
+      const day = summary.path[timePosition];
+      const bucketIndex = day ? indexForDay(day) : undefined;
+      if (summary.path.length === timePosition + 1) {
+        if (timePosition > 0 && bucketIndex !== undefined) {
+          const catKeys = queryDimensionKeys.slice(0, timePosition);
+          if (arraysEqual(catKeys, categoricalFields.slice(0, timePosition))) {
+            const node = nodes.get(
+              prefixId(summary.path.slice(0, timePosition)),
+            );
+            if (node) node.values[bucketIndex] = measured(summary);
+          }
         }
-        children.push(id);
+        continue;
+      }
+
+      if (summary.path.length > timePosition + 1) {
+        const catKeys = queryDimensionKeys
+          .slice(0, summary.path.length)
+          .filter((_, index) => index !== timePosition);
+        if (!arraysEqual(catKeys, categoricalFields.slice(0, catKeys.length))) {
+          continue;
+        }
+        const catPath = summary.path.filter(
+          (_, index) => index !== timePosition,
+        );
+        const node = registerNode(
+          catPath,
+          summary.label,
+          summary.overlapping,
+          0,
+          0,
+        );
+        node.count += summary.count;
+        node.total += measured(summary);
+        node.overlapping = node.overlapping || summary.overlapping;
+        if (bucketIndex !== undefined) {
+          node.values[bucketIndex] =
+            (node.values[bucketIndex] ?? 0) + measured(summary);
+        }
       }
     }
   }
 
-  // 2. Populate leaf bucket values from full-depth `result.groups` (depth D + 1).
-  for (const summary of result.groups) {
-    if (summary.path.length !== queryDimensionKeys.length) continue;
-    if (timePosition === -1) continue;
-    const day = summary.path[timePosition];
-    if (!day) continue;
-    const bucketIndex = indexForDay(day);
-    if (bucketIndex === undefined) continue;
-    const catPath = summary.path.filter((_, index) => index !== timePosition);
-    const node = nodes.get(prefixId(catPath));
-    if (node) node.values[bucketIndex] = measured(summary);
+  // 2. Populate leaf bucket values from full-depth `result.groups` (depth D + 1)
+  // when time is the last dimension (non-last time positions populated values above).
+  if (timeIsLast) {
+    for (const summary of result.groups) {
+      if (summary.path.length !== queryDimensionKeys.length) continue;
+      if (timePosition === -1) continue;
+      const day = summary.path[timePosition];
+      if (!day) continue;
+      const bucketIndex = indexForDay(day);
+      if (bucketIndex === undefined) continue;
+      const catPath = summary.path.filter((_, index) => index !== timePosition);
+      const node = nodes.get(prefixId(catPath));
+      if (node) node.values[bucketIndex] = measured(summary);
+    }
   }
 
   // 3. Populate root bucketTotals and non-leaf prefix bucket values from keyed margins.
@@ -200,7 +277,16 @@ export function indexGroupedQueryPeriod(input: {
       margin.dimensionKeys ??
       margin.dimensions.map((index) => queryDimensionKeys[index] ?? "");
     const marginTimePos = keys.indexOf(dateField);
-    if (marginTimePos === -1) continue;
+    if (marginTimePos === -1) {
+      if (arraysEqual(keys, categoricalFields.slice(0, keys.length))) {
+        const node = nodes.get(prefixId(margin.path));
+        if (node) {
+          node.count = margin.count;
+          node.total = measured(margin);
+        }
+      }
+      continue;
+    }
     const day = margin.path[marginTimePos];
     if (!day) continue;
     const bucketIndex = indexForDay(day);

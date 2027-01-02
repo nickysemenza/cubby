@@ -309,7 +309,7 @@ export function HeadToHeadEvidenceMatrix({
           renderColumnHeader={(col) => (
             <button
               type="button"
-              aria-label={`Highlight #${col.data.rank} ${col.exportLabel ?? col.data.label}`}
+              aria-label={`Highlight ${col.exportLabel ?? `#${col.data.rank} ${col.data.label}`}`}
               aria-pressed={highlightedId === col.data.id}
               onClick={() =>
                 onHighlight(highlightedId === col.data.id ? null : col.data.id)

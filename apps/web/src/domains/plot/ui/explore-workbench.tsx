@@ -1,6 +1,5 @@
 import {
   PLOT_FORMULA_STARTER_BY_ID,
-  plotSeriesRequestSchema,
   plotQueryInputSchema,
   type PlotCatalogOutput,
   type PlotBucket,
@@ -67,7 +66,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { AnalyticsRangeControls } from "./analytics-chrome";
 import { ExploreInspector } from "./explore-inspector";
-import { validateReportFilterAddition } from "./explore-link";
+import { panelFromStarter, validateReportFilterAddition } from "./explore-link";
 import type { ExploreDeskLayout, ExploreSearch } from "./explore-search";
 import type { ExploreWorkbenchSlots } from "./explore-slots";
 import {
@@ -1518,14 +1517,7 @@ function ResolvedWorkbench({
                 updatePanelAt(
                   activePanelIndex,
                   () => ({
-                    id: activePanel.id,
-                    starterId: starter.id,
-                    series: starter.series.map((s) =>
-                      plotSeriesRequestSchema.parse(s),
-                    ),
-                    formulas: starter.formulas,
-                    layout: starter.layout,
-                    trendline: "none",
+                    ...panelFromStarter(activePanel.id, starter),
                     granularity:
                       deskState.deskLayout === "focus"
                         ? undefined
@@ -1734,44 +1726,45 @@ function ResolvedWorkbench({
                   }}
                   effectiveSeriesByPanelId={effectiveSeriesByPanelId}
                   pivotSlot={
-                    slots?.pivotTable?.({
-                      activePanel,
-                      data: activePanelData,
-                      isLoading: Boolean(activePanelQuery?.isLoading),
-                      dateFrom,
-                      dateTo,
-                      granularity: activeGranularity,
-                      filters: deskState.filters,
-                      highlight,
-                      onHighlight: setHighlight,
-                      onInspect: (target, data) => inspectActive(target, data),
-                    }) ??
-                    (deskState.view === "pivot" &&
-                    activePanelData &&
-                    activePanelInput?.success ? (
-                      <Suspense fallback={<Skeleton className="h-32" />}>
-                        <ExactLedger
-                          key={activePanel.id}
-                          state={activePanel.ledger}
-                          onStateChange={(ledger) =>
-                            commitState(
-                              {
-                                ...deskState,
-                                panels: deskState.panels.map((p) =>
-                                  p.id === activePanel.id
-                                    ? { ...p, ledger }
-                                    : p,
-                                ),
-                              },
-                              { replace: true, skipUndo: true },
-                            )
-                          }
-                          input={activePanelInput.data}
-                          data={activePanelData}
-                          inspect={inspectActive}
-                        />
-                      </Suspense>
-                    ) : null)
+                    deskState.view === "pivot"
+                      ? (slots?.pivotTable?.({
+                          activePanel,
+                          data: activePanelData,
+                          isLoading: Boolean(activePanelQuery?.isLoading),
+                          dateFrom,
+                          dateTo,
+                          granularity: activeGranularity,
+                          filters: deskState.filters,
+                          highlight,
+                          onHighlight: setHighlight,
+                          onInspect: (target, data) =>
+                            inspectActive(target, data),
+                        }) ??
+                        (activePanelData && activePanelInput?.success ? (
+                          <Suspense fallback={<Skeleton className="h-32" />}>
+                            <ExactLedger
+                              key={activePanel.id}
+                              state={activePanel.ledger}
+                              onStateChange={(ledger) =>
+                                commitState(
+                                  {
+                                    ...deskState,
+                                    panels: deskState.panels.map((p) =>
+                                      p.id === activePanel.id
+                                        ? { ...p, ledger }
+                                        : p,
+                                    ),
+                                  },
+                                  { replace: true, skipUndo: true },
+                                )
+                              }
+                              input={activePanelInput.data}
+                              data={activePanelData}
+                              inspect={inspectActive}
+                            />
+                          </Suspense>
+                        ) : null))
+                      : null
                   }
                 />
               </div>

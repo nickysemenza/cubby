@@ -2657,12 +2657,14 @@ function computeCollectionOverlap(
   }
 
   const ownedProductsByArtist = new Map<ArtistId, RawOwnedArtistProduct[]>();
+  const liveArtistCountByProductId = new Map<ProductId, number>();
   let compilationProductCount = 0;
 
   for (const prod of uniqueOwnedProducts.values()) {
     const distinctArtistIds = [...new Set(prod.artistIds)].filter((id) =>
       args.artistById.has(id),
     );
+    liveArtistCountByProductId.set(prod.productId, distinctArtistIds.length);
     if (distinctArtistIds.length > 1) {
       compilationProductCount += 1;
     }
@@ -2713,14 +2715,18 @@ function computeCollectionOverlap(
       groupCreditSeenSetCount: groupSeen,
       ownedProductCount,
       products: ownedProds
-        .map((p) => ({
-          id: p.productShortcode,
-          name: p.productName,
-          categoryName: p.categoryName,
-          isCompilation: new Set(p.artistIds).size > 1,
-          linkedArtistCount: new Set(p.artistIds).size,
-          ownedQuantity: p.ownedQuantity,
-        }))
+        .map((p) => {
+          const linkedArtistCount =
+            liveArtistCountByProductId.get(p.productId) ?? 0;
+          return {
+            id: p.productShortcode,
+            name: p.productName,
+            categoryName: p.categoryName,
+            isCompilation: linkedArtistCount > 1,
+            linkedArtistCount,
+            ownedQuantity: p.ownedQuantity,
+          };
+        })
         .sort((a, b) => a.name.localeCompare(b.name)),
     });
   }

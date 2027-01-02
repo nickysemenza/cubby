@@ -320,8 +320,10 @@ function resolveDefaultRelationshipPair(
 }
 
 function formatSignedNumber(value: number, decimals = 2): string {
-  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-  return `${sign}${formatCount(Math.abs(value), decimals)}`;
+  const formatted = formatCount(Math.abs(value), decimals);
+  const isZero = Number.isFinite(value) && !/[1-9]/.test(formatted);
+  const sign = isZero ? "" : value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${formatted}`;
 }
 
 function formatRelationshipValue(
@@ -332,8 +334,10 @@ function formatRelationshipValue(
   if (transform === "levels") {
     return formatPlotValue(value, unit);
   }
-  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-  return `${sign}${formatPlotValue(Math.abs(value), unit)}`;
+  const formatted = formatPlotValue(Math.abs(value), unit);
+  const isZero = Number.isFinite(value) && !/[1-9]/.test(formatted);
+  const sign = isZero ? "" : value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${formatted}`;
 }
 
 /**

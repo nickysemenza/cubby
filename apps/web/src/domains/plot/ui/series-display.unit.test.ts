@@ -218,4 +218,62 @@ describe("resolveSeriesDisplay", () => {
     expect(resolved.trendlineIncompatibleReason).toContain("modeled trend");
     expect(resolved.gapIncompatibleReason).toContain("bar series");
   });
+
+  it("resets inherited panel trendline on non-lane layouts and reports modeled-trend notices", () => {
+    const scaleWeight = makeSeries({
+      id: "scale",
+      requestId: "r_scale",
+      metric: "coaching.scale_weight",
+      missingPolicy: "gap",
+      additive: false,
+    });
+    const nonLane = resolveSeriesDisplay({
+      series: scaleWeight,
+      display: undefined,
+      panel: { ...basePanel, trendline: "rolling" },
+      layout: "normalized",
+      useBar: false,
+      sharedOverlayAxis: false,
+    });
+    expect(nonLane.trendline).toBe("none");
+    expect(nonLane.trendlineIncompatibleReason).toContain(
+      "synced lanes or overlay",
+    );
+    expect(nonLane.notices).toContain(nonLane.trendlineIncompatibleReason);
+
+    const modeled = makeSeries({
+      id: "trend",
+      requestId: "r_trend",
+      metric: "coaching.trend_weight",
+      missingPolicy: "zero",
+      additive: false,
+    });
+    const inheritedModeled = resolveSeriesDisplay({
+      series: modeled,
+      display: undefined,
+      panel: { ...basePanel, trendline: "rolling" },
+      layout: "lanes",
+      useBar: false,
+      sharedOverlayAxis: false,
+    });
+    expect(inheritedModeled.trendline).toBe("none");
+    expect(inheritedModeled.trendlineIncompatibleReason).toContain(
+      "modeled trend",
+    );
+    expect(inheritedModeled.notices).toContain(
+      inheritedModeled.trendlineIncompatibleReason,
+    );
+
+    const optedOut = resolveSeriesDisplay({
+      series: modeled,
+      display: { r_trend: { trendline: "none" } },
+      panel: { ...basePanel, trendline: "rolling" },
+      layout: "normalized",
+      useBar: false,
+      sharedOverlayAxis: false,
+    });
+    expect(optedOut.trendline).toBe("none");
+    expect(optedOut.trendlineIncompatibleReason).toBeNull();
+    expect(optedOut.notices).toEqual([]);
+  });
 });

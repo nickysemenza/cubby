@@ -372,11 +372,24 @@ export async function executePlotQuery(
     );
   }
 
+  const hasActiveFilters = (
+    filters: PlotQueryInput["series"][number]["filters"],
+  ): boolean =>
+    Boolean(
+      filters &&
+      Object.values(filters).some((value) =>
+        Array.isArray(value) ? value.length > 0 : value !== undefined,
+      ),
+    );
+
   const today = householdLocalDate();
   let unmatchedSpending: PlotQueryOutput["unmatchedSpending"];
   if (
     input.includeUnmatchedSpending &&
-    input.series.some((s) => s.metric === "expense.spending_net" && !s.filters)
+    input.series.some(
+      (s) =>
+        s.metric === "expense.spending_net" && !hasActiveFilters(s.filters),
+    )
   ) {
     unmatchedSpending = await readUnmatchedSpending(
       context.db,

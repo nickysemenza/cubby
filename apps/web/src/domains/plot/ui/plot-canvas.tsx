@@ -1151,8 +1151,7 @@ function usePlotScaleAndTrendState({
   const singleBarOverlay =
     effectiveLayout === "overlay" &&
     plotted.length === 1 &&
-    plotted[0]!.aggregation === "sum" &&
-    plotted[0]!.additive;
+    isBarSeriesForPlot(plotted[0]!);
   const scaleAllowed =
     effectiveLayout === "overlay" || effectiveLayout === "lanes";
   const resolvedDisplayById = useMemo(() => {
