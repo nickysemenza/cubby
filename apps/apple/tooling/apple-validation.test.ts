@@ -327,6 +327,7 @@ test("testflight associated-domains pattern accepts PlistBuddy array wildcard ou
   const match = script.match(/grep -Eq '([^']+)' <<< "\$associated_domains"/);
   assert.ok(match, "expected associated-domains grep in testflight.sh");
   const pattern = match[1];
+  assert.ok(pattern, "expected associated-domains regex capture");
   const dir = mkdtempSync(join(tmpdir(), "cubby-plist-"));
   t.onTestFinished(() =>
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 }),
