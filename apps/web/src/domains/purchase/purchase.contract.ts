@@ -3,6 +3,10 @@ import { expenseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/e
 import { financialTransactionFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/financialTransaction";
 import { purchaseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/purchase";
 import {
+  noPaymentFoundOutput,
+  noPaymentFoundScope,
+} from "@cubby/schemas/no-payment-found";
+import {
   linkExpensesToPurchaseInput,
   purchaseAttachProductsInput,
   purchaseLinePeopleInput,
@@ -80,6 +84,25 @@ export const splitExpenseWithDeltaOut = z.object({
 export const purchaseContract = defineContract(
   "purchase",
   {
+    noPaymentFound: query({
+      input: noPaymentFoundScope,
+      output: noPaymentFoundOutput,
+      description:
+        "Read the order costs and purchases with no matching payment in the selected spending scope.",
+      cache: {
+        tags: [
+          ["purchase"],
+          ["expense"],
+          ["financialTransaction"],
+          ["financialTransactionAllocation"],
+          ["financialAccount"],
+          ["spendingCategory"],
+          ["ledgerParty"],
+          ["sourceOrderObservation"],
+        ],
+        profile: "live-status",
+      },
+    }),
     settlementCandidates: query({
       exposure: "capability",
       description:

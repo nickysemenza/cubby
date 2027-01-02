@@ -18,3 +18,8 @@ export const liveSettlementAllocationWhere: SQL = and(
   notDeleted(financialTransaction),
   ne(financialTransaction.status, "void"),
 )!;
+
+export const bankSettlementAllocationWhere: SQL = and(
+  liveSettlementAllocationWhere,
+  ne(financialTransaction.status, "expected"),
+)!;

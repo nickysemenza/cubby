@@ -590,6 +590,7 @@ const decodeHydratedAggregate = (
 
 const decodeHydratedFinancial = (row: {
   finTxCount?: number | null;
+  finBankTxCount?: number | null;
   finPostedTxCount?: number | null;
   finOutstandingTxCount?: number | null;
   finPostedTotal?: number | null;
@@ -603,6 +604,7 @@ const decodeHydratedFinancial = (row: {
     ? emptyPurchaseFinancialAggregate()
     : {
         transactionCount: Number(row.finTxCount),
+        bankTransactionCount: Number(row.finBankTxCount ?? 0),
         postedTransactionCount: Number(row.finPostedTxCount ?? 0),
         outstandingTransactionCount: Number(row.finOutstandingTxCount ?? 0),
         postedTotal: Number(row.finPostedTotal ?? 0),
@@ -849,6 +851,7 @@ const loadPurchaseHydrationRows = async (
       ...(financialSubquery
         ? {
             finTxCount: financialSubquery.transactionCount,
+            finBankTxCount: financialSubquery.bankTransactionCount,
             finPostedTxCount: financialSubquery.postedTransactionCount,
             finOutstandingTxCount:
               financialSubquery.outstandingTransactionCount,
@@ -1029,6 +1032,48 @@ const hydratePurchaseBatch = async (
   return result;
 };
 
+function aggregateOf(
+  loaded: HydratedPurchaseBatch,
+  id: PurchaseId,
+): PurchaseAggregateRow {
+  const row = loaded.aggregates.get(id);
+  if (!row) throw new Error(`Purchase aggregates were not loaded: ${id}`);
+  return row;
+}
+
+function hydratedPurchaseSettlement(
+  id: PurchaseId,
+  loaded: HydratedPurchaseBatch,
+) {
+  const preliminary =
+    loaded.shippedReconciliation.get(id) ??
+    calculatePurchaseSettlement(
+      aggregateOf(loaded, id),
+      loaded.financial.get(id) ?? emptyPurchaseFinancialAggregate(),
+    );
+  const pending = loaded.pending.get(id);
+  return pending &&
+    preliminary.expectedRemainder != null &&
+    pending <= preliminary.expectedRemainder
+    ? { ...preliminary, pendingShipmentAmount: pending }
+    : preliminary;
+}
+
+export async function loadPurchaseSettlements(
+  db: Database,
+  ids: readonly PurchaseId[],
+) {
+  const batch = await hydratePurchaseBatch(db, ids, [
+    "financialReconciliation",
+  ]);
+  return new Map(
+    [...batch.aggregates.keys()].map((id) => [
+      id,
+      hydratedPurchaseSettlement(id, batch),
+    ]),
+  );
+}
+
 /** Sync purchase documents transactionally with explicit ordering; defer R2 deletion until commit. */
 const syncPurchaseImages = async (
   tx: DrizzleTransaction,
@@ -1166,14 +1211,6 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         hydration.load(page.idPage),
       );
 
-      const aggregateOf = (
-        loaded: HydratedPurchaseBatch,
-        id: PurchaseId,
-      ): PurchaseAggregateRow => {
-        const row = loaded.aggregates.get(id);
-        if (!row) throw new Error(`Purchase aggregates were not loaded: ${id}`);
-        return row;
-      };
       return [
         bind(rawPurchaseOut.pick({ vendorName: true }), (row) => ({
           vendorName: helperText.parse(row.liveVendorName ?? null),
@@ -1335,16 +1372,10 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
                 value.vendorSourceUnpricedExpenseCount,
             };
             const reconciliation = reconcilePurchase(paperwork);
-            const preliminary =
-              loaded.shippedReconciliation.get(row.id) ??
-              calculatePurchaseSettlement(value, financial);
-            const pending = loaded.pending.get(row.id);
-            const financialReconciliation =
-              pending &&
-              preliminary.expectedRemainder != null &&
-              pending <= preliminary.expectedRemainder
-                ? { ...preliminary, pendingShipmentAmount: pending }
-                : preliminary;
+            const financialReconciliation = hydratedPurchaseSettlement(
+              row.id,
+              loaded,
+            );
             return {
               reconciliation,
               financialReconciliation,

@@ -12,7 +12,7 @@ import { financialTransactionScaffold } from "~/domains/financial-transaction/se
 import { listPurchasePaymentAccounts } from "~/domains/purchase/server/repo/purchase-payment-accounts";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
-import { settlementSummary } from "~/lib/settlement-summary";
+import { hasNoPaymentFound, settlementSummary } from "~/lib/settlement-summary";
 import type { Database } from "~/server/db";
 import {
   controlOptionLabel,
@@ -97,7 +97,7 @@ const composeFinancialSettlementSection = (
   const { figures, notes } = settlementSummary(settlement);
   return sectionOut({
     rows: [
-      ...statusRow(settlement),
+      ...(hasNoPaymentFound(settlement) ? [] : statusRow(settlement)),
       ...figures.map((figure) => ({
         label: figure.label,
         value:

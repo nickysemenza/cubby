@@ -93,7 +93,19 @@ const purchaseRecord = (
                 projectedTotal: 36,
                 delta: 0,
               }
-            : {}),
+            : status === "match" ||
+                status === "mismatch" ||
+                status === "partly_settled"
+              ? {
+                  transactionCount: 1,
+                  bankTransactionCount: 1,
+                  postedTransactionCount: 1,
+                  postedTotal: 36,
+                  projectedTotal: 36,
+                  expectedRemainder: 0,
+                  delta: 0,
+                }
+              : {}),
         }),
         dataQuality: computed({
           status: "complete" as const,
@@ -241,9 +253,9 @@ const expenseRows = rows.map((overrides, index) => ({
 it.each([
   [1440, "light", "match", "Payment settled"],
   [1440, "dark", "partly_settled", "Partly settled"],
-  [375, "light", "pending", "Pending bank match"],
+  [375, "light", "pending", "No payment found"],
   [375, "dark", "mismatch", "Payment mismatch"],
-  [390, "light", "unknown", "Payment status unknown"],
+  [390, "light", "unknown", "No payment found"],
   [390, "dark", "pending", "Awaiting bank posting"],
 ] as const)(
   "renders the synthetic purchase at %ipx in %s",
