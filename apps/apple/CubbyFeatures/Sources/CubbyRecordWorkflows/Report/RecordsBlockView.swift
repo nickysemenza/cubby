@@ -76,7 +76,6 @@ struct RecordRowLinks: Equatable {
 struct RecordRowView: View {
     let row: ReportPresentation.RecordRow
     var large = false
-    var informational = false
     /// Runs the row's commands (a run's approve, apply, dismiss); nil where none are offered.
     var model: ReportSlotModel?
 
@@ -112,7 +111,7 @@ struct RecordRowView: View {
                 }
             }
             let trailing = row.commands.filter { $0.id != leading?.command.id }
-            if !informational, let model, !trailing.isEmpty {
+            if let model, !trailing.isEmpty {
                 ReportCommandBar(commands: trailing, model: model)
             }
         }
@@ -122,7 +121,7 @@ struct RecordRowView: View {
     /// task's Done): drawn leading with the declared verb's glyph, as list rows draw it, instead
     /// of a second line of buttons. Commands with inputs or a confirmation keep the bar.
     private var leadingCommand: (command: ReportCommand, symbol: CubbyIcon)? {
-        guard !informational, model != nil, row.commands.count == 1, let command = row.commands.first,
+        guard model != nil, row.commands.count == 1, let command = row.commands.first,
             (command.inputs ?? []).isEmpty, command.declaredConfirmation == nil,
             let entity = row.entity, EntityCatalog[entity].presentation.listRowCommand == command.id,
             let verb = EntityHeroActionID(rawValue: command.id),
@@ -277,7 +276,7 @@ struct RecordRowView: View {
 
     /// The raw block and an external link a row carries beyond its title and lines.
     @ViewBuilder private func extras(linked: Bool) -> some View {
-        if !informational, let label = row.detailLabel, let text = row.detailText {
+        if let label = row.detailLabel, let text = row.detailText {
             VStack(alignment: .leading) {
                 Text(label).font(.caption.weight(.medium))
                 Text(text).font(.caption.monospaced()).textSelection(.enabled)

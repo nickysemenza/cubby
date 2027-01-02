@@ -181,12 +181,14 @@ package struct PhotoGridCellState: Equatable, Sendable {
         possibleOwnerHint: String? = nil
     ) -> PhotoGridCellState {
         let matchState: PhotoGridMatchState
+        var unavailableError: String?
         if storedCandidates.contains(where: { $0.confidence == .strong }) {
             matchState = .strong
         } else if !storedCandidates.isEmpty {
             matchState = .possible
-        } else if serverError != nil {
+        } else if let serverError {
             matchState = .unavailable
+            unavailableError = serverError
         } else if hasKnownResult {
             matchState = .unmatched
         } else if isPending {
@@ -215,9 +217,7 @@ package struct PhotoGridCellState: Equatable, Sendable {
         case .unmatched:
             status = indexIsComplete ? "No match found" : "No match found; Cubby index is incomplete"
         case .unavailable:
-            status =
-                serverError.map { "Match unavailable. \($0)" }
-                ?? "Match unavailable"
+            status = "Match unavailable. \(unavailableError ?? "")"
         }
         return PhotoGridCellState(
             matchState: matchState, ownerBadgeText: ownerBadgeText, accessibilityStatus: status,

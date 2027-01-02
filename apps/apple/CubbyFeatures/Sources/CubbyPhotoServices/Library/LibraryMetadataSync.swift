@@ -4,7 +4,7 @@ import Foundation
 import Observation
 import Photos
 
-/// Backward path (PR 5): backfills `ImageSighting` rows for library assets this device already
+/// Backfills `ImageSighting` rows for library assets this device already
 /// knows are strong matches against the server image index, without re-running any hashing — the
 /// candidates already exist from the forward matching flow. Shaped like `PhotoClassificationSweep`:
 /// a pure candidate/gating core plus a production convenience init that wires PhotoKit and the

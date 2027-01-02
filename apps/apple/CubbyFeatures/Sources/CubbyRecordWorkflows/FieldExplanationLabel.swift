@@ -25,7 +25,6 @@ package struct FieldExplanationLabel: View {
     var labelOverride: String? = nil
     var emptyLabel = false
     var surface = "detail"
-    var iconOnly = false
     /// The record the value is read from, so the pointer's help can name it.
     var raw: JSONValue? = nil
     /// False where the label already has a click of its own (a disclosure).
@@ -33,7 +32,7 @@ package struct FieldExplanationLabel: View {
     @Environment(\.showsFieldLabelIcons) private var showsFieldLabelIcons
     package init(
         field: FieldDescriptor, subject: EntityRef, labelOverride: String? = nil, emptyLabel: Bool = false,
-        surface: String = "detail", iconOnly: Bool = false, raw: JSONValue? = nil,
+        surface: String = "detail", raw: JSONValue? = nil,
         opensOnClick: Bool = true
     ) {
         self.field = field
@@ -41,7 +40,6 @@ package struct FieldExplanationLabel: View {
         self.labelOverride = labelOverride
         self.emptyLabel = emptyLabel
         self.surface = surface
-        self.iconOnly = iconOnly
         self.raw = raw
         self.opensOnClick = opensOnClick
     }
@@ -49,9 +47,7 @@ package struct FieldExplanationLabel: View {
     package var body: some View {
         let displayed = raw.flatMap { FieldEnvelope.of($0, field: field) }
         Group {
-            if iconOnly {
-                Text("")
-            } else if showsFieldLabelIcons {
+            if showsFieldLabelIcons {
                 AttributeLabel(labelOverride ?? field.label, icon: field.icon)
             } else {
                 Text(labelOverride ?? field.label)

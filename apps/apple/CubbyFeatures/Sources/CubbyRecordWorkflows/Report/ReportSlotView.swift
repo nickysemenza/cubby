@@ -791,15 +791,7 @@ private struct ReportListTableView: View {
     private func twoLines(
         title: String, value: String?, detail: String?, muted: Bool = false
     ) -> some View {
-        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
-            EmptyView()
-        } rail: {
-            RecordRailColumns(cells: [
-                RecordRailCell(
-                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
-                    tone: muted ? .muted : .plain)
-            ])
-        } supplement: {
+        twoLines(title: title, value: value, muted: muted) {
             // Beneath both, so the line has the row's whole width.
             if let detail {
                 Text(detail)
@@ -807,22 +799,13 @@ private struct ReportListTableView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .accessibilityElement(children: .combine)
     }
 
     private func twoLines(
         title: String, value: String?, muted: Bool,
         detailSegments: [ReportPresentation.Table.CompactDetailSegment]
     ) -> some View {
-        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
-            EmptyView()
-        } rail: {
-            RecordRailColumns(cells: [
-                RecordRailCell(
-                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
-                    tone: muted ? .muted : .plain)
-            ])
-        } supplement: {
+        twoLines(title: title, value: value, muted: muted) {
             if !detailSegments.isEmpty {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     ForEach(indexedDetailSegments(detailSegments)) { item in
@@ -842,6 +825,23 @@ private struct ReportListTableView: View {
                 }
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
+        }
+    }
+
+    private func twoLines(
+        title: String, value: String?, muted: Bool,
+        @ViewBuilder supplement: () -> some View
+    ) -> some View {
+        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
+            EmptyView()
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(
+                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
+                    tone: muted ? .muted : .plain)
+            ])
+        } supplement: {
+            supplement()
         }
         .accessibilityElement(children: .combine)
     }

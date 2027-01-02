@@ -260,15 +260,7 @@ private struct CatalogTableSectionView: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 sectionTitleAndCount(processed: processed)
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    sortMenu
-                    if showsPhotoSizeToggle {
-                        ChoiceStrip(
-                            "Photo size",
-                            selection: $photoSize,
-                            options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
-                        )
-                        .fixedSize()
-                    }
+                    sectionHeaderControls
                     Spacer(minLength: 0)
                 }
             }
@@ -276,16 +268,21 @@ private struct CatalogTableSectionView: View {
             HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
                 sectionTitleAndCount(processed: processed)
                 Spacer(minLength: CubbyTokens.Space.xs)
-                sortMenu
-                if showsPhotoSizeToggle {
-                    ChoiceStrip(
-                        "Photo size",
-                        selection: $photoSize,
-                        options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
-                    )
-                    .fixedSize()
-                }
+                sectionHeaderControls
             }
+        }
+    }
+
+    @ViewBuilder
+    private var sectionHeaderControls: some View {
+        sortMenu
+        if showsPhotoSizeToggle {
+            ChoiceStrip(
+                "Photo size",
+                selection: $photoSize,
+                options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
+            )
+            .fixedSize()
         }
     }
 
@@ -433,16 +430,7 @@ private struct CatalogTableSectionView: View {
                     }
                     ForEach(table.filterColumns, id: \.key) { column in
                         stackedFilterLabel(column.label)
-                        ForEach(column.options, id: \.self) { option in
-                            let isOn = filters.isSelected(option, in: column.key)
-                            filterChipButton(
-                                label: option,
-                                selected: isOn,
-                                accessibilityLabel: "\(column.label): \(option)"
-                            ) {
-                                filters.toggle(columnKey: column.key, value: option)
-                            }
-                        }
+                        filterColumnChips(column)
                     }
                 }
                 .padding(.vertical, CubbyTokens.Space.xs)
@@ -458,16 +446,7 @@ private struct CatalogTableSectionView: View {
                 }
                 ForEach(table.filterColumns, id: \.key) { column in
                     filterRow(column.label) {
-                        ForEach(column.options, id: \.self) { option in
-                            let isOn = filters.isSelected(option, in: column.key)
-                            filterChipButton(
-                                label: option,
-                                selected: isOn,
-                                accessibilityLabel: "\(column.label): \(option)"
-                            ) {
-                                filters.toggle(columnKey: column.key, value: option)
-                            }
-                        }
+                        filterColumnChips(column)
                     }
                 }
                 if !filters.isEmpty {
@@ -586,7 +565,34 @@ private struct CatalogTableSectionView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    // MARK: - Compact Stacked Spec List (Option 2)
+    @ViewBuilder
+    private func filterColumnChips(_ column: ProductCatalogOutTablesItemFilterColumnsItem) -> some View {
+        ForEach(column.options, id: \.self) { option in
+            let isOn = filters.isSelected(option, in: column.key)
+            filterChipButton(
+                label: option,
+                selected: isOn,
+                accessibilityLabel: "\(column.label): \(option)"
+            ) {
+                filters.toggle(columnKey: column.key, value: option)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rowPriceLabel(_ row: ProductCatalogOutTablesItemRowsItem) -> some View {
+        if let price = row.lastPrice {
+            Text(ValueFormat.currency(price))
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(CubbyTokens.foreground)
+        } else if let unitPrice = row.unitPrice {
+            Text(unitPrice.label)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(CubbyTokens.foreground)
+        }
+    }
+
+    // MARK: - Compact Stacked Spec List
 
     private enum StackedChunk: Identifiable {
         case group(id: String, title: String, rowCount: Int, rows: [ProductCatalogOutTablesItemRowsItem])
@@ -712,40 +718,18 @@ private struct CatalogTableSectionView: View {
                         )
 
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            let name = Text(row.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CubbyTokens.foreground)
+                                .multilineTextAlignment(.leading)
                             if dynamicTypeSize.isAccessibilitySize {
-                                Text(row.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(CubbyTokens.foreground)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if let price = row.lastPrice {
-                                    Text(ValueFormat.currency(price))
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(CubbyTokens.foreground)
-                                } else if let unitPrice = row.unitPrice {
-                                    Text(unitPrice.label)
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(CubbyTokens.foreground)
-                                }
+                                name.fixedSize(horizontal: false, vertical: true)
+                                rowPriceLabel(row)
                             } else {
                                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                                    Text(row.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(CubbyTokens.foreground)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
+                                    name.lineLimit(2)
                                     Spacer(minLength: CubbyTokens.Space.xs)
-                                    if let price = row.lastPrice {
-                                        Text(ValueFormat.currency(price))
-                                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(CubbyTokens.foreground)
-                                            .lineLimit(1)
-                                    } else if let unitPrice = row.unitPrice {
-                                        Text(unitPrice.label)
-                                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(CubbyTokens.foreground)
-                                            .lineLimit(1)
-                                    }
+                                    rowPriceLabel(row).lineLimit(1)
                                 }
                             }
 

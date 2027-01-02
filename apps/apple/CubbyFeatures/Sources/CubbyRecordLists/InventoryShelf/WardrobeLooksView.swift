@@ -265,28 +265,24 @@
         }
 
         private func undoEdit(_ token: String) async {
-            guard !isWorking else { return }
-            isWorking = true
-            failure = nil
-            defer { isWorking = false }
-            do {
-                try await WardrobeClient(app: app).undo(token, entity: .inventorySet)
-                editUndo = nil
-                await reload()
-            } catch {
-                failure = error.userMessage
-            }
+            await undo(token) { editUndo = nil }
         }
 
         private func undoRemoval(_ token: String) async {
+            await undo(token) {
+                removalUndo = nil
+                isDeleted = false
+            }
+        }
+
+        private func undo(_ token: String, onSuccess: () -> Void) async {
             guard !isWorking else { return }
             isWorking = true
             failure = nil
             defer { isWorking = false }
             do {
                 try await WardrobeClient(app: app).undo(token, entity: .inventorySet)
-                removalUndo = nil
-                isDeleted = false
+                onSuccess()
                 await reload()
             } catch {
                 failure = error.userMessage

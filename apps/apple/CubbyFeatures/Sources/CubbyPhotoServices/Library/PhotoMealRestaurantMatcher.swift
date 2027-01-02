@@ -262,7 +262,9 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
     static func supports(_ venue: Venue, points: [Point]) -> Bool {
         !points.isEmpty
             && points.allSatisfy {
-                isUsable($0) && distance($0, venue.point) <= SharedConstants.mealRestaurantMatchRadiusMeters
+                isUsable($0)
+                    && PhotoMealPlanner.distance($0, venue.point)
+                        <= SharedConstants.mealRestaurantMatchRadiusMeters
             }
     }
 
@@ -270,11 +272,6 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
         let accuracy = point.horizontalAccuracy ?? 0
         return CLLocationCoordinate2DIsValid(.init(latitude: point.latitude, longitude: point.longitude))
             && accuracy >= 0 && accuracy <= SharedConstants.mealRestaurantMaxGpsAccuracyMeters
-    }
-
-    private static func distance(_ lhs: Point, _ rhs: Point) -> Double {
-        CLLocation(latitude: lhs.latitude, longitude: lhs.longitude)
-            .distance(from: CLLocation(latitude: rhs.latitude, longitude: rhs.longitude))
     }
 }
 

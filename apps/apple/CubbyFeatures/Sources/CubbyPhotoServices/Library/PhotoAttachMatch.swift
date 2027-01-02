@@ -35,7 +35,7 @@ nonisolated package struct PhotoAttachMatch: Equatable, Sendable {
         details: [ImageCode: Identity]
     ) -> Self {
         var evidenceByID: [ImageCode: Evidence] = [:]
-        for candidate in candidates where !candidate.id.rawValue.hasPrefix("draft:") {
+        for candidate in PhotoMatchMembership.stored(candidates) {
             let evidence: Evidence = candidate.confidence == .strong ? .likely : .possible
             keepStrongest(evidence, in: &evidenceByID[candidate.id])
         }

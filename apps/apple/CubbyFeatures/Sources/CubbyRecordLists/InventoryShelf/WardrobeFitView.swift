@@ -118,19 +118,17 @@
                     Text("Fit judgments are visible to the household.")
                 }
             }
-            if !filtered(fits.altered).isEmpty {
-                Section("Fits after alterations") {
-                    ForEach(filtered(fits.altered), id: \.productId) { WardrobeFitRow(choice: $0) }
-                }
-            }
-            if !filtered(fits.otherJudgments).isEmpty {
-                Section("Other fit judgments") {
-                    ForEach(filtered(fits.otherJudgments), id: \.productId) { WardrobeFitRow(choice: $0) }
-                }
-            }
-            if !filtered(fits.unconfirmed).isEmpty {
-                Section("Owned sizes · Unconfirmed") {
-                    ForEach(filtered(fits.unconfirmed), id: \.productId) { WardrobeFitRow(choice: $0) }
+            fitSection("Fits after alterations", choices: fits.altered)
+            fitSection("Other fit judgments", choices: fits.otherJudgments)
+            fitSection("Owned sizes · Unconfirmed", choices: fits.unconfirmed)
+        }
+
+        @ViewBuilder
+        private func fitSection(_ title: String, choices: [WardrobeFitChoice]) -> some View {
+            let matches = filtered(choices)
+            if !matches.isEmpty {
+                Section(title) {
+                    ForEach(matches, id: \.productId) { WardrobeFitRow(choice: $0) }
                 }
             }
         }

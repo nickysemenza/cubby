@@ -282,9 +282,7 @@ package final class PhotoEntityChooserModel {
     ) -> Bool {
         guard let raw = row.raw[key]?.stringValue else { return false }
         guard isTimestamp else { return raw == captureDay }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let parsed = formatter.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) else {
+        guard let parsed = PhotoPickerMode.parseISO8601(raw) else {
             return false
         }
         return plainDate(parsed, calendar: calendar) == captureDay

@@ -12,7 +12,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         package let id: Date
         package let assets: [PHAsset]
         /// Value-type tile descriptors for `assets`, read off the main actor at enumeration. New
-        /// grid code renders from these; `assets` stays for PhotoKit requests and older callers.
+        /// grid code renders from these; `assets` stays for PhotoKit requests.
         package let items: [PhotoGridAssetItem]
     }
     package private(set) var authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -690,15 +690,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                         matches.markCheckCancelled(for: asset.localIdentifier)
                         return
                     }
-                    // device-error-ok: the photo library
-                    matches.markUnavailable(for: asset.localIdentifier, message: error.localizedDescription)
-                    if PhotoLibraryFailure.isCloudUnavailable(error) {
-                        deferredCloudIDs.insert(asset.localIdentifier)
-                        try? await analysisStore.deferCloudHash(
-                            localIdentifier: asset.localIdentifier, modificationDate: asset.modificationDate)
-                    } else {
-                        Diagnostics.report(error, context: "photos.match.prepare")
-                    }
+                    await handleMatchQueryError(error, for: asset, matches: matches, deferCloud: true)
                 }
                 // Coalesce progress even when cloud-only assets cannot be fingerprinted.
                 if offset.isMultiple(of: 32) || offset == uncached.count - 1 {
@@ -855,17 +847,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                         matches.markCheckCancelled(for: id)
                         break
                     }
-                    // device-error-ok: the photo library
-                    matches.markUnavailable(for: id, message: error.localizedDescription)
-                    if PhotoLibraryFailure.isCloudUnavailable(error) {
-                        if !isAttach {
-                            deferredCloudIDs.insert(id)
-                            try? await analysisStore?.deferCloudHash(
-                                localIdentifier: id, modificationDate: asset.modificationDate)
-                        }
-                    } else {
-                        Diagnostics.report(error, context: "photos.match.prepare")
-                    }
+                    await handleMatchQueryError(error, for: asset, matches: matches, deferCloud: !isAttach)
                 }
             }
             guard !queries.isEmpty, generation == token else { return }
@@ -1106,7 +1088,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         } else {
             // Fingerprints use an independent final-quality, full-frame request. Grid cache
             // entries must never become canonical hashes if display sizing/cropping changes.
-            let source = try await PhotoLibraryIO.shared.hashImage(for: asset)
+            let source = try await PhotoLibraryIO.shared.thumbnail(for: asset)
             hash = try await Task.detached(priority: .utility) { try PerceptualHash64.compute(source) }.value
             if persist {
                 guard !Task.isCancelled, generation == token else { throw CancellationError() }
@@ -1117,6 +1099,22 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         guard !Task.isCancelled, generation == token else { throw CancellationError() }
         deferredCloudIDs.remove(id)
         return Self.hashQuery(for: asset, hash: hash)
+    }
+
+    private func handleMatchQueryError(
+        _ error: Error, for asset: PHAsset, matches: PhotoMatchStore, deferCloud: Bool
+    ) async {
+        // device-error-ok: the photo library
+        matches.markUnavailable(for: asset.localIdentifier, message: error.localizedDescription)
+        if PhotoLibraryFailure.isCloudUnavailable(error) {
+            if deferCloud {
+                deferredCloudIDs.insert(asset.localIdentifier)
+                try? await analysisStore?.deferCloudHash(
+                    localIdentifier: asset.localIdentifier, modificationDate: asset.modificationDate)
+            }
+        } else {
+            Diagnostics.report(error, context: "photos.match.prepare")
+        }
     }
 
     /// Saved results split into those still valid for the unedited photo and the photos that

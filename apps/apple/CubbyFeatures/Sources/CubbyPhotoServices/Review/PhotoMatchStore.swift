@@ -27,19 +27,16 @@ package struct PhotoMatchInspectorSnapshot: Sendable {
 /// One record a library photo is linked to (strong) or may belong to (possible).
 package struct PhotoMatchOwner: Hashable, Sendable {
     package let shortcode: String
-    /// The record's own name from synced metadata (`PhotoMatchStore.setOwnerDisplayNames`).
-    package let displayName: String?
     /// The record's kind ("Meal", "Task"), always available from the shortcode prefix.
     package let kindName: String
 
-    package init(shortcode: String, displayName: String?) {
+    package init(shortcode: String) {
         self.shortcode = shortcode
-        self.displayName = displayName?.isEmpty == false ? displayName : nil
         self.kindName = PhotoGridBadge.ownerName(for: shortcode)
     }
 
-    /// What to show a person: the record's name, else its kind. Never the raw shortcode.
-    package var label: String { displayName ?? kindName }
+    /// What to show a person: the record's kind. Never the raw shortcode.
+    package var label: String { kindName }
 }
 
 /// A photo's direct (strong) and possible owners, distinct and sorted by shortcode.
@@ -154,7 +151,7 @@ package final class PhotoMatchStore {
     }
 
     package func storedCandidates(for id: String) -> [DedupCandidate] {
-        (candidates[id] ?? []).filter { !$0.id.rawValue.hasPrefix("draft:") }
+        PhotoMatchMembership.stored(candidates[id] ?? [])
     }
 
     package func hasKnownResult(for id: String) -> Bool {
@@ -175,16 +172,13 @@ package final class PhotoMatchStore {
             .flatMap { directOwnersByImageID[$0.id.rawValue] ?? [] }
     }
 
-    package func owner(for shortcode: String) -> PhotoMatchOwner {
-        PhotoMatchOwner(shortcode: shortcode, displayName: nil)
-    }
-
     /// The photo's strong and possible owners with human-readable labels.
     package func owners(for localIdentifier: String) -> PhotoMatchOwners {
         PhotoMatchOwners(
-            direct: PhotoGridBadge.owners(for: strongDirectOwnerShortcodes(for: localIdentifier)).map(owner),
-            possible: PhotoGridBadge.owners(for: possibleDirectOwnerShortcodes(for: localIdentifier)).map(
-                owner))
+            direct: PhotoGridBadge.owners(for: strongDirectOwnerShortcodes(for: localIdentifier))
+                .map(PhotoMatchOwner.init),
+            possible: PhotoGridBadge.owners(for: possibleDirectOwnerShortcodes(for: localIdentifier))
+                .map(PhotoMatchOwner.init))
     }
 
     /// A value copy of the match results for off-main grid filtering. O(1): both dictionaries
@@ -367,7 +361,8 @@ package final class PhotoMatchStore {
             analysis: snapshot?.status ?? .pending,
             classifyMs: snapshot?.classifyMs,
             topLabel: snapshot?.topLabels.max(by: { $0.confidence < $1.confidence })?.identifier,
-            possibleOwnerHint: PhotoMatchOwners.summary(PhotoGridBadge.owners(for: possibleOwners).map(owner))
+            possibleOwnerHint: PhotoMatchOwners.summary(
+                PhotoGridBadge.owners(for: possibleOwners).map(PhotoMatchOwner.init))
         )
         state.fitsMeal = mealFitIDs.contains(id)
         return state

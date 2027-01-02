@@ -152,11 +152,7 @@ package enum PhotoSuggestionEngine {
 
     package static func updatedAt(_ row: EntityRow) -> Date? {
         guard let raw = row.raw["updatedAt"]?.stringValue else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: raw) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: raw)
+        return PhotoPickerMode.parseISO8601(raw)
     }
 
     /// Burst proximity: a capture within two hours of a photo already assigned to the same

@@ -20,14 +20,6 @@ package struct StoredRecordProjection: Sendable, Hashable {
         .vendor: ["orderEmailSenderPolicies"],
     ]
 
-    /// Fallback top-level untyped keys when no entity key is supplied (omits `images` since typed
-    /// records like Purchase carry ordinary `images` arrays).
-    private static let fallbackUntypedKeys: Set<String> = [
-        "providerData", "coverage", "rawPayload", "runtime", "result", "orderEmailSenderPolicies",
-        "identityProof", "identityResolution", "embeddedMetadata", "input", "progress", "liveProgress",
-        "progressHistory", "progressEventIds", "rawJson", "report",
-    ]
-
     /// Normalized credential and private order-link field names matching `@cubby/schemas/record-redaction`.
     private static let secretFields: Set<String> = [
         "accesskey", "accesstoken", "apikey", "auth", "authorization", "authtoken", "bearer",
@@ -49,9 +41,8 @@ package struct StoredRecordProjection: Sendable, Hashable {
     private static let queryOrFragmentPattern = /[?&#][^?#\s"'<>]*/
     private static let paramSeparatorPattern = /&(?:amp;)?/.ignoresCase()
 
-    package init(entity: EntityKey? = nil, raw: JSONValue) {
-        let topLevelUntyped =
-            entity.map { Self.rawJsonFieldsByEntity[$0] ?? [] } ?? Self.fallbackUntypedKeys
+    package init(entity: EntityKey, raw: JSONValue) {
+        let topLevelUntyped = Self.rawJsonFieldsByEntity[entity] ?? []
         let rawToken = raw["orderStatusToken"]?.stringValue
         let orderToken =
             rawToken.flatMap { !$0.isEmpty && $0 != "Recorded" ? $0 : nil }
@@ -199,10 +190,10 @@ package struct StoredRecordProjection: Sendable, Hashable {
 }
 
 package struct StoredRecordView: View {
-    let entity: EntityKey?
+    let entity: EntityKey
     let raw: JSONValue
 
-    package init(entity: EntityKey? = nil, raw: JSONValue) {
+    package init(entity: EntityKey, raw: JSONValue) {
         self.entity = entity
         self.raw = raw
     }

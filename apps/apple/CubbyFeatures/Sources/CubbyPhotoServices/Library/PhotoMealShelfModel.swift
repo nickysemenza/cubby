@@ -244,8 +244,7 @@ package final class PhotoMealShelfModel {
         {
             return shownAssessments[month]
         }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        let calendar = PhotoMealPlanner.calendar(in: .current)
         return calendar.dateInterval(of: .month, for: date).flatMap { shownAssessments[$0.start] }
     }
 
@@ -587,8 +586,7 @@ package final class PhotoMealShelfModel {
     nonisolated private static func mealContext(
         for month: Date, sections: [PhotoMonthSectionSnapshot]
     ) async -> [PhotoGridAssetItem] {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        let calendar = PhotoMealPlanner.calendar(in: .current)
         guard let interval = calendar.dateInterval(of: .month, for: month) else { return [] }
         // A single local meal can straddle the grid's month boundary, even across time zones.
         let edge: TimeInterval = 48 * 60 * 60
@@ -600,8 +598,7 @@ package final class PhotoMealShelfModel {
     nonisolated private static func items(
         in window: ClosedRange<Date>, from sections: [PhotoMonthSectionSnapshot]
     ) async -> [PhotoGridAssetItem] {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        let calendar = PhotoMealPlanner.calendar(in: .current)
         guard let first = calendar.dateInterval(of: .month, for: window.lowerBound),
             let last = calendar.dateInterval(of: .month, for: window.upperBound)
         else { return [] }

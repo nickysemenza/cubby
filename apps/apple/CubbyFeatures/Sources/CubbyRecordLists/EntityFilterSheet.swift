@@ -109,6 +109,24 @@ struct EntityFilterDraft: Hashable {
     }
 
     /// The "is not" side as one line: "Category is not Outerwear or Socks"; nil when none.
+    static func optionLabels(for filter: FilterDescriptor, in descriptor: EntityDescriptor)
+        -> [String: String]
+    {
+        Dictionary(
+            options(for: filter, in: descriptor).map { ($0.value, $0.label) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    static func displayLabels(
+        for values: [String], filter: FilterDescriptor, in descriptor: EntityDescriptor,
+        recordName: RecordName
+    ) -> [String] {
+        let labels = optionLabels(for: filter, in: descriptor)
+        return values.map {
+            labels[$0] ?? displayName(forFilterValue: $0, in: filter, recordName: recordName)
+        }
+    }
+
     static func excludedSummary(
         _ filter: FilterDescriptor, in descriptor: EntityDescriptor, state: EntityFilterState,
         recordName: RecordName
@@ -116,12 +134,7 @@ struct EntityFilterDraft: Hashable {
         guard let name = filter.excludeParam, let excluded = state[name], !excluded.isEmpty else {
             return nil
         }
-        let labels = Dictionary(
-            options(for: filter, in: descriptor).map { ($0.value, $0.label) },
-            uniquingKeysWith: { first, _ in first })
-        let values = excluded.map {
-            labels[$0] ?? displayName(forFilterValue: $0, in: filter, recordName: recordName)
-        }
+        let values = displayLabels(for: excluded, filter: filter, in: descriptor, recordName: recordName)
         return "\(label(for: filter, in: descriptor)) is not \(values.joined(separator: " or "))"
     }
 
@@ -178,12 +191,8 @@ struct EntityFilterDraft: Hashable {
         var parts: [String] = []
         switch filter.kind {
         case .multiselect, .idMulti:
-            let labels = Dictionary(
-                options(for: filter, in: descriptor).map { ($0.value, $0.label) },
-                uniquingKeysWith: { first, _ in first })
-            let values = draft.values(filter).map {
-                labels[$0] ?? displayName(forFilterValue: $0, in: filter, recordName: recordName)
-            }
+            let values = displayLabels(
+                for: draft.values(filter), filter: filter, in: descriptor, recordName: recordName)
             var alternatives: [String] = []
             if !values.isEmpty {
                 alternatives.append(values.joined(separator: draft.matchesAll(filter) ? " and " : " or "))
