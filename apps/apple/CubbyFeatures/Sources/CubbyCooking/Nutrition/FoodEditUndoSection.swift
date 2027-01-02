@@ -109,8 +109,12 @@ package struct FoodEditUndoSection: View {
             Label(reason, icon: .warning)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(CubbyTokens.warning)
-            ForEach(conflicts.indices, id: \.self) { index in
-                let conflict = conflicts[index]
+            ForEach(
+                conflicts.stableKeyed { conflict in
+                    "\(conflict.kind.rawValue):\(conflict.entity?.rawValue ?? ""):\(conflict.id ?? ""):\(conflict.detail)"
+                }
+            ) { item in
+                let conflict = item.value
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let entity = conflict.entity,
                         let key = entityKey(for: entity),
@@ -126,8 +130,8 @@ package struct FoodEditUndoSection: View {
                     }
                     Text(conflict.detail)
                         .foregroundStyle(.secondary)
-                    if let changedAt = conflict.changedAt, let parsed = DatePresentation.parse(changedAt) {
-                        Text(DatePresentation.timestamp(parsed).absolute)
+                    if let changedAt = conflict.changedAt {
+                        Text(DatePresentation.timestamp(changedAt).absolute)
                             .foregroundStyle(.secondary)
                     }
                 }
