@@ -274,6 +274,10 @@ export const orderMail = pgTable(
   (table): PgTableExtraConfigValue[] => [
     namedFk(table.ledgerPartyId, ledgerParty.id),
     namedFk(table.vendorId, vendor.id),
+    index("OrderMail_ledgerPartyId_idx").on(table.ledgerPartyId),
+    index("OrderMail_vendorId_idx")
+      .on(table.vendorId)
+      .where(sql`${table.vendorId} IS NOT NULL`),
     uniqueIndex("OrderMail_contentObjectKey_key")
       .on(table.contentObjectKey)
       .where(sql`${table.contentObjectKey} IS NOT NULL`),

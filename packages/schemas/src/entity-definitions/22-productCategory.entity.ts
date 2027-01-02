@@ -851,6 +851,12 @@ Rules:
           where: "{deletedAt} IS NULL",
         },
         {
+          name: "ProductCategory_root_name_key",
+          on: ["name"],
+          unique: true,
+          where: "{deletedAt} IS NULL AND {parentId} IS NULL",
+        },
+        {
           name: "ProductCategory_feature_live_unique",
           on: ["feature"],
           unique: true,

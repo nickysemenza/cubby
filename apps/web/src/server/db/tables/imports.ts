@@ -154,6 +154,9 @@ export const sourceOrderObservation = pgTable(
       .where(sql`${table.purchaseId} IS NULL`),
     index("SourceOrderObservation_order_key_idx").on(table.orderKey),
     index("SourceOrderObservation_run_idx").on(table.runId),
+    index("SourceOrderObservation_vendorId_idx")
+      .on(table.vendorId)
+      .where(sql`${table.vendorId} IS NOT NULL`),
     index("SourceOrderObservation_email_idx").on(table.emailId),
     index("SourceOrderObservation_primaryDocumentImageId_idx").on(
       table.primaryDocumentImageId,
@@ -263,6 +266,10 @@ export const purchasePaymentEvidence = pgTable(
     check(
       "PurchasePaymentEvidence_tender_check",
       sql`${table.tender} IN (${sqlEnumList(paymentTender)})`,
+    ),
+    check(
+      "PurchasePaymentEvidence_owner_check",
+      sql`num_nonnulls(${table.purchaseId}, ${table.sourceClaimId}, ${table.orderObservationId}) >= 1`,
     ),
   ],
 );

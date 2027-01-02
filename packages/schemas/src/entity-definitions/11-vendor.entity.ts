@@ -1750,7 +1750,7 @@ export default defineEntity(
         { on: ["name"], where: "{deletedAt} IS NULL" },
         {
           name: "Vendor_name_live_key",
-          on: [{ sql: "lower(btrim({name}))" }],
+          on: [{ sql: String.raw`lower(btrim({name}, E' \t\r\n'))` }],
           unique: true,
           where: "{deletedAt} IS NULL",
         },

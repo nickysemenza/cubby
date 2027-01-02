@@ -1,0 +1,1223 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "ac92c452-0120-4acc-ba0b-292b9a90f8e0",
+  "prevIds": [
+    "c1be81f6-bb41-422c-b14b-861a8a543943"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ImageProcessingOrphan",
+        "claimToken"
+      ],
+      "writes": [
+        "s|col|public.ImageProcessingOrphan.claimToken",
+        "n|col|public.ImageProcessingOrphan.claimToken",
+        "e|col|public.ImageProcessingOrphan.claimToken"
+      ],
+      "reads": [
+        "n|tbl|public.ImageProcessingOrphan",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ImageProcessingOrphan",
+        "claimedUntil"
+      ],
+      "writes": [
+        "s|col|public.ImageProcessingOrphan.claimedUntil",
+        "n|col|public.ImageProcessingOrphan.claimedUntil",
+        "e|col|public.ImageProcessingOrphan.claimedUntil"
+      ],
+      "reads": [
+        "n|tbl|public.ImageProcessingOrphan",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "DeviceAlertDelivery",
+        "attempts"
+      ],
+      "writes": [
+        "s|col|public.DeviceAlertDelivery.attempts",
+        "n|col|public.DeviceAlertDelivery.attempts",
+        "e|col|public.DeviceAlertDelivery.attempts"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceAlertDelivery",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "DeviceAlertDelivery",
+        "deadAt"
+      ],
+      "writes": [
+        "s|col|public.DeviceAlertDelivery.deadAt",
+        "n|col|public.DeviceAlertDelivery.deadAt",
+        "e|col|public.DeviceAlertDelivery.deadAt"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceAlertDelivery",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Vendor",
+        "Vendor_name_live_key"
+      ],
+      "writes": [
+        "s|idx|public.Vendor_name_live_key",
+        "n|idx|public.Vendor_name_live_key",
+        "e|idx|public.Vendor_name_live_key",
+        "n|rel|public.Vendor_name_live_key"
+      ],
+      "reads": [
+        "n|tbl|public.Vendor",
+        "n|sch|public"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "2214104271557a21"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "AiAnalysis",
+        "AiAnalysis_active_key"
+      ],
+      "writes": [
+        "s|idx|public.AiAnalysis_active_key",
+        "n|idx|public.AiAnalysis_active_key",
+        "e|idx|public.AiAnalysis_active_key",
+        "n|rel|public.AiAnalysis_active_key"
+      ],
+      "reads": [
+        "n|tbl|public.AiAnalysis",
+        "n|sch|public",
+        "n|col|public.AiAnalysis.entityKind",
+        "n|col|public.AiAnalysis.feature",
+        "n|col|public.AiAnalysis.model",
+        "n|col|public.AiAnalysis.promptVersion",
+        "n|col|public.AiAnalysis.inputFingerprint"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "62ef66463abceb42"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DeviceAlertDelivery",
+        "DeviceAlertDelivery_pending_idx"
+      ],
+      "writes": [
+        "s|idx|public.DeviceAlertDelivery_pending_idx",
+        "n|idx|public.DeviceAlertDelivery_pending_idx",
+        "e|idx|public.DeviceAlertDelivery_pending_idx",
+        "n|rel|public.DeviceAlertDelivery_pending_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceAlertDelivery",
+        "n|sch|public",
+        "n|col|public.DeviceAlertDelivery.availableAt"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "ee7223b8f1f070a3"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserProductEvidence",
+        "BrowserProductEvidence_productId_idx"
+      ],
+      "writes": [
+        "s|idx|public.BrowserProductEvidence_productId_idx",
+        "n|idx|public.BrowserProductEvidence_productId_idx",
+        "e|idx|public.BrowserProductEvidence_productId_idx",
+        "n|rel|public.BrowserProductEvidence_productId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserProductEvidence",
+        "n|sch|public",
+        "n|col|public.BrowserProductEvidence.productId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ProductCategory",
+        "ProductCategory_root_name_key"
+      ],
+      "writes": [
+        "s|idx|public.ProductCategory_root_name_key",
+        "n|idx|public.ProductCategory_root_name_key",
+        "e|idx|public.ProductCategory_root_name_key",
+        "n|rel|public.ProductCategory_root_name_key"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCategory",
+        "n|sch|public",
+        "n|col|public.ProductCategory.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceOrderObservation",
+        "SourceOrderObservation_vendorId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceOrderObservation_vendorId_idx",
+        "n|idx|public.SourceOrderObservation_vendorId_idx",
+        "e|idx|public.SourceOrderObservation_vendorId_idx",
+        "n|rel|public.SourceOrderObservation_vendorId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public",
+        "n|col|public.SourceOrderObservation.vendorId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OrderMail",
+        "OrderMail_ledgerPartyId_idx"
+      ],
+      "writes": [
+        "s|idx|public.OrderMail_ledgerPartyId_idx",
+        "n|idx|public.OrderMail_ledgerPartyId_idx",
+        "e|idx|public.OrderMail_ledgerPartyId_idx",
+        "n|rel|public.OrderMail_ledgerPartyId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OrderMail",
+        "n|sch|public",
+        "n|col|public.OrderMail.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OrderMail",
+        "OrderMail_vendorId_idx"
+      ],
+      "writes": [
+        "s|idx|public.OrderMail_vendorId_idx",
+        "n|idx|public.OrderMail_vendorId_idx",
+        "e|idx|public.OrderMail_vendorId_idx",
+        "n|rel|public.OrderMail_vendorId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OrderMail",
+        "n|sch|public",
+        "n|col|public.OrderMail.vendorId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ImageProcessingSubmissionJob",
+        "ImageProcessingSubmissionJob_jobId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ImageProcessingSubmissionJob_jobId_idx",
+        "n|idx|public.ImageProcessingSubmissionJob_jobId_idx",
+        "e|idx|public.ImageProcessingSubmissionJob_jobId_idx",
+        "n|rel|public.ImageProcessingSubmissionJob_jobId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ImageProcessingSubmissionJob",
+        "n|sch|public",
+        "n|col|public.ImageProcessingSubmissionJob.jobId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentItem",
+        "ShipmentItem_productId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentItem_productId_idx",
+        "n|idx|public.ShipmentItem_productId_idx",
+        "e|idx|public.ShipmentItem_productId_idx",
+        "n|rel|public.ShipmentItem_productId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.productId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentItem",
+        "ShipmentItem_expenseId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentItem_expenseId_idx",
+        "n|idx|public.ShipmentItem_expenseId_idx",
+        "e|idx|public.ShipmentItem_expenseId_idx",
+        "n|rel|public.ShipmentItem_expenseId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.expenseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_sourcePackage_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_sourcePackage_idx",
+        "n|idx|public.ShipmentObservation_sourcePackage_idx",
+        "e|idx|public.ShipmentObservation_sourcePackage_idx",
+        "n|rel|public.ShipmentObservation_sourcePackage_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.sourcePackageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentObservation",
+        "ShipmentObservation_supersededBy_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentObservation_supersededBy_idx",
+        "n|idx|public.ShipmentObservation_supersededBy_idx",
+        "e|idx|public.ShipmentObservation_supersededBy_idx",
+        "n|rel|public.ShipmentObservation_supersededBy_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentObservation",
+        "n|sch|public",
+        "n|col|public.ShipmentObservation.supersededById"
+      ]
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserOrderLocator"
+      ],
+      "writes": [
+        "s|fk|public.BrowserOrderLocator.BrowserOrderLocator_vendorId_Vendor_id_fk",
+        "n|fk|public.BrowserOrderLocator.BrowserOrderLocator_vendorId_Vendor_id_fk",
+        "e|fk|public.BrowserOrderLocator.BrowserOrderLocator_vendorId_Vendor_id_fk",
+        "n|con|public.BrowserOrderLocator.BrowserOrderLocator_vendorId_Vendor_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserOrderLocator",
+        "n|sch|public",
+        "n|tbl|public.Vendor",
+        "n|sch|public",
+        "n|col|public.BrowserOrderLocator.vendorId",
+        "n|col|public.Vendor.id",
+        "e|uniqueness|public.Vendor.id"
+      ],
+      "sqlHash": "26bf52aaacd3987f"
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|fk|public.BrowserRepairProposal.BrowserRepairProposal_runId_Run_id_fk",
+        "n|fk|public.BrowserRepairProposal.BrowserRepairProposal_runId_Run_id_fk",
+        "e|fk|public.BrowserRepairProposal.BrowserRepairProposal_runId_Run_id_fk",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_runId_Run_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.runId",
+        "n|col|public.Run.id",
+        "e|uniqueness|public.Run.id"
+      ],
+      "sqlHash": "24b3568f3f718fa7"
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|fk|public.BrowserRepairProposal.BrowserRepairProposal_purchaseId_Purchase_id_fk",
+        "n|fk|public.BrowserRepairProposal.BrowserRepairProposal_purchaseId_Purchase_id_fk",
+        "e|fk|public.BrowserRepairProposal.BrowserRepairProposal_purchaseId_Purchase_id_fk",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_purchaseId_Purchase_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.purchaseId",
+        "n|col|public.Purchase.id",
+        "e|uniqueness|public.Purchase.id"
+      ],
+      "sqlHash": "ebe51eeaa4a1234f"
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|fk|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk",
+        "n|fk|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk",
+        "e|fk|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|tbl|public.VendorAccount",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.vendorAccountId",
+        "n|col|public.VendorAccount.id",
+        "e|uniqueness|public.VendorAccount.id"
+      ],
+      "sqlHash": "e72591b40a83052c"
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|fk|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk",
+        "n|fk|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk",
+        "e|fk|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_productId_Product_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.productId",
+        "n|col|public.Product.id",
+        "e|uniqueness|public.Product.id"
+      ],
+      "sqlHash": "cd5f27a21e36a033"
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|fk|public.BrowserRepairProposal.BrowserRepairProposal_userId_user_id_fk",
+        "n|fk|public.BrowserRepairProposal.BrowserRepairProposal_userId_user_id_fk",
+        "e|fk|public.BrowserRepairProposal.BrowserRepairProposal_userId_user_id_fk",
+        "n|con|public.BrowserRepairProposal.BrowserRepairProposal_userId_user_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.userId",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ],
+      "sqlHash": "0ca03bda78101fcb"
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentItem"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentItem.ShipmentItem_productId_Product_id_fk",
+        "n|fk|public.ShipmentItem.ShipmentItem_productId_Product_id_fk",
+        "e|fk|public.ShipmentItem.ShipmentItem_productId_Product_id_fk",
+        "n|con|public.ShipmentItem.ShipmentItem_productId_Product_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.productId",
+        "n|col|public.Product.id",
+        "e|uniqueness|public.Product.id"
+      ],
+      "sqlHash": "a6e1400bf2233e96"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "NeedsYouQuestion"
+      ],
+      "writes": [
+        "s|ck|public.NeedsYouQuestion.NeedsYouQuestion_secondary_all_or_none_check",
+        "n|ck|public.NeedsYouQuestion.NeedsYouQuestion_secondary_all_or_none_check",
+        "e|ck|public.NeedsYouQuestion.NeedsYouQuestion_secondary_all_or_none_check",
+        "n|con|public.NeedsYouQuestion.NeedsYouQuestion_secondary_all_or_none_check"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.secondaryEntity",
+        "n|col|public.NeedsYouQuestion.secondaryEntityId",
+        "n|col|public.NeedsYouQuestion.secondaryShortcode"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "AiUsage"
+      ],
+      "writes": [
+        "s|ck|public.AiUsage.AiUsage_entity_pair_check",
+        "n|ck|public.AiUsage.AiUsage_entity_pair_check",
+        "e|ck|public.AiUsage.AiUsage_entity_pair_check",
+        "n|con|public.AiUsage.AiUsage_entity_pair_check"
+      ],
+      "reads": [
+        "n|tbl|public.AiUsage",
+        "n|sch|public",
+        "n|col|public.AiUsage.entityId",
+        "n|col|public.AiUsage.entityKind"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "FinancialEvidenceAlias"
+      ],
+      "writes": [
+        "s|ck|public.FinancialEvidenceAlias.FinancialEvidenceAlias_owner_check",
+        "n|ck|public.FinancialEvidenceAlias.FinancialEvidenceAlias_owner_check",
+        "e|ck|public.FinancialEvidenceAlias.FinancialEvidenceAlias_owner_check",
+        "n|con|public.FinancialEvidenceAlias.FinancialEvidenceAlias_owner_check"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialEvidenceAlias",
+        "n|sch|public",
+        "n|col|public.FinancialEvidenceAlias.observationId",
+        "n|col|public.FinancialEvidenceAlias.eventId",
+        "n|col|public.FinancialEvidenceAlias.historicalTransactionId"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "PurchasePaymentEvidence"
+      ],
+      "writes": [
+        "s|ck|public.PurchasePaymentEvidence.PurchasePaymentEvidence_owner_check",
+        "n|ck|public.PurchasePaymentEvidence.PurchasePaymentEvidence_owner_check",
+        "e|ck|public.PurchasePaymentEvidence.PurchasePaymentEvidence_owner_check",
+        "n|con|public.PurchasePaymentEvidence.PurchasePaymentEvidence_owner_check"
+      ],
+      "reads": [
+        "n|tbl|public.PurchasePaymentEvidence",
+        "n|sch|public",
+        "n|col|public.PurchasePaymentEvidence.purchaseId",
+        "n|col|public.PurchasePaymentEvidence.sourceClaimId",
+        "n|col|public.PurchasePaymentEvidence.orderObservationId"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceAlertDelivery"
+      ],
+      "writes": [
+        "s|ck|public.DeviceAlertDelivery.DeviceAlertDelivery_attempts_check",
+        "n|ck|public.DeviceAlertDelivery.DeviceAlertDelivery_attempts_check",
+        "e|ck|public.DeviceAlertDelivery.DeviceAlertDelivery_attempts_check",
+        "n|con|public.DeviceAlertDelivery.DeviceAlertDelivery_attempts_check"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceAlertDelivery",
+        "n|sch|public",
+        "n|col|public.DeviceAlertDelivery.attempts"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "LedgerSourceClaim"
+      ],
+      "writes": [
+        "s|ck|public.LedgerSourceClaim.LedgerSourceClaim_reconciliation_check"
+      ],
+      "reads": [
+        "n|tbl|public.LedgerSourceClaim",
+        "n|sch|public",
+        "n|col|public.LedgerSourceClaim.targetAmountMinor",
+        "n|col|public.LedgerSourceClaim.normalizedEvidence",
+        "n|col|public.LedgerSourceClaim.reconciliationDecision",
+        "n|col|public.LedgerSourceClaim.reconciliationNote",
+        "e|col|public.LedgerSourceClaim.targetAmountMinor",
+        "e|col|public.LedgerSourceClaim.normalizedEvidence",
+        "e|col|public.LedgerSourceClaim.reconciliationDecision",
+        "e|col|public.LedgerSourceClaim.reconciliationNote"
+      ],
+      "sqlHash": "91c3fed2ad5fd8aa"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MealFoodEntry"
+      ],
+      "writes": [
+        "s|ck|public.MealFoodEntry.MealFoodEntry_amount_check"
+      ],
+      "reads": [
+        "n|tbl|public.MealFoodEntry",
+        "n|sch|public",
+        "n|col|public.MealFoodEntry.amountValue",
+        "n|col|public.MealFoodEntry.amountUnit",
+        "e|col|public.MealFoodEntry.amountValue",
+        "e|col|public.MealFoodEntry.amountUnit"
+      ],
+      "sqlHash": "689fd5c2b879334a"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MealFoodEntry"
+      ],
+      "writes": [
+        "s|ck|public.MealFoodEntry.MealFoodEntry_source_check"
+      ],
+      "reads": [
+        "n|tbl|public.MealFoodEntry",
+        "n|sch|public",
+        "n|col|public.MealFoodEntry.sourceKind",
+        "n|col|public.MealFoodEntry.ingredientId",
+        "n|col|public.MealFoodEntry.productId",
+        "n|col|public.MealFoodEntry.amountValue",
+        "n|col|public.MealFoodEntry.name",
+        "n|col|public.MealFoodEntry.nutrients",
+        "e|col|public.MealFoodEntry.sourceKind",
+        "e|col|public.MealFoodEntry.ingredientId",
+        "e|col|public.MealFoodEntry.productId",
+        "e|col|public.MealFoodEntry.amountValue",
+        "e|col|public.MealFoodEntry.name",
+        "e|col|public.MealFoodEntry.nutrients"
+      ],
+      "sqlHash": "fcd9b28470f8302c"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MealRecipePortion"
+      ],
+      "writes": [
+        "s|ck|public.MealRecipePortion.MealRecipePortion_amount_check"
+      ],
+      "reads": [
+        "n|tbl|public.MealRecipePortion",
+        "n|sch|public",
+        "n|col|public.MealRecipePortion.amountValue",
+        "n|col|public.MealRecipePortion.amountUnit",
+        "e|col|public.MealRecipePortion.amountValue",
+        "e|col|public.MealRecipePortion.amountUnit"
+      ],
+      "sqlHash": "f0619bfa2cf92b68"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageProcessingOrphan",
+        "name": "claimToken",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageProcessingOrphan",
+        "name": "claimedUntil",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceAlertDelivery",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceAlertDelivery",
+        "name": "deadAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserProductEvidence",
+        "name": "BrowserProductEvidence_productId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "productId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCategory",
+        "name": "ProductCategory_root_name_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL AND \"parentId\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "SourceOrderObservation_vendorId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vendorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"vendorId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OrderMail",
+        "name": "OrderMail_ledgerPartyId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OrderMail",
+        "name": "OrderMail_vendorId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vendorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"vendorId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageProcessingSubmissionJob",
+        "name": "ImageProcessingSubmissionJob_jobId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "jobId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_productId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "productId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_expenseId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "expenseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"expenseId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_sourcePackage_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "sourcePackageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentObservation",
+        "name": "ShipmentObservation_supersededBy_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "supersededById",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"supersededById\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_secondary_all_or_none_check",
+        "value": "num_nonnulls(\"secondaryEntity\", \"secondaryEntityId\", \"secondaryShortcode\") IN (0, 3)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AiUsage",
+        "name": "AiUsage_entity_pair_check",
+        "value": "(\"entityId\" IS NULL) = (\"entityKind\" IS NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialEvidenceAlias",
+        "name": "FinancialEvidenceAlias_owner_check",
+        "value": "num_nonnulls(\"observationId\", \"eventId\", \"historicalTransactionId\") >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchasePaymentEvidence",
+        "name": "PurchasePaymentEvidence_owner_check",
+        "value": "num_nonnulls(\"purchaseId\", \"sourceClaimId\", \"orderObservationId\") >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceAlertDelivery",
+        "name": "DeviceAlertDelivery_attempts_check",
+        "value": "\"attempts\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"Vendor_name_live_key\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "lower(btrim(\"name\", E' \\t\\r\\n'))",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"AiAnalysis_active_key\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "entityKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "coalesce(\"entityId\", '00000000-0000-0000-0000-000000000000'::uuid)",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "feature",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "model",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "promptVersion",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "inputFingerprint",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "coalesce(\"provider\", '')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "coalesce(\"resultSchemaRevision\", 0)",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"DeviceAlertDelivery_pending_idx\"]",
+      "set": {
+        "where": "\"acceptedAt\" IS NULL AND \"deadAt\" IS NULL"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"BrowserOrderLocator\",\"BrowserOrderLocator_vendorId_Vendor_id_fk\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_runId_Run_id_fk\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_purchaseId_Purchase_id_fk\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_vendorAccountId_VendorAccount_id_fk\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_productId_Product_id_fk\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_userId_user_id_fk\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"ShipmentItem\",\"ShipmentItem_productId_Product_id_fk\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"LedgerSourceClaim\",\"LedgerSourceClaim_reconciliation_check\"]",
+      "set": {
+        "value": "abs(\"targetAmountMinor\") <= 100000000000000\n          AND coalesce(jsonb_typeof(\"normalizedEvidence\"->'amount') = 'number', false)\n          AND (\"normalizedEvidence\"->>'amount')::numeric * 100 = trunc((\"normalizedEvidence\"->>'amount')::numeric * 100)\n          AND abs((\"normalizedEvidence\"->>'amount')::numeric * 100) <= 100000000000000\n          AND ((\"reconciliationDecision\" = 'amounts_match'\n            AND \"reconciliationNote\" IS NULL\n            AND (\"normalizedEvidence\"->>'amount')::numeric * 100 = \"targetAmountMinor\")\n          OR (\"reconciliationDecision\" = 'accept_target_amount'\n            AND \"reconciliationNote\" IS NOT NULL\n            AND length(btrim(\"reconciliationNote\", E' \\t\\r\\n')) > 0\n            AND (\"normalizedEvidence\"->>'amount')::numeric * 100 <> \"targetAmountMinor\"))"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"MealFoodEntry\",\"MealFoodEntry_amount_check\"]",
+      "set": {
+        "value": "\n  (\"amountValue\" IS NULL AND \"amountUnit\" IS NULL) OR (\n    \"amountValue\" IS NOT NULL AND \"amountUnit\" IS NOT NULL\n    AND \"amountValue\" > 0 AND \"amountValue\" < 'Infinity'::double precision\n    AND length(btrim(\"amountUnit\", E' \\t\\r\\n')) > 0 AND \"amountUnit\" = btrim(\"amountUnit\", E' \\t\\r\\n')\n  )\n"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"MealFoodEntry\",\"MealFoodEntry_source_check\"]",
+      "set": {
+        "value": "(\"sourceKind\" = 'ingredient' AND \"ingredientId\" IS NOT NULL AND \"productId\" IS NULL AND \"amountValue\" IS NOT NULL AND \"name\" IS NULL AND \"nutrients\" IS NULL) OR (\"sourceKind\" = 'product' AND \"ingredientId\" IS NULL AND \"productId\" IS NOT NULL AND \"amountValue\" IS NOT NULL AND \"name\" IS NULL AND \"nutrients\" IS NULL) OR (\"sourceKind\" = 'manual' AND \"ingredientId\" IS NULL AND \"productId\" IS NULL AND length(btrim(\"name\", E' \\t\\r\\n')) > 0 AND \"name\" IS NOT NULL AND \"nutrients\" IS NOT NULL AND jsonb_typeof(\"nutrients\") = 'object' AND \"nutrients\" <> '{}'::jsonb)"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"MealRecipePortion\",\"MealRecipePortion_amount_check\"]",
+      "set": {
+        "value": "\n  (\"amountValue\" IS NULL AND \"amountUnit\" IS NULL) OR (\n    \"amountValue\" IS NOT NULL AND \"amountUnit\" IS NOT NULL\n    AND \"amountValue\" > 0 AND \"amountValue\" < 'Infinity'::double precision\n    AND length(btrim(\"amountUnit\", E' \\t\\r\\n')) > 0 AND \"amountUnit\" = btrim(\"amountUnit\", E' \\t\\r\\n')\n  )\n"
+      }
+    }
+  ]
+}

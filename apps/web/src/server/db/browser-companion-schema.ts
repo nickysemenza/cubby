@@ -161,7 +161,7 @@ export const browserOrderLocator = pgTable(
   },
   (table): PgTableExtraConfigValue[] => [
     namedFk(table.ledgerPartyId, ledgerParty.id),
-    namedFk(table.vendorId, vendor.id).onDelete("cascade"),
+    namedFk(table.vendorId, vendor.id).onDelete("restrict"),
     namedFk(table.purchaseId, purchase.id).onDelete("set null"),
     uniqueIndex("BrowserOrderLocator_order_key").on(
       table.ledgerPartyId,
@@ -215,6 +215,7 @@ export const browserProductEvidence = pgTable(
     ),
     index("BrowserProductEvidence_url_idx").on(table.url),
     index("BrowserProductEvidence_ledgerPartyId_idx").on(table.ledgerPartyId),
+    index("BrowserProductEvidence_productId_idx").on(table.productId),
     check(
       "BrowserProductEvidence_url_check",
       sql`${table.url} LIKE 'https://%'`,
@@ -323,12 +324,12 @@ export const browserRepairProposal = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    namedFk(table.runId, run.id).onDelete("cascade"),
-    namedFk(table.purchaseId, purchase.id).onDelete("cascade"),
-    namedFk(table.vendorAccountId, vendorAccount.id).onDelete("cascade"),
-    namedFk(table.productId, product.id).onDelete("cascade"),
+    namedFk(table.runId, run.id).onDelete("restrict"),
+    namedFk(table.purchaseId, purchase.id).onDelete("restrict"),
+    namedFk(table.vendorAccountId, vendorAccount.id).onDelete("restrict"),
+    namedFk(table.productId, product.id).onDelete("restrict"),
     namedFk(table.ledgerPartyId, ledgerParty.id),
-    namedFk(table.userId, user.id).onDelete("cascade"),
+    namedFk(table.userId, user.id).onDelete("restrict"),
     index("BrowserRepairProposal_runId_idx").on(table.runId),
     index("BrowserRepairProposal_purchaseId_idx").on(table.purchaseId),
     index("BrowserRepairProposal_vendorAccountId_idx").on(

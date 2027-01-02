@@ -155,6 +155,10 @@ export const financialEvidenceAlias = pgTable(
     index("FinancialEvidenceAlias_historical_transaction_idx").on(
       table.historicalTransactionId,
     ),
+    check(
+      "FinancialEvidenceAlias_owner_check",
+      sql`num_nonnulls(${table.observationId}, ${table.eventId}, ${table.historicalTransactionId}) >= 1`,
+    ),
   ],
 );
 
