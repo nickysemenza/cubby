@@ -7,25 +7,16 @@ import Testing
 struct DiaryFoodDraftTests {
     @Test(arguments: ["g", "ml"])
     func usdaSnapshotKeepsItsSourceAcrossCopyAndEdit(unit: String) throws {
-        let unavailable = #"{"status":"unavailable","reason":"no_data"}"#
-        let snapshot = try JSONDecoder.cubby().decode(
-            MealNutritionFood.self,
-            from: Data(
-                """
-                {"sourceKind":"manual","id":"original-entry","name":"Example food","isEstimate":false,
-                 "meal":{"id":"MEL-0001","displayName":"Lunch","name":"Lunch","date":"2027-01-03","fields":{"mealType":"lunch"}},
-                 "grams":null,"weight":\(unavailable),"batchShare":\(unavailable),
-                 "totals":{"cost":\(unavailable),"nutrition":{},"macros":{
-                   "calories":\(unavailable),"protein":\(unavailable),"carbs":\(unavailable),
-                   "fat":\(unavailable),"partial":true}},
-                 "intakeState":"logged","intakeIntent":null,"intakeSource":"explicit","nextTransitionAt":null,
-                 "amount":{"value":100,"unit":"\(unit)"},"nutrients":{"kcal":80},
-                 "usda":{"food":{"fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded",
-                   "description":"Example food"},"basis":{"value":100,"unit":"\(unit)"},
-                   "nutritionInfo":{"nutrientSummary":[],"nutrientsPer100":{}},"portionDescription":"Example named portion"},
-                 "nutritionProvenance":{"source":"usda","detail":null,"usda":{
-                   "fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded","description":"Example food"}}}
-                """.utf8))
+        let snapshot = try NutritionFixtures.decodeFood(
+            id: "original-entry",
+            amountJSON: #"{"value":100,"unit":"\#(unit)"}"#,
+            extraFieldsJSON: """
+                "usda":{"food":{"fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded",
+                  "description":"Example food"},"basis":{"value":100,"unit":"\(unit)"},
+                  "nutritionInfo":{"nutrientSummary":[],"nutrientsPer100":{}},"portionDescription":"Example named portion"},
+                "nutritionProvenance":{"source":"usda","detail":null,"usda":{
+                  "fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded","description":"Example food"}}
+                """)
         let draft = try #require(DiaryLogDraft(food: snapshot, personID: "person-a"))
         let copy = try #require(draft.entries(for: [("person-b", (100, unit), 1)]).first)
         let edit = try #require(
@@ -46,7 +37,7 @@ struct DiaryFoodDraftTests {
         #expect(edit["amount"]?["value"] == .number(125))
     }
 
-    @Test func usdaPortionsKeepDistinctWeightsAlongsideAnExplicitServing() {
+    @Test func usdaPortionsKeepDistinctWeightsAlongsideAnExplicitServing() throws {
         let portions: [(Double, String?, Double)] = [
             (2, "thin slice", 27),
             (1, "thick slice", 24),
@@ -59,9 +50,8 @@ struct DiaryFoodDraftTests {
         #expect(mass.serving == 30)
         #expect(mass.options.map(\.label) == ["thick slice", "thin slice"])
         #expect(mass.options.map(\.grams) == [24, 13.5])
-        if let thin = mass.options.last {
-            #expect(RecipeScaling.servingAmount(thin.grams, unit: mass.unit, count: 1.5) == 20.25)
-        }
+        let thin = try #require(mass.options.last)
+        #expect(RecipeScaling.servingAmount(thin.grams, unit: mass.unit, count: 1.5) == 20.25)
         let volume = RecipeScaling.foodBasis(size: 80, unit: "ml", portions: portions)
         #expect(volume.unit == "ml")
         #expect(volume.serving == 80)

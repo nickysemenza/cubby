@@ -124,20 +124,14 @@ struct SharedPortionPlanningTests {
     }
 
     private func food(_ id: String, kcal: Int, isEstimate: Bool = false) throws -> MealNutritionFood {
-        let none = #"{"status":"unavailable","reason":"no_data"}"#
         let known =
             #"{"status":"complete","lower":\#(kcal),"upper":null,"coverage":{"covered":1,"total":1}}"#
-        return try JSONDecoder.cubby().decode(
-            MealNutritionFood.self,
-            from: Data(
-                """
-                {"sourceKind":"manual","id":"\(id)","name":"Example food","isEstimate":\(isEstimate),
-                 "meal":{"id":"MEL-0001","displayName":"Lunch","name":"Lunch","date":"2027-01-03","fields":{"mealType":"lunch"}},
-                 "grams":null,"weight":\(none),"batchShare":\(none),"amount":null,
-                 "totals":{"cost":\(none),"nutrition":{},"macros":{
-                   "calories":\(known),"protein":\(none),"carbs":\(none),"fat":\(none),"partial":true}},
-                 "intakeState":"planned","intakeIntent":"planned","intakeSource":"explicit",
-                 "nextTransitionAt":null,"nutrients":{"kcal":\(kcal)}}
-                """.utf8))
+        return try NutritionFixtures.decodeFood(
+            id: id,
+            isEstimate: isEstimate,
+            caloriesJSON: known,
+            intakeState: "planned",
+            intakeIntentJSON: #""planned""#,
+            kcal: kcal)
     }
 }

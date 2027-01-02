@@ -590,7 +590,11 @@ struct CalendarMonthDots: View {
             ForEach(0..<placement.rows, id: \.self) { row in
                 HStack(spacing: 0) {
                     ForEach(placement.cells(inRow: row), id: \.col) { cell in
-                        dayCell(cell.day ?? 0)
+                        if let day = cell.day {
+                            dayCell(day)
+                        } else {
+                            Color.clear
+                        }
                     }
                 }
                 .overlay(alignment: .top) {

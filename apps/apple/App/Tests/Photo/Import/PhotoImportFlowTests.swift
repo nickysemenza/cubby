@@ -71,7 +71,7 @@ struct PhotoImportFlowTests {
         #expect(manager.canUndo)
     }
 
-    // Regression for issue #9 (import run detail screen): the "ready to group" copy and the
+    // Import run detail screen: the "ready to group" copy and the
     // "Start grouping" action appeared with zero uploaded photos, and with photos still mid
     // description. Both must wait for at least one settled (ready/skipped/failed) description.
     @Test func groupingReadinessWaitsForPhotosBeforeOfferingToStart() {
@@ -217,7 +217,7 @@ struct PhotoImportFlowTests {
         #expect(manifest.selectedIDs == [first.id])
     }
 
-    /// A1 regression: `scopedCaptureDate` (and therefore every editor/stage prefill) falls back to
+    /// `scopedCaptureDate` (and therefore every editor/stage prefill) falls back to
     /// the whole batch when the selection is empty, exactly like `scopedHeroItems` — the original
     /// bug read `selectedItems.compactMap(\.capturedAt).min()` directly with no such fallback, so
     /// deselecting (or an auto-assign, or the analyzer) silently lost the photo's date.
@@ -275,7 +275,7 @@ struct PhotoImportFlowTests {
         #expect(manifest.groups.first?.id == "\(option.id):PRD-9999")
     }
 
-    /// A1 (Q7b): an undated photo's capture-date-bound field never gets a value from `createPrefill`
+    /// An undated photo's capture-date-bound field never gets a value from `createPrefill`
     /// and `hasOnlyOptionalFields` must not treat it as optional just because its schema default is
     /// `initial: "today"` — the editor must open and require a real date from the person.
     @Test func undatedPhotoLeavesObservedOnAbsentAndRequired() throws {
@@ -303,7 +303,7 @@ struct PhotoImportFlowTests {
         #expect(manifest.createDraftBody(for: item.id)?["date"] == "2026-09-11")
     }
 
-    /// A2 (Q15c): the caption is a pure function of (time, zone, city) and drops the " in …"
+    /// The caption is a pure function of (time, zone, city) and drops the " in …"
     /// clause entirely when there's no city.
     @Test func captureProvenanceCaptionFormatsWithAndWithoutACity() throws {
         let capturedAt = Date(timeIntervalSince1970: 1_757_500_000)
@@ -564,7 +564,7 @@ struct PhotoImportFlowTests {
         #expect(PhotoImportManifest.nonNullSourceFieldValue(binding: binding, source: source) == nil)
     }
 
-    /// 8a: a route's `primaryWhen` outranks the unconditional `.primary` when the picked record's
+    /// A route's `primaryWhen` outranks the unconditional `.primary` when the picked record's
     /// field matches. Picks the predicate route from the catalog by `primaryWhen != nil`, never by
     /// entity name, so this stays correct if the manifest's declared values ever change.
     @Test func conditionalPrimaryOutranksTheUnconditionalPrimaryWhenThePredicateMatches() async throws {
@@ -626,7 +626,7 @@ struct PhotoImportFlowTests {
         #expect(shelfManifest.groups.first?.decision == .automaticPrimary)
     }
 
-    /// 8c: `createSelf`'s target-of-createRelated case is discovered purely from the catalog by
+    /// `createSelf`'s target-of-createRelated case is discovered purely from the catalog by
     /// `target == type && kind == .createRelated`, never by entity name; its reference fields are
     /// each candidate's source-id-bound field, singular or multiple.
     @Test func createTargetOptionsExposeTheReferenceFieldsForAPickedTargetType() throws {
@@ -646,7 +646,7 @@ struct PhotoImportFlowTests {
         #expect(fallback.route.enabled)
     }
 
-    /// 8c: a disabled `createSelf` route (e.g. Project — "create one in Projects first") must
+    /// A disabled `createSelf` route (e.g. Project — "create one in Projects first") must
     /// never actually stage a draft, even if something upstream calls `stageCreate` on it — the
     /// UI disabling its row is not the only guard.
     @Test func stageCreateNeverStagesADisabledRoute() throws {

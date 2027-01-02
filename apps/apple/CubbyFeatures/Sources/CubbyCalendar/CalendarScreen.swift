@@ -518,7 +518,7 @@ private struct CalendarHeader: View {
                 HStack(spacing: CubbyTokens.Space.md) {
                     titleBlock
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    stepper
+                    CalendarStepper(model: model)
                     periodPicker.fixedSize()
                     tools
                 }
@@ -530,7 +530,7 @@ private struct CalendarHeader: View {
                     }
                     HStack(spacing: CubbyTokens.Space.sm) {
                         periodPicker
-                        stepper
+                        CalendarStepper(model: model)
                     }
                 }
             }
@@ -582,8 +582,6 @@ private struct CalendarHeader: View {
         }
         .accessibilityElement(children: .combine)
     }
-
-    private var stepper: some View { CalendarStepper(model: model) }
 
     private var periodPicker: some View {
         Picker(

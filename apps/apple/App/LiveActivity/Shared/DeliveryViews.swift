@@ -67,12 +67,16 @@ struct CarrierBrandStyle {
     }
 }
 
+private func deliveryMarkCornerRadius(for size: CGFloat) -> CGFloat {
+    size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+}
+
 struct CarrierBadgeView: View {
     let code: String
     let size: CGFloat
 
     private var cornerRadius: CGFloat {
-        size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+        deliveryMarkCornerRadius(for: size)
     }
 
     var body: some View {
@@ -133,7 +137,7 @@ struct DeliveryThumbnailView: View {
     let size: CGFloat
 
     private var cornerRadius: CGFloat {
-        size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+        deliveryMarkCornerRadius(for: size)
     }
 
     var body: some View {
@@ -179,7 +183,7 @@ struct DeliveryRowMark: View {
     let size: CGFloat
 
     private var cornerRadius: CGFloat {
-        size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+        deliveryMarkCornerRadius(for: size)
     }
 
     private var cachedThumbnail: Data? {

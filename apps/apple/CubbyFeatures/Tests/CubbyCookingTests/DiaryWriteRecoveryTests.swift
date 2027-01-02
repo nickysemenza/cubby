@@ -191,21 +191,7 @@ struct DiaryWriteRecoveryTests {
     }
 
     private static func selection(id: String) throws -> DiaryEntrySelection {
-        let unavailable = #"{"status":"unavailable","reason":"no_data"}"#
-        let food = try JSONDecoder.cubby().decode(
-            MealNutritionFood.self,
-            from: Data(
-                """
-                {"sourceKind":"manual","id":"\(id)","name":"Example food","isEstimate":false,
-                 "meal":{"id":"MEL-0001","displayName":"Lunch","name":"Lunch","date":"2027-01-03",
-                   "fields":{"mealType":"lunch"}},
-                 "grams":null,"weight":\(unavailable),"batchShare":\(unavailable),
-                 "totals":{"cost":\(unavailable),"nutrition":{},"macros":{
-                   "calories":\(unavailable),"protein":\(unavailable),"carbs":\(unavailable),
-                   "fat":\(unavailable),"partial":true}},
-                 "intakeState":"logged","intakeIntent":null,"intakeSource":"explicit","nextTransitionAt":null,
-                 "amount":null,"nutrients":{"kcal":80}}
-                """.utf8))
+        let food = try NutritionFixtures.decodeFood(id: id)
         return DiaryEntrySelection(food: food, personID: "person-a")
     }
 }

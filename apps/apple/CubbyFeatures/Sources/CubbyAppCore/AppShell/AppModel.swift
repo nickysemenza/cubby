@@ -116,8 +116,7 @@ package final class AppModel {
     /// available immediately so opening persistent state cannot block the Photos tab.
     package let photoLibrary = PhotoLibraryStore()
     /// The single register of device-local and companion work in progress, read by the iOS bottom
-    /// accessory, the macOS sidebar, and Activity's "This device" section (replaces the old
-    /// `localExecutionLabel`).
+    /// accessory, the macOS sidebar, and Activity's "This device" section.
     package let backgroundActivity = BackgroundActivityCenter()
     package var photoImportFlows: [PhotoImportRunFlow] = []
     var photoImportRecoveryTasks: [URL: Task<Void, Never>] = [:]

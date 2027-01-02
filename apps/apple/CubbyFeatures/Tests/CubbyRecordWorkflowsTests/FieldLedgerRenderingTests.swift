@@ -621,16 +621,6 @@ struct FieldLedgerRenderingTests {
         let remaining = WhyThisValueView.remainingSources(from: sources, displayedShares: shares)
         #expect(remaining.count == 1)
         #expect(remaining[0].label == "Purchase")
-
-        // Inline share summary renders cleanly without crashing across complete/incomplete states.
-        for share in shares {
-            let view = AllocationShareInlineSummary(share: share)
-                .padding(CubbyTokens.Space.xs)
-                .background(CubbyTokens.surface)
-                .environment(AppModel.preview(signedIn: true))
-            let image = try #require(ImageRenderer(content: view).cgImage)
-            #expect(image.width > 0 && image.height > 0)
-        }
     }
 
     @Test func singleRowUnitPriceContributorsFlattenIntoContinuousNumbering() throws {

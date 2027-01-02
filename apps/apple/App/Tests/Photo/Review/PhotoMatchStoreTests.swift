@@ -629,5 +629,3 @@ struct PhotoMatchStoreTests {
         return PhotoSelectionItem(file: file, preview: image, query: query)
     }
 }
-
-/// The synchronized response belongs only to this serialized suite; it never reaches a network.

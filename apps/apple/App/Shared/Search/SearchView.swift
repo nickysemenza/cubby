@@ -431,15 +431,7 @@ struct SearchContent: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(search.partialFailures) { failure in
-                        InlineLoadFailure(
-                            title: failure.lane.title,
-                            diagnostic: failure.diagnostic
-                        ) {
-                            search.retry()
-                        }
-                        .accessibilityIdentifier("search.partialFailure.\(failure.id)")
-                    }
+                    partialFailureRows
                 }
             }
         }
@@ -531,20 +523,25 @@ struct SearchContent: View {
                         Text("Incomplete results")
                             .font(.headline)
                             .accessibilityAddTraits(.isHeader)
-                        ForEach(search.partialFailures) { failure in
-                            InlineLoadFailure(
-                                title: failure.lane.title,
-                                diagnostic: failure.diagnostic
-                            ) {
-                                search.retry()
-                            }
-                            .accessibilityIdentifier("search.partialFailure.\(failure.id)")
-                        }
+                        partialFailureRows
                     }
                     .padding(.horizontal, CubbyTokens.Space.md)
                 }
             }
             .padding(.vertical, CubbyTokens.Space.sm)
+        }
+    }
+
+    @ViewBuilder
+    private var partialFailureRows: some View {
+        ForEach(search.partialFailures) { failure in
+            InlineLoadFailure(
+                title: failure.lane.title,
+                diagnostic: failure.diagnostic
+            ) {
+                search.retry()
+            }
+            .accessibilityIdentifier("search.partialFailure.\(failure.id)")
         }
     }
 

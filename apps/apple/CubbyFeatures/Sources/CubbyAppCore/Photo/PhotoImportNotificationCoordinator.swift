@@ -297,14 +297,10 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
             if let runID {
                 AppModel.active?.navigator.open(.activity(run: runID))
             } else if backgroundResults {
-                await Self.shared.openResult(entity: entity, id: id)
+                Self.shared.pendingResult = (entity, id)
+                await Self.shared.openPendingResult()
             }
         }
-    }
-
-    private func openResult(entity: String?, id: String?) async {
-        pendingResult = (entity, id)
-        await openPendingResult()
     }
 
     /// A cold launch restores authentication after the notification delegate receives its tap.

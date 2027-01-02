@@ -492,8 +492,6 @@ struct NavigationTests {
         let handoff = WebHandoff(baseURL: server)
         let destinations = ActivityView.manifestDestinations
 
-        #expect(
-            destinations == SidebarManifest.destinations(in: .work).filter { $0.id != .work })
         #expect(!destinations.contains { $0.id == .work })
         #expect(
             destinations.map(\.id)

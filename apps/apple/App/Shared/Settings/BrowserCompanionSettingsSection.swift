@@ -19,7 +19,6 @@ struct BrowserCompanionSettingsSection: View {
     @State private var overview: BrowserCompanionOverview?
     @State private var loadError: String?
     @State private var actionError: String?
-    @State private var loading = false
     @State private var loadGeneration = 0
     @State private var loadedSession: Int?
     @State private var busyIDs: Set<String> = []
@@ -124,7 +123,7 @@ struct BrowserCompanionSettingsSection: View {
                 copiedInstallCommand ? "Copied setup command" : "Copy setup command",
                 systemImage: CubbyIcon.copy.systemName
             ) {
-                Self.copy(Self.installCommand)
+                Clipboard.copy(Self.installCommand)
                 copiedInstallCommand = true
             }
             .accessibilityIdentifier("settings.browser.copySetupCommand")
@@ -180,10 +179,6 @@ struct BrowserCompanionSettingsSection: View {
         }
         loadGeneration += 1
         let generation = loadGeneration
-        loading = true
-        defer {
-            if generation == loadGeneration { loading = false }
-        }
         let client = model.client
         do {
             let result = try await client.fetchBrowserCompanionOverview()
@@ -250,15 +245,6 @@ struct BrowserCompanionSettingsSection: View {
         let sites = grant.grantedOrigins.count
         parts.append(sites == 1 ? "1 site" : "\(sites) sites")
         return parts.joined(separator: " · ")
-    }
-
-    private static func copy(_ value: String) {
-        #if os(macOS)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(value, forType: .string)
-        #else
-            UIPasteboard.general.string = value
-        #endif
     }
 }
 

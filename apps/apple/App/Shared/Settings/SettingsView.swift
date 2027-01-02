@@ -577,8 +577,6 @@ private struct AboutSettingsSection: View {
 }
 
 /// The "Database" / "Size" / "Rows" rows under Settings › Photo analysis, plus the platform reveal action.
-/// Takes a plain value rather than reading `AppModel` directly, so it renders in a `#Preview`
-/// without opening a real on-disk `PhotoAnalysisStore`.
 private struct PhotoStorageRows: View {
     let summary: PhotoAnalysisStorageSummary?
 
@@ -612,7 +610,7 @@ private struct PhotoStorageRows: View {
                 }
             #else
                 Button("Copy path") {
-                    UIPasteboard.general.string = url.path(percentEncoded: false)
+                    Clipboard.copy(url.path(percentEncoded: false))
                 }
             #endif
         } else {

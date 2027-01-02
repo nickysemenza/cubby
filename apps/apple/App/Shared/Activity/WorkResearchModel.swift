@@ -110,7 +110,9 @@ final class WorkResearchModel {
                 actionNotice = "Sent to Chrome on \(action.deviceLabel ?? "your connected device")."
             case .approveSite: actionNotice = "Site approved. Cubby will check for access."
             case .retry: actionNotice = "Retry requested."
-            case .unrecognized: break
+            case .unrecognized:
+                actionError = "Research action is no longer recognized. Refresh to try again."
+                return false
             }
             return true
         } catch {
