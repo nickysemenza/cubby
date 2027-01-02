@@ -105,8 +105,6 @@ const SAMPLE_LIST: DuplicatesListOutput = {
               text: "2 purchases that look the same",
             },
           ],
-          aiNote:
-            "Both names map to the same neighborhood bakery; one came from card statements.",
           cause: null,
           isMergeAvailable: true,
           createdAt: "2026-12-16T10:00:00.000Z",
@@ -155,7 +153,6 @@ const SAMPLE_LIST: DuplicatesListOutput = {
               text: "One name starts with the other",
             },
           ],
-          aiNote: null,
           cause: null,
           isMergeAvailable: true,
           createdAt: "2026-12-15T09:00:00.000Z",
@@ -211,7 +208,6 @@ const SAMPLE_LIST: DuplicatesListOutput = {
               text: "Same total, $32.50, on the same day",
             },
           ],
-          aiNote: null,
           cause: {
             entity: "vendor",
             questionId: STORE_PAIR_ID,
@@ -267,7 +263,6 @@ const SAMPLE_LIST: DuplicatesListOutput = {
               text: "Same order number, NB-4082, and total, $18.40",
             },
           ],
-          aiNote: null,
           cause: {
             entity: "vendor",
             questionId: STORE_PAIR_ID,
@@ -335,8 +330,6 @@ const SAMPLE_LIST: DuplicatesListOutput = {
               text: "Two charges add up: $20 + $30 = $50",
             },
           ],
-          aiNote:
-            "Shipment billed in two captures over consecutive days matching the order total.",
           cause: null,
           isMergeAvailable: false,
           createdAt: "2026-12-16T11:00:00.000Z",
@@ -380,7 +373,6 @@ const SAMPLE_LIST: DuplicatesListOutput = {
               text: "Same store and total, $24.15, 1 day apart",
             },
           ],
-          aiNote: null,
           cause: null,
           isMergeAvailable: false,
           createdAt: "2026-12-16T12:00:00.000Z",

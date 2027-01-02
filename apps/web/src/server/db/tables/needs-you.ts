@@ -1,4 +1,7 @@
-import { duplicateListRankSchema } from "@cubby/schemas/duplicates";
+import {
+  duplicateListRankSchema,
+  LIKELY_DUPLICATES_CLUSTER_KEY,
+} from "@cubby/schemas/duplicates";
 import {
   needsYouActionKindSchema,
   needsYouKindSchema,
@@ -164,16 +167,48 @@ export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadat
  * Readable via `duplicates.list`, but excluded from every Work / Needs you
  * count, badge, notification, and "next item" query.
  */
-const isPossibleDuplicateQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata}->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
+export const isPossibleDuplicateQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata}->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
 
 /** Raw-SQL form of {@link isPossibleDuplicateQuestion} for aliased queries. */
 export const isPossibleDuplicateQuestionSql = (alias: string): SQL<boolean> =>
   sql<boolean>`coalesce(${sql.identifier(alias)}.metadata->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
 
+/** Retired pre-list Purchase duplicate cluster; hidden immediately and dismissed on sweep. */
+const RETIRED_PURCHASE_DUPLICATE_CLUSTER = "purchaseDuplicate";
+
+const isRetiredPurchaseDuplicateQuestion = eq(
+  needsYouQuestion.clusterKey,
+  RETIRED_PURCHASE_DUPLICATE_CLUSTER,
+);
+
+/** Raw-SQL form of {@link isRetiredPurchaseDuplicateQuestion} for aliased queries. */
+export const isRetiredPurchaseDuplicateQuestionSql = (
+  alias: string,
+): SQL<boolean> =>
+  sql<boolean>`${sql.identifier(alias)}."clusterKey" = ${RETIRED_PURCHASE_DUPLICATE_CLUSTER}`;
+
+/**
+ * Open `proof` or `likely` row in the shared Likely duplicates list that
+ * references `orderPurchaseId` (as pair member, group target, or group donor).
+ * `possible` rows never match.
+ */
+export const openListedPurchaseDuplicateForOrder = (orderPurchaseId: string) =>
+  and(
+    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+    eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+    eq(needsYouQuestion.primaryEntity, "purchase"),
+    sql`${needsYouQuestion.metadata} ? 'duplicateList'`,
+    not(isPossibleDuplicateQuestion),
+    or(
+      eq(needsYouQuestion.primaryEntityId, orderPurchaseId),
+      eq(needsYouQuestion.secondaryEntityId, orderPurchaseId),
+      sql`jsonb_path_exists(${needsYouQuestion.metadata}->'duplicateList'->'members', '$.** ? (@ == $id)', jsonb_build_object('id', ${orderPurchaseId}::text))`,
+    ),
+  );
+
 /**
  * An older duplicate card whose records the Likely duplicates list already
- * shows. The row stays open, because automatic matching reads it before it
- * links a charge, but a member is asked in one place only.
+ * shows, so a member is asked in one place only.
  */
 const isAskedInDuplicateList = sql<boolean>`(
   ${needsYouQuestion.kind} = ${sqlEnumConstant(needsYouKindSchema, "duplicate_or_conflict")}
@@ -217,6 +252,7 @@ export const openQuestionForMember = (
     options?.includePossibleDuplicates
       ? undefined
       : not(isPossibleDuplicateQuestion),
+    not(isRetiredPurchaseDuplicateQuestion),
     not(isAskedInDuplicateList),
     or(
       and(

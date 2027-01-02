@@ -370,13 +370,19 @@ import {
   decision,
   decisionCurrentState,
 } from "~/server/db/tables/field-provenance";
-import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  needsYouQuestionStatus,
+  openListedPurchaseDuplicateForOrder,
+} from "~/server/db/tables/needs-you";
 import {
   currentWriteReceiptId,
   prepareSettlementFoldReceiptClosure,
   withWriteReceipt,
 } from "~/server/db/write-recorder";
-import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
+import {
+  loadDuplicateTypeRegistry,
+  loadReceiptProductAutoCreateHooks,
+} from "~/server/entity-kernel/plugins";
 import {
   resolveEntityIdentity,
   resolveEntityIdentityById,
@@ -2404,6 +2410,11 @@ async function allocateBankTransactionToPurchase(
     acknowledgeSettlementConflicts,
     shipmentProof,
   } = input;
+  if (isDelegatedSettlement(actor)) {
+    await assertDelegatedOrderHasNoOpenDuplicate(tx, targetPurchaseId, {
+      liveCheck: true,
+    });
+  }
   const committed = await commitSettlementAllocations(
     tx,
     [
@@ -3063,6 +3074,11 @@ async function reconcileExplicitPurchaseTarget(
       };
     }
 
+    if (isDelegatedSettlement(actor)) {
+      await assertDelegatedOrderHasNoOpenDuplicate(scopeTx, targetRow.id, {
+        liveCheck: true,
+      });
+    }
     const chargeName = (
       ft.merchant?.trim() ||
       ft.rawDescription?.trim() ||
@@ -4623,6 +4639,53 @@ function isDelegatedSettlement(actor: ActorContext) {
   return actor.agentId?.startsWith("pi:") === true && !!piPublicationCheck();
 }
 
+/**
+ * Holds delegated charge linking when the target order already has a competing
+ * `proof` or `likely` Purchase duplicate (in the shared Likely duplicates list,
+ * via live detection before async refresh runs, or on a pre-existing legacy
+ * grouped review card). `possible` pairs and pairs marked `Different` do not
+ * hold automatic matching.
+ */
+async function assertDelegatedOrderHasNoOpenDuplicate(
+  tx: Database,
+  orderPurchaseId: string,
+  options: { liveCheck: boolean },
+): Promise<void> {
+  const [open] = await repositoryQueries(tx)
+    .select({ id: needsYouQuestion.id })
+    .from(needsYouQuestion)
+    .where(
+      or(
+        openListedPurchaseDuplicateForOrder(orderPurchaseId),
+        openGroupedReviewForOrder(orderPurchaseId),
+      ),
+    )
+    .limit(1);
+  if (open) {
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Review the competing payments before linking this charge.",
+    );
+  }
+  if (!options.liveCheck) return;
+  const purchaseEntry = (await loadDuplicateTypeRegistry()).get("purchase");
+  if (!purchaseEntry) return;
+  const live = await purchaseEntry.detector.detect(tx, {
+    kind: "ids",
+    ids: [parseEntityId("purchase", orderPurchaseId)],
+  });
+  if (
+    live.results.some(
+      (candidate) => candidate.rank === "proof" || candidate.rank === "likely",
+    )
+  ) {
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Review the competing payments before linking this charge.",
+    );
+  }
+}
+
 // A bank allocation changes the remaining order balance. Recompute an open
 // review under the money lock so partial payments retain valid choices.
 export async function refreshAllocatedOrderReview(
@@ -4630,20 +4693,23 @@ export async function refreshAllocatedOrderReview(
   orderPurchaseId: string,
   directOnly = false,
 ) {
+  if (directOnly) {
+    // A Mail claim cannot decide which competing payments funded the order.
+    // Refuse inside the money transaction so the allocation rolls back too.
+    await assertDelegatedOrderHasNoOpenDuplicate(tx, orderPurchaseId, {
+      liveCheck: false,
+    });
+    return;
+  }
   const [open] = await repositoryQueries(tx)
     .select({ id: needsYouQuestion.id })
     .from(needsYouQuestion)
     .where(openGroupedReviewForOrder(orderPurchaseId))
     .limit(1);
   if (!open) return;
-  // A Mail claim cannot decide which competing payments funded the order.
-  // Refuse inside the money transaction so the allocation rolls back too.
-  if (directOnly)
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "Review the competing payments before linking this charge.",
-    );
-  await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
+  await openGroupedDuplicateSettlementReview(tx, orderPurchaseId, {
+    emptyOnly: true,
+  });
 }
 
 async function deleteOpenGroupedDuplicateReviewsForOrder(
@@ -4678,7 +4744,9 @@ export async function dismissStaleGroupedDuplicateSettlementReviews(
     );
   if (openRows.length === 0) return 0;
 
-  const liveGroups = await findUnsettledOrdersWithBankDuplicatesDetailed(db);
+  const liveGroups = (
+    await findUnsettledOrdersWithBankDuplicatesDetailed(db)
+  ).filter((group) => group.isEmpty);
   const expectedKeyByOrder = new Map(
     liveGroups.map((group) => [
       group.orderUuid,
@@ -4716,7 +4784,9 @@ async function materializeGroupedDuplicateReviewsForLump(
   tx: Database,
   lumpPurchaseId: string,
 ): Promise<void> {
-  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(tx);
+  const groups = (
+    await findUnsettledOrdersWithBankDuplicatesDetailed(tx)
+  ).filter((group) => group.isEmpty);
   for (const group of groups) {
     const referencesLump =
       [...group.lumpUuidsByShortcode.values()].includes(lumpPurchaseId) ||
@@ -4724,6 +4794,7 @@ async function materializeGroupedDuplicateReviewsForLump(
     if (referencesLump) {
       await openGroupedDuplicateSettlementReview(tx, group.orderUuid, {
         group,
+        emptyOnly: true,
       });
     }
   }
@@ -4744,6 +4815,8 @@ export async function openGroupedDuplicateSettlementReview(
   options?: {
     config?: GroupedDuplicateSettlementConfig;
     probe?: boolean;
+    /** Only open/refresh cards for empty orders without a total; priced orders belong to Likely duplicates. */
+    emptyOnly?: boolean;
     /** The order's group, when the caller has just read them all. */
     group?: GroupedDuplicateSettlementResult;
   },
@@ -4756,7 +4829,7 @@ export async function openGroupedDuplicateSettlementReview(
         config: options?.config,
       })
     )[0];
-  if (!group) {
+  if (!group || (options?.emptyOnly && !group.isEmpty)) {
     if (!options?.probe) {
       await dismissOpenGroupedDuplicateReviewsForOrder(tx, orderPurchaseId);
     }
@@ -20055,7 +20128,9 @@ export async function reconcilePurchaseOrder(
         result.kind === "enriched_bank_purchase" ||
         result.kind === "noop")
     ) {
-      await openGroupedDuplicateSettlementReview(tx, result.purchaseId);
+      await openGroupedDuplicateSettlementReview(tx, result.purchaseId, {
+        emptyOnly: true,
+      });
     } else if (result.kind === "allocated_existing") {
       await refreshAllocatedOrderReview(tx, result.purchaseId);
     }

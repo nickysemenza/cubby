@@ -84,7 +84,6 @@ export const likelyDuplicateMetadataSchema = z.strictObject({
   digest: z.string().min(1),
   cause: storedDuplicateCauseSchema.nullable(),
   members: storedDuplicateMembersSchema,
-  aiNote: z.string().nullable().default(null),
 });
 
 export type LikelyDuplicateMetadata = z.infer<
@@ -124,7 +123,6 @@ export function buildLikelyDuplicateMetadata(
     DuplicateEvidenceItem,
     string
   >,
-  options?: { aiNote?: string | null },
 ): LikelyDuplicateMetadata {
   if (detected.rank === "none") {
     throw new Error(
@@ -177,17 +175,29 @@ export function buildLikelyDuplicateMetadata(
     digest: detected.digest,
     cause,
     members,
-    aiNote: options?.aiNote ?? null,
   });
 }
 
-/** Parse `NeedsYouQuestion.metadata.duplicateList` with the shared Zod schema. */
+/**
+ * Parse `NeedsYouQuestion.metadata.duplicateList` with the shared Zod schema.
+ * Ignores legacy `aiNote` keys on existing stored rows without requiring a DB
+ * migration; new writes omit `aiNote`.
+ */
 export function parseLikelyDuplicateMetadata(
   metadata: Record<string, unknown> | null | undefined,
 ): LikelyDuplicateMetadata | null {
-  const parsed = likelyDuplicateMetadataSchema.safeParse(
-    metadata?.duplicateList,
-  );
+  const raw = metadata?.duplicateList;
+  const normalized =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (() => {
+          const { aiNote: _legacyAiNote, ...rest } = raw as Record<
+            string,
+            unknown
+          >;
+          return rest;
+        })()
+      : raw;
+  const parsed = likelyDuplicateMetadataSchema.safeParse(normalized);
   return parsed.success ? parsed.data : null;
 }
 

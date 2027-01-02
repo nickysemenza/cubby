@@ -489,8 +489,25 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       ]),
     );
 
-    // Review card was automatically materialized by reconcilePurchaseOrder, offering
-    // final-receipt retrieval, per-group keep distinct, and "Keep all distinct", never blind reconciliation.
+    // Ordinary reconciliation no longer auto-opens legacy priced-order cards;
+    // direct grouped review opening still offers final-receipt retrieval,
+    // per-group keep distinct, and "Keep all distinct", never blind reconciliation.
+    const autoCards = await db
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          like(
+            needsYouQuestion.dedupeKey,
+            `settlement:order-duplicates:${order.id}:%`,
+          ),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+    expect(autoCards).toEqual([]);
+    expect(
+      await openGroupedDuplicateSettlementReview(ctx.db, order.id),
+    ).toMatchObject({ kind: "review_opened", opened: true });
     const [card] = await db
       .select()
       .from(needsYouQuestion)
@@ -1365,7 +1382,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(await status()).toBe("dismissed");
   });
 
-  it("materializes grouped duplicate-settlement cards in Work from ordinary reconciliation and catch-up without manual open calls (P1 #5, P2 #1, P2 #5)", async () => {
+  it("retires automatic priced-order grouped duplicate cards while preserving direct grouped-review actions and list deduplication", async () => {
     const db = getDb(ctx.db);
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
@@ -1422,7 +1439,9 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       { kind: "order", observationId: obsId },
       { actor: ctx.actor },
     );
-    expect(orderOutcome.kind).toBe("created_from_order");
+    if (orderOutcome.kind !== "created_from_order") {
+      throw new Error("Expected created_from_order");
+    }
 
     const splitTxA = await seedBankTransaction(ctx.db, {
       accountId: account.id,
@@ -1472,13 +1491,21 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
           item.clusterKey.startsWith("settlement:order-duplicates:"),
       );
 
+    // Ordinary reconciliation and catch-up no longer open legacy priced-order
+    // settlement:order-duplicates cards; those pairs belong to Likely duplicates.
+    expect(await orderCards()).toEqual([]);
+    await convergeFinanceDuplicatesPage(ctx.db);
+    expect(await orderCards()).toEqual([]);
+
+    // Opening directly still supports legacy grouped review actions and hiding when listed.
+    const openedOrder = await openGroupedDuplicateSettlementReview(
+      ctx.db,
+      orderOutcome.purchaseId,
+    );
+    expect(openedOrder).toMatchObject({ kind: "review_opened", opened: true });
     const cardsBeforeCatchUp = await orderCards();
     const [orderCard] = cardsBeforeCatchUp;
     expect(orderCard).toBeDefined();
-    await convergeFinanceDuplicatesPage(ctx.db);
-    expect((await orderCards()).map(({ id }) => id).sort()).toEqual(
-      cardsBeforeCatchUp.map(({ id }) => id).sort(),
-    );
 
     // Once the Likely duplicates list shows the pair, the card is hidden but stays open.
     const [storedCard] = await getDb(ctx.db)
@@ -1571,8 +1598,8 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       ),
     ).toBe(true);
 
-    // When a new bank lump arrives later (materially changing the graph), a fresh
-    // versioned review card opens automatically while plusOneLump stays suppressed.
+    // When a new bank lump arrives later (materially changing the graph),
+    // catch-up stays silent for priced orders while direct refresh excludes plusOneLump.
     const { lump: laterLump } = await seedBankLump({
       accountId: account.id,
       vendorId: vendor.id,
@@ -1582,6 +1609,9 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       amountMinor: 5000n,
     });
     await convergeFinanceDuplicatesPage(ctx.db);
+    expect(await orderCards()).toEqual([]);
+
+    await openGroupedDuplicateSettlementReview(ctx.db, orderOutcome.purchaseId);
     const reopenedWork = await readNeedsYouQuestions(ctx.db, {
       memberPartyId: member.id,
     });
@@ -2452,14 +2482,13 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     });
   });
 
-  it("does not consume convergeFinanceDuplicatesPage question budget for already-open grouped duplicate reviews (P2 #1)", async () => {
+  it("does not open legacy grouped duplicate cards for priced orders in convergeFinanceDuplicatesPage and dismisses stale priced ones", async () => {
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Budget Carrier",
     });
 
-    // Seed two unsettled orders each with a +$0.01 delta bank lump so
-    // convergeFinanceDuplicatesPage opens grouped review cards rather than auto-merging.
+    // Seed two unsettled priced orders each with a +$0.01 delta bank lump.
     const { order: order1 } = await seedItemizedOrder({
       vendorId: vendor.id,
       memberId: member.id,
@@ -2492,24 +2521,12 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       amountMinor: 5001n,
     });
 
-    // Pass 1 with maxQuestions: 1 opens the first order's grouped review card.
+    // Pre-existing priced-order legacy card is dismissed on sweep and never reopened.
+    await openGroupedDuplicateSettlementReview(ctx.db, order1.id);
     const pass1 = await convergeFinanceDuplicatesPage(ctx.db, {
       maxQuestions: 1,
     });
-    expect(pass1.questionsOpened).toBe(1);
-
-    // Pass 2 with maxQuestions: 1 skips the already-open first card without
-    // consuming budget, and opens the second order's card instead of starving it!
-    const pass2 = await convergeFinanceDuplicatesPage(ctx.db, {
-      maxQuestions: 1,
-    });
-    expect(pass2.questionsOpened).toBe(1);
-
-    // Pass 3 with maxQuestions: 1 skips both already-open cards cleanly.
-    const pass3 = await convergeFinanceDuplicatesPage(ctx.db, {
-      maxQuestions: 1,
-    });
-    expect(pass3.questionsOpened).toBe(0);
+    expect(pass1.questionsOpened).toBe(0);
 
     const openCards = await getDb(ctx.db)
       .select({
@@ -2523,8 +2540,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
           eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         ),
       );
-    expect(openCards.map((row) => row.primaryEntityId)).toEqual(
-      expect.arrayContaining([order1.id, order2.id]),
-    );
+    expect(openCards).toEqual([]);
+    expect(order2.id).toBeTruthy();
   });
 });

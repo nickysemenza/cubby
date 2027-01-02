@@ -1,3 +1,4 @@
+import { LIKELY_DUPLICATES_CLUSTER_KEY } from "@cubby/schemas/duplicates";
 import {
   parseShortcodeFor,
   imageId as parseImageId,
@@ -35,6 +36,7 @@ import {
   photoRunImage,
   run as runTable,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
@@ -1110,6 +1112,194 @@ describe("MCP catalog", () => {
       });
     },
   );
+
+  it.each(["allocate_settlement", "converge"] as const)(
+    "holds finance.%s while the purchase has an open likelyDuplicates row (without any legacy review card)",
+    async (action) => {
+      const { link, readLinks, target, vendor } = await prepareClaimedPosting();
+      const other = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        date: "2026-09-02",
+        statedTotal: 400n,
+      });
+      const listed = await upsertNeedsYouQuestion(ctx.db, {
+        dedupeKey: `likely-duplicate:purchase:${[target.id, other.id].sort().join("|purchase:")}`,
+        clusterKey: LIKELY_DUPLICATES_CLUSTER_KEY,
+        kind: "duplicate_or_conflict",
+        primaryEntity: "purchase",
+        primaryEntityId: target.id,
+        primaryShortcode: target.shortcode,
+        secondaryEntity: "purchase",
+        secondaryEntityId: other.id,
+        secondaryShortcode: other.shortcode,
+        prompt: "Are these two purchases the same?",
+        actions: [],
+        metadata: {
+          duplicateList: {
+            version: 1,
+            entity: "purchase",
+            candidateKey: `purchase:${[target.id, other.id].sort().join("|purchase:")}`,
+            rank: "likely",
+            evidence: [
+              {
+                code: "same_store_exact_total_bank_match",
+                weight: "strong",
+                facts: { amountMinor: { $bigint: "400" }, daysApart: 0 },
+              },
+            ],
+            digest: "a".repeat(64),
+            cause: null,
+            members: {
+              kind: "pair",
+              memberIds: [target.id, other.id].sort(),
+            },
+          },
+        },
+      });
+      const result = await link(action);
+      const [current] = await getDb(ctx.db)
+        .select({ status: needsYouQuestion.status })
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.id, listed!.id));
+      expect(current?.status).toBe("open");
+      expect(await readLinks()).toEqual([]);
+      expect(result._meta?.["cubby/error"]).toMatchObject({
+        reason: "MACHINERY_DECISION_NOT_OFFERED",
+      });
+    },
+  );
+
+  it.each(["allocate_settlement", "converge"] as const)(
+    "holds finance.%s on a live competing bank duplicate before async sweep and proceeds once marked Different",
+    async (action) => {
+      const { link, readLinks, target, posting, vendor, party } =
+        await prepareClaimedPosting();
+      // Seed a +1c competing bank lump on the same day so `purchaseDuplicateDetector`
+      // ranks it `likely` without creating a twin-charge ambiguity against `posting`.
+      const competingBankPurchase = await insertWithShortcode(
+        ctx.db,
+        "purchase",
+        {
+          vendorId: vendor.id,
+          date: "2026-09-02",
+          statedTotal: 401n,
+          purchaserOverrideId: party.id,
+        },
+      );
+      const competingTx = await insertWithShortcode(
+        ctx.db,
+        "financialTransaction",
+        {
+          accountId: posting.accountId,
+          kind: "purchase",
+          status: "posted",
+          amount: 401n,
+          transactionDate: "2026-09-02",
+          postedDate: "2026-09-02",
+          merchant: vendor.name,
+          proofTier: "proven",
+        },
+      );
+      await getDb(ctx.db).insert(financialTransactionAllocation).values({
+        transactionId: competingTx.id,
+        purchaseId: competingBankPurchase.id,
+        amountMinor: 401n,
+      });
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: competingBankPurchase.id,
+        name: vendor.name,
+        cost: 401n,
+        date: "2026-09-02",
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        lineBasis: "allocation",
+        lineKind: "principal",
+        future: false,
+      });
+
+      // No legacy card and no likelyDuplicates row yet, but live detection still blocks.
+      const held = await link(action);
+      expect(await readLinks()).toEqual([]);
+      expect(held._meta?.["cubby/error"]).toMatchObject({
+        reason: "MACHINERY_DECISION_NOT_OFFERED",
+      });
+
+      // Marking the competing pair Different clears the hold so automatic matching proceeds.
+      const [subject, slot] = [
+        `purchase:${target.id}`,
+        `purchase:${competingBankPurchase.id}`,
+      ].sort();
+      await getDb(ctx.db).insert(decision).values({
+        channel: "identity",
+        kind: "distinct",
+        subject: subject!,
+        slot: slot!,
+        other: slot!,
+        field: null,
+        value: null,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+
+      const allowed = await link(action);
+      expect(allowed.isError).toBeFalsy();
+      expect(await readLinks()).toEqual([
+        { id: target.id, amount: 400n, confirmsMerchant: false },
+      ]);
+    },
+  );
+
+  it("does not hold finance.converge when only a possible duplicate row exists", async () => {
+    const { link, readLinks, target } = await prepareClaimedPosting();
+    const otherVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Far Store",
+    });
+    const weakOther = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: otherVendor.id,
+      date: "2026-09-06",
+      statedTotal: 400n,
+    });
+    await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `likely-duplicate:purchase:${[target.id, weakOther.id].sort().join("|purchase:")}`,
+      clusterKey: LIKELY_DUPLICATES_CLUSTER_KEY,
+      kind: "duplicate_or_conflict",
+      primaryEntity: "purchase",
+      primaryEntityId: target.id,
+      primaryShortcode: target.shortcode,
+      secondaryEntity: "purchase",
+      secondaryEntityId: weakOther.id,
+      secondaryShortcode: weakOther.shortcode,
+      prompt: "Are these two purchases the same?",
+      actions: [],
+      metadata: {
+        duplicateList: {
+          version: 1,
+          entity: "purchase",
+          candidateKey: `purchase:${[target.id, weakOther.id].sort().join("|purchase:")}`,
+          rank: "possible",
+          evidence: [
+            {
+              code: "cross_store_exact_total_near_date",
+              weight: "weak",
+              facts: { amountMinor: { $bigint: "400" }, daysApart: 4 },
+            },
+          ],
+          digest: "b".repeat(64),
+          cause: null,
+          members: {
+            kind: "pair",
+            memberIds: [target.id, weakOther.id].sort(),
+          },
+        },
+      },
+    });
+    const result = await link("converge");
+    expect(result.isError).toBeFalsy();
+    expect(await readLinks()).toEqual([
+      { id: target.id, amount: 400n, confirmsMerchant: false },
+    ]);
+  });
 
   async function linkClaimedPosting(
     action: "allocate_settlement" | "converge",

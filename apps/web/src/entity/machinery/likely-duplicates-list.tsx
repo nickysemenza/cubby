@@ -25,7 +25,6 @@ import {
 import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
 import { formatCount } from "~/lib/number-format";
 import { WarningIcon } from "~/ui/icons/warning.gen";
-import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -179,19 +178,6 @@ function RowEvidence({
           </li>
         ))}
       </ul>
-      {row.aiNote ? (
-        <div className="flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground">
-          <Badge
-            variant="plum"
-            size="xs"
-            radius="full"
-            className="mt-0.5 shrink-0"
-          >
-            AI
-          </Badge>
-          <span className="min-w-0 leading-snug break-words">{row.aiNote}</span>
-        </div>
-      ) : null}
       {skipped ? (
         <output
           data-testid={`duplicate-skipped-${row.id}`}

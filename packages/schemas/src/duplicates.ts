@@ -79,7 +79,6 @@ const duplicateRowSchema = z.strictObject({
   /** Default record shortcode suggested to keep when merging this row. */
   defaultKeepId: anyShortcodeSchema(shortcodeEntities).optional(),
   evidence: z.array(duplicateRenderedEvidenceSchema),
-  aiNote: z.string().nullable(),
   cause: duplicateCauseRefSchema.nullable(),
   isMergeAvailable: z.boolean(),
   createdAt: z.iso.datetime(),
@@ -124,6 +123,7 @@ const keepSeparateSkipReasonSchema = z.enum([
   "not_found",
   "stale_evidence",
   "unsupported",
+  "bulk_possible_refused",
 ]);
 
 const keepSeparateSkippedRowSchema = z.strictObject({
