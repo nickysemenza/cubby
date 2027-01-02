@@ -1,51 +1,8 @@
-import { plainDate } from "@cubby/schemas/base-entity";
 import { startOfWeek } from "date-fns";
 import { z } from "zod";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
-import { urlStringParam } from "~/lib/search-params";
-
-const dateParamSchema = plainDate.optional().catch(undefined);
-
-export const shoppingListSearchSchema = z.object({
-  // A bare enum is right here — none of the tokens is a JSON literal, so
-  // TanStack's parseSearch won't coerce it (that's what `urlStringParam` is for).
-  view: z.enum(["list", "meal", "matrix"]).optional().catch(undefined),
-  from: dateParamSchema,
-  to: dateParamSchema,
-  // Comma-joined meal shortcodes rather than a JSON array, so a shared list
-  // stays readable (`?excluded=MEL-4K7M,MEL-ZX4C`). `urlStringParam` because
-  // TanStack's parseSearch JSON-parses every value; shortcodes aren't JSON
-  // tokens today, but the helper is the house rule and costs nothing.
-  excluded: urlStringParam,
-});
-
-/** The presentation of one server-selected meal set. */
-export type ShoppingListView = NonNullable<
-  z.output<typeof shoppingListSearchSchema>["view"]
->;
-
-/**
- * `stripSearchParams` drops any key whose value equals its default, so a key
- * missing here would leak into every URL; the `Record` makes that a type error.
- */
-export const shoppingListSearchDefaults = {
-  view: undefined,
-  from: undefined,
-  to: undefined,
-  excluded: undefined,
-} as const satisfies Record<
-  keyof z.infer<typeof shoppingListSearchSchema>,
-  undefined
->;
-
-/** `?excluded=` text ⇄ the set the renderers use. Empty means nothing hidden. */
-export const parseExcludedMeals = (value: string | undefined): string[] =>
-  value ? value.split(",").filter(Boolean) : [];
-
-export const serializeExcludedMeals = (ids: ReadonlySet<string>): string =>
-  [...ids].join(",");
 
 export const mealSuggestionFilters = [
   { label: "All", value: "all", minCoverage: 0 },
@@ -73,11 +30,7 @@ export const mealSuggestionsSearchSchema = z.object({
 
 export const mealSuggestionsSearchDefaults = { filter: undefined } as const;
 
-/**
- * The week holding `referenceDate`, by default the household's today, so the
- * server's route loader and the client page pick the same range.
- */
-export const getDefaultShoppingRange = (
+const getDefaultShoppingRange = (
   referenceDate = parsePlainDate(householdLocalDate()),
 ) => {
   const weekStart = formatPlainDate(

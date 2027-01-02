@@ -251,7 +251,6 @@ const entity = defineEntity(
           },
           "table",
         ],
-        links: [{ label: "Shopping list", path: "/meals/shopping-list" }],
       },
     },
     model: {

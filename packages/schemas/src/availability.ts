@@ -212,7 +212,6 @@ const unallocatedReason = z.enum([
   "incompatibleNeeds",
   "incomparableStock",
 ]);
-export type UnallocatedReason = z.infer<typeof unallocatedReason>;
 
 /** The allocation half of a contribution, shared by every shape that carries one. */
 export const contributionAllocation = {

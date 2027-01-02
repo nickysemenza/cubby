@@ -5,7 +5,6 @@ import { IngredientUsagePanel } from "~/domains/ingredient/ui/ingredient-usage-p
 import { CookbookSelect } from "~/domains/recipe/ui/cookbook-select";
 import IngredientNetwork from "~/domains/recipe/ui/ingredient-network";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
-import { Page } from "~/entity/page/page";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Grid } from "~/ui/surfaces/grid";
@@ -62,11 +61,3 @@ function RecipeInsights() {
 export const recipeListSlots = {
   insights: RecipeInsights,
 } satisfies Record<"insights", ListSlotComponent>;
-
-export function RecipeInsightsPage() {
-  return (
-    <Page variant="list" title="Recipe insights" layout="full">
-      <RecipeInsights />
-    </Page>
-  );
-}

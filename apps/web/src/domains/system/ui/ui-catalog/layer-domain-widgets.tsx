@@ -29,14 +29,11 @@ import {
   TodaySection,
 } from "~/domains/home/ui/home-list";
 import { DiaryWeekStrip } from "~/domains/meal/ui/diary-week-strip";
-import { ShoppingCard } from "~/domains/meal/ui/shopping-card";
-import type { ShoppingRow } from "~/domains/meal/ui/shopping-model";
 import { ReconciliationStatus } from "~/domains/purchase/ui/purchase-reconciliation";
 import { RecipeScaleControl } from "~/domains/recipe/ui/recipe-scale-control";
 import { RecipeTagList } from "~/domains/recipe/ui/recipe-tag";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCount } from "~/lib/number-format";
-import { toggleInSet } from "~/lib/toggle-in-set";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import {
   DEFAULT_DENSE_CELL,
@@ -506,88 +503,6 @@ function DiaryWeekStripSpecimen() {
   );
 }
 
-function ShoppingCardSpecimen() {
-  const f = useFixture();
-  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(
-    () => new Set(["ING-9R2K"]),
-  );
-  const toggle = (key: string) =>
-    setCheckedIds((current) => toggleInSet(current, key));
-
-  const rows: ShoppingRow[] = [
-    {
-      key: SAMPLE_INGREDIENT_OIL_ID,
-      need: 500,
-      shortfall: 350,
-      status: "short",
-      isChecked: checkedIds.has(SAMPLE_INGREDIENT_OIL_ID),
-      item: {
-        key: SAMPLE_INGREDIENT_OIL_ID,
-        ingredientId: SAMPLE_INGREDIENT_OIL_ID,
-        name: f.productName,
-        categoryName: "Pantry",
-        basisUnit: "ml",
-        needValue: 500,
-        haveValue: 150,
-        status: "short",
-        usuallyOnHand: false,
-        covered: false,
-        availabilitySource: "inventory",
-        quantityIssues: [],
-        shortfall: 350,
-        estimatedCost: 6.4,
-        checkoutCost: 14.99,
-        presentation: null,
-        membership: "buy",
-        perMeal: [],
-      },
-    },
-    {
-      key: SAMPLE_INGREDIENT_THYME_ID,
-      need: 2,
-      shortfall: 2,
-      status: "missing",
-      isChecked: checkedIds.has(SAMPLE_INGREDIENT_THYME_ID),
-      item: {
-        key: SAMPLE_INGREDIENT_THYME_ID,
-        ingredientId: SAMPLE_INGREDIENT_THYME_ID,
-        name: "Fresh thyme bunches",
-        categoryName: "Produce",
-        basisUnit: "count",
-        needValue: 2,
-        haveValue: 0,
-        status: "missing",
-        usuallyOnHand: false,
-        covered: false,
-        availabilitySource: "inventory",
-        quantityIssues: [],
-        shortfall: 2,
-        estimatedCost: 4.5,
-        checkoutCost: 4.5,
-        presentation: null,
-        membership: "buy",
-        perMeal: [],
-      },
-    },
-  ];
-
-  return (
-    <div
-      className="grid max-w-xl min-w-0 gap-2"
-      onClickCapture={interceptLinks}
-    >
-      {rows.map((row) => (
-        <ShoppingCard
-          key={row.key}
-          row={row}
-          excluded={new Set()}
-          onToggleCheck={() => toggle(row.key)}
-        />
-      ))}
-    </div>
-  );
-}
-
 const SAMPLE_RECIPE = {
   sections: [
     {
@@ -847,7 +762,6 @@ export const domainWidgetSpecimens: SpecimenRenderers<"domain-widgets"> = {
   "spend-charts": SpendChartsSpecimen,
   "purchase-reconciliation": PurchaseReconciliationSpecimen,
   "diary-week-strip": DiaryWeekStripSpecimen,
-  "shopping-card": ShoppingCardSpecimen,
   "recipe-tags-scale": RecipeTagsScaleSpecimen,
   "garden-workbench": GardenWorkbenchSpecimen,
   "product-color": ProductColorSpecimen,

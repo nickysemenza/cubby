@@ -8,7 +8,6 @@ import {
   shoppingListContribution,
   shoppingListDecisionNode,
   shoppingListItem,
-  shoppingListOut,
 } from "@cubby/schemas/meal";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
@@ -28,26 +27,13 @@ import {
   buildDecisionUpdateForExcluded,
   buildDecisionUpdateForOption,
   buildDecisionUpdateForSubRecipeOnHand,
-  buildShoppingColumns,
-  buildShoppingRows,
-  findSubRecipeDecisionNodesForContribution,
-  groupShoppingDecisionNodes,
-  hasShortfallAction,
   isAssumedTapWater,
   isDecisionNodeOptionActive,
-  isPartlyStocked,
-  partitionShoppingRows,
-  rowStockUse,
-  shoppingCostInputs,
-  shoppingRowsToText,
-  siblingSubRecipeLinePaths,
-  unmetAcross,
   mealShoppingItems,
-  shoppingTick,
-  tickCovers,
+  shoppingItemKey,
+  type ShoppingRow,
+  siblingSubRecipeLinePaths,
 } from "./shopping-model";
-
-const NONE: ReadonlySet<string> = new Set();
 
 type ContributionOverrides = Partial<
   Omit<ShoppingListContribution, "mealId" | "recipeId">
@@ -111,6 +97,15 @@ const item = (over: ItemOverrides = {}): ShoppingListItem => {
   return shoppingListItem.parse(input);
 };
 
+const rowOf = (entry: ShoppingListItem): ShoppingRow => ({
+  key: shoppingItemKey(entry),
+  item: entry,
+  need: entry.needValue,
+  shortfall: entry.shortfall,
+  status: entry.status,
+  isChecked: false,
+});
+
 describe("stock by meal", () => {
   const exact = (value: number) => ({ least: value, most: value });
   const turn = (opening: number, demand: number) => {
@@ -151,7 +146,7 @@ describe("stock by meal", () => {
       ...over,
     });
 
-  it("keeps earlier meals' stock draws and reopens a larger shortfall", () => {
+  it("keeps earlier meals' stock draws when scoping to one meal", () => {
     const first = testShortcode("meal", "first");
     const last = testShortcode("meal", "last");
     const shared = flour({
@@ -172,10 +167,6 @@ describe("stock by meal", () => {
       shortfall: 100,
       membership: "buy",
     });
-    const tick = shoppingTick(shared);
-    expect(tickCovers(tick, { ...shared, shortfall: 90 })).toBe(true);
-    expect(tickCovers(tick, { ...shared, shortfallUpper: 110 })).toBe(false);
-    expect(tickCovers(tick, { ...shared, basisUnit: "oz" })).toBe(false);
   });
 
   it("serves meals by day, then slot, then the order they were read in", () => {
@@ -198,30 +189,6 @@ describe("stock by meal", () => {
       "unslotted",
       "late",
     ]);
-  });
-
-  it("reads a row's use from its turns and names the meal that goes short", () => {
-    const row = buildShoppingRows([flour()], NONE)[0]!;
-    expect(rowStockUse(row.item)).toEqual({ used: exact(300), left: exact(0) });
-    expect(isPartlyStocked(row.item)).toBe(true);
-    expect(unmetAcross(row.item.perMeal)).toEqual(exact(100));
-    expect(row.item.perMeal.map((c) => hasShortfallAction(row, c))).toEqual([
-      false,
-      true,
-    ]);
-    expect(
-      rowStockUse(item({ stock: [], perMeal: [turn(0, 100)] })),
-    ).toBeNull();
-  });
-
-  it("offers no purchase for a shortfall the pantry is assumed to cover", () => {
-    const row = buildShoppingRows(
-      [flour({ membership: "usuallyOnHand", usuallyOnHand: true })],
-      NONE,
-    )[0]!;
-    expect(row.item.perMeal.some((c) => hasShortfallAction(row, c))).toBe(
-      false,
-    );
   });
 });
 
@@ -247,300 +214,42 @@ describe("ranged and separate rows", () => {
   };
 
   it("shows both ends of a shortfall and keeps an optional pack out of the cost", () => {
-    const rows = buildShoppingRows(
-      [
-        item({
-          name: "tomatoes",
-          needValue: 100,
-          needUpperValue: 200,
-          haveValue: 120,
-          shortfall: 0,
-          shortfallUpper: 80,
-          estimatedCost: 0.8,
-          checkoutCost: 2,
-          presentation: pack,
-        }),
-      ],
-      NONE,
-    );
-    expect(
-      shoppingRowsToText(rows, { from: "2026-06-15", to: "2026-06-15" }),
-    ).toContain("tomatoes — 0–80 g short · optional 1 × 200 g (100–200 g)");
-    expect(shoppingCostInputs(rows)).toEqual([]);
+    const entry = item({
+      name: "tomatoes",
+      needValue: 100,
+      needUpperValue: 200,
+      haveValue: 120,
+      shortfall: 0,
+      shortfallUpper: 80,
+      estimatedCost: 0.8,
+      checkoutCost: 2,
+      presentation: pack,
+    });
+    expect(shortText(rowOf(entry))).toBe("0–80 g short · optional 1 × 200 g");
+    expect(shoppingPurchaseCostInputs([entry])).toEqual([]);
   });
 
   it("says buy when the low end is short too", () => {
-    const [row] = buildShoppingRows(
-      [
-        item({
-          needUpperValue: 200,
-          haveValue: 40,
-          shortfall: 60,
-          shortfallUpper: 160,
-          status: "short",
-          presentation: pack,
-        }),
-      ],
-      NONE,
-    );
-    expect(shortText(row!)).toBe("60–160 g short · buy 1 × 200 g");
-    expect(shoppingCostInputs([row!])[0]?.shortfall).toBe(160);
+    const entry = item({
+      needUpperValue: 200,
+      haveValue: 40,
+      shortfall: 60,
+      shortfallUpper: 160,
+      status: "short",
+      presentation: pack,
+    });
+    expect(shortText(rowOf(entry))).toBe("60–160 g short · buy 1 × 200 g");
+    expect(shoppingPurchaseCostInputs([entry])[0]?.shortfall).toBe(160);
   });
 
-  it("checks off an exact product apart from the flexible row", () => {
+  it("keys an exact product apart from the flexible row", () => {
     const productId = testShortcode("product", "PRD-1");
     const chosen = item({
       key: `flour|${productId}`,
       product: { id: productId, name: "Brand A" },
     });
-    const rows = buildShoppingRows(
-      [item({ shortfall: 100, status: "missing" }), chosen],
-      new Set([`flour|${productId}`]),
-    );
-    expect(rows.map((row) => row.isChecked)).toEqual([false, true]);
+    expect(shoppingItemKey(chosen)).toBe(`flour|${productId}`);
     expect(needRowLabel(chosen)).toBe("flour · Brand A");
-  });
-});
-
-describe("buildShoppingRows", () => {
-  it("preserves server quantities and stock verdict instead of recomputing from display contributions", () => {
-    const [row] = buildShoppingRows(
-      [
-        item({
-          needValue: 160,
-          haveValue: 100,
-          shortfall: 60,
-          status: "short",
-          perMeal: [
-            contribution({ needValue: 100 }),
-            contribution({ needValue: 60 }),
-          ],
-        }),
-      ],
-      NONE,
-    );
-    expect(row).toMatchObject({
-      need: 160,
-      shortfall: 60,
-      status: "short",
-      item: { haveValue: 100 },
-    });
-  });
-  it("retains unresolved needs and recorded unknown shortfalls", () => {
-    const [row] = buildShoppingRows(
-      [
-        item({
-          needValue: null,
-          shortfall: null,
-          quantityIssues: ["missingAmount"],
-          status: "unconvertible",
-        }),
-      ],
-      NONE,
-    );
-    expect(row).toMatchObject({
-      need: null,
-      shortfall: null,
-      status: "unconvertible",
-    });
-  });
-  it("sorts unchecked rows alphabetically with checked buy rows last while secondary rows never acquire ticks", () => {
-    const rows = buildShoppingRows(
-      [
-        item({ ingredientId: "ING-A", name: "carrots", shortfall: 10 }),
-        item({ ingredientId: "ING-B", name: "apples", shortfall: 90 }),
-        item({
-          ingredientId: "ING-C",
-          name: "basil",
-          shortfall: 50,
-          membership: "usuallyOnHand",
-          usuallyOnHand: true,
-        }),
-      ],
-      new Set([
-        testShortcode("ingredient", "ING-B"),
-        testShortcode("ingredient", "ING-C"),
-      ]),
-    );
-    expect(rows.map((r) => r.key)).toEqual([
-      testShortcode("ingredient", "ING-C"),
-      testShortcode("ingredient", "ING-A"),
-      testShortcode("ingredient", "ING-B"),
-    ]);
-    expect(rows[0]?.isChecked).toBe(false);
-    expect(rows[2]?.isChecked).toBe(true);
-  });
-});
-
-describe("buildShoppingColumns", () => {
-  const meals = shoppingListOut.shape.meals.parse([
-    {
-      id: testShortcode("meal", "MEL-2"),
-      displayName: "Dinner",
-      date: "2026-06-16",
-    },
-    {
-      id: testShortcode("meal", "MEL-1"),
-      displayName: "Lunch",
-      date: "2026-06-15",
-    },
-  ]);
-
-  it("orders columns by the server's meal order, not by mention order", () => {
-    const { columns } = buildShoppingColumns(
-      {
-        meals,
-        items: [
-          item({
-            perMeal: [
-              contribution({ mealId: "MEL-1", lineIndex: 0 }),
-              contribution({ mealId: "MEL-2", lineIndex: 1 }),
-            ],
-          }),
-        ],
-      },
-      NONE,
-    );
-
-    expect(columns.map((c) => c.mealId)).toEqual([
-      testShortcode("meal", "MEL-2"),
-      testShortcode("meal", "MEL-1"),
-    ]);
-  });
-
-  it("keeps a meal that plans the same recipe twice as two columns", () => {
-    const { columns } = buildShoppingColumns(
-      {
-        meals,
-        items: [
-          item({
-            perMeal: [
-              contribution({
-                mealId: "MEL-1",
-                recipeId: "RCP-1",
-                scale: 1,
-                lineIndex: 7,
-              }),
-              contribution({
-                mealId: "MEL-1",
-                recipeId: "RCP-1",
-                scale: 2,
-                lineIndex: 8,
-              }),
-            ],
-          }),
-        ],
-      },
-      NONE,
-    );
-
-    expect(columns).toHaveLength(2);
-    expect(columns.map((c) => c.scale).sort((a, b) => a - b)).toEqual([1, 2]);
-  });
-
-  it("omits excluded meals from the column axis", () => {
-    const { columns, groups } = buildShoppingColumns(
-      {
-        meals,
-        items: [
-          item({
-            perMeal: [
-              contribution({ mealId: "MEL-1", lineIndex: 0 }),
-              contribution({ mealId: "MEL-2", lineIndex: 1 }),
-            ],
-          }),
-        ],
-      },
-      new Set([testShortcode("meal", "MEL-2")]),
-    );
-
-    expect(columns.map((c) => c.mealId)).toEqual([
-      testShortcode("meal", "MEL-1"),
-    ]);
-    expect(groups).toHaveLength(1);
-  });
-
-  it("groups a meal's consecutive columns and tiles them exactly", () => {
-    const { columns, groups } = buildShoppingColumns(
-      {
-        meals,
-        items: [
-          item({
-            perMeal: [
-              contribution({ mealId: "MEL-1", recipeName: "A", lineIndex: 0 }),
-              contribution({ mealId: "MEL-1", recipeName: "B", lineIndex: 1 }),
-              contribution({ mealId: "MEL-2", recipeName: "C", lineIndex: 2 }),
-            ],
-          }),
-        ],
-      },
-      NONE,
-    );
-
-    expect(groups.map((g) => g.mealId)).toEqual([
-      testShortcode("meal", "MEL-2"),
-      testShortcode("meal", "MEL-1"),
-    ]);
-    expect(groups.reduce((n, g) => n + g.columnKeys.length, 0)).toBe(
-      columns.length,
-    );
-  });
-
-  it("dedupes a line mentioned by several ingredients", () => {
-    const { columns } = buildShoppingColumns(
-      {
-        meals,
-        items: [
-          item({
-            ingredientId: "ING-A",
-            perMeal: [contribution({ lineIndex: 3 })],
-          }),
-          item({
-            ingredientId: "ING-B",
-            perMeal: [contribution({ lineIndex: 3 })],
-          }),
-        ],
-      },
-      NONE,
-    );
-
-    expect(columns).toHaveLength(1);
-  });
-});
-
-describe("shoppingRowsToText", () => {
-  const rangeLabel = { from: "2026-03-01", to: "2026-03-07" };
-
-  it("keeps checked rows and marks them", () => {
-    const rows = buildShoppingRows(
-      [item({ name: "flour", haveValue: 0, perMeal: [contribution()] })],
-      new Set([testShortcode("ingredient", "ING-1")]),
-    );
-
-    const text = shoppingRowsToText(rows, rangeLabel);
-    expect(text).toContain("2026-03-01 to 2026-03-07");
-    expect(text).toContain("[x] flour");
-  });
-
-  it("copies staples and warnings without purchase checkboxes", () => {
-    const rows = buildShoppingRows(
-      [
-        item({
-          name: "salt",
-          membership: "usuallyOnHand",
-          usuallyOnHand: true,
-          quantityIssues: ["missingAmount"],
-          needValue: null,
-        }),
-      ],
-      NONE,
-    );
-    const text = shoppingRowsToText(rows, rangeLabel, ["Dough: missingYield"]);
-    expect(text).toContain("Usually on hand");
-    expect(text).toContain("salt");
-    expect(text).toContain("Quantity unresolved");
-    expect(text).toContain("Dough: missingYield");
-    expect(text).not.toContain("[ ] salt");
   });
 });
 
@@ -589,50 +298,6 @@ const decisionNode = (
   });
 
 describe("shopping decision helpers", () => {
-  it("groups active decision nodes by mealRecipeId in meal order and filters excluded meals", () => {
-    const meals = shoppingListOut.shape.meals.parse([
-      {
-        id: testShortcode("meal", "MEL-2"),
-        displayName: "Dinner",
-        date: "2026-06-16",
-      },
-      {
-        id: testShortcode("meal", "MEL-1"),
-        displayName: "Lunch",
-        date: "2026-06-15",
-      },
-    ]);
-    const nodes = [
-      decisionNode({
-        mealId: testShortcode("meal", "MEL-1"),
-        mealRecipeId: "00000000-0000-4000-8000-000000000001",
-        linePath: "a",
-      }),
-      decisionNode({
-        mealId: testShortcode("meal", "MEL-2"),
-        mealRecipeId: "00000000-0000-4000-8000-000000000002",
-        linePath: "b",
-      }),
-    ];
-
-    const groups = groupShoppingDecisionNodes(
-      { meals, decisionNodes: nodes },
-      NONE,
-    );
-    expect(groups.map((g) => g.mealId)).toEqual([
-      testShortcode("meal", "MEL-2"),
-      testShortcode("meal", "MEL-1"),
-    ]);
-
-    const filtered = groupShoppingDecisionNodes(
-      { meals, decisionNodes: nodes },
-      new Set([testShortcode("meal", "MEL-2")]),
-    );
-    expect(filtered.map((g) => g.mealId)).toEqual([
-      testShortcode("meal", "MEL-1"),
-    ]);
-  });
-
   it("applies option and on_hand toggles across sibling sub-recipe uses by default or single line", () => {
     const n1 = decisionNode({ linePath: "marinade/gm", lineId: "gm" });
     const n2 = decisionNode({ linePath: "sauce/gm", lineId: "gm" });
@@ -765,73 +430,36 @@ describe("shopping decision helpers", () => {
       "line-blend": { optionIndex: 0 },
     });
   });
-
-  it("matches innermost sub-recipe decision nodes for a shopping contribution", () => {
-    const sauceId = testShortcode("recipe", "RCP-8");
-    const gmId = testShortcode("recipe", "RCP-9");
-    const sauceNode = decisionNode({
-      linePath: "sauce",
-      subRecipeId: sauceId,
-      name: "MAKHANI SAUCE",
-      options: [],
-    });
-    const gmNode = decisionNode({
-      linePath: "sauce/gm",
-      subRecipeId: gmId,
-      name: "GARAM MASALA",
-    });
-
-    const c = contribution({
-      mealRecipeId: sauceNode.mealRecipeId,
-      via: [
-        { recipeId: sauceId, name: "MAKHANI SAUCE" },
-        { recipeId: gmId, name: "GARAM MASALA" },
-      ],
-    });
-    const match = findSubRecipeDecisionNodesForContribution(c, [
-      sauceNode,
-      gmNode,
-    ]);
-    expect(match?.via.recipeId).toBe(gmId);
-    expect(match?.nodes.map((n) => n.linePath)).toEqual(["sauce/gm"]);
-  });
 });
 
 describe("isAssumedTapWater", () => {
   it("treats tap water as assumed on hand while keeping solid ice on the buy list", () => {
-    const rows = buildShoppingRows(
-      [
-        item({
-          ingredientId: "ING-WTR1",
-          name: "water",
-          haveValue: null,
-          shortfall: 2000,
-          status: "missing",
-          covered: false,
-          availabilitySource: null,
-          membership: "buy",
-        }),
-        item({
-          ingredientId: "ING-ICE1",
-          name: "ice",
-          haveValue: null,
-          shortfall: 3000,
-          status: "missing",
-          covered: false,
-          availabilitySource: null,
-          membership: "buy",
-        }),
-      ],
-      NONE,
+    const waterRow = rowOf(
+      item({
+        ingredientId: "ING-WTR1",
+        name: "water",
+        haveValue: null,
+        shortfall: 2000,
+        status: "missing",
+        covered: false,
+        availabilitySource: null,
+        membership: "buy",
+      }),
     );
-    const waterRow = rows.find((r) => r.item.name === "water")!;
-    const iceRow = rows.find((r) => r.item.name === "ice")!;
+    const iceRow = rowOf(
+      item({
+        ingredientId: "ING-ICE1",
+        name: "ice",
+        haveValue: null,
+        shortfall: 3000,
+        status: "missing",
+        covered: false,
+        availabilitySource: null,
+        membership: "buy",
+      }),
+    );
     expect(isAssumedTapWater(waterRow)).toBe(true);
     expect(isAssumedTapWater(iceRow)).toBe(false);
-
-    const partitioned = partitionShoppingRows(rows);
-    expect(partitioned.buyRows.map((r) => r.item.name)).toEqual(["ice"]);
-    expect(partitioned.onHandRows.map((r) => r.item.name)).toEqual(["water"]);
   });
 });
 
@@ -877,25 +505,16 @@ describe("shopping membership and totals", () => {
       ...need,
       membership: shoppingMembership(need),
     }));
-    const rows = buildShoppingRows(items, new Set(["tap", "pinned"]));
-    const { buyRows, onHandRows, coveredRows } = partitionShoppingRows(rows);
-    expect(buyRows.map((r) => r.key)).toEqual([
-      "optional",
-      "ice",
-      "tracked",
-      "pinned",
+    expect(items.map((entry) => [entry.key, entry.membership])).toEqual([
+      ["tap", "usuallyOnHand"],
+      ["ice", "buy"],
+      ["tracked", "buy"],
+      ["pinned", "buy"],
+      ["covered-pin", "covered"],
+      ["optional", "buy"],
     ]);
-    expect(onHandRows.map((r) => [r.key, r.isChecked])).toEqual([
-      ["tap", false],
-    ]);
-    expect(coveredRows.map((r) => r.key)).toEqual(["covered-pin"]);
-    expect(buyRows.find((r) => r.key === "pinned")?.isChecked).toBe(true);
 
     const serverInputs = shoppingPurchaseCostInputs(items);
-    const clientInputs = shoppingCostInputs(buyRows);
-    expect(computeDualCost(serverInputs)).toEqual(
-      computeDualCost(clientInputs),
-    );
     expect(computeDualCost(serverInputs)).toMatchObject({
       usedTotal: 3,
       checkoutTotal: 6,

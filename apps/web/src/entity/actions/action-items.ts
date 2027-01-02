@@ -9,7 +9,6 @@ import {
 import type { Icon } from "~/ui/icon";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { AiIcon } from "~/ui/icons/ai.gen";
-import { PurchaseIcon } from "~/ui/icons/purchase.gen";
 import { UploadIcon } from "~/ui/icons/upload.gen";
 
 import { type ActionVerbId, verbDef } from "./action-verbs";
@@ -141,14 +140,6 @@ const actionItems: ActionItem[] = [
     path: "/meals/suggestions",
     icon: AiIcon,
     keywords: ["cook", "tonight", "recipe", "available", "pantry", "dinner"],
-    surfaces: ["palette-quick", "home-quick"],
-  },
-  {
-    id: "shopping-list",
-    name: "Shopping list",
-    path: "/meals/shopping-list",
-    icon: PurchaseIcon,
-    keywords: ["shop", "buy", "groceries", "needs", "meal plan"],
     surfaces: ["palette-quick", "home-quick"],
   },
   ...genericEntityCreateActions,

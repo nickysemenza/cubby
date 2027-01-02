@@ -630,7 +630,7 @@ private struct CalendarHeader: View {
 
 #if os(iOS)
     /// Keeps Garden year and the rest of Plan's shared manifest destinations (Meals, Outings,
-    /// Projects, Tasks, What can I make?, Shopping list) directly reachable from Plan's
+    /// Projects, Tasks, What can I make?) directly reachable from Plan's
     /// calendar. On Mac the sidebar nests them under Plan.
     private struct PlanDestinationsMenu: View {
         @Environment(AppModel.self) private var appModel

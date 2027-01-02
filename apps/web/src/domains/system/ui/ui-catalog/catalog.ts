@@ -768,11 +768,6 @@ const SPECIMEN_SPECS = {
       { sourceFiles: ["domains/meal/ui/diary-week-strip.tsx"] },
     ],
     [
-      "shopping-card",
-      "ShoppingCard",
-      { sourceFiles: ["domains/meal/ui/shopping-card.tsx"] },
-    ],
-    [
       "recipe-tags-scale",
       "RecipeTagList and RecipeScaleControl",
       {

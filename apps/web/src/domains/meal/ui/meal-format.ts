@@ -1,14 +1,11 @@
-import {
-  AVAILABILITY_STATUS_LABELS,
-  type IngredientAvailabilityStatus,
-  type StockRange,
-  type UnallocatedReason,
+import type {
+  IngredientAvailabilityStatus,
+  StockRange,
 } from "@cubby/schemas/availability";
 import type { ShoppingListItem } from "@cubby/schemas/meal";
 
 import { isOptionalPurchase } from "~/lib/meal-shopping-rules";
 import {
-  formatDisplayQuantity,
   resolvePackageBuy,
   resolveQuantityDisplay,
   resolveRangedShort,
@@ -29,42 +26,6 @@ export const statusClass = (status: IngredientAvailabilityStatus): string => {
     default:
       return "text-muted-foreground";
   }
-};
-
-// The four amount cells every shopping renderer shows. Written once here so
-// the table, the mobile card and the matrix can't render the same row by three
-// slightly different rules.
-
-export const needText = (
-  row: ShoppingRow,
-  preference: UnitSystemPreference = "auto",
-): string => {
-  if (row.need == null || row.item.quantityIssues.length > 0) {
-    return `Quantity unresolved${row.item.perMeal.some((c) => c.amount != null) ? ": " + row.item.perMeal.map((c) => (c.amount == null ? "unspecified" : formatDisplayQuantity(c.amount.value, c.amount.unit))).join(" + ") : ""}`;
-  }
-  const resolved = resolveQuantityDisplay(
-    row.need,
-    row.item.basisUnit,
-    row.item.presentation,
-    preference,
-    row.item.needUpperValue,
-  );
-  return resolved.secondary
-    ? `${resolved.primary} · ${resolved.secondary}`
-    : resolved.primary;
-};
-
-export const haveText = (
-  row: ShoppingRow,
-  preference: UnitSystemPreference = "auto",
-): string => {
-  if (row.item.haveValue == null) return "—";
-  return resolveQuantityDisplay(
-    row.item.haveValue,
-    row.item.basisUnit,
-    row.item.presentation,
-    preference,
-  ).primary;
 };
 
 /** "?" when on-hand is unknown — distinct from a real, covered zero ("✓"). */
@@ -95,18 +56,6 @@ export const shortText = (
   ).plainText;
 };
 
-/**
- * Neutral foreground ink for normal grocery buys; reserve semantic warning /
- * destructive color for genuine partial shortages or unit errors.
- */
-export const shortClass = (row: ShoppingRow): string => {
-  if (row.item.membership === "usuallyOnHand") return "text-muted-foreground";
-  if (row.status === "unconvertible") return "text-destructive";
-  if (row.status === "short") return "text-warning-ink";
-  if (row.shortfall == null) return "text-warning-ink";
-  return row.shortfall > 0 ? "text-foreground" : "text-muted-foreground";
-};
-
 /** A stock figure in its row's display unit, with both ends when it is a range. */
 export const stockRangeText = (
   range: StockRange,
@@ -120,17 +69,6 @@ export const stockRangeText = (
     preference,
     range.most > range.least ? range.most : null,
   ).primary;
-
-export const UNALLOCATED_LABELS = {
-  missingAmount: "No amount given",
-  optional: "Optional, no stock held",
-  unmeasured: "To taste",
-  incompatibleNeeds: "Units can't be added",
-  incomparableStock: "Stock in other units",
-} as const satisfies Record<UnallocatedReason, string>;
-
-export const statusLabel = (status: IngredientAvailabilityStatus): string =>
-  AVAILABILITY_STATUS_LABELS[status];
 
 export const recipeOrdinal = (
   recipes: readonly { recipeId: string }[],

@@ -24,7 +24,6 @@ export type NavIconName = Extract<
   | "rankings"
   | "records"
   | "rules"
-  | "shoppingList"
   | "sources"
   | "spendingCategory"
   | "system"
@@ -131,13 +130,6 @@ export const SIDEBAR_SECTIONS = [
         label: "What can I make?",
         route: "/meals/suggestions",
         icon: "whatCanIMake",
-        root: "plan",
-      },
-      {
-        id: "shopping-list",
-        label: "Shopping list",
-        route: "/meals/shopping-list",
-        icon: "shoppingList",
         root: "plan",
       },
       {
@@ -646,13 +638,7 @@ export const NAV_VISIBLE: DesktopLinks = {
 export const NAV_CONTEXT: DesktopLinks = {
   ...NAV_VISIBLE,
   work: [...NAV_VISIBLE.work, "suggested-categories", "finance-triage"],
-  plan: [
-    ...NAV_VISIBLE.plan,
-    "maintenance",
-    "what-can-i-make",
-    "shopping-list",
-    "outings",
-  ],
+  plan: [...NAV_VISIBLE.plan, "maintenance", "what-can-i-make", "outings"],
   explore: [
     ...NAV_VISIBLE.explore,
     "contributions",
