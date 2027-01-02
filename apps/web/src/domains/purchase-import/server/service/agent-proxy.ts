@@ -2,10 +2,7 @@ import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { browserLiveStateSchema } from "@cubby/schemas/browser-repair";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/purchase-import";
-import {
-  ACTIVE_RUN_STATUSES,
-  AGENT_OBSERVATION_HEADER,
-} from "@cubby/schemas/values/client-constants";
+import { AGENT_OBSERVATION_HEADER } from "@cubby/schemas/values/client-constants";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
@@ -15,10 +12,7 @@ import {
 } from "~/domains/purchase-agent/server/service/transcript-value";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { runAgentStoppableBy } from "~/domains/run/server/repo/control-scope";
-import {
-  findRunScopeByShortcode,
-  recordRunControlEvent,
-} from "~/domains/run/server/repo/run-control";
+import { findRunScopeByShortcode } from "~/domains/run/server/repo/run-control";
 import {
   getPurchaseImportRunAgentNamespace,
   runCoordinator,
@@ -31,19 +25,14 @@ import type {
   CurrentParty,
 } from "~/server/http/request-context";
 
-const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
-
 const detailSuffix = /^calls\/[a-f0-9]{64}$/u;
 const allowedSuffix = /^(?:|stream)$/u;
 
 const FOREIGN_RUN = "Import Run does not belong to this member";
 
 /**
- * Every read of a Run's agent, and every message sent to it, holds the Run
- * delegation rule: a photo Run may be owned by the other member's party. The
- * transcript quotes private mail and pages, so control of the Run is not
- * enough. Stopping the agent reads nothing and has its own rule
- * (`abortPurchaseAgent`).
+ * A transcript can quote private mail and pages. The permission to stop a
+ * Run alone grants no access to its transcript.
  */
 async function loadMemberAgentRunScope(input: {
   publicId: string;
@@ -144,17 +133,6 @@ export async function abortPurchaseAgent(input: {
     );
 }
 
-export function purchaseAgentRequestIsWritable(input: {
-  method: string;
-  status: string;
-}) {
-  return (
-    input.method === "GET" ||
-    input.method === "HEAD" ||
-    ACTIVE_STATUSES.has(input.status)
-  );
-}
-
 export async function proxyPurchaseAgentRequest(input: {
   request: Request;
   publicId: string;
@@ -188,17 +166,11 @@ export async function proxyPurchaseAgentRequest(input: {
       { status: 404, headers },
     );
   }
-  if (
-    !purchaseAgentRequestIsWritable({
-      method: input.request.method,
-      status: scope.public.status,
-    })
-  ) {
+  if (input.request.method !== "GET" && input.request.method !== "HEAD")
     return Response.json(
-      { error: "Terminal import runs are view-only" },
-      { status: 409, headers },
+      { error: "Sending instructions to Runs has been retired." },
+      { status: 410, headers },
     );
-  }
 
   const forwarded = createPurchaseAgentRequest(input.request, suffix);
   const agents = getPurchaseImportRunAgentNamespace();
@@ -210,12 +182,6 @@ export async function proxyPurchaseAgentRequest(input: {
       { error: AGENT_UNAVAILABLE },
       { status: 503, headers },
     );
-  if (response.ok && input.request.method === "POST") {
-    await recordRunControlEvent(input.context.db, input.context.actorContext, {
-      runPublicId: publicId,
-      action: "prompt",
-    });
-  }
   const browserRepairOverlay =
     scope.public.purpose === "purchase_repair"
       ? { db: input.context.db, runId: scope.public.runId }
@@ -247,11 +213,10 @@ export function createPurchaseAgentRequest(
   request: Request,
   suffix: string,
 ): Request {
-  const read = request.method === "GET" || request.method === "HEAD";
   const internal = new URL(
-    read && suffix !== "stream" && !detailSuffix.test(suffix)
-      ? "/transcript"
-      : `/${suffix}`,
+    suffix === "stream" || detailSuffix.test(suffix)
+      ? `/${suffix}`
+      : "/transcript",
     "https://purchase-agent.internal",
   );
   internal.search = new URL(request.url).search;
@@ -260,9 +225,8 @@ export function createPurchaseAgentRequest(
   headers.delete("cookie");
   headers.delete("host");
   return new Request(internal, {
-    method: read ? "GET" : request.method,
+    method: "GET",
     headers,
-    body: read ? undefined : request.body,
     redirect: "manual",
     signal: request.signal,
   });

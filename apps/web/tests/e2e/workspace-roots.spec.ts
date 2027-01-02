@@ -13,18 +13,21 @@ test("a destination keeps its owner across desktop sections, phone tabs and relo
   const workPages = page.getByRole("navigation", { name: "Work pages" });
   // These destinations share /work and have no individual sidebar links.
   const workTab = (name: RegExp) => workPages.getByRole("link", { name });
-  await expect(workTab(/^Ledger/)).toHaveAttribute("aria-current", "page");
-  await workTab(/^Decide/).click();
-  await expect(page).toHaveURL(/\/work\?.*tab=decide/);
-  await expect(workTab(/^Decide/)).toHaveAttribute("aria-current", "page");
+  await expect(workTab(/^Tasks and decisions/)).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await workTab(/^All records/).click();
+  await expect(page).toHaveURL(/\/work\?.*tab=records/);
+  await expect(workTab(/^All records/)).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
   await expect(workTab(/^Changes/)).toBeVisible();
   await page.getByRole("button", { name: "Expand sidebar" }).click();
-  await expect(workTab(/^Chrome/)).toBeVisible();
+  await expect(workTab(/^All records/)).toBeVisible();
   await page.setViewportSize({ width: 900, height: 720 });
-  await expect(workTab(/^Engineering/)).toBeVisible();
+  await expect(workTab(/^Changes/)).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(workTab(/^Decide/)).toHaveAttribute("aria-current", "page");
+  await expect(workTab(/^All records/)).toHaveAttribute("aria-current", "page");
   await link(/^Tasks/).click();
   await expect(page).toHaveURL(/\/tasks(\?|$)/);
   await expect(link(/^Tasks/)).toHaveAttribute("aria-current", "page");

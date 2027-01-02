@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/data-quality";
 import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { groupBy } from "es-toolkit";
 import { useEffect, useState } from "react";
 import { z } from "zod";
@@ -275,15 +274,6 @@ function CheckRecords({
           id={row.id}
           browserAvailable={browserAvailable}
         />
-      )}
-      {row.id && (
-        <Link
-          className="text-link hover:underline"
-          to="/work"
-          search={{ piRecord: row.id }}
-        >
-          Ask Pi
-        </Link>
       )}
       {!recent && !!row.assessments?.length && (
         <CheckDetails checks={row.assessments} />

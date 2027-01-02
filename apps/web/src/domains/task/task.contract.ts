@@ -5,10 +5,13 @@ import {
   maintenanceOccurrenceOut,
   recordMaintenanceOccurrenceInput,
 } from "@cubby/schemas/household-maintenance";
+import { taskShortcode } from "@cubby/schemas/identifiers";
 import * as schemas from "@cubby/schemas/project";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+
+const maintenanceRecordInput = z.strictObject({ taskId: taskShortcode });
 
 export const taskContract = defineContract(
   "task",
@@ -32,10 +35,20 @@ export const taskContract = defineContract(
     correctMaintenanceOccurrence: mutation({
       exposure: "capability",
       destructive: true,
-      piRisk: "never",
       description:
         "Withdraw an erroneous Task created by record_maintenance_occurrence when the member explicitly requests it. Send the correction input returned by that operation unchanged. The writer holds corrections if the Task changed or acquired dependencies. Read back the Task independently to verify removal.",
       input: correctMaintenanceOccurrenceInput,
+      output: maintenanceOccurrenceOut,
+      invalidates: ["task"],
+    }),
+    maintenanceUndoAvailable: query({
+      input: maintenanceRecordInput,
+      output: z.boolean(),
+      cache: { tags: [["task"]] },
+    }),
+    undoMaintenanceOccurrence: mutation({
+      note: "The Task record has its saved receipt. Connected apps use correctMaintenanceOccurrence.",
+      input: maintenanceRecordInput,
       output: maintenanceOccurrenceOut,
       invalidates: ["task"],
     }),

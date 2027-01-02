@@ -4,10 +4,10 @@ Status: Accepted.
 
 ## Authority
 
-The in-app Pi and any member MCP session use the same tools and authority,
-including settlement and merges. They work owned and ownerless records within
-current source access, apply proved outcomes and leave receipts. A merge retains
-the retired record's evidence. Use the owning writer and verify its result.
+Connected apps use MCP to work owned and ownerless records within the member's
+current source access. Use the owning writer, verify its result and leave a
+receipt. A merge retains the retired record's evidence. A member can start a
+session to group selected records for batch provenance.
 
 Two decisions require the member's instruction:
 

@@ -25,7 +25,6 @@ import {
 import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
 import { formatCount } from "~/lib/number-format";
 import { WarningIcon } from "~/ui/icons/warning.gen";
-import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -179,19 +178,6 @@ function RowEvidence({
           </li>
         ))}
       </ul>
-      {row.aiNote ? (
-        <div className="flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground">
-          <Badge
-            variant="plum"
-            size="xs"
-            radius="full"
-            className="mt-0.5 shrink-0"
-          >
-            AI
-          </Badge>
-          <span className="min-w-0 leading-snug break-words">{row.aiNote}</span>
-        </div>
-      ) : null}
       {skipped ? (
         <output
           data-testid={`duplicate-skipped-${row.id}`}
@@ -529,6 +515,7 @@ interface LikelyDuplicatesListViewProps {
   readonly headingRef?: RefObject<HTMLHeadingElement | null>;
   readonly headerAside?: ReactNode;
   readonly showHeader?: boolean;
+  readonly possibleOnly?: boolean;
 }
 
 export function LikelyDuplicatesListView({
@@ -543,6 +530,7 @@ export function LikelyDuplicatesListView({
   headingRef,
   headerAside,
   showHeader = true,
+  possibleOnly = false,
 }: LikelyDuplicatesListViewProps) {
   const [selected, setSelected] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
@@ -888,7 +876,7 @@ export function LikelyDuplicatesListView({
         </output>
       ) : null}
 
-      {layout.listedSections.length === 0 ? (
+      {possibleOnly ? null : layout.listedSections.length === 0 ? (
         <EmptyState size="inline">No likely duplicates to review.</EmptyState>
       ) : (
         <div className="flex min-w-0 flex-col gap-4">
@@ -927,9 +915,14 @@ export function LikelyDuplicatesListView({
           className="border-t border-hairline-soft pt-3"
         >
           <Disclosure
-            keepFolded
-            summary="Possible"
-            meta={`${formatCount(layout.possibleCount)} · not counted in Work`}
+            keepFolded={!possibleOnly}
+            defaultOpen={possibleOnly}
+            summary={possibleOnly ? "Possible duplicates" : "Possible"}
+            meta={
+              possibleOnly
+                ? formatCount(layout.possibleCount)
+                : `${formatCount(layout.possibleCount)} · not counted in Work`
+            }
           >
             <div className="flex min-w-0 flex-col gap-4 pt-2">
               {layout.possibleSections.map((section) => (
@@ -952,6 +945,8 @@ export function LikelyDuplicatesListView({
             </div>
           </Disclosure>
         </div>
+      ) : possibleOnly ? (
+        <EmptyState size="inline">No possible duplicates to review.</EmptyState>
       ) : null}
 
       <Overlay
@@ -1065,11 +1060,13 @@ export function LikelyDuplicatesListView({
 
 export function LikelyDuplicatesList({
   domain,
+  confidence,
   headingRef,
   headerAside,
   showHeader = true,
 }: {
   readonly domain?: NeedsYouDomain;
+  readonly confidence?: "ranked" | "possible";
   readonly headingRef?: RefObject<HTMLHeadingElement | null>;
   readonly headerAside?: ReactNode;
   readonly showHeader?: boolean;
@@ -1078,9 +1075,23 @@ export function LikelyDuplicatesList({
   const keepSeparate = useMutation(duplicates.keepSeparate.mutationOptions());
   const mergeDuplicates = useMutation(duplicates.merge.mutationOptions());
   const scopedData = filterDuplicatesListByDomain(listQuery.data, domain);
+  const groups = scopedData?.groups.map((group) =>
+    confidence === "possible"
+      ? { ...group, count: 0, rows: [] }
+      : confidence === "ranked"
+        ? { ...group, possibleRows: [] }
+        : group,
+  );
+  const data = scopedData &&
+    groups && {
+      ...scopedData,
+      groups,
+      totalCount: confidence === "possible" ? 0 : scopedData.totalCount,
+      possibleCount: confidence === "ranked" ? 0 : scopedData.possibleCount,
+    };
   return (
     <LikelyDuplicatesListView
-      data={scopedData}
+      data={data}
       isPending={listQuery.isPending}
       error={listQuery.error}
       onRetry={() => void listQuery.refetch()}
@@ -1091,6 +1102,7 @@ export function LikelyDuplicatesList({
       headingRef={headingRef}
       headerAside={headerAside}
       showHeader={showHeader}
+      possibleOnly={confidence === "possible"}
     />
   );
 }

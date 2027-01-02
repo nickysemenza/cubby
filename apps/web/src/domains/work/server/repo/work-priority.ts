@@ -18,6 +18,7 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   CARRIER_TRACKING_CHECK,
+  WORK_PRIORITY_BOOST_REASON,
   supportsWorkPriority,
   workOutcomeKey,
   workPriority,
@@ -66,6 +67,12 @@ const WORK_PRIORITY_FIELD = "workPriority";
 const WORK_PRIORITY_SUBJECT_PREFIX = "workPriority:";
 const INHERITED_REVISION_PREFIX = "inherited:";
 const INHERITABLE_PURCHASE_CHECK = dataCheck.enum.purchase_itemization;
+
+const priorityActionReasons = {
+  boost: WORK_PRIORITY_BOOST_REASON,
+  undo: "Undo priority change",
+  dismiss: "Dismiss priority change",
+} satisfies Record<WorkPriorityInput["intent"], string>;
 
 const storedValue = z.object({
   v: z.literal(1),
@@ -497,7 +504,8 @@ export async function mutateWorkPriority(
     }
 
     const boosted = input.intent === "boost" || !!restored;
-    const reason = restored?.reason ?? input.reason;
+    const reason =
+      restored?.reason ?? input.reason ?? priorityActionReasons[input.intent];
     const { id } = await appendDecision(q, {
       subject,
       slot,

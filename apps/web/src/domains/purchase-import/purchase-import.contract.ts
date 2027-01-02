@@ -77,6 +77,12 @@ import {
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+import { sourcePauseReview } from "~/contracts/source-pause-schemas";
+
+export const mailSourcePauseInput = z.strictObject({
+  mailboxId: setMailImportInput.shape.mailboxId.nullable(),
+  member: setMailImportInput.shape.member,
+});
 
 // Agent- and caller-facing (MCP `purchase_import`, `purchase_import_read`):
 // the same writers serve Pi's Mail import and a member's Claude/Codex session.
@@ -304,9 +310,16 @@ export const purchaseImportContract = defineContract(
       // Search progress moves while discovery runs; Run writes refresh it.
       cache: { tags: [["run"]], profile: "live-status" },
     }),
+    mailSourcePauseReview: query({
+      description:
+        "Review scans and saved mail affected by pausing one connected mailbox, or household Mail history when mailboxId is null. Use the returned revision to confirm the pause.",
+      input: mailSourcePauseInput,
+      output: sourcePauseReview,
+      cache: { tags: [["run"], ["email"]], profile: "live-status" },
+    }),
     setMailImport: mutation({
       description:
-        "Turn automatic Mail import on or off for one connected mailbox (state: purchase_import_read.mail_import). Off, the default for a newly connected mailbox, scheduled discovery never reads it; member searches and selected imports still work. On, scheduled discovery reads new mail, searches known Vendors' senders and unmatched transaction merchants and imports unambiguous purchases using household AI funding (ai_funding_read.status), waiting only while every funding source refuses.",
+        "Turn automatic Mail import on or off for one connected mailbox (state: purchase_import_read.mail_import). Off, the default for a newly connected mailbox, scheduled discovery never reads it; a reviewed source pause requires the revision from mail_source_pause_review, and can be undone using its control revision; member searches and selected imports still work. On, scheduled discovery reads new mail, searches known Vendors' senders and unmatched transaction merchants and imports unambiguous purchases using household AI funding (ai_funding_read.status), waiting only while every funding source refuses.",
       input: setMailImportInput,
       output: mailImportStatus,
       invalidates: ["runOnly"],
@@ -320,7 +333,7 @@ export const purchaseImportContract = defineContract(
     }),
     setMailHistory: mutation({
       description:
-        "Enable or park household mailbox-history acquisition and automatic targeted mail searches. Member control only. New mail and explicitly scoped imports follow their existing rules.",
+        "Enable or park household mailbox-history acquisition and automatic targeted mail searches. Member control only. A reviewed source pause requires the revision from mail_source_pause_review, and can be undone using its control revision. New mail and explicitly scoped imports follow their existing rules.",
       input: historicalMailImportInput,
       output: mailImportStatus,
       invalidates: ["runOnly", "email"],

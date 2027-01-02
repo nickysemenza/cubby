@@ -36,8 +36,8 @@ import {
   type TwinTransactionCandidate,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import type { ProofTier } from "~/domains/financial-transaction/server/policy/fungible-dedup";
+import { dismissOpenNeedsYouByIds } from "~/domains/needs-you/server/repo/needs-you";
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
-import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { nothingDueSql } from "~/domains/purchase-money/server/repo/open-order-charge";
 import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { Database } from "~/server/db/database";
@@ -571,20 +571,17 @@ export async function loadDuplicatePurchaseCandidates(
 }
 
 /**
- * Closes open `purchaseDuplicate` NeedsYou cards whose primary or secondary
- * Purchase has already been merged or soft-deleted outside the card, or whose
- * stored purchaser overrides explicitly name different people.
+ * Closes any remaining open legacy `purchaseDuplicate` NeedsYou cards now that
+ * the shared Likely duplicates list owns Purchase duplicate questions. Answered
+ * cards stay answered, and dismissed rows still remain in `NeedsYouQuestion`
+ * so prior auto-merge refusals stay preserved on replay.
  */
 export async function dismissStaleDuplicatePurchaseQuestions(
   db: Database,
 ): Promise<number> {
   const q = repositoryQueries(db);
   const openRows = await q
-    .select({
-      id: needsYouQuestion.id,
-      primaryEntityId: needsYouQuestion.primaryEntityId,
-      secondaryEntityId: needsYouQuestion.secondaryEntityId,
-    })
+    .select({ id: needsYouQuestion.id })
     .from(needsYouQuestion)
     .where(
       and(
@@ -593,50 +590,8 @@ export async function dismissStaleDuplicatePurchaseQuestions(
       ),
     );
   if (openRows.length === 0) return 0;
-  const referencedIds = [
-    ...new Set(
-      openRows.flatMap((row) => [
-        row.primaryEntityId,
-        ...(row.secondaryEntityId ? [row.secondaryEntityId] : []),
-      ]),
-    ),
-  ].map((id) => parseEntityId("purchase", id));
-  const live = await q
-    .select({
-      id: purchase.id,
-      purchaserOverrideId: purchase.purchaserOverrideId,
-    })
-    .from(purchase)
-    .where(and(inArray(purchase.id, referencedIds), notDeleted(purchase)));
-  const liveById = new Map<string, (typeof live)[number]>(
-    live.map((row) => [row.id, row]),
+  return dismissOpenNeedsYouByIds(
+    db,
+    openRows.map((row) => row.id),
   );
-  const staleIds = openRows
-    .filter((row) => {
-      const primary = liveById.get(row.primaryEntityId);
-      if (!primary) return true;
-      if (row.secondaryEntityId === null) return false;
-      const secondary = liveById.get(row.secondaryEntityId);
-      if (!secondary) return true;
-      return !arePurchasersCompatible(
-        primary.purchaserOverrideId,
-        secondary.purchaserOverrideId,
-      );
-    })
-    .map((row) => row.id);
-  if (staleIds.length === 0) return 0;
-  const dismissed = await q
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.dismissed,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        inArray(needsYouQuestion.id, staleIds),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    )
-    .returning({ id: needsYouQuestion.id });
-  return dismissed.length;
 }

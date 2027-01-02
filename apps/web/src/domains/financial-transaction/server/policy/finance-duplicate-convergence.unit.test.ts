@@ -287,7 +287,7 @@ describe("vendorNamesMatch", () => {
 });
 
 describe("findDuplicatePurchaseCandidates", () => {
-  it("pairs an unallocated Purchase with its settled twin from one vendor", () => {
+  it("leaves non-provable same-vendor pairs to the shared Likely duplicates list", () => {
     const settled = order("settled", {
       allocationCount: 1,
       vendorName: "Northstar Supply Inc",
@@ -298,34 +298,25 @@ describe("findDuplicatePurchaseCandidates", () => {
         purchases: [settled, repeat],
         distinctPairs: none,
       }),
-    ).toEqual([
-      {
-        kind: "open_question",
-        unallocated: repeat,
-        settled,
-        urgency: "missing_fact",
-      },
-    ]);
+    ).toEqual([]);
   });
 
-  it("matches one order id across vendors and refuses two different ids", () => {
+  it("does not auto-merge cross-vendor order id matches or differing order ids", () => {
     const settled = order("settled", {
       allocationCount: 1,
       orderId: "ORD-77",
       vendorName: "Harbor Goods",
       statedTotalMinor: 75_000n,
     });
-    const [question] = findDuplicatePurchaseCandidates({
-      purchases: [
-        settled,
-        order("repeat", { orderId: " ord-77 ", statedTotalMinor: 75_000n }),
-      ],
-      distinctPairs: none,
-    });
-    expect(question).toMatchObject({
-      settled: { id: "settled" },
-      urgency: "alert",
-    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [
+          settled,
+          order("repeat", { orderId: " ord-77 ", statedTotalMinor: 75_000n }),
+        ],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
     expect(
       findDuplicatePurchaseCandidates({
         purchases: [
@@ -337,17 +328,45 @@ describe("findDuplicatePurchaseCandidates", () => {
     ).toEqual([]);
   });
 
-  it("skips small totals, other amounts, far dates, and distinct pairs", () => {
-    const settled = order("settled", { allocationCount: 1 });
+  it("skips other amounts, far dates, different vendors, and distinct pairs", () => {
+    const settled = order("settled", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      orderId: "ORD-77",
+    });
     const cases: PurchaseDuplicateCandidate[][] = [
       [
-        { ...settled, statedTotalMinor: 4_999n },
-        order("x", { statedTotalMinor: 4_999n }),
+        settled,
+        order("x", {
+          vendorId: "vendor-1",
+          orderId: "ORD-77",
+          statedTotalMinor: 8_901n,
+        }),
       ],
-      [settled, order("x", { statedTotalMinor: 8_901n })],
-      [settled, order("x", { date: "2026-06-13" })],
-      [settled, order("x", { vendorName: "Blue Sky Cafe" })],
-      [settled, order("x", { allocationCount: 2 })],
+      [
+        settled,
+        order("x", {
+          vendorId: "vendor-1",
+          orderId: "ORD-77",
+          date: "2026-06-13",
+        }),
+      ],
+      [
+        settled,
+        order("x", {
+          vendorId: "vendor-2",
+          orderId: "ORD-77",
+          vendorName: "Blue Sky Cafe",
+        }),
+      ],
+      [
+        settled,
+        order("x", {
+          vendorId: "vendor-1",
+          orderId: "ORD-77",
+          allocationCount: 2,
+        }),
+      ],
     ];
     for (const purchases of cases) {
       expect(
@@ -356,7 +375,10 @@ describe("findDuplicatePurchaseCandidates", () => {
     }
     expect(
       findDuplicatePurchaseCandidates({
-        purchases: [settled, order("x")],
+        purchases: [
+          settled,
+          order("x", { vendorId: "vendor-1", orderId: "ORD-77" }),
+        ],
         distinctPairs: new Set([identityPairKey("purchase", "x", "settled")]),
       }),
     ).toEqual([]);
@@ -397,9 +419,9 @@ describe("findDuplicatePurchaseCandidates", () => {
     // A split shipment and a differently punctuated id are other orders.
     { left: "ORD-99", right: "ORD-99-2", outcome: undefined },
     { left: "ORD-99", right: "ORD99", outcome: undefined },
-    // An unreadable id proves nothing, so the member decides.
-    { left: "#", right: "#", outcome: "open_question" },
-    { left: "Order #", right: "ORD-99", outcome: "open_question" },
+    // An unreadable id proves nothing, so it does not auto-merge.
+    { left: "#", right: "#", outcome: undefined },
+    { left: "Order #", right: "ORD-99", outcome: undefined },
   ])(
     "compares order ids $left and $right strictly: $outcome",
     ({ left, right, outcome }) => {
@@ -420,8 +442,8 @@ describe("findDuplicatePurchaseCandidates", () => {
 
   it.each([
     { orderId: null, outcome: "auto_merge" },
-    { orderId: "#", outcome: "open_question" },
-    { orderId: "  ", outcome: "open_question" },
+    { orderId: "#", outcome: undefined },
+    { orderId: "  ", outcome: undefined },
   ])(
     "replaces a bank placeholder only without any order id ($orderId)",
     ({ orderId, outcome }) => {
@@ -502,7 +524,7 @@ describe("findDuplicatePurchaseCandidates", () => {
     ]);
   });
 
-  it("asks instead of auto-merging hand-edited lumps or non-unique pairs", () => {
+  it("does not auto-merge hand-edited lumps or non-unique pairs", () => {
     const editedLump = order("edited", {
       allocationCount: 1,
       vendorId: "vendor-1",
@@ -520,14 +542,7 @@ describe("findDuplicatePurchaseCandidates", () => {
         purchases: [editedLump, itemized],
         distinctPairs: none,
       }),
-    ).toEqual([
-      {
-        kind: "open_question",
-        unallocated: itemized,
-        settled: editedLump,
-        urgency: "missing_fact",
-      },
-    ]);
+    ).toEqual([]);
 
     // Two unallocated itemized orders competing for one bank lump stay manual.
     const bankLump = order("lump", {
@@ -541,16 +556,12 @@ describe("findDuplicatePurchaseCandidates", () => {
       date: "2026-06-11",
       hasItemizedLines: true,
     });
-    const ambiguous = findDuplicatePurchaseCandidates({
-      purchases: [bankLump, itemized, secondItemized],
-      distinctPairs: none,
-    });
     expect(
-      ambiguous.map(({ kind, unallocated }) => ({ kind, id: unallocated.id })),
-    ).toEqual([
-      { kind: "open_question", id: itemized.id },
-      { kind: "open_question", id: secondItemized.id },
-    ]);
+      findDuplicatePurchaseCandidates({
+        purchases: [bankLump, itemized, secondItemized],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
   });
 
   it("does not auto-merge a bank lump when itemized lines do not sum to the total", () => {
@@ -572,14 +583,7 @@ describe("findDuplicatePurchaseCandidates", () => {
         purchases: [settledBig, partialBig],
         distinctPairs: none,
       }),
-    ).toEqual([
-      {
-        kind: "open_question",
-        unallocated: partialBig,
-        settled: settledBig,
-        urgency: "missing_fact",
-      },
-    ]);
+    ).toEqual([]);
 
     const settledSmall = order("lump-small", {
       allocationCount: 1,
@@ -606,23 +610,27 @@ describe("findDuplicatePurchaseCandidates", () => {
     const settled = order("settled", {
       allocationCount: 1,
       vendorId: "vendor-1",
+      orderId: "ORD-SPLIT",
       statedTotalMinor: 74_000n,
       purchaserOverrideId: "party-1",
     });
     const otherMember = order("other-member", {
       vendorId: "vendor-1",
+      orderId: "ORD-SPLIT",
       date: "2026-06-09",
       statedTotalMinor: 74_000n,
       purchaserOverrideId: "party-2",
     });
     const sameMember = order("same-member", {
       vendorId: "vendor-1",
+      orderId: "ORD-SPLIT",
       date: "2026-06-09",
       statedTotalMinor: 74_000n,
       purchaserOverrideId: "party-1",
     });
     const unpinned = order("unpinned", {
       vendorId: "vendor-1",
+      orderId: "ORD-SPLIT",
       date: "2026-06-09",
       statedTotalMinor: 74_000n,
       purchaserOverrideId: null,
@@ -631,15 +639,12 @@ describe("findDuplicatePurchaseCandidates", () => {
     // Different stored overrides never pair (even for alerts or provable auto-merges).
     expect(
       findDuplicatePurchaseCandidates({
-        purchases: [
-          { ...settled, orderId: "ORD-SPLIT" },
-          { ...otherMember, orderId: "ORD-SPLIT" },
-        ],
+        purchases: [settled, otherMember],
         distinctPairs: none,
       }),
     ).toEqual([]);
 
-    // Same stored override still pairs.
+    // Same stored override still auto-merges.
     expect(
       findDuplicatePurchaseCandidates({
         purchases: [settled, sameMember],
@@ -647,14 +652,15 @@ describe("findDuplicatePurchaseCandidates", () => {
       }),
     ).toMatchObject([
       {
-        kind: "open_question",
+        kind: "auto_merge",
         settled: { id: "settled" },
         unallocated: { id: "same-member" },
+        reason: "same_order_id",
         urgency: "alert",
       },
     ]);
 
-    // One known override + one unset override still pairs.
+    // One known override + one unset override still auto-merges.
     expect(
       findDuplicatePurchaseCandidates({
         purchases: [settled, unpinned],
@@ -662,9 +668,10 @@ describe("findDuplicatePurchaseCandidates", () => {
       }),
     ).toMatchObject([
       {
-        kind: "open_question",
+        kind: "auto_merge",
         settled: { id: "settled" },
         unallocated: { id: "unpinned" },
+        reason: "same_order_id",
         urgency: "alert",
       },
     ]);
@@ -712,15 +719,13 @@ describe("findDuplicatePurchaseCandidates", () => {
       },
     ]);
 
-    // An unpinned candidate still competes with party-1, keeping both manual.
-    const competingWithUnpinned = findDuplicatePurchaseCandidates({
-      purchases: [bankLump, matchingItemized, unpinnedItemized],
-      distinctPairs: none,
-    });
-    expect(competingWithUnpinned).toHaveLength(2);
+    // An unpinned candidate still competes with party-1, suppressing auto-merge.
     expect(
-      competingWithUnpinned.every((action) => action.kind === "open_question"),
-    ).toBe(true);
+      findDuplicatePurchaseCandidates({
+        purchases: [bankLump, matchingItemized, unpinnedItemized],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
   });
 });
 

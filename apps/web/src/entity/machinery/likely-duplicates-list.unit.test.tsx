@@ -92,7 +92,6 @@ function makeFixture(
                 text: "Same name, ignoring punctuation and endings like LLC",
               },
             ],
-            aiNote: "Same street bakery under two statement names.",
             cause: null,
             isMergeAvailable: mergeable,
             createdAt: "2026-12-01T10:00:00.000Z",
@@ -140,7 +139,6 @@ function makeFixture(
                 text: "One name starts with the other",
               },
             ],
-            aiNote: null,
             cause: null,
             isMergeAvailable: false,
             createdAt: "2026-12-01T09:00:00.000Z",
@@ -190,7 +188,6 @@ function makeFixture(
                 text: "Same total, $32.50, on the same day",
               },
             ],
-            aiNote: null,
             cause: {
               entity: "vendor",
               questionId: ID_STORE,
@@ -255,7 +252,6 @@ function makeFixture(
                 text: "Two charges add up: $20 + $30 = $50",
               },
             ],
-            aiNote: null,
             cause: null,
             isMergeAvailable: mergeable,
             createdAt: "2026-12-01T11:00:00.000Z",
@@ -318,7 +314,7 @@ describe("LikelyDuplicatesListView", () => {
     expect(nestedRow?.getAttribute("data-duplicate-nested")).toBe("true");
     expect(
       within(storesTable).getByText(
-        "Same street bakery under two statement names.",
+        "Same name, ignoring punctuation and endings like LLC",
       ),
     ).toBeVisible();
 
@@ -764,12 +760,7 @@ describe("Work integration", () => {
     });
 
     const { unmount } = render(
-      <WorkPage
-        fromRetiredJobs={false}
-        tab="decide"
-        setTab={() => {}}
-        onStarted={() => {}}
-      />,
+      <WorkPage fromRetiredJobs={false} tab="decide" setTab={() => {}} />,
       { wrapper: harness.wrapper },
     );
 
@@ -855,12 +846,7 @@ describe("Work integration", () => {
     });
 
     render(
-      <WorkPage
-        fromRetiredJobs={false}
-        tab="decide"
-        setTab={() => {}}
-        onStarted={() => {}}
-      />,
+      <WorkPage fromRetiredJobs={false} tab="decide" setTab={() => {}} />,
       { wrapper: harness.wrapper },
     );
 

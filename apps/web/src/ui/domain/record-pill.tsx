@@ -12,8 +12,11 @@ import {
   useState,
 } from "react";
 
+import type { RecordPillFact } from "~/entity/components/record-pill-identity";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { Tooltip, TooltipContent } from "~/ui/primitives/tooltip";
+
+export type { RecordPillFact };
 
 type RecordPillWrap = "truncate" | "words";
 
@@ -93,12 +96,6 @@ export function useRecordPillSlots(): RecordPillSlots {
   if (dense) return { ...base, fact: false, oneLine: true, wrap: "truncate" };
   return { ...base, oneLine: wrap !== "words", wrap };
 }
-
-export type RecordPillFact = {
-  text: string;
-  /** Money that left the ledger's usual direction: a refund or a credit. */
-  negative?: boolean;
-};
 
 /**
  * Noninteractive identity shared by record links and selectable record rows.

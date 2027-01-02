@@ -288,19 +288,14 @@ async function reconcileDetectedDuplicates(
 
     if (existing.status === needsYouQuestionStatus.enum.open) {
       if (existingMeta) {
-        // Preserve any cached AI note only when the underlying evidence digest is unchanged.
-        const comparableNext =
-          existingMeta.digest === nextMeta.digest && existingMeta.aiNote
-            ? { ...nextMeta, aiNote: existingMeta.aiNote }
-            : nextMeta;
-        if (likelyDuplicateMetadataEqual(existingMeta, comparableNext)) {
+        if (likelyDuplicateMetadataEqual(existingMeta, nextMeta)) {
           unchanged += 1;
           continue;
         }
         updateWrites.push({
           kind: "update",
           rowId: existing.id,
-          meta: comparableNext,
+          meta: nextMeta,
         });
       } else {
         updateWrites.push({

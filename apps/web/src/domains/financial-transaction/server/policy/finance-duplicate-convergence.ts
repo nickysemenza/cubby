@@ -14,8 +14,6 @@ const ALERT_MINOR = 50_000n;
 const TWIN_WINDOW_DAYS = 1;
 /** A duplicate Purchase sits at most this many days from its settled twin. */
 export const PURCHASE_WINDOW_DAYS = 2;
-/** Purchases under `$50` are never surfaced as NeedsYou review questions. */
-export const DUPLICATE_PURCHASE_FLOOR_MINOR = 5_000n;
 
 type DuplicateUrgency = "alert" | "missing_fact";
 
@@ -309,22 +307,13 @@ export type PurchaseDuplicateCandidate = {
   nothingDue: boolean;
 };
 
-export type PurchaseDuplicateQuestion = {
-  kind: "open_question";
+export type PurchaseConvergenceAction = {
+  kind: "auto_merge";
   unallocated: PurchaseDuplicateCandidate;
   settled: PurchaseDuplicateCandidate;
+  reason: "same_order_id" | "unique_bank_lump";
   urgency: DuplicateUrgency;
 };
-
-export type PurchaseConvergenceAction =
-  | {
-      kind: "auto_merge";
-      unallocated: PurchaseDuplicateCandidate;
-      settled: PurchaseDuplicateCandidate;
-      reason: "same_order_id" | "unique_bank_lump";
-      urgency: DuplicateUrgency;
-    }
-  | PurchaseDuplicateQuestion;
 
 const GENERIC_VENDOR_WORDS =
   /\b(?:inc|llc|co|corp|corporation|home improvement|market|america)\b/gu;
@@ -374,7 +363,8 @@ function purchaseMatchStrength(
  * A strictly 1:1 unique same-vendor pair auto-merges when identity is
  * provable — either both carry the same normalized order id, or the settled
  * side is an id-less un-edited bank lump and the unallocated side is an
- * itemized order. Every other pair asks the member.
+ * itemized order. Non-provable pairs belong to the shared Likely duplicates
+ * detector rather than opening legacy `purchaseDuplicate` questions.
  */
 export function findDuplicatePurchaseCandidates(input: {
   purchases: readonly PurchaseDuplicateCandidate[];
@@ -477,18 +467,6 @@ export function findDuplicatePurchaseCandidates(input: {
         continue;
       }
     }
-
-    // Provable pairs auto-merge at any positive amount; only member-review
-    // questions stay gated by the $50 floor so small ambiguous charges never
-    // flood NeedsYou.
-    if (unallocated.statedTotalMinor < DUPLICATE_PURCHASE_FLOOR_MINOR) continue;
-
-    actions.push({
-      kind: "open_question",
-      unallocated,
-      settled: best.candidate,
-      urgency,
-    });
   }
   return actions;
 }

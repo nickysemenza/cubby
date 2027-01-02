@@ -127,6 +127,7 @@ import {
 import {
   dismissNeedsYouForRecord,
   dismissNeedsYouByDedupeKey,
+  dismissOpenNeedsYouByIds,
   upsertNeedsYouQuestion,
   purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
@@ -370,13 +371,19 @@ import {
   decision,
   decisionCurrentState,
 } from "~/server/db/tables/field-provenance";
-import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  needsYouQuestionStatus,
+  openListedPurchaseDuplicateForOrder,
+} from "~/server/db/tables/needs-you";
 import {
   currentWriteReceiptId,
   prepareSettlementFoldReceiptClosure,
   withWriteReceipt,
 } from "~/server/db/write-recorder";
-import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
+import {
+  loadDuplicateTypeRegistry,
+  loadReceiptProductAutoCreateHooks,
+} from "~/server/entity-kernel/plugins";
 import {
   resolveEntityIdentity,
   resolveEntityIdentityById,
@@ -395,6 +402,7 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { parseLikelyDuplicateMetadata } from "~/server/generic/duplicates/storage";
 import {
   findUnsettledOrdersWithBankDuplicatesDetailed,
   purchasePairKey,
@@ -2404,6 +2412,11 @@ async function allocateBankTransactionToPurchase(
     acknowledgeSettlementConflicts,
     shipmentProof,
   } = input;
+  if (isDelegatedSettlement(actor)) {
+    await assertDelegatedOrderHasNoOpenDuplicate(tx, targetPurchaseId, {
+      liveCheck: true,
+    });
+  }
   const committed = await commitSettlementAllocations(
     tx,
     [
@@ -3063,6 +3076,11 @@ async function reconcileExplicitPurchaseTarget(
       };
     }
 
+    if (isDelegatedSettlement(actor)) {
+      await assertDelegatedOrderHasNoOpenDuplicate(scopeTx, targetRow.id, {
+        liveCheck: true,
+      });
+    }
     const chargeName = (
       ft.merchant?.trim() ||
       ft.rawDescription?.trim() ||
@@ -4623,6 +4641,149 @@ function isDelegatedSettlement(actor: ActorContext) {
   return actor.agentId?.startsWith("pi:") === true && !!piPublicationCheck();
 }
 
+async function isStoredGroupedReviewStillActive(
+  row: { primaryEntityId: string; metadata: Record<string, unknown> | null },
+  distinctIdsFor: (purchaseId: string) => Promise<ReadonlySet<string>>,
+): Promise<boolean> {
+  const meta = row.metadata;
+  if (!meta || typeof meta !== "object") return true;
+  const candidatesRaw = meta.candidates;
+  if (!Array.isArray(candidatesRaw) || candidatesRaw.length === 0) return true;
+  const uuidByShortcode = new Map<string, string>();
+  const allCandidateIds: string[] = [];
+  for (const entry of candidatesRaw) {
+    if (
+      entry &&
+      typeof entry === "object" &&
+      typeof (entry as { id?: unknown }).id === "string"
+    ) {
+      const id = (entry as { id: string }).id;
+      allCandidateIds.push(id);
+      if (typeof (entry as { shortcode?: unknown }).shortcode === "string") {
+        uuidByShortcode.set((entry as { shortcode: string }).shortcode, id);
+      }
+    }
+  }
+  if (allCandidateIds.length === 0) return true;
+  const distinctFromOrder = await distinctIdsFor(row.primaryEntityId);
+  const isDistinctFromOrder = (donorId: string) =>
+    distinctFromOrder.has(donorId);
+  if (meta.subsetSearchOverflow === true) {
+    return allCandidateIds.some((donorId) => !isDistinctFromOrder(donorId));
+  }
+  const groupsRaw = meta.candidateGroups;
+  if (Array.isArray(groupsRaw) && groupsRaw.length > 0) {
+    return groupsRaw.some((group) => {
+      if (!group || typeof group !== "object") return true;
+      const lumps = (group as { lumps?: unknown }).lumps;
+      if (!Array.isArray(lumps) || lumps.length === 0) return true;
+      return lumps.every((lump) => {
+        if (
+          !lump ||
+          typeof lump !== "object" ||
+          typeof (lump as { purchaseId?: unknown }).purchaseId !== "string"
+        ) {
+          return true;
+        }
+        const donorId = uuidByShortcode.get(
+          (lump as { purchaseId: string }).purchaseId,
+        );
+        return donorId ? !isDistinctFromOrder(donorId) : true;
+      });
+    });
+  }
+  return allCandidateIds.some((donorId) => !isDistinctFromOrder(donorId));
+}
+
+async function isStoredPurchaseDuplicateStillActive(
+  row: {
+    clusterKey: string;
+    primaryEntityId: string;
+    metadata: Record<string, unknown> | null;
+  },
+  distinctIdsFor: (purchaseId: string) => Promise<ReadonlySet<string>>,
+): Promise<boolean> {
+  if (row.clusterKey !== "likelyDuplicates") {
+    return isStoredGroupedReviewStillActive(row, distinctIdsFor);
+  }
+  const meta = parseLikelyDuplicateMetadata(row.metadata);
+  if (!meta) return true;
+  if (meta.members.kind === "pair") {
+    const [a, b] = meta.members.memberIds;
+    return !(await distinctIdsFor(a)).has(b);
+  }
+  const { targetId, donorIds } = meta.members;
+  const distinctFromTarget = await distinctIdsFor(targetId);
+  return donorIds.every((donorId) => !distinctFromTarget.has(donorId));
+}
+
+/**
+ * Holds delegated charge linking when the target order already has a competing
+ * `proof` or `likely` Purchase duplicate (in the shared Likely duplicates list,
+ * via live detection before async refresh runs, or on an open grouped
+ * settlement review card). `possible` pairs and pairs marked `Different` do not
+ * hold automatic matching.
+ */
+async function assertDelegatedOrderHasNoOpenDuplicate(
+  tx: Database,
+  orderPurchaseId: string,
+  options: { liveCheck: boolean },
+): Promise<void> {
+  const openRows = await repositoryQueries(tx)
+    .select({
+      id: needsYouQuestion.id,
+      clusterKey: needsYouQuestion.clusterKey,
+      primaryEntityId: needsYouQuestion.primaryEntityId,
+      metadata: needsYouQuestion.metadata,
+    })
+    .from(needsYouQuestion)
+    .where(
+      or(
+        openListedPurchaseDuplicateForOrder(orderPurchaseId),
+        openGroupedReviewForOrder(orderPurchaseId),
+      ),
+    );
+  if (openRows.length > 0) {
+    const distinctCache = new Map<string, Promise<Set<string>>>();
+    const distinctIdsFor = (purchaseId: string) => {
+      let pending = distinctCache.get(purchaseId);
+      if (!pending) {
+        pending = loadDistinctPurchaseIds(tx, [`purchase:${purchaseId}`]);
+        distinctCache.set(purchaseId, pending);
+      }
+      return pending;
+    };
+    for (const row of openRows) {
+      if (await isStoredPurchaseDuplicateStillActive(row, distinctIdsFor)) {
+        throw createAppError(
+          "MACHINERY_DECISION_NOT_OFFERED",
+          "Review the competing payments before linking this charge.",
+        );
+      }
+    }
+  }
+  if (!options.liveCheck) return;
+  const purchaseEntry = (await loadDuplicateTypeRegistry()).get("purchase");
+  if (!purchaseEntry) return;
+  const orderId = parseEntityId("purchase", orderPurchaseId);
+  const live = await purchaseEntry.detector.detect(tx, {
+    kind: "ids",
+    ids: [orderId],
+  });
+  if (
+    live.results.some(
+      (candidate) =>
+        (candidate.rank === "proof" || candidate.rank === "likely") &&
+        candidate.memberIds.includes(orderId),
+    )
+  ) {
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Review the competing payments before linking this charge.",
+    );
+  }
+}
+
 // A bank allocation changes the remaining order balance. Recompute an open
 // review under the money lock so partial payments retain valid choices.
 export async function refreshAllocatedOrderReview(
@@ -4630,19 +4791,20 @@ export async function refreshAllocatedOrderReview(
   orderPurchaseId: string,
   directOnly = false,
 ) {
+  if (directOnly) {
+    // A Mail claim cannot decide which competing payments funded the order.
+    // Refuse inside the money transaction so the allocation rolls back too.
+    await assertDelegatedOrderHasNoOpenDuplicate(tx, orderPurchaseId, {
+      liveCheck: false,
+    });
+    return;
+  }
   const [open] = await repositoryQueries(tx)
     .select({ id: needsYouQuestion.id })
     .from(needsYouQuestion)
     .where(openGroupedReviewForOrder(orderPurchaseId))
     .limit(1);
   if (!open) return;
-  // A Mail claim cannot decide which competing payments funded the order.
-  // Refuse inside the money transaction so the allocation rolls back too.
-  if (directOnly)
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "Review the competing payments before linking this charge.",
-    );
   await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
 }
 
@@ -4690,22 +4852,7 @@ export async function dismissStaleGroupedDuplicateSettlementReviews(
       (row) => expectedKeyByOrder.get(row.primaryEntityId) !== row.dedupeKey,
     )
     .map((row) => row.id);
-  if (staleIds.length === 0) return 0;
-
-  const dismissed = await q
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.dismissed,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        inArray(needsYouQuestion.id, staleIds),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    )
-    .returning({ id: needsYouQuestion.id });
-  return dismissed.length;
+  return dismissOpenNeedsYouByIds(db, staleIds);
 }
 
 /**

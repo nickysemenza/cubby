@@ -17,7 +17,13 @@ import {
   matchesTags,
   rereadQueries,
   resyncOperationQueries,
+  workLedgerChangeScope,
 } from "./operation-cache";
+import {
+  isRankedWorkLedger,
+  isWorkLedgerQuery,
+  reconcileLoadedWorkLedger,
+} from "./work-ledger-cache";
 
 /**
  * A tab hidden at least this long reconnects on return: a long-idle socket can
@@ -68,6 +74,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let resync = false;
   let fullRing = false;
   let pending = new Set<Query>();
+  let pendingWorkIds = new Set<string>();
   /** Views of image work as a whole: reread at once, then at most once per interval. */
   const imageWork = new Set<Query>();
 
@@ -82,9 +89,17 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     reconciled: (query: Query) => boolean = () => false,
   ) {
     const urgency = databaseChangeUrgency(changes);
+    const workScope = workLedgerChangeScope(changes);
     for (const query of client.getQueryCache().getAll()) {
       const when = urgency(query);
-      if (!when || reconciled(query)) continue;
+      if (!when) continue;
+      const workIds = workScope(query);
+      if (workIds && isRankedWorkLedger(query)) {
+        for (const id of workIds) pendingWorkIds.add(id);
+        continue;
+      }
+      // Local invalidation only marks Work stale, so exact rings still read it.
+      if (reconciled(query) && !(workIds && isWorkLedgerQuery(query))) continue;
       if (when === "landing") {
         const recheck = () => {
           if (stopped || urgency(query) !== "now") return;
@@ -121,11 +136,13 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     const full = resync || fullRing;
     if (full) imageWork.clear();
     else takeDueImageWork();
-    if (!full && !pending.size) return;
+    if (!full && !pending.size && !pendingWorkIds.size) return;
     const queued = pending;
+    const workIds = pendingWorkIds;
     // This pass already covers what these were waiting for.
     for (const query of queued) imageWork.delete(query);
     pending = new Set();
+    pendingWorkIds = new Set();
     resync = false;
     fullRing = false;
     refreshing = true;
@@ -134,11 +151,23 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         await resyncOperationQueries(client);
         lastRecovery = Date.now();
       } else {
-        await rereadQueries(client, (query) => queued.has(query));
+        await Promise.all([
+          rereadQueries(client, (query) => queued.has(query)),
+          [...queued].some(isRankedWorkLedger)
+            ? undefined
+            : reconcileLoadedWorkLedger(client, workIds),
+        ]);
       }
     } finally {
       refreshing = false;
-      if (!stopped && (resync || fullRing || pending.size || imageWork.size))
+      if (
+        !stopped &&
+        (resync ||
+          fullRing ||
+          pending.size ||
+          pendingWorkIds.size ||
+          imageWork.size)
+      )
         requestRefresh();
     }
   }

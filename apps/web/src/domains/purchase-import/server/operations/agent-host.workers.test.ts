@@ -1522,7 +1522,7 @@ describe("coordinator idle settlement", () => {
     });
   });
 
-  it("serializes a concurrent follow-up prompt against terminal idle settlement and rejects with 409 without stranding", async () => {
+  it("serializes a concurrent structured reply against terminal idle settlement and rejects with 409 without stranding", async () => {
     const runId = crypto.randomUUID();
     const operationId = "mail-op-race-terminal";
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
@@ -1559,28 +1559,33 @@ describe("coordinator idle settlement", () => {
       await enteredReconcile.promise;
       const reachedGate = observeIdleSettlementGate(host);
 
-      let promptResolved = false;
-      const promptPromise = (async () => {
+      let replyResolved = false;
+      const replyPromise = (async () => {
         const response = await instance.fetch(
-          new Request("https://purchase-agent.internal/", {
+          new Request("https://purchase-agent.internal/signal", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ kind: "user", body: "Synthetic follow-up" }),
+            body: JSON.stringify({
+              signalKind: "browser_command",
+              taskId: "9",
+              key: "synthetic-terminal",
+              value: { approved: true },
+            }),
           }),
         );
-        promptResolved = true;
+        replyResolved = true;
         return response;
       })();
 
       await reachedGate;
-      expect(promptResolved).toBe(false);
+      expect(replyResolved).toBe(false);
       expect(wake).not.toHaveBeenCalled();
       expect(
-        (await state.storage.list({ prefix: "cubby_pending_prompt:" })).size,
+        (await state.storage.list({ prefix: "cubby_pending_signal:" })).size,
       ).toBe(0);
 
       releaseReconcile.resolve();
-      const [page, response] = await Promise.all([workPromise, promptPromise]);
+      const [page, response] = await Promise.all([workPromise, replyPromise]);
 
       expect(page).toEqual({ state: "idle" });
       expect(response.status).toBe(409);
@@ -1591,100 +1596,7 @@ describe("coordinator idle settlement", () => {
       expect(hasSettlementJob()).toBe(false);
       expect(await state.storage.getAlarm()).toBeNull();
       expect(
-        (await state.storage.list({ prefix: "cubby_pending_prompt:" })).size,
-      ).toBe(0);
-    });
-  });
-
-  it("admits and delivers a concurrent follow-up prompt when in-flight idle settlement does not terminate the Run", async () => {
-    const runId = crypto.randomUUID();
-    const operationId = "mail-op-race-retry";
-    const stub = env.PURCHASE_IMPORT_RUN.getByName(
-      importRunAgentIdentity(runId, "mail_import"),
-    );
-
-    await runInDurableObject(stub, async (instance, state) => {
-      const enteredReconcile = Promise.withResolvers<void>();
-      const releaseReconcile = Promise.withResolvers<void>();
-      const deliveredPrompts: Array<{
-        operationId: string | null;
-        body: unknown;
-      }> = [];
-      const reconcile = vi.fn<RunServices["reconcileSettledRun"]>(async () => {
-        enteredReconcile.resolve();
-        await releaseReconcile.promise;
-        throw new Error("transient outage");
-      });
-      const wake = vi.fn(async (): Promise<WakeOutcome> => "woken");
-
-      const { host, hasSettlementJob } = await mountTestSettlementHost(
-        state,
-        instance,
-        {
-          runId,
-          operationId,
-          reconcileSettledRun: reconcile,
-          pending: () => false,
-          wakeWaitingDispatch: wake,
-          onAgentFetch: async (request) => {
-            deliveredPrompts.push({
-              operationId: request.headers.get("x-cubby-operation"),
-              body: await request.json(),
-            });
-            return Response.json({ accepted: true });
-          },
-        },
-      );
-
-      const workPromise = instance.work(claim("claim-race-retry"));
-      await enteredReconcile.promise;
-      const reachedGate = observeIdleSettlementGate(host);
-
-      let promptResolved = false;
-      const promptPromise = (async () => {
-        const response = await instance.fetch(
-          new Request("https://purchase-agent.internal/", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ kind: "user", body: "Synthetic follow-up" }),
-          }),
-        );
-        promptResolved = true;
-        return response;
-      })();
-
-      await reachedGate;
-      expect(promptResolved).toBe(false);
-      expect(wake).not.toHaveBeenCalled();
-
-      releaseReconcile.resolve();
-      const [page, response] = await Promise.all([workPromise, promptPromise]);
-
-      expect(page).toEqual({ state: "idle" });
-      expect(response.status).toBe(202);
-      const accepted = (await response.json()) as { operationId: string };
-      expect(accepted.operationId).toMatch(/^prompt:/);
-      expect(wake).toHaveBeenCalledTimes(1);
-      expect(hasSettlementJob()).toBe(true);
-      expect(await state.storage.getAlarm()).not.toBeNull();
-      expect(
-        await state.storage.get<string>(
-          `cubby_pending_prompt:${accepted.operationId}`,
-        ),
-      ).toBe("Synthetic follow-up");
-
-      // Next work page drains and delivers the buffered prompt instead of stranding it.
-      reconcile.mockResolvedValue({ reconciled: true, status: "completed" });
-      const deliveryPage = await instance.work(claim("claim-deliver"));
-      expect(deliveryPage).toEqual({ state: "idle" });
-      expect(deliveredPrompts).toEqual([
-        {
-          operationId: accepted.operationId,
-          body: { kind: "user", body: "Synthetic follow-up" },
-        },
-      ]);
-      expect(
-        (await state.storage.list({ prefix: "cubby_pending_prompt:" })).size,
+        (await state.storage.list({ prefix: "cubby_pending_signal:" })).size,
       ).toBe(0);
     });
   });
@@ -1822,7 +1734,7 @@ describe("coordinator idle settlement", () => {
     });
   });
 
-  it("preserves buffered prompt, signal, and abort on a paused Run and returns 202 instead of 409", async () => {
+  it("rejects new instructions and still admits structured signals and abort on a paused Run", async () => {
     const runId = crypto.randomUUID();
     const operationId = "mail-op-paused";
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
@@ -1847,13 +1759,11 @@ describe("coordinator idle settlement", () => {
           body: JSON.stringify({ kind: "user", body: "Paused follow-up" }),
         }),
       );
-      expect(promptResponse.status).toBe(202);
-      const { operationId: promptOpId } = (await promptResponse.json()) as {
-        operationId: string;
-      };
+      expect(promptResponse.status).toBe(410);
+      expect(wake).not.toHaveBeenCalled();
       expect(
-        await state.storage.get<string>(`cubby_pending_prompt:${promptOpId}`),
-      ).toBe("Paused follow-up");
+        (await state.storage.list({ prefix: "cubby_pending_prompt:" })).size,
+      ).toBe(0);
 
       const signalPayload = {
         signalKind: "browser_command",

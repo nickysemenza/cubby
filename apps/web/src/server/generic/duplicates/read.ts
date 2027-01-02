@@ -50,8 +50,8 @@ const addIds = (
 
 /**
  * Set-based read for `duplicates.list`. Groups open rows by registered type
- * with declared display facts, central wording, optional AI note, and resolved
- * upstream cause references. Zero per-row queries and zero type-name branches.
+ * with declared display facts, central wording, and resolved upstream cause
+ * references. Zero per-row queries and zero type-name branches.
  */
 export async function readLikelyDuplicatesList(
   db: Database,
@@ -279,7 +279,6 @@ export async function readLikelyDuplicatesList(
         weight: item.weight,
         text: formatStoredDuplicateEvidence(item),
       })),
-      aiNote: row.meta.aiNote ?? null,
       cause,
       isMergeAvailable: entry.isMergeAvailable,
       createdAt: row.createdAt.toISOString(),

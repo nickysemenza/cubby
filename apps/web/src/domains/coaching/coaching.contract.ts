@@ -44,7 +44,6 @@ const COACHING_INVALIDATES = ["meal"] as const;
  * operations.
  *
  * UI operations stay `exposure: "view"` (web + native Swift typed methods) and
- * `piRisk: "never"`. MCP capabilities expose read-only coaching/history
  * queries and owner-only historical batch replay.
  */
 export const coachingContract = defineContract(
@@ -55,7 +54,6 @@ export const coachingContract = defineContract(
         method: "coachingOverview",
         doc: "Load a member's strong-read coaching overview, trend series, active targets, uncertain days, and pending check-in.",
       },
-      piRisk: "never",
       input: getCoachingOverviewInputSchema,
       output: coachingOverviewOutSchema,
       cache: COACHING_QUERY_CACHE,
@@ -65,7 +63,6 @@ export const coachingContract = defineContract(
         method: "coachingProgram",
         doc: "Load a member's active coaching program and optional version history.",
       },
-      piRisk: "never",
       input: getCoachingProgramInputSchema,
       output: getCoachingProgramOutSchema,
       cache: COACHING_QUERY_CACHE,
@@ -76,7 +73,6 @@ export const coachingContract = defineContract(
         doc: "Create or update the signed-in owner's coaching goal, macro targets, weekday/weekend distribution, and cutover date.",
       },
       note: "Owner-only coaching goal and macro distribution settings; never writable by agents",
-      piRisk: "never",
       input: saveCoachingProgramInputSchema,
       output: saveCoachingProgramOutSchema,
       invalidates: COACHING_INVALIDATES,
@@ -86,7 +82,6 @@ export const coachingContract = defineContract(
         method: "coachingDayReviews",
         doc: "List inferred day completeness and owner review overrides across a date range.",
       },
-      piRisk: "never",
       input: listCoachingDayReviewsInputSchema,
       output: listCoachingDayReviewsOutSchema,
       cache: COACHING_QUERY_CACHE,
@@ -97,7 +92,6 @@ export const coachingContract = defineContract(
         doc: "Record the signed-in owner's day completeness status (complete, partial, fasting, or untracked) and recompute causal history.",
       },
       note: "Owner-only day completeness classification; never writable by agents",
-      piRisk: "never",
       input: saveCoachingDayReviewInputSchema,
       output: saveCoachingDayReviewOutSchema,
       invalidates: COACHING_INVALIDATES,
@@ -108,7 +102,6 @@ export const coachingContract = defineContract(
         doc: "Remove an explicit day completeness override and return the day to inferred completeness.",
       },
       note: "Owner-only revert of a day completeness override; never writable by agents",
-      piRisk: "never",
       input: clearCoachingDayReviewInputSchema,
       output: clearCoachingDayReviewOutSchema,
       invalidates: COACHING_INVALIDATES,
@@ -118,7 +111,6 @@ export const coachingContract = defineContract(
         method: "previewCoachingCheckIn",
         doc: "Preview an explained weekly check-in proposal and uncertain days up to the requested check-in date without lookahead.",
       },
-      piRisk: "never",
       input: previewCoachingCheckInInputSchema,
       output: coachingCheckInPreviewOutSchema,
       cache: COACHING_QUERY_CACHE,
@@ -129,13 +121,11 @@ export const coachingContract = defineContract(
         doc: "Accept, edit, or skip a weekly check-in proposal as the member who owns the coaching profile.",
       },
       note: "Owner-only weekly check-in target decision; never writable by agents",
-      piRisk: "never",
       input: decideCoachingCheckInInputSchema,
       output: coachingCheckInOutSchema,
       invalidates: COACHING_INVALIDATES,
     }),
     listCheckIns: query({
-      piRisk: "never",
       input: listCoachingCheckInsInputSchema,
       output: listCoachingCheckInsOutSchema,
       cache: COACHING_QUERY_CACHE,
@@ -146,7 +136,6 @@ export const coachingContract = defineContract(
         doc: "Deterministically rebuild cached causal coaching trend and expenditure rows without altering accepted check-in targets.",
       },
       note: "Owner-only manual recompute of cached coaching projections; never writable by agents",
-      piRisk: "never",
       input: recomputeCoachingInputSchema,
       output: recomputeCoachingOutSchema,
       invalidates: COACHING_INVALIDATES,
@@ -155,7 +144,6 @@ export const coachingContract = defineContract(
     // MCP capabilities: member-accessible coaching reads and owner-only history batches.
     readSummary: query({
       exposure: "capability",
-      piRisk: "never",
       description:
         "Read-only coaching summary for one member: active program, accepted targets, causal trend weight and adaptive expenditure with uncertainty and hold status, separate imported benchmarks, and recent check-ins.",
       input: readCoachingSummaryInputSchema,
@@ -164,7 +152,6 @@ export const coachingContract = defineContract(
     }),
     readHistory: query({
       exposure: "capability",
-      piRisk: "never",
       description:
         "Read-only listing of historical nutrition intake, food entries, body measurements, target snapshots, and imported trend or expenditure benchmarks for one member, keyed by natural (recordKind, source, externalKey) provenance.",
       input: readCoachingHistoryInputSchema,
@@ -173,7 +160,6 @@ export const coachingContract = defineContract(
     }),
     upsertHistoryBatch: mutation({
       exposure: "capability",
-      piRisk: "never",
       description:
         "Owner-only idempotent batch upsert for historical daily intake, granular food entries, body measurements, target snapshots, and imported trend/expenditure benchmarks. Supports dryRun previews, exact batchKey replay, in-place corrections by (recordKind, source, externalKey), tombstone protection against stale resends, exclusion of Health dietary mirrors, and deterministic recomputation without modifying accepted check-in targets. Returns opaque counts only.",
       input: upsertCoachingHistoryBatchInputSchema,
@@ -182,7 +168,6 @@ export const coachingContract = defineContract(
     }),
     deleteHistoryBatch: mutation({
       exposure: "capability",
-      piRisk: "never",
       destructive: true,
       description:
         "Owner-only idempotent batch tombstone deletion for historical coaching records by explicit (recordKind, externalKey) list or (source, date range). Preserves deletion identities so stale resends cannot resurrect deleted rows, and recomputes affected coaching days without changing accepted targets. Supports dryRun previews and returns opaque counts only.",

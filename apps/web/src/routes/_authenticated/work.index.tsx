@@ -1,10 +1,12 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { needsYouDomainSchema } from "@cubby/schemas/needs-you";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { WorkRoutePage } from "#web/route-page/activity/ui/pages/work-route-pages";
+import { workAllRecordsSearchFields } from "~/domains/activity/ui/work-all-records-model";
 import { workDecisionsQuery } from "~/domains/activity/ui/work-decisions-query";
 import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
@@ -27,6 +29,25 @@ export const Route = createFileRoute("/_authenticated/work/")({
       .optional()
       .catch(undefined),
     resource: z.string().min(1).max(120).optional().catch(undefined),
+    entity: entitySchema.optional().catch(undefined),
+    sort: z
+      .enum([
+        "rank",
+        "work",
+        "source",
+        "score",
+        "gain",
+        "waiting",
+        "amount",
+        "next",
+      ])
+      .optional()
+      .catch(undefined),
+    descending: z.boolean().optional().catch(undefined),
+    knownGain: z.boolean().optional().catch(undefined),
+    group: z.boolean().optional().catch(undefined),
+    possible: z.boolean().optional().catch(undefined),
+    item: z.string().max(240).optional().catch(undefined),
     piRecord: z
       .string()
       .max(40)
@@ -35,7 +56,7 @@ export const Route = createFileRoute("/_authenticated/work/")({
       .catch(undefined),
     piRun: runShortcode.optional().catch(undefined),
     tab: z
-      .enum(["decide", "laptop", "engineering"])
+      .enum(["records", "decide", "laptop", "engineering"])
       .optional()
       .catch(undefined),
     /** Filter Needs you (and its group detail) to one entity domain. */
@@ -47,7 +68,18 @@ export const Route = createFileRoute("/_authenticated/work/")({
     from: z.literal("jobs").optional().catch(undefined),
     /** Deep-linked Impact Ledger item key on the Engineering tab. */
     focus: z.string().max(200).optional().catch(undefined),
+    ...workAllRecordsSearchFields,
   }),
+  beforeLoad: ({ search }) => {
+    if (search.tab === "laptop" || search.tab === "engineering") {
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect control flow
+      throw redirect({
+        to: "/system/background",
+        search: { view: "retailers", retailerLane: search.tab },
+        replace: true,
+      });
+    }
+  },
   loaderDeps: ({ search }) => ({
     cluster: search.cluster,
     question: search.question,

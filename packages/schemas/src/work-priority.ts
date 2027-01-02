@@ -50,6 +50,8 @@ export type WorkPriority = z.infer<typeof workPriority>;
 
 const workPriorityIntent = z.enum(["boost", "undo", "dismiss"]);
 
+export const WORK_PRIORITY_BOOST_REASON = "Moved up";
+
 /**
  * Plain strict object with no schema-level refinements so MCP member-action
  * publication (`publishMemberAction` calling `.omit(...)`) works cleanly.
@@ -58,7 +60,7 @@ export const workPriorityInput = z.strictObject({
   id: workOutcomeId,
   check: workOutcomeCheck,
   intent: workPriorityIntent,
-  reason: z.string().trim().min(1).max(280),
+  reason: z.string().trim().min(1).max(280).optional(),
   revision: z.string().min(1).max(128).nullable(),
 });
 export type WorkPriorityInput = z.input<typeof workPriorityInput>;

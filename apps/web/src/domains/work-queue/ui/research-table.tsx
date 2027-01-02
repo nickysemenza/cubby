@@ -7,10 +7,12 @@ import {
 import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import type { WorkResearchRow } from "@cubby/schemas/work-queue";
+import { useMutation } from "@tanstack/react-query";
 import { Fragment, useId, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { StateBadge } from "~/ui/domain/state-badge";
@@ -50,9 +52,9 @@ const automaticState = {
 
 const deviceId = z.uuid();
 
-export type ResearchActionRequest = ProductResearchActionInput;
+type ResearchActionRequest = ProductResearchActionInput;
 
-export type ResearchActionState =
+type ResearchActionState =
   | {
       status: "pending";
       rowId: string;
@@ -83,7 +85,7 @@ function actionable(row: WorkResearchRow) {
   });
 }
 
-export function handoffGroup(row: WorkResearchRow) {
+function handoffGroup(row: WorkResearchRow) {
   const handoff = row.handoff;
   const host = handoff && normalizeBrowserDomain(handoff.host);
   return host && handoff ? JSON.stringify([host, handoff.accountId]) : null;
@@ -136,7 +138,46 @@ function Evidence({
   );
 }
 
-function ResearchActions({
+export function useResearchActions() {
+  const researchAction = useMutation(
+    workQueue.researchAction.mutationOptions(),
+  );
+  const [settlement, setSettlement] = useState<ResearchActionState | null>(
+    null,
+  );
+  async function requestAction(
+    row: WorkResearchRow,
+    request: ResearchActionRequest,
+  ) {
+    if (researchAction.isPending) return;
+    const context = { rowId: row.id, group: handoffGroup(row) };
+    setSettlement({ ...context, status: "pending", action: request.action });
+    try {
+      const result = await researchAction.mutateAsync(request);
+      if (!result.accepted) {
+        setSettlement({
+          ...context,
+          status: "error",
+          error: new Error(
+            "This action is no longer available. Check the current next step.",
+          ),
+        });
+      } else {
+        setSettlement({
+          ...context,
+          status: "accepted",
+          action: request.action,
+        });
+      }
+    } catch (error) {
+      setSettlement({ ...context, status: "error", error });
+    }
+  }
+
+  return { settlement, requestAction };
+}
+
+export function ResearchActions({
   row,
   actionState,
   onAction,

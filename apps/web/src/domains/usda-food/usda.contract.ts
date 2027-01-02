@@ -43,7 +43,7 @@ export const usdaFoodContract = defineContract(
       note: "Native browse with linked-product filters; agents search with product_enrichment_read.search",
       input: usdaListInput,
       output: usdaFoodListOut,
-      cache: { tags: [["usda-food"]] },
+      cache: { tags: [["usda-food"], ["product"]] },
     }),
     detail: query({
       native: true,
@@ -51,7 +51,7 @@ export const usdaFoodContract = defineContract(
       exposure: "view",
       input: usdaFoodIdInput,
       output: foodSummaryWithLinkedProducts.nullable(),
-      cache: { tags: [["usda-food"]] },
+      cache: { tags: [["usda-food"], ["product"]] },
     }),
     // AI and externally hydrated food reads own authoritative database helpers.
     alternateId: query({
@@ -59,7 +59,7 @@ export const usdaFoodContract = defineContract(
       note: "UPC and NDB lookups; an FDC id goes through product_enrichment_read.by_fdc_id",
       input: usdaFoodLookupInput,
       output: foodSummaryWithLinkedProducts.nullable(),
-      cache: { tags: [["usda-food"]] },
+      cache: { tags: [["usda-food"], ["product"]] },
     }),
     /** Relevance-ranked FoodData Central search. */
     search: query({

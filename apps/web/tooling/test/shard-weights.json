@@ -84,7 +84,6 @@
   "src/domains/meal/server/repo/decision-totals.integration.test.ts": 0.81,
   "src/domains/meal/server/repo/meal-food-entry-lifecycle.integration.test.ts": 1.01,
   "src/domains/meal/server/repo/recipe-product-choice.integration.test.ts": 0.74,
-  "src/domains/member-pi/server/service/session.integration.test.ts": 5.32,
   "src/domains/message-intake/server/operations/ingest-message.integration.test.ts": 5.03,
   "src/domains/observability/server/repo/household.integration.test.ts": 2.71,
   "src/domains/observability/server/repo/overview.integration.test.ts": 1.71,

@@ -89,7 +89,7 @@ Each row needs an independent live receipt for the relevant released path. **Loc
 | J2  | Split delivery, reused tracking, missing parcel contents, return, cancelled order and later refund                                                       | Open · per-parcel quantities, carrier milestones through delivery, no resurrection, no mistaken allocation, reversal and drift scan                                                             |
 | J3  | Familiar and unseen authenticated histories, multi-page lists, document, image and changed layout                                                        | Open · [homepage](#homepage-navigation-and-run-history) local. Verify generic read-only navigation without site wiring, no false terminal miss, account mismatch refusal and challenge recovery |
 | J4  | Multiple devices, takeover, revoked grant, offline wake, interrupted script, lost acknowledgement and stale answer                                       | Open · [URL checks](#member-url-checks) local. Verify claimant, concurrency, durable resume, member isolation and no repeat effects                                                             |
-| J5  | Mail, photo, private browser, Member Pi, direct member portal and scheduled work                                                                         | Local · bounded read test below. Still prove shared scoped MCP discovery, typed actions, nested traces and real dispatch on each surface                                                        |
+| J5  | Mail, photo, private browser, connected MCP, direct member portal and scheduled work                                                                     | Local · bounded read test below. Still prove shared scoped MCP discovery, typed actions, nested traces and real dispatch on each surface                                                        |
 | J6  | Every applicable incomplete entity and missing expected event appears in Work                                                                            | Open · all pages, counts, priorities, owners, silent sources, no private signals through filters, no duplicate questions                                                                        |
 | J7  | Found, explicitly absent, exempt, unresolved, waiting and conflicting evidence                                                                           | Open · a failed search never closes a gap. Record evidence, scope and expiry. Reopen on contradiction.                                                                                          |
 | J8  | Reconcile now from Vendor, Vendor Account, Purchase, Work, Capture and MCP                                                                               | Open · [date fence](#member-url-checks) local. Verify both modes, inclusive dates, join/retry, progress, grouped exceptions and saved edits                                                     |
@@ -676,7 +676,7 @@ Pi 1.10 opens and that a new Mail Run settles.
 
 ### Sol 6.2, Sonnet 5.6 and tool names in traces · J3, J5
 
-The `quality` tier, which runs photo inventory and Member Pi, moves from Sol 6.1
+The `quality` tier, which runs photo inventory, moves from Sol 6.1
 to 6.2 at the same price. Claude credit now answers the `standard` and
 `quality` tiers with Sonnet 5.6. It has Sonnet 5.5's price and request settings
 in Pi's catalog. No live replay compared either upgrade, so accuracy and latency

@@ -199,7 +199,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(openedMeta?.evidence.map((item) => item.code)).toEqual([
       "store_same_normalized_name",
     ]);
-    expect(openedMeta?.aiNote).toBeNull();
+    expect(openedMeta).not.toHaveProperty("aiNote");
     const firstUpdatedAt = openedRow!.updatedAt.getTime();
 
     // 2. Re-running with nothing changed writes nothing (`updatedAt` untouched).
@@ -484,7 +484,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(storeGroup.rows[0]!.rank).toBe("likely");
     expect(storeGroup.rows[0]!.isMergeAvailable).toBe(true);
     expect(storeGroup.rows[0]!.defaultKeepId).toBe(likelyA.shortcode);
-    expect(storeGroup.rows[0]!.aiNote).toBeNull();
+    expect(storeGroup.rows[0]).not.toHaveProperty("aiNote");
     expect(storeGroup.rows[0]!.evidence[0]!.text).toBe(
       "Same name, ignoring punctuation and endings like LLC",
     );
@@ -1557,7 +1557,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       .where(eq(needsYouQuestion.id, rowDiff.id));
     expect(diffQ?.status).toBe("open");
 
-    // A void charge fails verification -> refused, not folded as an ordinary booking.
+    // A void charge no longer counts as a live bank match -> refused as stale evidence, not folded.
     const setSameBankStatus = (status: "posted" | "void") =>
       getDb(ctx.db)
         .update(financialTransaction)
@@ -1570,7 +1570,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       rows: [{ questionId: rowSame.id, keepId: sameOrder.shortcode }],
     });
     expect(voidRes.merged).toEqual([]);
-    expect(voidRes.skipped[0]?.reason).toBe("merge_failed");
+    expect(voidRes.skipped[0]?.reason).toBe("stale_evidence");
     await setSameBankStatus("posted");
 
     // A) Single same-store placeholder -> merges to $45 spend and $45 allocated, preserves confirmsMerchant, undoable.
@@ -1678,5 +1678,181 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
         batchBank.shortcode,
       ]),
     ).toBeUndefined();
+  });
+
+  it("reads legacy duplicateList metadata carrying aiNote without failing, refuses bulk keepSeparate on possible rows, and promotes/demotes a pair as order-number evidence changes", async () => {
+    const { party, actor } = await createMemberContext();
+    const activePurchaseType = { ...purchaseDuplicateType, active: true };
+    const registry = createDuplicateTypeRegistry([
+      activeVendorType,
+      activePurchaseType,
+    ]);
+
+    const storeA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Cedar Roasters",
+    });
+    const storeB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Maple Clearinghouse",
+    });
+    const likelyStoreA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Harbor Books",
+    });
+    const likelyStoreB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Harbor Books LLC",
+    });
+    const account = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Everyday Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+
+    // Cross-store exact amount 3 days apart -> weak (`possible`), below $50 floor too.
+    const unpaidOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeA.id,
+      date: "2026-07-01",
+      statedTotal: 2_450n,
+      purchaserOverrideId: party.id,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: unpaidOrder.id,
+      name: "Synthetic beans",
+      cost: 2_450n,
+      date: "2026-07-01",
+      costType: "materials",
+      trade: "other",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      future: false,
+    });
+    const bankCharge = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeB.id,
+      date: "2026-07-04",
+      statedTotal: 2_450n,
+      purchaserOverrideId: party.id,
+    });
+    const tx = await insertFieldsFixture(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 2_450n,
+      transactionDate: "2026-07-04",
+      postedDate: "2026-07-04",
+      merchant: storeB.name,
+      proofTier: "proven",
+    });
+    await getDb(ctx.db).insert(financialTransactionAllocation).values({
+      transactionId: tx.id,
+      purchaseId: bankCharge.id,
+      amountMinor: 2_450n,
+    });
+
+    await sweepDuplicateTypePage(ctx.db, activeVendorType);
+    await sweepDuplicateTypePage(ctx.db, activePurchaseType);
+
+    // 1. Simulate legacy stored `aiNote: null` on the open vendor row; read must still succeed and omit `aiNote`.
+    const vendorKey = likelyDuplicateDedupeKey(
+      canonicalPairKey("vendor", likelyStoreA.id, likelyStoreB.id),
+    );
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({
+        metadata: sql`jsonb_set(${needsYouQuestion.metadata}, '{duplicateList,aiNote}', 'null'::jsonb)`,
+      })
+      .where(eq(needsYouQuestion.dedupeKey, vendorKey));
+
+    const initialList = await readLikelyDuplicatesList(ctx.db, registry);
+    const vendorGroup = initialList.groups.find((g) => g.entity === "vendor")!;
+    const purchaseGroup = initialList.groups.find(
+      (g) => g.entity === "purchase",
+    )!;
+    expect(vendorGroup.rows).toHaveLength(1);
+    expect(vendorGroup.rows[0]).not.toHaveProperty("aiNote");
+    expect(purchaseGroup.rows).toHaveLength(0);
+    expect(purchaseGroup.possibleRows).toHaveLength(1);
+    expect(purchaseGroup.possibleRows[0]).not.toHaveProperty("aiNote");
+
+    // Queue counts exclude the `possible` Purchase pair.
+    const countsBefore = await countOpenNeedsYouQuestions(
+      ctx.db,
+      party.id,
+      null,
+      true,
+    );
+    expect(countsBefore.totalCount).toBe(1);
+
+    // 2. Bulk keepSeparate refuses the `possible` row while applying the `likely` row.
+    const bulkKeep = await keepSeparateDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      {
+        questionIds: [
+          vendorGroup.rows[0]!.id,
+          purchaseGroup.possibleRows[0]!.id,
+        ],
+      },
+    );
+    expect(bulkKeep.appliedIds).toEqual([vendorGroup.rows[0]!.id]);
+    expect(bulkKeep.skipped).toEqual([
+      expect.objectContaining({
+        questionId: purchaseGroup.possibleRows[0]!.id,
+        reason: "bulk_possible_refused",
+      }),
+    ]);
+
+    // 3. Adding a shared order number promotes the Purchase pair into the queue and counts.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: "SYNTH-PROMOTE-1" })
+      .where(inArray(purchase.id, [unpaidOrder.id, bankCharge.id]));
+    await sweepDuplicateTypePage(ctx.db, activePurchaseType);
+
+    const promotedList = await readLikelyDuplicatesList(ctx.db, registry, {
+      entity: "purchase",
+    });
+    expect(promotedList.totalCount).toBe(1);
+    expect(promotedList.possibleCount).toBe(0);
+    expect(
+      (await countOpenNeedsYouQuestions(ctx.db, party.id, null, true))
+        .totalCount,
+    ).toBe(1);
+
+    // 4. Removing the order number demotes the pair back to `possible` and out of queue counts.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: null })
+      .where(inArray(purchase.id, [unpaidOrder.id, bankCharge.id]));
+    await sweepDuplicateTypePage(ctx.db, activePurchaseType);
+
+    const demotedList = await readLikelyDuplicatesList(ctx.db, registry, {
+      entity: "purchase",
+    });
+    expect(demotedList.totalCount).toBe(0);
+    expect(demotedList.possibleCount).toBe(1);
+    expect(
+      (await countOpenNeedsYouQuestions(ctx.db, party.id, null, true))
+        .totalCount,
+    ).toBe(0);
+
+    // 5. Single-row keepSeparate on the `possible` pair succeeds and keeps it out on re-sweep.
+    const singleKeep = await keepSeparateDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      {
+        questionIds: [demotedList.groups[0]!.possibleRows[0]!.id],
+      },
+    );
+    expect(singleKeep.appliedIds).toHaveLength(1);
+    expect(singleKeep.skipped).toEqual([]);
+    await sweepDuplicateTypePage(ctx.db, activePurchaseType);
+    const afterKeep = await readLikelyDuplicatesList(ctx.db, registry, {
+      entity: "purchase",
+    });
+    expect(afterKeep.totalCount).toBe(0);
+    expect(afterKeep.possibleCount).toBe(0);
   });
 });

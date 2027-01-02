@@ -30,6 +30,29 @@ const lexicalCandidateRowSchema = searchCandidateRowSchema
   .omit({ matchKind: true, matchReason: true })
   .extend({ tier: z.number() });
 
+const lexicalCountRowSchema = z.object({ total: z.coerce.number().int() });
+
+/** Count every indexed lexical match for pagination without an arbitrary cap. */
+export async function countLexicalSearchCandidates(
+  db: Database,
+  input: Pick<ServiceSearchQueryInput, "query" | "entityKinds">,
+): Promise<number> {
+  const query = parseLexicalQuery(input.query);
+  const entityKinds = searchEntityScope(input);
+  if (!query || entityKinds.length === 0) return 0;
+  const rows = await executeSearchDocumentSql(
+    db,
+    lexicalCountRowSchema,
+    sql`
+      WITH ${lexicalCandidatesSql(query, entityKinds, undefined)}
+      SELECT count(*)::int AS total
+      FROM scored
+      JOIN "Entity" e ON e."id" = scored."entityId"
+    `,
+  );
+  return rows[0]?.total ?? 0;
+}
+
 /** One indexed lexical candidate query; rank before applying the caller limit. */
 export async function findLexicalSearchCandidates(
   db: Database,

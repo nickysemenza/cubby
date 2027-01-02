@@ -66,6 +66,7 @@ export async function keepSeparateDuplicates(
   const { openNeedsYouInScope, answerNeedsYouQuestion } =
     await loadQuestionHooks();
   const requestedIds = [...new Set(input.questionIds)];
+  const isBulk = requestedIds.length > 1;
 
   const result = await withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
@@ -157,6 +158,15 @@ export async function keepSeparateDuplicates(
           questionId,
           reason: "unsupported",
           detail: "Row does not offer a supported keep-separate action.",
+        });
+        continue;
+      }
+
+      if (isBulk && validated.meta.rank === "possible") {
+        skipped.push({
+          questionId,
+          reason: "bulk_possible_refused",
+          detail: "Possible matches can only be answered one at a time.",
         });
         continue;
       }

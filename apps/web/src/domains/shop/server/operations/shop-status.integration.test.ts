@@ -20,6 +20,7 @@ import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { shopHandlers } from "./shop.server";
+import { setShopSourcePause, shopSourcePauseReview } from "./source-pause";
 import { startShopSync } from "./sync";
 
 const ctx = withTestDb();
@@ -586,5 +587,72 @@ it("creates a Shop backfill Run owned by the target member when started cross-me
       ok: true,
       data: { syncHealth: { backfill: { run: started.data.run } } },
     });
+  });
+});
+
+it("reviews new Shop scans, preserves admitted retries, and resumes on the next sweep", async () => {
+  const { db, alphaParty, betaParty } = await createMemberPair(
+    "synthetic-shop-pause",
+  );
+  const context = requireActor(
+    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+  );
+  const account = stub("synthetic-shop@example.test", 0, 0, 0);
+  const env = fromPartial<Env>({
+    EXTERNAL_ACCOUNT: { getByName: () => account },
+  });
+  await withCfEnv(env, async () => {
+    const input = {};
+    const first = await shopSourcePauseReview(context, input);
+    const admitted = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      alphaParty.id,
+      "incremental",
+      true,
+    );
+    const retryAt = "2027-02-01T12:00:00.000Z";
+    const progress = { attempt: 1, waitingUntil: retryAt };
+    await db
+      .update(runTable)
+      .set({ progress })
+      .where(eq(runTable.id, admitted!));
+
+    const pause = (revision: string) =>
+      setShopSourcePause(context, {
+        intent: "pause",
+        revision,
+        reason: "Review scheduled import",
+      });
+    await expect(pause(first.revision)).rejects.toThrow(/refresh the review/i);
+    const review = await shopSourcePauseReview(context, input);
+    expect(review.scans).toContainEqual(expect.objectContaining({ retryAt }));
+    const paused = await pause(review.revision);
+    expect(paused.paused).toBe(true);
+    await expect(
+      startShopSync(ctx.db, ctx.actor, alphaParty.id, "tracking", true),
+    ).resolves.toBeNull();
+    await expect(
+      startShopSync(ctx.db, ctx.actor, betaParty.id, "tracking", true),
+    ).resolves.not.toBeNull();
+    expect(
+      await db
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, admitted!)),
+    ).toEqual([{ progress }]);
+
+    // Sync now is the pre-existing manual recovery path, including after a rollback.
+    await expect(
+      startShopSync(ctx.db, ctx.actor, alphaParty.id, "incremental"),
+    ).resolves.toBe(admitted);
+    const resumed = await setShopSourcePause(context, {
+      intent: "resume",
+      revision: paused.revision,
+    });
+    expect(resumed.paused).toBe(false);
+    await expect(
+      startShopSync(ctx.db, ctx.actor, alphaParty.id, "tracking", true),
+    ).resolves.not.toBeNull();
   });
 });

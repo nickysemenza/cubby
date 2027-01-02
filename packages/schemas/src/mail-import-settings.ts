@@ -17,6 +17,10 @@ const mailSourceChange = z.discriminatedUnion("intent", [
   z.strictObject({
     intent: z.literal("pause"),
     revision: mailControlRevision.nullable(),
+    reviewRevision: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
     reason: pauseReason,
   }),
   z.strictObject({ intent: z.literal("undo"), revision: mailControlRevision }),

@@ -1,5 +1,6 @@
 import { testShortcode } from "@cubby/schemas/testing";
 import { workLedgerRow } from "@cubby/schemas/work-ledger";
+import { WORK_PRIORITY_BOOST_REASON } from "@cubby/schemas/work-priority";
 import {
   fireEvent,
   render,
@@ -137,11 +138,15 @@ function mount(
         priorityInputs.push(input);
         const { intent, reason } = input as {
           intent: string;
-          reason: string;
+          reason?: string;
         };
         priority =
           intent === "boost"
-            ? { mode: "boost", reason, revision: "revision-2" }
+            ? {
+                mode: "boost",
+                reason: reason ?? WORK_PRIORITY_BOOST_REASON,
+                revision: "revision-2",
+              }
             : null;
         return { ok: true, data: { priority } };
       }
@@ -289,20 +294,23 @@ it("uses the scoped reason for the selected check even when ranked rows include 
   ).toHaveLength(1);
 });
 
-it("keeps legacy member links in Decide and opens the ranked ledger by default", () => {
+it("keeps legacy member links in the queue and identifies All records", () => {
   expect(hubRowVisibility("/work")).toBe("always");
-  expect(hubTabForPath("/work")?.tab.label).toBe("Ledger");
-  expect(hubTabForPath("/work", { record: scopedId })?.tab.label).toBe(
-    "Ledger",
+  expect(hubTabForPath("/work", { tab: "records" })?.tab.label).toBe(
+    "All records",
   );
   for (const search of [
+    {},
+    { record: scopedId },
     { tab: "decide" },
     { domain: "finance" },
     { question: "question" },
     { cluster: "duplicates" },
     { piRecord: scopedId },
   ]) {
-    expect(hubTabForPath("/work", search)?.tab.label).toBe("Decide");
+    expect(hubTabForPath("/work", search)?.tab.label).toBe(
+      "Tasks and decisions",
+    );
   }
 });
 
@@ -338,10 +346,13 @@ it("pages member decisions in the ledger with their selected details", async () 
   );
   const casebook = screen.getByRole("complementary", { name: "Casebook" });
   expect(
-    within(casebook).getByRole("heading", { name: "Confirm the lamp label" }),
+    within(casebook).getByRole("heading", {
+      name: "Confirm the lamp label",
+      level: 2,
+    }),
   ).toBeVisible();
   expect(
-    within(casebook).getByRole("link", { name: "Classify this lamp" }),
+    within(casebook).getByRole("button", { name: "Confirm" }),
   ).toBeVisible();
   expect(
     screen.queryByRole("button", { name: "Load more decisions" }),
@@ -357,6 +368,9 @@ it("offers dismissal for inherited priority using its revision", async () => {
       revision: "inherited:original-revision",
     },
   );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Synthetic lamp/ }),
+  );
   const casebook = screen.getByRole("complementary", { name: "Casebook" });
   expect(await within(casebook).findByText("Inherited boost")).toBeVisible();
   expect(
@@ -371,7 +385,6 @@ it("offers dismissal for inherited priority using its revision", async () => {
       check,
       intent: "dismiss",
       revision: "inherited:original-revision",
-      reason: "Dismiss priority change",
     }),
   );
 });
@@ -461,6 +474,9 @@ it("retains an unavailable priority until the deep-linked row returns with a suc
 
 it("keeps a human check ineligible for move up", async () => {
   mount({}, null, "human");
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Synthetic lamp/ }),
+  );
   const casebook = screen.getByRole("complementary", { name: "Casebook" });
   expect(
     await within(casebook).findByRole("heading", { name: "Synthetic lamp" }),
@@ -496,19 +512,15 @@ it("reads a deep-linked record outside the current page and keeps the ranked wor
   expect(within(casebook).getByText(/^Earliest opportunity /u)).toBeVisible();
 });
 
-it("requires a reason to move an outcome up and passes the returned revision to undo", async () => {
-  const { priorityInputs, setPriorityRead } = mount();
+it("moves an outcome up in one click and uses the returned revision to undo", async () => {
+  const { priorityInputs, ledgerInputs } = mount();
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Synthetic lamp/ }),
+  );
   const casebook = screen.getByRole("complementary", { name: "Casebook" });
   fireEvent.click(
     await within(casebook).findByRole("button", { name: "Move up" }),
   );
-  const save = within(casebook).getByRole("button", { name: "Save priority" });
-  expect(save).toBeDisabled();
-  fireEvent.change(within(casebook).getByRole("textbox", { name: "Reason" }), {
-    target: { value: "Needed tomorrow" },
-  });
-  setPriorityRead("missing");
-  fireEvent.click(save);
   await waitFor(() =>
     expect(priorityInputs).toEqual([
       {
@@ -516,7 +528,6 @@ it("requires a reason to move an outcome up and passes the returned revision to 
         check,
         intent: "boost",
         revision: null,
-        reason: "Needed tomorrow",
       },
     ]),
   );
@@ -524,7 +535,6 @@ it("requires a reason to move an outcome up and passes the returned revision to 
     name: "Undo move up",
   });
   await waitFor(() => expect(undo).toBeEnabled());
-  expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull();
   fireEvent.click(undo);
   await waitFor(() =>
     expect(priorityInputs).toContainEqual({
@@ -532,12 +542,14 @@ it("requires a reason to move an outcome up and passes the returned revision to 
       check,
       intent: "undo",
       revision: "revision-2",
-      reason: "Undo priority change",
     }),
   );
   expect(
     await within(casebook).findByRole("button", { name: "Move up" }),
   ).toBeVisible();
+  expect(
+    ledgerInputs.filter((input) => !(input as { id?: string }).id),
+  ).toHaveLength(1);
 });
 
 it("sends record search to the ledger operation and filters the live observations", async () => {
@@ -551,12 +563,22 @@ it("sends record search to the ledger operation and filters the live observation
     readOnly: true,
   });
   expect(screen.queryByText(/Showing the first .* live item/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Waiting" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "State" }));
+  const waitingOption = await screen.findByRole("option", { name: "Waiting" });
+  fireEvent.mouseMove(waitingOption);
+  fireEvent.click(waitingOption);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull(),
+  );
   expect(
     screen.getByRole("button", { name: /Synthetic parcel check/ }),
   ).toBeVisible();
-  expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "All work" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "State" }));
+  const anyStateOption = await screen.findByRole("option", {
+    name: "Any state",
+  });
+  fireEvent.mouseMove(anyStateOption);
+  fireEvent.click(anyStateOption);
   fireEvent.change(screen.getByRole("textbox", { name: "Search outcomes" }), {
     target: { value: "lamp" },
   });
@@ -568,4 +590,84 @@ it("sends record search to the ledger operation and filters the live observation
   expect(
     screen.queryByRole("button", { name: /Synthetic parcel check/ }),
   ).toBeNull();
+});
+
+it("prioritizes a failed or expired source over a done sibling goal in the source strip", async () => {
+  const { WorkSourceStrip } = await import("./work-source-strip");
+  const baseGoal = {
+    label: "Read mail",
+    reason: "Ready",
+    target: "Inbox",
+    nextItemRule: "Newest first",
+    schedule: null,
+    nextAt: null,
+    blocker: null,
+    trend: null,
+    secondaryMeasure: null,
+    overlapNote: null,
+    oldestWaitingAt: null,
+    progress: {
+      kind: "count" as const,
+      value: 0,
+      unit: "emails",
+      shared: false,
+      label: "0 left",
+      detail: null,
+    },
+    sources: [],
+  };
+  render(
+    <WorkSourceStrip
+      entries={[]}
+      sources={[
+        {
+          kind: "goal",
+          key: "goal:find_old_order_email",
+          title: "Backfill mail",
+          step: "Done",
+          resource: "Mail",
+          state: "waiting",
+          stateLabel: "Done",
+          explanation: "Finished",
+          next: null,
+          goal: {
+            ...baseGoal,
+            id: "find_old_order_email",
+            state: "done",
+            stateLabel: "Done",
+          },
+        },
+        {
+          kind: "goal",
+          key: "goal:read_new_mail",
+          title: "Read new mail",
+          step: "Expired",
+          resource: "Mail",
+          state: "waiting",
+          stateLabel: "Token expired",
+          explanation: "Reconnect mailbox",
+          next: null,
+          goal: {
+            ...baseGoal,
+            id: "read_new_mail",
+            state: "failed",
+            stateLabel: "Token expired",
+            blocker: {
+              summary: "Mailbox sign-in expired",
+              actor: "member",
+              untilAt: null,
+              untilLabel: null,
+            },
+          },
+        },
+      ]}
+      coverage
+      onFilter={() => {}}
+      onSelect={() => {}}
+    />,
+  );
+  const mailButton = screen.getByRole("button", { name: /Mail/ });
+  expect(mailButton).toHaveTextContent("Token expired");
+  expect(mailButton).not.toHaveTextContent("Done");
+  expect(mailButton).not.toHaveTextContent("No loaded work");
 });

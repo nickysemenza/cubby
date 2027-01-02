@@ -109,10 +109,6 @@ const sharedCatalogDetails: Partial<
   vendor: ["vendor_display_image", "vendor_order_evidence_conflict"],
 };
 
-/** Household scores can include another member's private source or tender. */
-export const canShowResearchScore = (entity: ScoredEntity) =>
-  visibility[entity] === "shared" && !sharedCatalogDetails[entity];
-
 function qualityRouting(entity: ScoredEntity, id: SQL) {
   const authority = visibility[entity];
   if (authority === "shared")

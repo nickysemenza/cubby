@@ -8,7 +8,6 @@ import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";
 import { createDatabase } from "~/server/db/database-runtime";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { MCP_TOOL_DEADLINE_MS } from "~/server/http/authenticate";
-import { bindMemberPiPrincipal } from "~/server/mcp/member-pi-gate";
 
 import {
   callMcpTool,
@@ -541,7 +540,7 @@ describe("MCP batch actions", () => {
     expect(batchOutputSchema(bigPayload).parse(output)).toEqual(output);
   });
 
-  it("skips runMany for delegated and Member Pi principals on read batches", async () => {
+  it("skips runMany for delegated principals on read batches", async () => {
     const runMany = vi.fn(async () => null);
     const run = vi.fn(async (item: { id: string }) => ({
       id: item.id,
@@ -578,26 +577,6 @@ describe("MCP batch actions", () => {
       succeeded: 2,
       failed: 0,
     });
-
-    run.mockClear();
-    const memberPiPrincipal = bindMemberPiPrincipal(mcpTestPrincipal({}), {
-      leased: new Set(),
-      stillLeased: async () => true,
-      tainted: async () => false,
-      stage: async () => {
-        throw new Error("unused");
-      },
-      snapshot: async () => null,
-      recordAuto: async () => "chg",
-      failAuto: async () => {},
-    });
-    await runMcpBatch(
-      config,
-      { items, resultDetail: "full", execution: undefined },
-      memberPiPrincipal,
-    );
-    expect(runMany).not.toHaveBeenCalled();
-    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it("stops starting items when batch budget expires", async () => {

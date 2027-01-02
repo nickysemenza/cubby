@@ -28,7 +28,6 @@ import {
   type Principal,
 } from "~/server/http/authenticate";
 import { orderedPublication } from "~/server/lib/ordered-publication";
-import { memberPiBindingOf } from "~/server/mcp/member-pi-gate";
 import { executePurchaseAgentMutation } from "~/server/mcp/purchase-agent-protocol";
 
 import {
@@ -94,7 +93,7 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
    * order, or `null` to fall back to per-item `run`. An `undefined` entry
    * falls back to `run` for that index only. Outcomes are parsed exactly like
    * `run` results, so each index keeps its own success, refusal, and error.
-   * Never offered to a delegated or Member Pi principal, whose items keep
+   * Never offered to a delegated principal, whose items keep
    * per-item handling.
    */
   runMany?: (
@@ -511,10 +510,7 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
     : 2;
   let earlierAttachments = Promise.resolve();
   const canRunMany = Boolean(
-    config.runMany &&
-    !principal.delegation &&
-    !memberPiBindingOf(principal) &&
-    input.items.length > 1,
+    config.runMany && !principal.delegation && input.items.length > 1,
   );
   // Workers start in request order. A failed or replayed item can finish
   // early, so its own completion never bypasses earlier items' turns.

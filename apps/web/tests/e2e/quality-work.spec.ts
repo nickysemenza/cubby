@@ -4,31 +4,26 @@ import { expect, test } from "./support/e2e-test";
 test("Work keeps decisions and other queues reachable across reloads", async ({
   page,
 }) => {
-  await gotoAuthenticatedPage(page, "/work?tab=decide");
-  await expect(
-    page.getByRole("heading", { name: "Needs you", level: 2 }),
-  ).toBeVisible();
-  await page.getByRole("link", { name: "Chrome", exact: true }).click();
+  await gotoAuthenticatedPage(page, "/work");
+  await expect(page.getByRole("table", { name: "Work queue" })).toBeVisible();
+  await page.getByRole("link", { name: "Capture review and files" }).click();
   await expect(
     page.getByRole("heading", { name: /Retailer visits/ }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: /Browser Companion/ }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Import retailer files" }),
-  ).toBeVisible();
   await page.reload();
   await expect(
     page.getByRole("heading", { name: /Retailer visits/ }),
   ).toBeVisible();
-  await page.getByText("Engineering", { exact: true }).click();
+  await page.getByRole("button", { name: "Extraction review" }).click();
   await expect(
     page.getByRole("heading", { name: /Extraction review/ }),
   ).toBeVisible();
-  await page.getByText("Decide", { exact: true }).click();
+  await gotoAuthenticatedPage(page, "/work?tab=records");
   await expect(
-    page.getByRole("heading", { name: "Needs you", level: 2 }),
+    page.getByRole("search", { name: "Search All records" }),
   ).toBeVisible();
 });
 

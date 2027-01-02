@@ -1,13 +1,13 @@
 # Cubby agent rules
 
-- Follow [session authority](docs/guide/work-queue.md#session-authority). Quietly complete authorized, proven outcomes through Cubby MCP, including financial links. Require dependency-tested undo. Verify independently.
+- Follow [session authority](docs/guide/work-queue.md#session-authority). Complete authorized, proven outcomes via Cubby MCP, including financial links. Members use connected apps; Runs use their grants. Require dependency-tested undo. Verify independently.
 - Bulk/historical edits with tested undo need no approval: dry-run, sample, read back, finish, report. Ask before new authority/policy, Cloudflare/Neon edits or untested undo. Hold conflicts. One approval covers that write kind per session.
 - Evidence: Cubby → official export/API → Capture/Chrome MCP → `pnpm cubby cdp` → member. Log blockers, continue elsewhere. Bookkeeping blockers are bugs.
 - Quiet hours (23:00–07:00 PT): unattended crons only.
 - Read [Ethos](README.md#ethos) and [Gold standards](docs/guide/gold-standards.md). Trace clients. Justify machinery by failures or deduplication.
-- Pi changes require [measurements or proof gaps](docs/guide/pi-acceptance.md).
+- Pi changes need [measurements or proof gaps](docs/guide/pi-acceptance.md).
 - Members, agents and developers share permissions (`isDirectMember`), setup and recovery; never log out, clear sessions or revoke access.
-- Apple: one builder per checkout; `pnpm apple` locks builds. Test targets. Report gaps.
+- Apple: one builder per checkout; `pnpm apple` locks builds. Test targets; report gaps.
 - Break contracts alongside generated clients and callers.
 - Shared rules have [one owner](docs/adr/0040-where-shared-rules-live.md).
 - Synthetic tests only for distinct risks, critical journeys or requests.
@@ -17,5 +17,5 @@
 - Writers report via `<entity>.operator` in `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
 - Schema/contract edits need `pnpm generate`, `pnpm check`, targeted `vp test run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint`). Skip bare `vp check`; run `pnpm check` once on integration.
 - CI notifications only. Verify deploys for requests, failures, risks or runbooks.
-- TestFlight only on request from `main`. Verify bundle IDs/provisioning before iOS extensions; run `simslim` and `device_close` before CI/deploy waits (`verify-cubby`).
+- TestFlight only on request from `main`. Verify bundle IDs/provisioning before iOS extensions; run `simslim` and `device_close` before waits (`verify-cubby`).
 - Render shortcodes as `<EntityRefLink />` pills (`cubby/no-raw-entity-shortcode`).

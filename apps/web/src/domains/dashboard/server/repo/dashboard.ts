@@ -8,7 +8,7 @@ import {
 } from "@cubby/schemas/entity-definitions/list-filters";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
-import { type SQL, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import {
@@ -17,8 +17,8 @@ import {
 } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { countEntitiesBySql } from "~/server/entity-kernel/count-entities";
 import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
-import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 type LocalCountEntity = keyof DashboardLocalCounts;
 
@@ -65,48 +65,16 @@ const localCountEntities = dashboardLocalCounts.keyof().options;
 export const getEntityCounts = async (
   db: Database,
 ): Promise<DashboardLocalCounts> => {
-  const plainEntities = new Set<LocalCountEntity>();
-  const filteredWheres = new Map<LocalCountEntity, SQL | undefined>();
-
-  await Promise.all(
-    localCountEntities.map(async (entity) => {
+  const counts = await countEntitiesBySql(
+    db,
+    localCountEntities,
+    async (entity) => {
       const { scaffold, filters } = await openingFilterFor(entity);
-      if (scaffold.countsAllLiveRows(filters)) {
-        plainEntities.add(entity);
-        return;
-      }
-      filteredWheres.set(entity, await scaffold.prepareWhere(db, filters));
-    }),
+      if (scaffold.countsAllLiveRows(filters)) return { plain: true };
+      return { plain: false, where: await scaffold.prepareWhere(db, filters) };
+    },
   );
-
-  const countCol = (entity: LocalCountEntity): SQL => {
-    if (plainEntities.has(entity)) {
-      return sql`GREATEST(0, (
-        coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entity}), 0)
-        + coalesce((SELECT sum(delta)::int FROM "EntityKindCountDelta" WHERE kind = ${entity}), 0)
-      ))::int`;
-    }
-    const where = filteredWheres.get(entity);
-    const from = sql`${SHORTCODE_TABLE[entity]}`;
-    return where
-      ? sql`(SELECT count(*)::int FROM ${from} WHERE ${where})`
-      : sql`(SELECT count(*)::int FROM ${from})`;
-  };
-
-  const fragments = localCountEntities.map(
-    (entity) => sql`${countCol(entity)} AS ${sql.identifier(entity)}`,
-  );
-
-  const query = sql`SELECT ${sql.join(fragments, sql`, `)}`;
-
-  const res = await getDb(db).execute<Record<string, number>>(query);
-  const row = res.rows[0];
-
-  return dashboardLocalCounts.parse(
-    Object.fromEntries(
-      localCountEntities.map((entity) => [entity, row?.[entity] ?? 0]),
-    ),
-  );
+  return dashboardLocalCounts.parse(counts);
 };
 
 /**

@@ -19,6 +19,11 @@ import {
   type InvalidationTagSet,
 } from "./cache-tags";
 import type { OperationCacheTag } from "./operation-meta";
+import {
+  isRankedWorkLedger,
+  isWorkLedgerQuery,
+  reconcileLoadedWorkLedger,
+} from "./work-ledger-cache";
 
 const tagMatches = (
   candidate: OperationCacheTag,
@@ -55,12 +60,21 @@ export async function invalidateOperationTags(
     queryClient.removeQueries({
       predicate: (query) =>
         predicate(query) &&
+        !isWorkLedgerQuery(query) &&
         !isShellBadgeKey(query.queryKey) &&
         !isShellBadgeSnapshotKey(query.queryKey),
       type: "inactive",
     });
+  // The doorbell or initiating control reconciles the affected record.
   // oxlint-disable-next-line eslint/no-restricted-properties -- the operation cache implements invalidateOperationTags.
-  await queryClient.invalidateQueries({ predicate });
+  void queryClient.invalidateQueries({
+    predicate: (query) => isWorkLedgerQuery(query) && predicate(query),
+    refetchType: "none",
+  });
+  // oxlint-disable-next-line eslint/no-restricted-properties -- the operation cache implements invalidateOperationTags.
+  await queryClient.invalidateQueries({
+    predicate: (query) => !isWorkLedgerQuery(query) && predicate(query),
+  });
 }
 
 // Operation keys omit the actor, including paged reads and Work details.
@@ -71,13 +85,16 @@ export function evictActorOperationQueries(queryClient: QueryClient) {
   queryClient.removeQueries(filters);
 }
 
-export const cancelQueriesByTags = (
+export function cancelQueriesByTags(
   queryClient: QueryClient,
   tags: readonly OperationCacheTag[],
-): Promise<void> =>
-  tags.length === 0
-    ? Promise.resolve()
-    : queryClient.cancelQueries({ predicate: matchesTags(tags) });
+) {
+  if (!tags.length) return Promise.resolve();
+  const matches = matchesTags(tags);
+  return queryClient.cancelQueries({
+    predicate: (query) => !isWorkLedgerQuery(query) && matches(query),
+  });
+}
 
 /**
  * Retire loaded reads and refetch. A first load has nothing to fall back on, and
@@ -118,7 +135,7 @@ export const resyncOperationQueries = (queryClient: QueryClient) =>
 
 const operationKeyPayload = z.object({ input: z.unknown() });
 const detailRecordInput = z.object({ shortcode: z.string() });
-const imageProcessingInput = z.object({ id: z.string() });
+const recordIdInput = z.object({ id: z.string() });
 const entityInput = z.object({ entity: z.string() });
 
 function operationQueryInput(query: Query): unknown {
@@ -150,8 +167,9 @@ function queryRecord(query: Query) {
       break;
     }
     case "imageProcessing.status":
-    case "imageProcessing.analyses": {
-      const parsed = imageProcessingInput.safeParse(input);
+    case "imageProcessing.analyses":
+    case "workQueue.ledger": {
+      const parsed = recordIdInput.safeParse(input);
       if (parsed.success) id = parsed.data.id;
       break;
     }
@@ -182,6 +200,15 @@ function matchesRecordChanges(changes: DatabaseChanges) {
   return (query: Query): boolean => {
     const record = queryRecord(query);
     if (record) {
+      if (isWorkLedgerQuery(query)) {
+        return (
+          matchesWholeCategory(query) ||
+          (matches(query) &&
+            Object.values(changes).some((ids) =>
+              ids?.includes(record.shortcode),
+            ))
+        );
+      }
       const ids = changes[record.type];
       // Record reads share broad dependency tags; their own identity is authoritative.
       if (ids !== undefined)
@@ -192,6 +219,27 @@ function matchesRecordChanges(changes: DatabaseChanges) {
         );
     }
     return matches(query);
+  };
+}
+
+/** When every hint that reaches Work names records, its query only needs those IDs. */
+export function workLedgerChangeScope(changes: DatabaseChanges) {
+  const hints = Object.entries(changes).map(([category, values]) => ({
+    ids: values?.map((id) => parseShortcode(id)?.shortcode),
+    matches: databaseChangeUrgency({ [category]: values }),
+  }));
+  return (query: Query) => {
+    if (!isWorkLedgerQuery(query)) return undefined;
+    const ids = new Set<string>();
+    for (const hint of hints) {
+      if (!hint.matches(query)) continue;
+      if (!hint.ids) return undefined;
+      for (const id of hint.ids) {
+        if (!id) return undefined;
+        ids.add(id);
+      }
+    }
+    return ids;
   };
 }
 
@@ -322,7 +370,22 @@ export const matchesDatabaseChanges = (changes: DatabaseChanges) => {
   return (query: Query) => urgency(query) !== undefined;
 };
 
-export const invalidateDatabaseChanges = (
+export async function invalidateDatabaseChanges(
   client: QueryClient,
   changes: DatabaseChanges,
-) => rereadQueries(client, matchesDatabaseChanges(changes));
+) {
+  const matches = matchesDatabaseChanges(changes);
+  const scope = workLedgerChangeScope(changes);
+  const ids = new Set<string>();
+  const queued = new Set<Query>();
+  for (const query of client.getQueryCache().getAll()) {
+    if (!matches(query)) continue;
+    const exact = isRankedWorkLedger(query) ? scope(query) : undefined;
+    if (exact) for (const id of exact) ids.add(id);
+    else queued.add(query);
+  }
+  await Promise.all([
+    rereadQueries(client, (query) => queued.has(query)),
+    reconcileLoadedWorkLedger(client, ids),
+  ]);
+}

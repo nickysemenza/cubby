@@ -12,6 +12,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   isPossibleDuplicateQuestionSql,
+  isRetiredPurchaseDuplicateQuestionSql,
   needsYouQuestionStatus,
 } from "~/server/db/tables/needs-you";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
@@ -63,6 +64,7 @@ export const hasOpenNeedsYouQuestionSql = (
   WHERE dq_nyq."status" = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)}
     AND NOT coalesce(dq_nyq.metadata ? 'repairAsk' OR dq_nyq.metadata ? 'repairAsks', false)
     AND NOT ${isPossibleDuplicateQuestionSql("dq_nyq")}
+    AND NOT ${isRetiredPurchaseDuplicateQuestionSql("dq_nyq")}
     AND (
       (dq_nyq."primaryEntity" = ${entity} AND dq_nyq."primaryEntityId" = ${idExpr})
       OR (dq_nyq."secondaryEntity" = ${entity} AND dq_nyq."secondaryEntityId" = ${idExpr})

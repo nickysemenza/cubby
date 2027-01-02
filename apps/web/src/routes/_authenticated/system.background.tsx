@@ -17,8 +17,21 @@ const VIEW_ENTITIES = {
   overview: ["run", "vendorAccount", "vendor", "ledgerParty"] as const,
   queue: ["run"] as const,
   mail: ["email", "vendor", "vendorAccount", "purchase", "run"] as const,
-  reconciliation: ["purchase", "vendor", "email", "shopOrder"] as const,
+  reconciliation: [
+    "purchase",
+    "vendor",
+    "email",
+    "shopOrder",
+    "financialTransaction",
+    "run",
+  ] as const,
   providers: [] as const,
+  retailers: [
+    "vendorAccount",
+    "purchase",
+    "financialTransaction",
+    "run",
+  ] as const,
   jobs: ["run"] as const,
   map: [] as const,
 };

@@ -18,6 +18,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   isPossibleDuplicateQuestionSql,
+  isRetiredPurchaseDuplicateQuestionSql,
   needsYouQuestionStatus,
 } from "~/server/db/tables/needs-you";
 import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
@@ -158,7 +159,7 @@ export async function readCohorts(db: Database) {
    ) f
    GROUP BY f.kind),
  work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member
- FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} AND NOT coalesce(n.metadata ? 'repairAsk' OR n.metadata ? 'repairAsks', false) AND NOT ${isPossibleDuplicateQuestionSql("n")} GROUP BY n."primaryEntity")
+ FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} AND NOT coalesce(n.metadata ? 'repairAsk' OR n.metadata ? 'repairAsks', false) AND NOT ${isPossibleDuplicateQuestionSql("n")} AND NOT ${isRetiredPurchaseDuplicateQuestionSql("n")} GROUP BY n."primaryEntity")
  SELECT s.kind AS "entityType", s.label, coalesce(records.n, 0)::int AS "totalRecords",
    coalesce(a.open, 0)::int AS open, coalesce(a.satisfied, 0)::int AS satisfied,
    coalesce(a.excepted, 0)::int AS excepted,

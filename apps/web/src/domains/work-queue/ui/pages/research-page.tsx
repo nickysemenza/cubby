@@ -1,14 +1,11 @@
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import type { WorkResearchRow } from "@cubby/schemas/work-queue";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import {
-  handoffGroup,
-  type ResearchActionRequest,
-  type ResearchActionState,
   ResearchTable,
+  useResearchActions,
 } from "~/domains/work-queue/ui/research-table";
 import { Page } from "~/entity/page/page";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
@@ -76,12 +73,7 @@ export function ResearchPage() {
     enabled: hydrated,
     retry: false,
   });
-  const researchAction = useMutation(
-    workQueue.researchAction.mutationOptions(),
-  );
-  const [settlement, setSettlement] = useState<ResearchActionState | null>(
-    null,
-  );
+  const { settlement, requestAction } = useResearchActions();
 
   function changePage(index: number) {
     void navigate({ search: { ...search, pageIndex: index || undefined } });
@@ -89,35 +81,6 @@ export function ResearchPage() {
 
   function setQuery(next: string | undefined) {
     void navigate({ search: { ...search, query: next, pageIndex: undefined } });
-  }
-
-  async function requestAction(
-    row: WorkResearchRow,
-    request: ResearchActionRequest,
-  ) {
-    if (researchAction.isPending) return;
-    const context = { rowId: row.id, group: handoffGroup(row) };
-    setSettlement({ ...context, status: "pending", action: request.action });
-    try {
-      const result = await researchAction.mutateAsync(request);
-      if (!result.accepted) {
-        setSettlement({
-          ...context,
-          status: "error",
-          error: new Error(
-            "This action is no longer available. Check the current next step.",
-          ),
-        });
-      } else {
-        setSettlement({
-          ...context,
-          status: "accepted",
-          action: request.action,
-        });
-      }
-    } catch (error) {
-      setSettlement({ ...context, status: "error", error });
-    }
   }
 
   const total = records.data?.totalCount ?? 0;

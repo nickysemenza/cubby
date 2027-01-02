@@ -78,16 +78,10 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
     return readMemberWorkCauses(context.db, member.id, input);
   },
   recordChecks: async (context, input) => {
-    const actor = context.actorContext;
-    // The Member Pi gate rechecks the assignment. Other Run principals
-    // must not gain this read through the shared script catalog.
-    if (
-      !isDirectMember(actor) &&
-      !(actor.runId && actor.agentId?.startsWith("member-pi:"))
-    )
+    if (!isDirectMember(context.actorContext))
       throw createAppError(
         "HOUSEHOLD_MEMBER_REQUIRED",
-        "Record checks require a member or a selected record in Member Pi.",
+        "Record checks require the member's own session.",
       );
     const member = await context.currentParty();
     if (!member)

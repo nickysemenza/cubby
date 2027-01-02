@@ -133,9 +133,15 @@ async function writeMailImportSettings(
     });
 }
 
+type CheckMailSourceReview = (
+  tx: Database,
+  settings: MailImportSettings,
+) => Promise<void>;
+
 export async function setMailImport(
   db: Database,
   input: SetMailImportInput,
+  checkReview?: CheckMailSourceReview,
 ): Promise<MailImportSettings> {
   return withTransactionDatabase(db, async (tx) => {
     const current = await lockMailImportSettings(tx);
@@ -146,6 +152,7 @@ export async function setMailImport(
       current.mailboxControls?.[input.mailboxId],
       change,
     );
+    await checkReview?.(tx, current);
     const others = current.enabledMailboxes.filter(
       (id) => id !== input.mailboxId,
     );
@@ -171,6 +178,7 @@ export async function setHistoricalMailImport(
   db: Database,
   enabled: boolean,
   change?: MailSourceChange,
+  checkReview?: CheckMailSourceReview,
 ) {
   await withTransactionDatabase(db, async (tx) => {
     const settings = await lockMailImportSettings(tx);
@@ -180,6 +188,7 @@ export async function setHistoricalMailImport(
       settings.historyControl,
       change,
     );
+    await checkReview?.(tx, settings);
     let historyEnabledAt = enabled
       ? (settings.historyEnabledAt ?? new Date().toISOString())
       : null;

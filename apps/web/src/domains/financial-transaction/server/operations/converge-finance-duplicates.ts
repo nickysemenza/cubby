@@ -12,14 +12,12 @@ import { and, inArray, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
-  DUPLICATE_PURCHASE_FLOOR_MINOR,
   findDuplicatePurchaseCandidates,
   findTwinTransactionConvergenceActions,
   identityPairKey,
   matchRefundToPurchase,
   REFUND_MATCH_WINDOW,
   type PurchaseConvergenceAction,
-  type PurchaseDuplicateQuestion,
   PURCHASE_WINDOW_DAYS,
   type RefundPurchaseCandidate,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
@@ -36,11 +34,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
 import { mergeTwinFinancialTransactions } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { splitOrderPayments } from "~/domains/financial-transaction/server/repo/split-order-payments";
-import {
-  existingNeedsYouDedupeKeys,
-  upsertNeedsYouQuestion,
-  type UpsertNeedsYouQuestionInput,
-} from "~/domains/needs-you/server/repo/needs-you";
+import { existingNeedsYouDedupeKeys } from "~/domains/needs-you/server/repo/needs-you";
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
 import {
   dismissStaleGroupedDuplicateSettlementReviews,
@@ -59,7 +53,6 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
-import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
 import { withWriteReceipt } from "~/server/db/write-recorder";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
@@ -67,146 +60,65 @@ import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/
 import { createLogger } from "~/server/observability/log";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
-const PURCHASE_CLUSTER = "purchaseDuplicate";
 /** Leave headroom before the page deadline so the current merge finishes before placed-fetch timeout. */
 const CONVERGE_PAGE_HEADROOM_MS = 5_000;
 const DEFAULT_MAX_FINANCE_MERGES = 6;
 const DEFAULT_MAX_P2P_BOOKINGS = 8;
 const DEFAULT_MAX_REFUND_BOOKINGS = 8;
 
-type PurchaseAutoMerge = Extract<
-  PurchaseConvergenceAction,
-  { kind: "auto_merge" }
->;
+type PurchaseAutoMerge = PurchaseConvergenceAction;
 
-const sameAction = (
-  entity: string,
-  secondary: { id: string; shortcode: string },
-): NeedsYouQuestionAction => ({
-  id: "same",
-  label: "Same, merge them",
-  kind: "merge_same",
-  payload: {
-    secondaryEntity: entity,
-    secondaryId: secondary.id,
-    secondaryShortcode: secondary.shortcode,
-  },
-});
-
-const distinctAction = (label: string): NeedsYouQuestionAction => ({
-  id: "distinct",
-  label,
-  kind: "keep_distinct",
-  payload: {},
-});
-
-/**
- * A Purchase card names the settled Purchase first; merging keeps its money.
- * `mergePurchases` refuses cross-vendor merges, so a cross-vendor match offers
- * no merge button and tells the member to align the Vendor first.
- */
-function purchaseQuestion({
-  unallocated,
-  settled,
-  urgency,
-}: Pick<
-  PurchaseDuplicateQuestion,
-  "unallocated" | "settled" | "urgency"
->): UpsertNeedsYouQuestionInput {
-  const crossVendor =
-    settled.vendorId === null || settled.vendorId !== unallocated.vendorId;
-  return {
-    dedupeKey: `duplicate:purchase:${identityPairKey("purchase", settled.id, unallocated.id)}`,
-    kind: "duplicate_or_conflict",
-    urgency,
-    clusterKey: PURCHASE_CLUSTER,
-    prompt: crossVendor
-      ? "This unpaid Purchase looks like the same order as a paid Purchase with the same total, but they belong to different Vendors so they cannot merge here. Align the Vendor first, or keep them as separate orders."
-      : "Is this unpaid Purchase the same order as a paid Purchase with the same total from the same vendor?",
-    primaryEntity: "purchase",
-    primaryEntityId: settled.id,
-    primaryShortcode: settled.shortcode,
-    secondaryEntity: "purchase",
-    secondaryEntityId: unallocated.id,
-    secondaryShortcode: unallocated.shortcode,
-    actions: [
-      ...(crossVendor ? [] : [sameAction("purchase", unallocated)]),
-      distinctAction("Separate orders"),
-    ],
-    metadata: { duplicate: "purchase" },
-  };
-}
-
-/** Re-run both directions of uniqueness before folding or asking about a conflict. */
+/** Re-run both directions of uniqueness before folding a provable duplicate pair. */
 async function autoMergeDuplicatePurchasePair(
   db: Database,
   action: PurchaseAutoMerge,
   actor: ActorContext,
-  onConflict: (action: PurchaseAutoMerge) => void,
 ): Promise<boolean> {
   const settledDate = action.settled.date!;
   const unallocatedDate = action.unallocated.date!;
   const first = settledDate < unallocatedDate ? settledDate : unallocatedDate;
   const last = settledDate > unallocatedDate ? settledDate : unallocatedDate;
-  let verified: PurchaseAutoMerge | undefined;
-  try {
-    return await withMoneyLock(db, async (tx) => {
-      const [purchases, distinctPairs] = await Promise.all([
-        loadDuplicatePurchaseCandidates(tx, {
-          total: action.settled.statedTotalMinor,
-          from: shiftPlainDate(first, -PURCHASE_WINDOW_DAYS),
-          to: shiftPlainDate(last, PURCHASE_WINDOW_DAYS),
-        }),
-        loadDistinctFinancePairs(tx),
-      ]);
-      const live = findDuplicatePurchaseCandidates({
-        purchases,
-        distinctPairs,
-      }).find(
-        (match): match is PurchaseAutoMerge =>
-          match.kind === "auto_merge" &&
-          match.settled.id === action.settled.id &&
-          match.unallocated.id === action.unallocated.id &&
-          match.reason === action.reason,
-      );
-      if (!live) return false;
-      // The bounded scan covers competitors within two days of the original
-      // dates. A changed date can move its matching window outside the scan.
-      if (
-        live.settled.date !== settledDate ||
-        live.unallocated.date !== unallocatedDate
-      ) {
-        return false;
-      }
-      verified = live;
-      await foldPurchasePair(tx, {
-        primary: {
-          ...live.settled,
-          id: parseEntityId("purchase", live.settled.id),
-        },
-        secondary: {
-          ...live.unallocated,
-          id: parseEntityId("purchase", live.unallocated.id),
-        },
-        actor,
-      });
-      return true;
-    });
-  } catch (error) {
-    const appError = appErrorFromUnknown(error);
-    // assertBookingFolds reports its reviewable conflicts with this prefix.
+  return withMoneyLock(db, async (tx) => {
+    const [purchases, distinctPairs] = await Promise.all([
+      loadDuplicatePurchaseCandidates(tx, {
+        total: action.settled.statedTotalMinor,
+        from: shiftPlainDate(first, -PURCHASE_WINDOW_DAYS),
+        to: shiftPlainDate(last, PURCHASE_WINDOW_DAYS),
+      }),
+      loadDistinctFinancePairs(tx),
+    ]);
+    const live = findDuplicatePurchaseCandidates({
+      purchases,
+      distinctPairs,
+    }).find(
+      (match): match is PurchaseAutoMerge =>
+        match.kind === "auto_merge" &&
+        match.settled.id === action.settled.id &&
+        match.unallocated.id === action.unallocated.id &&
+        match.reason === action.reason,
+    );
+    if (!live) return false;
+    // The bounded scan covers competitors within two days of the original
+    // dates. A changed date can move its matching window outside the scan.
     if (
-      verified &&
-      verified.unallocated.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR &&
-      appError?.reason === "CONSTRAINT_VIOLATION" &&
-      appError.message.startsWith(
-        "Purchase bookings require review before merging:\n",
-      )
+      live.settled.date !== settledDate ||
+      live.unallocated.date !== unallocatedDate
     ) {
-      onConflict(verified);
+      return false;
     }
-    throw error;
-  }
+    await foldPurchasePair(tx, {
+      primary: {
+        ...live.settled,
+        id: parseEntityId("purchase", live.settled.id),
+      },
+      secondary: {
+        ...live.unallocated,
+        id: parseEntityId("purchase", live.unallocated.id),
+      },
+      actor,
+    });
+    return true;
+  });
 }
 
 const log = createLogger("finance-convergence");
@@ -301,9 +213,11 @@ const ORDER_CARD_PAGE_PRESSES = 6;
 const ORDER_CARD_RECHECK_MS = 7 * 86_400_000;
 
 /**
- * Opens the grouped duplicate-settlement card of each unsettled order that has
- * none for its current digest, and rechecks an open one weekly: what an empty
- * order may take also depends on records outside its digest.
+ * Opens the grouped charge-matching card for each empty numbered order without
+ * a total that has none for its current digest, and rechecks an open one
+ * weekly: what an empty order may take also depends on records outside its
+ * digest. Priced-order duplicate pairs belong to the shared Likely duplicates
+ * list instead.
  */
 async function openOrderCardsPage(
   db: Database,
@@ -360,16 +274,14 @@ async function openOrderCardsPage(
 
 /**
  * Bounded catch-up pass over money duplicates. Pass A folds twin
- * FinancialTransactions: an unallocated cross-snapshot copy merges
- * automatically, any other pair asks. Pass B folds provable duplicate
- * Purchases (same normalized order id, or a unique un-edited bank lump paired
- * with an itemized order) through `sameOrder` booking-fold conservation, and
- * asks about every other pair (or any pair whose fold reports a conflict).
- * Each run opens only questions never asked before, so repeated sweeps are
- * idempotent and later sweeps reach the rest. The order cards come last, a few
- * orders per page. `remaining` counts merges and orders left for the next
- * page; `questionsLeft` says the question cap was reached, so a later sweep has
- * to look again even if nothing changes.
+ * FinancialTransactions when an unallocated cross-snapshot copy can merge
+ * automatically. Pass B folds provable duplicate Purchases (same normalized
+ * order id, or a unique un-edited bank lump paired with an itemized order)
+ * through `sameOrder` booking-fold conservation while skipping pairs
+ * previously blocked by legacy `duplicate:purchase:` rows or marked distinct.
+ * Non-provable Purchase duplicate pairs belong to the shared Likely duplicates
+ * list. Empty-order charge cards come last, a few orders per page.
+ * `remaining` counts merges and empty orders left for the next page.
  */
 export async function convergeFinanceDuplicatesPage(
   db: Database,
@@ -496,7 +408,6 @@ export async function convergeFinanceDuplicatesPage(
     candidates: transactions,
     distinctPairs,
   });
-  const questions: UpsertNeedsYouQuestionInput[] = [];
   const twinMerges = twinActions.flatMap((action) =>
     action.kind === "auto_merge" ? [action] : [],
   );
@@ -546,21 +457,13 @@ export async function convergeFinanceDuplicatesPage(
     );
   }
   const nextGroup = twinPage?.nextGroup;
-  const purchaseActions =
+  const purchaseMerges =
     nextGroup || page.result().remaining > 0
       ? []
       : findDuplicatePurchaseCandidates({
           purchases: await loadDuplicatePurchaseCandidates(db),
           distinctPairs,
         });
-  const purchaseMerges = purchaseActions.flatMap((action) =>
-    action.kind === "auto_merge" ? [action] : [],
-  );
-  questions.push(
-    ...purchaseActions.flatMap((action) =>
-      action.kind === "open_question" ? [purchaseQuestion(action)] : [],
-    ),
-  );
 
   const purchaseMergeDedupeKey = (action: PurchaseAutoMerge) =>
     `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
@@ -578,28 +481,15 @@ export async function convergeFinanceDuplicatesPage(
     options.after,
   )) {
     await page.attempt("purchase", key, () =>
-      autoMergeDuplicatePurchasePair(db, action, actor, (verified) =>
-        questions.push(purchaseQuestion(verified)),
-      ),
+      autoMergeDuplicatePurchasePair(db, action, actor),
     );
-  }
-
-  const asked = await existingNeedsYouDedupeKeys(
-    db,
-    questions.map((question) => question.dedupeKey),
-  );
-  let questionsOpened = 0;
-  for (const question of questions) {
-    if (questionsOpened >= maxQuestions) break;
-    if (asked.has(question.dedupeKey)) continue;
-    if (await upsertNeedsYouQuestion(db, question)) questionsOpened += 1;
   }
 
   const { applied, ...progress } = page.result();
   const converged = {
     merged: applied,
-    questionsOpened,
-    questionsLeft: questionsOpened >= maxQuestions,
+    questionsOpened: 0,
+    questionsLeft: false,
     ...progress,
   };
   if (progress.next) return converged;
@@ -611,7 +501,7 @@ export async function convergeFinanceDuplicatesPage(
   }
   if (maxQuestions === 0) return converged;
   // Cards share a page only with earlier stages that found nothing to do.
-  if (applied || progress.skipped || questionsOpened)
+  if (applied || progress.skipped)
     return { ...converged, next: ORDER_CARD_STAGE };
   return openOrderCardsPage(db, ORDER_CARD_STAGE, maxQuestions, stopAtMs);
 }

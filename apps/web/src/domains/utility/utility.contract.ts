@@ -25,7 +25,6 @@ export const utilityContract = defineContract(
       },
     }),
     record: mutation({
-      piRisk: "never",
       description:
         "Record daily meter readings and utility bills. Idempotent: a stream has one value per day and an account one bill per statement date, so sending the same period again corrects it in place. Send every day of a period you reload; an omitted day keeps its value. A bill's lines must add up to its amount, and it books no money: its purchaseId names the Purchase that paid it. Set dryRun first to see what would be inserted, changed or left alone.",
       input: recordUtilityInput,

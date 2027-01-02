@@ -158,12 +158,19 @@ export const findProductsByFoodIdentifiers = async (
  */
 export const countProductsByFoodIdentifiers = async (
   db: Database,
-  rawLookups: readonly FoodLookupParam[],
+  rawLookups: readonly (FoodLookupParam | readonly FoodLookupParam[])[],
 ): Promise<number[]> => {
   if (rawLookups.length === 0) return [];
 
-  const lookups = rawLookups.map((lookup) => foodLookupParam.parse(lookup));
-  const linkCondition = productFoodLinkCondition(lookups);
+  const lookupGroups = rawLookups.map((entry) =>
+    Array.isArray(entry)
+      ? entry.map((lookup) => foodLookupParam.parse(lookup))
+      : [foodLookupParam.parse(entry)],
+  );
+  const flatLookups = lookupGroups.flat();
+  if (flatLookups.length === 0) return lookupGroups.map(() => 0);
+
+  const linkCondition = productFoodLinkCondition(flatLookups);
   const products = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
@@ -174,10 +181,10 @@ export const countProductsByFoodIdentifiers = async (
       externalIds: {},
     },
   });
-  return lookups.map(
-    (lookup) =>
+  return lookupGroups.map(
+    (group) =>
       products.filter((linkedProduct) =>
-        productMatchesFoodLookup(linkedProduct, lookup),
+        group.some((lookup) => productMatchesFoodLookup(linkedProduct, lookup)),
       ).length,
   );
 };
