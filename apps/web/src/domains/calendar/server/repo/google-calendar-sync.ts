@@ -737,7 +737,6 @@ async function recordFailure(
         failureCount: failureCount + 1,
         nextAttemptAt: nextAttemptAfter(failureCount, now),
         lastErrorCode: failure.code,
-        lastErrorMessage: failure.message,
         lastErrorAt: now,
         updatedAt: now,
       })

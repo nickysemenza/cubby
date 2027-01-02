@@ -238,7 +238,7 @@ export interface CoachingRepository {
       algorithmVersion: string;
     },
   ): Promise<void>;
-  getReplayState?(
+  getReplayState(
     memberId: LedgerPartyId,
   ): Promise<(CoachingReplayStateRow & { writeToken: string }) | null>;
   hasPendingCoachingInputs?(
@@ -406,9 +406,18 @@ export async function markMemberReplayDirty(
     });
 }
 
+async function lockCoachingMember(
+  tx: Pick<ReturnType<typeof repositoryQueries>, "execute">,
+  memberId: LedgerPartyId,
+) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${memberId}::text, 0))`,
+  );
+}
+
 export function createPostgresCoachingRepository(
   db: Database,
-): CoachingRepository & Required<Pick<CoachingRepository, "getReplayState">> {
+): CoachingRepository {
   return {
     resolveMember: (actor, memberShortcode) =>
       resolveCoachingMember(db, actor, memberShortcode),
@@ -428,9 +437,7 @@ export function createPostgresCoachingRepository(
 
     async upsertProgram(input, previousProgramCloseDate) {
       return repositoryTransaction(db, async (tx) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${input.memberId}::text, 0))`,
-        );
+        await lockCoachingMember(tx, input.memberId);
         const existing = await tx
           .select()
           .from(coachingProgram)
@@ -510,9 +517,7 @@ export function createPostgresCoachingRepository(
 
     async upsertDayReview(input) {
       return repositoryTransaction(db, async (tx) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${input.memberId}::text, 0))`,
-        );
+        await lockCoachingMember(tx, input.memberId);
         const existing = await tx
           .select()
           .from(coachingDayReview)
@@ -559,9 +564,7 @@ export function createPostgresCoachingRepository(
 
     async clearDayReview(memberId, date) {
       return repositoryTransaction(db, async (tx) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${memberId}::text, 0))`,
-        );
+        await lockCoachingMember(tx, memberId);
         const deleted = await tx
           .update(coachingDayReview)
           .set({ deletedAt: new Date(), updatedAt: new Date() })
@@ -611,9 +614,7 @@ export function createPostgresCoachingRepository(
       return repositoryTransaction(db, async (tx) => {
         // Weight uploads hold this lock in shared mode and may scrub old check-ins.
         await advisoryXactLock(tx, "health-member", input.memberId);
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${input.memberId}::text, 0))`,
-        );
+        await lockCoachingMember(tx, input.memberId);
         if (
           replayRevision === null ||
           (await memberReplayRevision(tx, input.memberId, true)) !==
@@ -1079,9 +1080,7 @@ export function createPostgresCoachingRepository(
 
     async withHistoryBatchLock(memberId, run) {
       return repositoryTransactionDatabase(db, async (tx) => {
-        await repositoryQueries(tx).execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${memberId}::text, 0))`,
-        );
+        await lockCoachingMember(repositoryQueries(tx), memberId);
         return run(createPostgresCoachingRepository(tx));
       });
     },

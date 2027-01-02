@@ -558,23 +558,21 @@ export function CoachingProgramEditor({
 
           <Field>
             <FieldLabel>Goal</FieldLabel>
-            <fieldset
-              aria-label="Coaching goal"
-              className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
-            >
-              {GOAL_OPTIONS.map((option) => (
-                <Button
-                  key={option.value}
-                  type="button"
-                  size="sm"
-                  variant={goalKind === option.value ? "outline" : "ghost"}
-                  aria-pressed={goalKind === option.value}
-                  onClick={() => handleGoalChange(option.value)}
-                >
-                  {option.label}
-                </Button>
-              ))}
-            </fieldset>
+            <Picker
+              mode="segmented"
+              label="Coaching goal"
+              options={GOAL_OPTIONS}
+              value={goalKind}
+              onValueChange={(value) => {
+                if (
+                  value === "lose" ||
+                  value === "maintain" ||
+                  value === "gain"
+                ) {
+                  handleGoalChange(value);
+                }
+              }}
+            />
           </Field>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -626,23 +624,17 @@ export function CoachingProgramEditor({
 
           <Field>
             <FieldLabel>Coaching mode</FieldLabel>
-            <fieldset
-              aria-label="Coaching mode"
-              className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
-            >
-              {MODE_OPTIONS.map((option) => (
-                <Button
-                  key={option.value}
-                  type="button"
-                  size="sm"
-                  variant={coachingMode === option.value ? "outline" : "ghost"}
-                  aria-pressed={coachingMode === option.value}
-                  onClick={() => setCoachingMode(option.value)}
-                >
-                  {option.label}
-                </Button>
-              ))}
-            </fieldset>
+            <Picker
+              mode="segmented"
+              label="Coaching mode"
+              options={MODE_OPTIONS}
+              value={coachingMode}
+              onValueChange={(value) => {
+                if (value === "adaptive" || value === "manual") {
+                  setCoachingMode(value);
+                }
+              }}
+            />
             <Description size="xs">
               {coachingMode === "adaptive"
                 ? "Proposes weekly target adjustments from logged intake and trend weight."
@@ -773,25 +765,21 @@ export function CoachingProgramEditor({
 
           <Field>
             <FieldLabel>Weekday / weekend distribution</FieldLabel>
-            <fieldset
-              aria-label="Weekly calorie distribution"
-              className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
-            >
-              {DISTRIBUTION_OPTIONS.map((option) => (
-                <Button
-                  key={option.value}
-                  type="button"
-                  size="sm"
-                  variant={
-                    distributionMode === option.value ? "outline" : "ghost"
-                  }
-                  aria-pressed={distributionMode === option.value}
-                  onClick={() => setDistributionMode(option.value)}
-                >
-                  {option.label}
-                </Button>
-              ))}
-            </fieldset>
+            <Picker
+              mode="segmented"
+              label="Weekly calorie distribution"
+              options={DISTRIBUTION_OPTIONS}
+              value={distributionMode}
+              onValueChange={(value) => {
+                if (
+                  value === "even" ||
+                  value === "weekday_weekend" ||
+                  value === "custom"
+                ) {
+                  setDistributionMode(value);
+                }
+              }}
+            />
           </Field>
 
           {distributionMode === "weekday_weekend" && (

@@ -35,6 +35,7 @@ import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { NumberInput, draftNumber, numberDraft } from "~/ui/forms/number-input";
+import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { CaloriesIcon } from "~/ui/icons/calories.gen";
 import { CarbsIcon } from "~/ui/icons/carbs.gen";
@@ -867,47 +868,26 @@ export function WeeklyCheckInSection({
 
             {isOwner ? (
               <Stack gap="md" className="border-t border-border pt-3">
-                <fieldset
-                  aria-label="Check-in decision"
-                  className="m-0 inline-flex w-fit flex-wrap items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
-                >
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={actionMode === "accept" ? "outline" : "ghost"}
-                    aria-pressed={actionMode === "accept"}
-                    onClick={() => {
-                      setActionMode("accept");
+                <Picker
+                  mode="segmented"
+                  label="Check-in decision"
+                  options={[
+                    { value: "accept", label: "Accept proposal" },
+                    { value: "edit", label: "Edit target" },
+                    { value: "skip", label: "Skip week" },
+                  ]}
+                  value={actionMode}
+                  onValueChange={(value) => {
+                    if (
+                      value === "accept" ||
+                      value === "edit" ||
+                      value === "skip"
+                    ) {
+                      setActionMode(value);
                       setValidationError(null);
-                    }}
-                  >
-                    Accept proposal
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={actionMode === "edit" ? "outline" : "ghost"}
-                    aria-pressed={actionMode === "edit"}
-                    onClick={() => {
-                      setActionMode("edit");
-                      setValidationError(null);
-                    }}
-                  >
-                    Edit target
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={actionMode === "skip" ? "outline" : "ghost"}
-                    aria-pressed={actionMode === "skip"}
-                    onClick={() => {
-                      setActionMode("skip");
-                      setValidationError(null);
-                    }}
-                  >
-                    Skip week
-                  </Button>
-                </fieldset>
+                    }
+                  }}
+                />
 
                 {actionMode === "edit" && (
                   <div className="grid gap-3 sm:grid-cols-3">

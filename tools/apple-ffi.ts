@@ -177,31 +177,45 @@ function restoreFfiFromCache(
   console.log("apple-ffi: restored CubbyFFI.xcframework from cache");
 }
 
+export function listStaleCacheEntries(
+  cacheRoot: string,
+  keepEntryName: string,
+  namePattern: RegExp,
+  maxEntries: number,
+): { name: string; fullPath: string; mtimeMs: number }[] {
+  const entries = readdirSync(cacheRoot, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        entry.name !== keepEntryName &&
+        namePattern.test(entry.name),
+    )
+    .map((entry) => {
+      const fullPath = join(cacheRoot, entry.name);
+      let mtimeMs = 0;
+      try {
+        mtimeMs = statSync(fullPath).mtimeMs;
+      } catch {
+        // Ignore races with concurrent pruners.
+      }
+      return { name: entry.name, fullPath, mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return entries.slice(Math.max(0, maxEntries - 1));
+}
+
 function pruneAppleFfiCache(
   cacheRoot: string,
   keepEntryName: string,
   maxEntries = MAX_APPLE_FFI_CACHE_ENTRIES,
 ): void {
   try {
-    const entries = readdirSync(cacheRoot, { withFileTypes: true })
-      .filter(
-        (entry) =>
-          entry.isDirectory() &&
-          entry.name !== keepEntryName &&
-          /^[a-f0-9]{32}$/.test(entry.name),
-      )
-      .map((entry) => {
-        const fullPath = join(cacheRoot, entry.name);
-        let mtimeMs = 0;
-        try {
-          mtimeMs = statSync(fullPath).mtimeMs;
-        } catch {
-          // Ignore concurrent pruners.
-        }
-        return { name: entry.name, fullPath, mtimeMs };
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of entries.slice(Math.max(0, maxEntries - 1))) {
+    for (const stale of listStaleCacheEntries(
+      cacheRoot,
+      keepEntryName,
+      /^[a-f0-9]{32}$/,
+      maxEntries,
+    )) {
       rmSync(stale.fullPath, { recursive: true, force: true });
     }
   } catch {

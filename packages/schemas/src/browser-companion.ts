@@ -27,6 +27,7 @@ import {
 import { z } from "zod";
 
 import { normalizedCurrencyCode, wholeCentAmount } from "./money";
+import { httpsOrigin } from "./browser-evidence";
 import {
   accountReconciliationRequest,
   browserAgentCommandClaimOut,
@@ -134,10 +135,6 @@ export type BrowserCompanionOverview = z.infer<typeof browserCompanionOverview>;
 // ---------------------------------------------------------------------------
 // Config sync and heartbeat (extension)
 // ---------------------------------------------------------------------------
-
-const httpsOrigin = z
-  .url({ protocol: /^https$/u })
-  .refine((value) => URL.parse(value)?.origin === value);
 
 /** `GET /api/capture/config` (ETag / If-None-Match). */
 export const browserCompanionConfig = z.object({

@@ -27,12 +27,8 @@ export function parseRecordParam(value: string | undefined) {
  * count from.
  */
 export const handledSearchSchema = z.object({
-  /** `automatic` (or the legacy `applied_automatically`) shows Cubby's changes. */
-  status: z
-    .enum(["applied_automatically", "automatic"])
-    .transform(() => "automatic" as const)
-    .optional()
-    .catch(undefined),
+  /** `automatic` shows Cubby's changes. */
+  status: z.literal("automatic").optional().catch(undefined),
   /** Whose orders to include; omitted opens on `mine`. */
   orders: z.enum(ORDER_SCOPES).optional().catch(undefined),
   /** `<entityKind>:<SHORTCODE>`. */

@@ -4,7 +4,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -16,6 +15,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { listStaleCacheEntries } from "./apple-ffi.ts";
 import {
   ROOT,
   cargoMetadata,
@@ -194,25 +194,12 @@ async function pruneMachineCache(
   maxEntries = MAX_WASM_CACHE_ENTRIES,
 ): Promise<void> {
   try {
-    const entries = readdirSync(cacheRoot, { withFileTypes: true })
-      .filter(
-        (entry) =>
-          entry.isDirectory() &&
-          entry.name !== keepEntryName &&
-          /^(?:wasm|capture-web)-[a-f0-9]{32}$/.test(entry.name),
-      )
-      .map((entry) => {
-        const fullPath = join(cacheRoot, entry.name);
-        let mtimeMs = 0;
-        try {
-          mtimeMs = statSync(fullPath).mtimeMs;
-        } catch {
-          // Ignore races with concurrent pruners.
-        }
-        return { name: entry.name, fullPath, mtimeMs };
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of entries.slice(Math.max(0, maxEntries - 1))) {
+    for (const stale of listStaleCacheEntries(
+      cacheRoot,
+      keepEntryName,
+      /^(?:wasm|capture-web)-[a-f0-9]{32}$/,
+      maxEntries,
+    )) {
       const release = await lockWasmEntry(cacheRoot, stale.name, false).catch(
         () => undefined,
       );

@@ -398,6 +398,31 @@ export const selectedImageDescriptionEvidence = z.object({
   missingReason: z.string().nullable(),
 });
 
+const sourceContentHashFingerprint = z.object({
+  sourceContentHash: z.string(),
+});
+
+function pickCurrentImageDescriptionAnalysis<
+  T extends Pick<
+    z.infer<typeof imageDescriptionAnalysis>,
+    "result" | "preferred" | "inputFingerprint"
+  >,
+>(analyses: readonly T[], sourceContentHash: string | null): T | null {
+  if (sourceContentHash === null) return null;
+  const current = analyses.filter((entry) => {
+    try {
+      const fingerprint: unknown = JSON.parse(entry.inputFingerprint);
+      return (
+        sourceContentHashFingerprint.safeParse(fingerprint).data
+          ?.sourceContentHash === sourceContentHash
+      );
+    } catch {
+      return false;
+    }
+  });
+  return current.find((entry) => entry.preferred) ?? current[0] ?? null;
+}
+
 /** Claims and provenance always travel with the prose from the same source. */
 export function selectImageDescriptionEvidence(
   analyses: readonly {
@@ -423,20 +448,10 @@ export function selectImageDescriptionEvidence(
       claims: [],
       missingReason: null,
     };
-  const current = analyses.filter((entry) => {
-    try {
-      return (
-        sourceContentHash !== null &&
-        z
-          .object({ sourceContentHash: z.string() })
-          .parse(JSON.parse(entry.inputFingerprint)).sourceContentHash ===
-          sourceContentHash
-      );
-    } catch {
-      return false;
-    }
-  });
-  const selected = current.find((entry) => entry.preferred) ?? current[0];
+  const selected = pickCurrentImageDescriptionAnalysis(
+    analyses,
+    sourceContentHash,
+  );
   if (!selected)
     return {
       description: null,
@@ -474,20 +489,8 @@ export function selectImageDescription(
   sourceContentHash: string | null,
 ) {
   if (correction) return correction.description;
-  const current = analyses.filter((entry) => {
-    try {
-      const fingerprint: unknown = JSON.parse(entry.inputFingerprint);
-      return (
-        z.object({ sourceContentHash: z.string() }).safeParse(fingerprint).data
-          ?.sourceContentHash === sourceContentHash &&
-        sourceContentHash !== null
-      );
-    } catch {
-      return false;
-    }
-  });
   return (
-    (current.find((entry) => entry.preferred) ?? current[0])?.result
+    pickCurrentImageDescriptionAnalysis(analyses, sourceContentHash)?.result
       .description ?? null
   );
 }

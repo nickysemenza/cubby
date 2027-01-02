@@ -60,6 +60,12 @@ const MEAL_KIND_FILTER_COLORS = {
   other: "var(--slate)",
 } as const satisfies Record<MealKind, string>;
 
+const MEAL_SELF = { table: "Meal", from: "id", to: "id" };
+const PORTION_TO_MEAL = [
+  { table: "MealRecipePortion", from: "mealRecipeId", to: "mealId" },
+  MEAL_SELF,
+];
+
 const entity = defineEntity(
   {
     key: "meal",
@@ -778,44 +784,22 @@ Rules:
       dataQuality: {
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
-          {
-            table: "MealRecipe",
-            match: { mealId: "id" },
-            columns: ["deletedAt", "recipeId"],
-            path: [{ table: "Meal", from: "id", to: "id" }],
-          },
-          {
-            table: "Recipe",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [
-              { table: "MealRecipe", from: "recipeId", to: "mealId" },
-              { table: "Meal", from: "id", to: "id" },
-            ],
-          },
           ...attachedImageInputs([
             { table: "Recipe", from: "id", to: "id" },
             { table: "MealRecipe", from: "recipeId", to: "mealId" },
-            { table: "Meal", from: "id", to: "id" },
+            MEAL_SELF,
           ]),
           {
             table: "MealRecipePortion",
             match: { mealId: "id" },
             columns: ["deletedAt", "mealRecipeId"],
-            path: [{ table: "Meal", from: "id", to: "id" }],
+            path: [MEAL_SELF],
           },
           {
             table: "MealRecipe",
             match: { id: "id" },
             columns: ["deletedAt", "mealId", "recipeId"],
-            path: [
-              {
-                table: "MealRecipePortion",
-                from: "mealRecipeId",
-                to: "mealId",
-              },
-              { table: "Meal", from: "id", to: "id" },
-            ],
+            path: PORTION_TO_MEAL,
           },
           {
             table: "Meal",
@@ -823,19 +807,13 @@ Rules:
             columns: ["deletedAt", "id"],
             path: [
               { table: "MealRecipe", from: "mealId", to: "id" },
-              {
-                table: "MealRecipePortion",
-                from: "mealRecipeId",
-                to: "mealId",
-              },
-              { table: "Meal", from: "id", to: "id" },
+              ...PORTION_TO_MEAL,
             ],
           },
           ...attachedImageInputs([
-            { table: "Meal", from: "id", to: "id" },
+            MEAL_SELF,
             { table: "MealRecipe", from: "mealId", to: "id" },
-            { table: "MealRecipePortion", from: "mealRecipeId", to: "mealId" },
-            { table: "Meal", from: "id", to: "id" },
+            ...PORTION_TO_MEAL,
           ]),
           {
             table: "Recipe",
@@ -843,19 +821,13 @@ Rules:
             columns: ["deletedAt", "id"],
             path: [
               { table: "MealRecipe", from: "recipeId", to: "id" },
-              {
-                table: "MealRecipePortion",
-                from: "mealRecipeId",
-                to: "mealId",
-              },
-              { table: "Meal", from: "id", to: "id" },
+              ...PORTION_TO_MEAL,
             ],
           },
           ...attachedImageInputs([
             { table: "Recipe", from: "id", to: "id" },
             { table: "MealRecipe", from: "recipeId", to: "id" },
-            { table: "MealRecipePortion", from: "mealRecipeId", to: "mealId" },
-            { table: "Meal", from: "id", to: "id" },
+            ...PORTION_TO_MEAL,
           ]),
           { table: "MealRecipe", match: { mealId: "id" } },
           {

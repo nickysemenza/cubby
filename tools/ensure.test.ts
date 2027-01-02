@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, vi } from "vite-plus/test";
 import { normalizeEnsureEnv } from "./ensure.ts";
+import { prepareAppleFfiWithCache } from "./apple-ffi.ts";
 import {
   ROOT,
   cargoMetadata,
@@ -443,4 +444,90 @@ test("WASM machine cache restores full output directories across checkouts, inva
   assert.equal(dirs.length, 3);
   assert.equal(readFileSync(join(unrelated, "keep.txt"), "utf8"), "keep");
   assert.equal(existsSync(entry1), false);
+});
+
+test("Apple FFI cache prunes oldest entries down to maxEntries while keeping unrelated directories", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-apple-ffi-cache-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const cacheRoot = join(root, "cache");
+  const checkout = join(root, "checkout");
+  mkdirSync(checkout, { recursive: true });
+
+  const fakeBuild = () => {
+    const frameworkDir = join(
+      checkout,
+      "apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework",
+    );
+    const macDir = join(frameworkDir, "macos-arm64");
+    const headersDir = join(macDir, "Headers");
+    mkdirSync(headersDir, { recursive: true });
+    writeFileSync(join(frameworkDir, "Info.plist"), "<plist/>");
+    writeFileSync(join(macDir, "libcubby_ffi.a"), "archive");
+    writeFileSync(join(headersDir, "module.modulemap"), "module CubbyFFI {}");
+    writeFileSync(join(headersDir, "cubby_ffi.h"), "// header");
+    const shimPath = join(
+      checkout,
+      "apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift",
+    );
+    mkdirSync(join(checkout, "apps/apple/CubbyKit/Sources/CubbyFFI"), {
+      recursive: true,
+    });
+    writeFileSync(shimPath, "// swift shim");
+  };
+
+  const key1 = "1".repeat(64);
+  const key2 = "2".repeat(64);
+  const key3 = "3".repeat(64);
+
+  assert.equal(
+    prepareAppleFfiWithCache(undefined, {
+      root: checkout,
+      cacheRoot,
+      env: {},
+      key: key1,
+      targets: "mac",
+      maxEntries: 2,
+      build: fakeBuild,
+    }),
+    "built",
+  );
+  const entry1 = join(cacheRoot, key1.slice(0, 32));
+  utimesSync(entry1, 1, 1);
+
+  const unrelated = join(cacheRoot, "not-a-hash");
+  mkdirSync(unrelated);
+  writeFileSync(join(unrelated, "keep.txt"), "keep");
+  utimesSync(unrelated, 1, 1);
+
+  assert.equal(
+    prepareAppleFfiWithCache(undefined, {
+      root: checkout,
+      cacheRoot,
+      env: {},
+      key: key2,
+      targets: "mac",
+      maxEntries: 2,
+      build: fakeBuild,
+    }),
+    "built",
+  );
+  assert.equal(
+    prepareAppleFfiWithCache(undefined, {
+      root: checkout,
+      cacheRoot,
+      env: {},
+      key: key3,
+      targets: "mac",
+      maxEntries: 2,
+      build: fakeBuild,
+    }),
+    "built",
+  );
+
+  assert.equal(existsSync(entry1), false);
+  assert.equal(existsSync(join(cacheRoot, key2.slice(0, 32))), true);
+  assert.equal(existsSync(join(cacheRoot, key3.slice(0, 32))), true);
+  assert.equal(readFileSync(join(unrelated, "keep.txt"), "utf8"), "keep");
 });
