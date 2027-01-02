@@ -63,7 +63,6 @@ export const upperEstimateToStore = (
 export type ProjectOwnRollup = Omit<ProjectRollup, "subtree">;
 export type ProjectSubtreeRollup = ProjectRollup["subtree"];
 
-/** Own-rollup zeros — the per-project aggregate for a project with no expenses/tasks yet. */
 export const EMPTY_PROJECT_OWN_ROLLUP: ProjectOwnRollup = {
   spent: 0,
   actualSpent: 0,
@@ -84,13 +83,11 @@ export type ProjectContentDates = {
   contentEnd: string | null;
 };
 
-/** Content-date zeros — a project with no dated tasks or expenses. */
 export const EMPTY_PROJECT_CONTENT_DATES: ProjectContentDates = {
   contentStart: null,
   contentEnd: null,
 };
 
-/** A project with no dates from any source. */
 export const EMPTY_PROJECT_DATE_WINDOW: ProjectDateWindow = {
   derivedStart: null,
   derivedEnd: null,
@@ -117,7 +114,6 @@ export const maxPlainDate = (
   b: string | null,
 ): string | null => (a == null ? b : b == null ? a : a > b ? a : b);
 
-/** Subtree-rollup zeros — a project with no live descendants. */
 export const EMPTY_PROJECT_SUBTREE_ROLLUP: ProjectSubtreeRollup = {
   spent: 0,
   actualSpent: 0,

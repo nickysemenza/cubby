@@ -1,6 +1,6 @@
 /**
  * `project.dashboardSummary` — everything `/projects?view=overview` renders
- * in one bounded round trip (replaces the old fetch-all `project.dashboard`):
+ * in one bounded round trip:
  * summary counts, the active-project list (with rollups), per-project task
  * status breakdown, upcoming tasks, Needs Attention items, filter option
  * sets (including the year chips), the completed-project count, and the
@@ -163,10 +163,7 @@ export async function projectDashboardSummary(
       .from(project)
       .where(notDeleted(project)),
     // Year chips come from the DATA, deliberately unscoped by the current
-    // filters — the Date row must offer the same years on every tab. They
-    // used to be reduced client-side from the Data view's fetch-alls, which
-    // are `enabled: view === "data"`, so a fresh Overview/Analytics load
-    // showed only the relative presets.
+    // filters — the Date row must offer the same years on every tab.
     getDb(db)
       .selectDistinct({ year: sql<string>`to_char(${expense.date}, 'YYYY')` })
       .from(expense)
@@ -349,9 +346,7 @@ export async function projectDashboardSummary(
   // descendants, so summing it across a flat set counts a matched child twice:
   // once inside its parent's rollup and again as its own row. That was measured
   // at +$120,000 on estimate and +$107,600 on committed for one parent/child
-  // pair. An earlier comment here called this a "per-top-level-id sum" and
-  // accepted the double count as a judgment call; `ids` was never top-level, so
-  // there was no trade-off to accept.
+  // pair.
   //
   // Deliberate consequence: a root's subtree pulls in descendants OUTSIDE the
   // current filter — filter to `in_progress` with an in-progress parent and a

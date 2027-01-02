@@ -245,4 +245,47 @@ describe("MatchStatementDialog", () => {
     );
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it("keeps the existing allocation when an unwanted blank row is removed", async () => {
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation === "purchase.settlementCandidates") {
+        return { ok: true, data: review };
+      }
+      if (operation === "purchase.checkSettlementAllocation") {
+        return {
+          ok: true,
+          data: {
+            allocations: null,
+            allocatedTotal: 42.5,
+            remaining: 48.5,
+            reason: "Balance the allocation",
+          },
+        };
+      }
+      throw new Error(`Unexpected operation ${operation}`);
+    });
+
+    render(
+      <MatchStatementDialog
+        purchaseId="PUR-2345"
+        open
+        onOpenChange={vi.fn()}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Example Hardware/ }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove allocation 2" }),
+    );
+
+    expect(
+      screen.queryByRole("textbox", { name: "Purchase code 2" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Purchase code 1" }),
+    ).toHaveValue("PUR-2345");
+  });
 });

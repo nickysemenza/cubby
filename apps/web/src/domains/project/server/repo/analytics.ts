@@ -1,3 +1,11 @@
+/**
+ * Project analytics: batched cost/progress rollups and dependency-edge reads.
+ *
+ * Rollup inputs are grouped across the household so they can load beside the
+ * tree; subtree.ts applies the requested descendant scope afterward.
+ * Dependencies batch the requested project ids. Neither reader queries once
+ * per project.
+ */
 import type { ExpenseId, ProjectId } from "@cubby/schemas/identifiers";
 import { fxStatusSchema } from "@cubby/schemas/money";
 import { and, count, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
@@ -17,14 +25,6 @@ import {
   plannedExpenseSql,
 } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-/**
- * Project analytics: batched cost/progress rollups and dependency-edge reads.
- *
- * Rollup inputs are grouped across the household so they can load beside the
- * tree; subtree.ts applies the requested descendant scope afterward.
- * Dependencies batch the requested project ids. Neither reader queries once
- * per project.
- */
 import { task } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 

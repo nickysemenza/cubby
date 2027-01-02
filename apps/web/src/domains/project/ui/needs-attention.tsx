@@ -30,79 +30,95 @@ import { attentionEvidence } from "./attention-presentation";
  * so the section reads the same regardless of what the server happened to
  * push first.
  */
+type AttentionGroupItem<T extends ProjectAttentionType> = Extract<
+  ProjectAttentionItem,
+  { type: T }
+>;
+
+type AttentionGroupConfig<
+  T extends ProjectAttentionType = ProjectAttentionType,
+> = {
+  type: T;
+  icon: Icon;
+  iconClassName: string;
+  title: (
+    group: readonly [AttentionGroupItem<T>, ...AttentionGroupItem<T>[]],
+  ) => string;
+};
+
+const attentionGroup = <T extends ProjectAttentionType>(
+  config: AttentionGroupConfig<T>,
+) => config;
+
 const ATTENTION_GROUPS = [
-  {
+  attentionGroup({
     type: "overdue_task",
     icon: ScheduledIcon,
     iconClassName: "size-3.5 text-destructive",
     title: (group) => countLabel(group.length, "overdue task"),
-  },
-  {
+  }),
+  attentionGroup({
     type: "blocked_work",
     icon: BlockedIcon,
     iconClassName: "size-3.5 text-warning",
     title: (group) =>
       `${countLabel(group.length, "project")} blocked with no next action`,
-  },
-  {
+  }),
+  attentionGroup({
     type: "stalled_project",
     icon: WarningIcon,
     iconClassName: "size-3.5 text-warning",
-    title: (group) => {
-      const first = group[0];
-      const days =
-        first?.type === "stalled_project" ? first.facts.thresholdDays : 30;
-      return `${countLabel(group.length, "stalled project")} (no activity in ${days} days)`;
-    },
-  },
-  {
+    title: (group) =>
+      `${countLabel(group.length, "stalled project")} (no activity in ${group[0].facts.thresholdDays} days)`,
+  }),
+  attentionGroup({
     type: "past_due_planned_expense",
     icon: PendingIcon,
     iconClassName: "size-3.5 text-warning",
     title: (group) => `${countLabel(group.length, "planned expense")} past due`,
-  },
-  {
+  }),
+  attentionGroup({
     type: "missing_budget",
     icon: MoneyIcon,
     iconClassName: "size-3.5 text-warning",
     title: (group) =>
       `${countLabel(group.length, "project")} missing a cost estimate`,
-  },
-  {
+  }),
+  attentionGroup({
     type: "spend_below_estimate",
     icon: MoneyIcon,
     iconClassName: "size-3.5 text-muted-foreground",
-    title: (group) => {
-      const first = group[0];
-      const percent =
-        first?.type === "spend_below_estimate"
-          ? first.facts.thresholdPercent
-          : 10;
-      return `${countLabel(group.length, "done project")} with spend under ${percent}% of estimate`;
-    },
-  },
-  {
+    title: (group) =>
+      `${countLabel(group.length, "done project")} with spend under ${group[0].facts.thresholdPercent}% of estimate`,
+  }),
+  attentionGroup({
     type: "unclassified_expense",
     icon: ProductCategoryIcon,
     iconClassName: "size-3.5 text-muted-foreground",
     title: (group) => countLabel(group.length, "unclassified expense"),
-  },
-  {
+  }),
+  attentionGroup({
     type: "date_window_drift",
     icon: LengthIcon,
     iconClassName: "size-3.5 text-muted-foreground",
     title: (group) =>
       `${countLabel(group.length, "project date window")} hiding work`,
-  },
-] as const satisfies readonly {
-  type: ProjectAttentionType;
-  icon: Icon;
-  iconClassName: string;
-  title: (group: readonly ProjectAttentionItem[]) => string;
-}[];
+  }),
+] as const;
 
 // A missing group makes the byType lookup and insertion below reject that rule.
 type AttentionGroupType = (typeof ATTENTION_GROUPS)[number]["type"];
+
+function groupTitle<T extends ProjectAttentionType>(
+  config: AttentionGroupConfig<T>,
+  group: readonly ProjectAttentionItem[],
+): string {
+  const [first, ...rest] = group;
+  return config.title([
+    first as AttentionGroupItem<T>,
+    ...(rest as AttentionGroupItem<T>[]),
+  ]);
+}
 
 /**
  * Server-driven Needs Attention — every item is precomputed by
@@ -139,14 +155,15 @@ export function NeedsAttention({
       </Row>
 
       <AttentionInputStatus count={incompleteCount} />
-      {ATTENTION_GROUPS.map(({ type, icon: Icon, iconClassName, title }) => {
+      {ATTENTION_GROUPS.map((entry) => {
+        const { type, icon: Icon, iconClassName } = entry;
         const group = byType.get(type);
         if (!group) return null;
         return (
           <AttentionGroup
             key={type}
             icon={<Icon className={iconClassName} />}
-            title={title(group)}
+            title={groupTitle(entry as AttentionGroupConfig, group)}
           >
             {group.map((item) => (
               <Row key={item.key} align="center" gap="sm" className="text-xs">

@@ -681,9 +681,7 @@ describe("purchase ↔ product links", () => {
     );
     expect(first).toEqual({ changed: 2, attached: 2, alreadySatisfied: 0 });
 
-    // Idempotent: the partial unique absorbs the repeat rather than erroring.
-    // `alreadySatisfied: 1` is the substantiation for that idempotency claim —
-    // the one requested id that needed no write because it was already live.
+    // Idempotent: re-attaching an already-live product is absorbed.
     const repeat = await attachPurchaseProducts(
       ctx.db,
       order.id,

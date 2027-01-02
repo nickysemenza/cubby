@@ -154,35 +154,17 @@ const taskIdsForScope = (
       : taskRows.map((row) => row.id),
   );
 
-const addProjectDependencyContext = (
-  owned: Set<ProjectId>,
-  selected: Set<ProjectId>,
-  rows: ProjectDependencyRow[],
-  projects: Map<ProjectId, ProjectRow>,
+const addDependencyContext = <Id extends string, Row>(
+  owned: Set<Id>,
+  selected: Set<Id>,
+  rows: Row[],
+  known: Map<Id, unknown>,
+  endpoints: (row: Row) => readonly [Id, Id],
 ) => {
-  for (const { projectId, blockedByProjectId } of rows) {
-    if (owned.has(projectId) && projects.has(blockedByProjectId)) {
-      selected.add(blockedByProjectId);
-    }
-    if (owned.has(blockedByProjectId) && projects.has(projectId)) {
-      selected.add(projectId);
-    }
-  }
-};
-
-const addTaskDependencyContext = (
-  owned: Set<TaskId>,
-  selected: Set<TaskId>,
-  rows: TaskDependencyRow[],
-  tasks: Map<TaskId, TaskRow>,
-) => {
-  for (const { taskId, blockedByTaskId } of rows) {
-    if (owned.has(taskId) && tasks.has(blockedByTaskId)) {
-      selected.add(blockedByTaskId);
-    }
-    if (owned.has(blockedByTaskId) && tasks.has(taskId)) {
-      selected.add(taskId);
-    }
+  for (const row of rows) {
+    const [a, b] = endpoints(row);
+    if (owned.has(a) && known.has(b)) selected.add(b);
+    if (owned.has(b) && known.has(a)) selected.add(a);
   }
 };
 
@@ -239,17 +221,19 @@ const graphScope = (
   const ownedTasks = taskIdsForScope(scopeProjectId, rows.tasks, ownedProjects);
   const selectedProjects = new Set(ownedProjects);
   const selectedTasks = new Set(ownedTasks);
-  addProjectDependencyContext(
+  addDependencyContext(
     ownedProjects,
     selectedProjects,
     rows.projectDependencies,
     projects,
+    (row) => [row.projectId, row.blockedByProjectId],
   );
-  addTaskDependencyContext(
+  addDependencyContext(
     ownedTasks,
     selectedTasks,
     rows.taskDependencies,
     tasks,
+    (row) => [row.taskId, row.blockedByTaskId],
   );
   addHierarchyContext(selectedProjects, selectedTasks, projects, tasks);
   return { ownedProjects, ownedTasks, selectedProjects, selectedTasks };

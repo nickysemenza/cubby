@@ -81,10 +81,8 @@ import {
   type DuplicateMemberDisplay,
 } from "~/server/generic/duplicates/registry";
 
-const PURCHASE_MAX_SAME_STORE_WINDOW_DAYS =
-  PURCHASE_SAME_STORE_EXACT_WINDOW_DAYS;
-const PURCHASE_MAX_CROSS_STORE_WINDOW_DAYS =
-  PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS;
+const activePurchaseGuard = (alias: string) =>
+  sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
 
 type PairIdRow = {
   left_id: string;
@@ -274,8 +272,6 @@ export function buildPurchaseCandidatePairsSql(
 ): SQL {
   const normB = normalizedOrderIdSql(sql`b."orderId"`);
   const normP = normalizedOrderIdSql(sql`p."orderId"`);
-  const activeGuard = (alias: string) =>
-    sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
   const pairOrder = (left: SQL, right: SQL) =>
     enforceOrdered ? sql`${left} < ${right}` : sql`${left} <> ${right}`;
   const emitPair = (left: SQL, right: SQL) =>
@@ -299,7 +295,7 @@ export function buildPurchaseCandidatePairsSql(
         ${hasLiveAllocationSql("p")} AS has_alloc
       FROM "Purchase" p
       WHERE p.id = ANY(${uuidArrayParam(anchorIds)})
-        AND ${activeGuard("p")}
+        AND ${activePurchaseGuard("p")}
     ),
     anchor_mail_links AS MATERIALIZED (
       SELECT DISTINCT src."purchaseId", src."emailId"
@@ -348,7 +344,7 @@ export function buildPurchaseCandidatePairsSql(
       SELECT ${emitPair(sql`a.id`, sql`b.id`)}
       FROM anchors a
       JOIN "Purchase" b
-        ON ${activeGuard("b")}
+        ON ${activePurchaseGuard("b")}
         AND b."orderId" IS NOT NULL
         AND md5(${normB}) = md5(a.norm_order_id)
         AND ${normB} = a.norm_order_id
@@ -363,7 +359,7 @@ export function buildPurchaseCandidatePairsSql(
       JOIN LATERAL (
         ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`ek.email_id` })}
       ) lnk ON true
-      JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
+      JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activePurchaseGuard("b")}
       WHERE a.norm_order_id <> ''
         AND ${pairOrder(sql`a.id`, sql`b.id`)}
     ),
@@ -371,7 +367,7 @@ export function buildPurchaseCandidatePairsSql(
       SELECT ${emitPair(sql`amk."purchaseId"`, sql`b.id`)}
       FROM anchor_mail_keys amk
       JOIN "Purchase" b
-        ON ${activeGuard("b")}
+        ON ${activePurchaseGuard("b")}
         AND b."orderId" IS NOT NULL
         AND md5(${normB}) = md5(amk.order_key)
         AND ${normB} = amk.order_key
@@ -384,7 +380,7 @@ export function buildPurchaseCandidatePairsSql(
       JOIN LATERAL (
         ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`ek.email_id` })}
       ) lnk ON true
-      JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
+      JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activePurchaseGuard("b")}
       WHERE ${pairOrder(sql`amk."purchaseId"`, sql`b.id`)}
     ),
     shared_tracking AS (
@@ -395,7 +391,7 @@ export function buildPurchaseCandidatePairsSql(
         AND s."purchaseId" IS NOT NULL
         AND s."trackingNumber" IS NOT NULL
         AND ${shipmentTrackingComparisonKeySql(sql`s."trackingNumber"`)} = at.tracking_num
-      JOIN "Purchase" b ON b.id = s."purchaseId" AND ${activeGuard("b")}
+      JOIN "Purchase" b ON b.id = s."purchaseId" AND ${activePurchaseGuard("b")}
       WHERE ${pairOrder(sql`at."purchaseId"`, sql`b.id`)}
       UNION
       SELECT ${emitPair(sql`at."purchaseId"`, sql`b.id`)}
@@ -409,7 +405,7 @@ export function buildPurchaseCandidatePairsSql(
           FROM jsonb_array_elements(s."extraTrackingNumbers") AS ref
           WHERE ${shipmentTrackingComparisonKeySql(extraTrackingNumberSql(sql`ref`))} = at.tracking_num
         )
-      JOIN "Purchase" b ON b.id = s."purchaseId" AND ${activeGuard("b")}
+      JOIN "Purchase" b ON b.id = s."purchaseId" AND ${activePurchaseGuard("b")}
       WHERE ${pairOrder(sql`at."purchaseId"`, sql`b.id`)}
       UNION
       SELECT ${emitPair(sql`at."purchaseId"`, sql`b.id`)}
@@ -420,16 +416,16 @@ export function buildPurchaseCandidatePairsSql(
       JOIN LATERAL (
         ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
       ) lnk ON true
-      JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
+      JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activePurchaseGuard("b")}
       WHERE ${pairOrder(sql`at."purchaseId"`, sql`b.id`)}
     ),
     same_store_window AS (
       SELECT ${emitPair(sql`a.id`, sql`b.id`)}
       FROM anchors a
       JOIN "Purchase" b
-        ON ${activeGuard("b")}
+        ON ${activePurchaseGuard("b")}
         AND b."vendorId" = a."vendorId"
-        AND b.date BETWEEN a.date - ${PURCHASE_MAX_SAME_STORE_WINDOW_DAYS}::int AND a.date + ${PURCHASE_MAX_SAME_STORE_WINDOW_DAYS}::int
+        AND b.date BETWEEN a.date - ${PURCHASE_SAME_STORE_EXACT_WINDOW_DAYS}::int AND a.date + ${PURCHASE_SAME_STORE_EXACT_WINDOW_DAYS}::int
         AND ${pairOrder(sql`a.id`, sql`b.id`)}
       WHERE a.date IS NOT NULL
         AND (
@@ -441,9 +437,9 @@ export function buildPurchaseCandidatePairsSql(
       SELECT ${emitPair(sql`a.id`, sql`b.id`)}
       FROM anchors a
       JOIN "Purchase" b
-        ON ${activeGuard("b")}
+        ON ${activePurchaseGuard("b")}
         AND b."vendorId" <> a."vendorId"
-        AND b.date BETWEEN a.date - ${PURCHASE_MAX_CROSS_STORE_WINDOW_DAYS}::int AND a.date + ${PURCHASE_MAX_CROSS_STORE_WINDOW_DAYS}::int
+        AND b.date BETWEEN a.date - ${PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS}::int AND a.date + ${PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS}::int
         AND ${pairOrder(sql`a.id`, sql`b.id`)}
       WHERE a.date IS NOT NULL
         AND a.eff_total IS NOT NULL
@@ -508,9 +504,6 @@ export function buildPurchaseSplitChargeGroupsSql(
   anchorIds: readonly PurchaseId[],
   includeDonorAnchors: boolean,
 ): SQL {
-  const activeGuard = (alias: string) =>
-    sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
-
   const targetAnchorPredicate = includeDonorAnchors
     ? sql`(
         p.id = ANY(${uuidArrayParam(anchorIds)})
@@ -540,7 +533,7 @@ export function buildPurchaseSplitChargeGroupsSql(
           0
         ) AS stored_value_minor
       FROM "Purchase" p
-      WHERE ${activeGuard("p")}
+      WHERE ${activePurchaseGuard("p")}
         AND p.date IS NOT NULL
         AND ${targetAnchorPredicate}
         AND NOT ${hasLiveAllocationSql("p")}
@@ -563,7 +556,7 @@ export function buildPurchaseSplitChargeGroupsSql(
         ${bankOnlyFirstRefundDateSubquerySql("d")} AS donor_first_refund_date
       FROM eligible_targets o
       JOIN "Purchase" d
-        ON ${activeGuard("d")}
+        ON ${activePurchaseGuard("d")}
         AND d."vendorId" = o."vendorId"
         AND d.id <> o.id
         AND d."orderId" IS NULL
@@ -1273,8 +1266,6 @@ export async function countLikelyCrossStorePurchasePairs(
     vendorPairs.map(([left, right]) => identityPairKey("vendor", left, right)),
   );
   const normP = normalizedOrderIdSql(sql`p."orderId"`);
-  const activeGuard = (alias: string) =>
-    sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
 
   const q = repositoryQueries(db);
 
@@ -1291,7 +1282,7 @@ export async function countLikelyCrossStorePurchasePairs(
         ${hasLiveAllocationSql("p")} AS has_alloc
       FROM "Purchase" p
       WHERE p."vendorId" = ANY(${uuidArrayParam(vendorIds)})
-        AND ${activeGuard("p")}
+        AND ${activePurchaseGuard("p")}
     ),
     exact_close AS (
       SELECT LEAST(a.id, b.id) AS left_id, GREATEST(a.id, b.id) AS right_id

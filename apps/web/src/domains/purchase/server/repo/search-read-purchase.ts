@@ -7,10 +7,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import {
-  vendor as searchTablevendor,
-  purchase as searchTablepurchase,
-} from "~/server/db/schema";
 import { purchase, vendor } from "~/server/db/schema";
 import { buildPurchaseEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -81,8 +77,8 @@ export const purchaseSearch = {
              THEN concat_ws(' · ', v."name", CASE WHEN NULLIF(pu."orderId", '') IS NOT NULL THEN '#' || pu."orderId" END)
              ELSE NULLIF(pu."date"::text, '') END,
         NULL, ARRAY[]::text[], ARRAY[pu."orderId", pu."displayLabel", pu."notes", v."name", v."website", pu."date"::text]::text[]
-      FROM "Purchase" pu JOIN "Vendor" v ON v."id" = pu."vendorId" AND ${notDeleted(alias(searchTablevendor, "v"))}
-      WHERE ${notDeleted(alias(searchTablepurchase, "pu"))} AND ${entitySchema.enum.purchase} IN (${types}) AND ${requested?.match({ entity: "purchase", id: sql`pu."id"` }) ?? sql`TRUE`} AND ${bounded(sql`pu."createdAt"`)}`,
+      FROM "Purchase" pu JOIN "Vendor" v ON v."id" = pu."vendorId" AND ${notDeleted(alias(vendor, "v"))}
+      WHERE ${notDeleted(alias(purchase, "pu"))} AND ${entitySchema.enum.purchase} IN (${types}) AND ${requested?.match({ entity: "purchase", id: sql`pu."id"` }) ?? sql`TRUE`} AND ${bounded(sql`pu."createdAt"`)}`,
   embedding: loadEmbeddingText,
   // Matches the inner join to a live Vendor in both `document` and `embedding`.
   liveIds: async (db, ids) => {

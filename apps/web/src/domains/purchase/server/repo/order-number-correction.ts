@@ -81,7 +81,7 @@ export async function previewReceiptNumber(
     .where(
       and(
         eq(purchase.shortcode, shortcode),
-        isNull(purchase.deletedAt),
+        notDeleted(purchase),
         isNull(purchase.orderId),
       ),
     );
@@ -140,16 +140,16 @@ async function receiptPlan(
       and(
         eq(ledgerParty.userId, actor.userId),
         eq(ledgerParty.kind, "member"),
-        isNull(ledgerParty.deletedAt),
+        notDeleted(ledgerParty),
         eq(vendorAccount.id, vendorAccountId),
         eq(vendorAccount.vendorId, vendorId),
-        isNull(vendorAccount.deletedAt),
+        notDeleted(vendorAccount),
         eq(email.id, emailId),
         eq(email.checksum, order.checksum),
         eq(email.mailKeysChecksum, email.checksum),
         eq(email.classification, "related"),
         inArray(email.status, ["unsettled", "completed"]),
-        isNull(email.deletedAt),
+        notDeleted(email),
         isNull(email.contentClearedAt),
         eq(orderMail.rawChecksum, email.checksum),
         eq(orderMail.ledgerPartyId, ledgerParty.id),

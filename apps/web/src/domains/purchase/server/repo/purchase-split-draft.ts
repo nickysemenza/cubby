@@ -66,9 +66,9 @@ export interface SplitOriginal {
   purchaseSourceCurrency?: string | null;
 }
 
-/** The currency a split's parts are entered in by default: the line's, else its Purchase's. */
 const label = (index: number) => `Part ${index + 1}`;
 
+/** The currency a split's parts are entered in by default: the line's, else its Purchase's. */
 const inheritedSourceCurrency = (original: SplitOriginal): string | null =>
   original.sourceCurrency ?? original.purchaseSourceCurrency ?? null;
 

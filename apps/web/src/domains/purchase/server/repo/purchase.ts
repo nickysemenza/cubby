@@ -1074,31 +1074,10 @@ export async function loadPurchaseSettlements(
   );
 }
 
-/** Sync purchase documents transactionally with explicit ordering; defer R2 deletion until commit. */
-const syncPurchaseImages = async (
-  tx: DrizzleTransaction,
-  id: PurchaseId,
-  pendingImageIds: string[] | undefined,
-  removeImageIds: string[] | undefined,
-  imageOrder: string[] | undefined,
-): Promise<string[]> => {
-  const { detachedImageKeys } = await syncEntityImages(
-    tx,
-    "purchase",
-    galleryBinding("purchase"),
-    id,
-    { pendingImageIds, removeImageIds, imageOrder },
-  );
-  return detachedImageKeys;
-};
-
-const reconciliationSql = (): SQL =>
-  purchaseReconciliationVerdictSql({
-    purchaseId,
-    stated: sql`${purchase.statedTotal}`,
-    sourceCurrency: sql`${purchase.sourceCurrency}`,
-    sourceStated: sql`${purchase.sourceStatedTotalMinor}`,
-  });
+const expenseStatusSql = (countSql: SQL, unpricedSql: SQL): SQL => sql`CASE
+  WHEN ${countSql} = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
+  WHEN ${unpricedSql} > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
+  ELSE ${purchaseExpenseStatus.enum.priced}::text END`;
 
 // Helper columns typed from `related(...).value` read back as unknown.
 const helperText = z.string().nullable();
@@ -1124,14 +1103,11 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     ),
     expenseStatus: purchaseSnapshotOrLiveSql(
       purchaseId,
-      sql`CASE
-        WHEN prs."expenseCount" = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
-        WHEN prs."unpricedExpenseCount" > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
-        ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
-      sql`CASE
-        WHEN ${purchaseExpenseCount} = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
-        WHEN ${purchaseUnpricedExpenseCount} > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
-        ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
+      expenseStatusSql(
+        sql`prs."expenseCount"`,
+        sql`prs."unpricedExpenseCount"`,
+      ),
+      expenseStatusSql(purchaseExpenseCount, purchaseUnpricedExpenseCount),
     ),
     hasDocuments: sql`${purchaseDocumentCount} > 0`,
     financialReconciliation: {
@@ -1142,7 +1118,12 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       sql: purchaseSnapshotOrLiveSql(
         purchaseId,
         sql`NULLIF(prs."reconciliationStatus", ${WAIVED_RECONCILIATION_SENTINEL})`,
-        reconciliationSql(),
+        purchaseReconciliationVerdictSql({
+          purchaseId,
+          stated: sql`${purchase.statedTotal}`,
+          sourceCurrency: sql`${purchase.sourceCurrency}`,
+          sourceStated: sql`${purchase.sourceStatedTotalMinor}`,
+        }),
       ),
       projection: "binding",
     },
@@ -1739,13 +1720,9 @@ async function createPurchaseRow(
   );
   // Claim the uploaded documents in the insert transaction.
   if (data.pendingImageIds !== undefined)
-    await syncPurchaseImages(
-      tx,
-      row.id,
-      data.pendingImageIds,
-      undefined,
-      undefined,
-    );
+    await syncEntityImages(tx, "purchase", galleryBinding("purchase"), row.id, {
+      pendingImageIds: data.pendingImageIds,
+    });
   if (followsFx(row)) await snapForeignPurchasesFxAfterCommit(tx, [row.id]);
   // An order Email can arrive before its Purchase exists.
   if (row.orderId)
@@ -2242,13 +2219,17 @@ export const updatePurchase = defineMutationWriter({
         data.removeImageIds !== undefined ||
         data.imageOrder !== undefined
       ) {
-        detachedImageKeys = await syncPurchaseImages(
+        ({ detachedImageKeys } = await syncEntityImages(
           tx,
+          "purchase",
+          galleryBinding("purchase"),
           id,
-          data.pendingImageIds,
-          data.removeImageIds,
-          data.imageOrder,
-        );
+          {
+            pendingImageIds: data.pendingImageIds,
+            removeImageIds: data.removeImageIds,
+            imageOrder: data.imageOrder,
+          },
+        ));
       }
 
       const statedTotal =

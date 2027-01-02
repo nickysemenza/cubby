@@ -47,8 +47,6 @@ export async function createProjectFromTasks(
   projectEntityId: ProjectId;
   taskEntityIds: TaskId[];
 }> {
-  // Resolved live-only up front — the same "resolving IS the liveness check"
-  // pattern as `createProject`.
   const taskIdsUuid = await resolveAllOrThrow(db, "task", input.taskIds);
   const projectInput = projectCreateInput.parse(
     normalizeRecordEmoji("project", input.project),

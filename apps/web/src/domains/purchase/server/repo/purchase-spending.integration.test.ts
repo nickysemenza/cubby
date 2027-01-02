@@ -163,7 +163,7 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
       }),
     ]);
 
-    // 4. `partitionExpensesBySide` (pure policy) & `vendorExpenseAggregate` (SQL):
+    // 3. `partitionExpensesBySide` (pure policy) & `vendorExpenseAggregate` (SQL):
     // both classify itemLine as charge ($100 gross) and refundLine as refund (-$20).
     const partitioned = partitionExpensesBySide(
       {

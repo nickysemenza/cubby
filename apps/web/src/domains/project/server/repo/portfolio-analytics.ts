@@ -1,8 +1,6 @@
 /**
- * `project.portfolioAnalytics` — the chart aggregates that used to ride
- * along in `project.dashboard`'s full task/expense arrays (client-side
- * reduced by projects-dashboard.tsx), now computed server-side and loaded
- * only when the Charts/Analytics tab is selected. Scoped by the same
+ * `project.portfolioAnalytics` — server-side chart aggregates loaded only when
+ * the Charts/Analytics tab is selected. Scoped by the same
  * `statusScope`/`kinds`/`locations`/`search`/`dateFrom`/`dateTo` filters as
  * `dashboardSummary` (`buildDashboardProjectWhere`, see `dashboard-shared.ts`).
  *

@@ -51,14 +51,14 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
             retry: () => void lines.refetch(),
           }
         : {
-            state: receivable?.length ? "ready" : "empty",
-            count: receivable?.length ?? 0,
-            summary: `${countLabel(receivable?.length ?? 0, "line")} with a product`,
+            state: receivable.length ? "ready" : "empty",
+            count: receivable.length,
+            summary: `${countLabel(receivable.length, "line")} with a product`,
           },
   );
   if (lines.isLoading) return <LoadingLine label="Loading lines…" />;
   if (lines.error) return <QueryError query={lines} title="purchase lines" />;
-  if (!receivable?.length)
+  if (!receivable.length)
     return (
       <EmptyState size="inline">
         No line on this purchase names a product to receive.

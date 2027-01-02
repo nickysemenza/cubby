@@ -485,17 +485,6 @@ export const foldChargeInto = async (
     [deadId, survivorId],
     "Purchase",
   );
-  // Purchase-level vendor truth has to come along, not just the lines and documents.
-  // `statedTotal` especially: it is the reconciliation cue the whole `Purchase`
-  // table exists to hold, and dropping it here meant a vendor typo-fix on a
-  // single-line charge silently destroyed it (the fold is reached from
-  // `resolveCharge`, not only from an explicit merge).
-  //
-  // Notes preserve both original texts; other metadata fills gaps. When both
-  // carry a `statedTotal` and they disagree, the survivor's stands and the
-  // discarded one is named in the audit row rather than vanishing: two different
-  // stated totals is a real conflict and picking silently would be the worse
-  // failure.
   if (options.lineCarries?.length) {
     const database = databaseForTransaction(tx);
     await updatePurchaseEventRecords(
@@ -544,6 +533,8 @@ export const foldChargeInto = async (
       actor,
     );
   }
+  // Preserve purchase-level metadata (especially `statedTotal`) on fold;
+  // when both sides disagree, keep the survivor's and record the conflict.
   const {
     carried,
     deadVendorId,

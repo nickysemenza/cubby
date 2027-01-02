@@ -547,7 +547,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
         THEN prior.id::uuid END
       WHERE e."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid AS id
+      SELECT val::uuid AS id
       FROM (
         SELECT DISTINCT d.previous->'purchaseId' AS vals
         FROM narrow_dirty d
@@ -563,7 +563,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
       WHERE val ~* ${UUID_TEXT_REGEX_SQL}
       UNION
-      SELECT NULLIF(val, '')::uuid AS id
+      SELECT val::uuid AS id
       FROM (
         SELECT DISTINCT d.previous->'linkedPurchaseId' AS vals
         FROM narrow_dirty d

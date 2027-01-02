@@ -1,8 +1,3 @@
-import {
-  buildFiltersFromManifest,
-  type FilterPatch,
-  filterGetterFromSearch,
-} from "@cubby/schemas/entity-definitions/list-filters";
 /**
  * The /projects dashboard scope as manifest filters. The Overview and
  * Analytics slots share `/projects` with the table, so they read the project
@@ -11,6 +6,11 @@ import {
  * `completionYearExclude`), same saved-view column ids — and map the built
  * filters onto the dashboard's scope input.
  */
+import {
+  buildFiltersFromManifest,
+  type FilterPatch,
+  filterGetterFromSearch,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import {
   type ProjectDashboardFilters,

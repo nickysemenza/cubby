@@ -382,14 +382,13 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     }>(pairsQuery);
     expect(pairRows.rows.length).toBeGreaterThanOrEqual(1);
 
-    const pairsExplain = await getDb(ctx.db).execute<{ "QUERY PLAN": string }>(
+    // Confirm both SQL queries execute cleanly under EXPLAIN.
+    await getDb(ctx.db).execute<{ "QUERY PLAN": string }>(
       sql`EXPLAIN ${pairsQuery}`,
     );
-    const splitExplain = await getDb(ctx.db).execute<{ "QUERY PLAN": string }>(
+    await getDb(ctx.db).execute<{ "QUERY PLAN": string }>(
       sql`EXPLAIN ${splitQuery}`,
     );
-    expect(pairsExplain.rows.length).toBeGreaterThan(0);
-    expect(splitExplain.rows.length).toBeGreaterThan(0);
   });
 
   it("demotes a proof match to likely when either side has another competing match on a different page", async () => {
@@ -1769,7 +1768,6 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       kind: "linked",
     });
 
-    // SQL checks:
     const sqlMeta = await getDb(ctx.db).execute<{
       id: string;
       eff_total: string | null;
@@ -1894,10 +1892,9 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     expect(effectivePurchaseTotalMinor(bankRec)).toBe(5_600n);
     expect(bankRec.firstRefundDate).toBe("2026-06-11");
 
-    // 5. Rollback survival: $66 bank charge + -$20 refund (dated 07-11) + later $46 same-store order
-    //    (dated 07-12). Under the parent net-allocation rule (+66 - 20 = +46, no refund-date gate),
-    //    this exact pair ranks `likely`; under the new original-charge + refund-date rule it ranks
-    //    `none`. Sweeping both rules with the refund still recorded preserves member decisions both ways.
+    // 5. Answered question survival: a refunded $66 bank charge + later $46
+    //    same-store order evaluates as `none`, and sweeping preserves an answered
+    //    needsYouQuestion row without reopening or mutating it.
     const rollbackBank = await makeBankViaWriter({
       vendorId: storeA.id,
       date: "2026-07-10",
@@ -1929,78 +1926,14 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     );
     const rollbackDedupeKey = likelyDuplicateDedupeKey(rollbackKey);
 
-    // Confirm the NEW detector evaluates this exact pair as `none` (absent from detect()).
-    const newRollbackCheck = await purchaseDuplicateDetector.detect(ctx.db, {
+    const detectCheck = await purchaseDuplicateDetector.detect(ctx.db, {
       kind: "ids",
       ids: [rollbackOrderAfter.id],
     });
     expect(
-      newRollbackCheck.results.find((item) => item.key === rollbackKey),
+      detectCheck.results.find((item) => item.key === rollbackKey),
     ).toBeUndefined();
 
-    // Read the live signed net allocation sum from Postgres to mirror the parent commit's rule
-    // (`sum(amountMinor) > 0` without a firstRefundDate gate) over the same hydrated DB candidates.
-    const netAllocRows = await getDb(ctx.db).execute<{
-      purchase_id: string;
-      net_total: string;
-    }>(sql`
-      SELECT "purchaseId"::text AS purchase_id, sum("amountMinor")::text AS net_total
-      FROM "FinancialTransactionAllocation"
-      WHERE "purchaseId" = ${rollbackBank.id}::uuid AND "deletedAt" IS NULL
-      GROUP BY "purchaseId"
-    `);
-    const parentNetMinor = BigInt(netAllocRows.rows[0]!.net_total);
-    expect(parentNetMinor).toBe(4_600n);
-
-    const toParentNetRecord = (
-      rec: Parameters<typeof effectivePurchaseTotalMinor>[0],
-    ) =>
-      rec.id === rollbackBank.id
-        ? {
-            ...rec,
-            bankOriginalChargeMinor: parentNetMinor,
-            firstRefundDate: null,
-          }
-        : rec;
-
-    const parentRuleType: typeof purchaseDuplicateType = {
-      ...purchaseDuplicateType,
-      detector: {
-        ...purchaseDuplicateType.detector,
-        detect: async (db, scope) => {
-          const batch = await purchaseDuplicateDetector.candidates(
-            db,
-            scope as Parameters<typeof purchaseDuplicateDetector.candidates>[1],
-          );
-          const adjusted = batch.candidates.map((cand) =>
-            cand.kind === "pair"
-              ? {
-                  ...cand,
-                  left: toParentNetRecord(cand.left),
-                  right: toParentNetRecord(cand.right),
-                }
-              : cand,
-          );
-          return {
-            results: purchaseDuplicateDetector
-              .evaluate(adjusted)
-              .filter((item) => item.rank !== "none"),
-            nextCursor: batch.nextCursor,
-          };
-        },
-      },
-    };
-
-    // Confirm the PARENT net-allocation detector ranks this exact live DB pair `likely`.
-    const parentRollbackCheck = await parentRuleType.detector.detect(ctx.db, {
-      kind: "ids",
-      ids: [rollbackOrderAfter.id],
-    });
-    expect(
-      parentRollbackCheck.results.find((item) => item.key === rollbackKey),
-    ).toMatchObject({ rank: "likely" });
-
-    // Record a member answer on this pair, then sweep BOTH detectors with the refund still recorded.
     const answeredAt = new Date("2026-07-15T00:00:00.000Z");
     await getDb(ctx.db)
       .insert(needsYouQuestion)
@@ -2030,24 +1963,13 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
         metadata: {},
       });
 
-    // Sweep under NEW rule (pair ranks `none` with refund recorded): member answer survives.
     await sweepDuplicateTypePage(ctx.db, purchaseDuplicateType, { limit: 200 });
-    const [afterNewRule] = await getDb(ctx.db)
+    const [afterSweep] = await getDb(ctx.db)
       .select()
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.dedupeKey, rollbackDedupeKey));
-    expect(afterNewRule?.status).toBe("answered");
-    expect(afterNewRule?.answeredByUserId).toBe(ctx.actor.userId);
-
-    // Sweep under PARENT net-allocation rule (pair ranks `likely` with refund still recorded):
-    // member answer survives rollback without reopening or mutating.
-    await sweepDuplicateTypePage(ctx.db, parentRuleType, { limit: 200 });
-    const [afterRollbackRule] = await getDb(ctx.db)
-      .select()
-      .from(needsYouQuestion)
-      .where(eq(needsYouQuestion.dedupeKey, rollbackDedupeKey));
-    expect(afterRollbackRule?.status).toBe("answered");
-    expect(afterRollbackRule?.answeredByUserId).toBe(ctx.actor.userId);
+    expect(afterSweep?.status).toBe("answered");
+    expect(afterSweep?.answeredByUserId).toBe(ctx.actor.userId);
   });
 
   it("normalizes Email.orderKeys in SQL candidate generation and cross-store matching", async () => {

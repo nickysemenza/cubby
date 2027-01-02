@@ -70,8 +70,8 @@ import { NeedsAttention } from "./needs-attention";
 import type { ProjectPortfolioAnalyticsViewProps } from "./project-portfolio-analytics-view";
 import { StatusIcon } from "./shared";
 
-// Portfolio analytics is one optional interaction: keep its charting code out
-// charts in one lazy module so selecting Analytics has one predictable fetch.
+// Portfolio analytics charts live in one lazy module so selecting Analytics
+// has one predictable fetch.
 const ProjectAnalytics = lazy(() =>
   import("./project-portfolio-analytics-view").then((m) => ({
     default: m.ProjectPortfolioAnalyticsView,
@@ -89,14 +89,6 @@ const NO_PROJECTS: ProjectOut[] = [];
 const NO_SORT: [] = [];
 const REPLACE = { replace: true } as const;
 
-export function ProjectsDashboard({
-  view,
-  search,
-  navigate,
-}: ListSlotProps & { view: DashboardView }) {
-  return <MainDashboard view={view} search={search} navigate={navigate} />;
-}
-
 /**
  * `dashboardSummary` is fetched for both Overview and Analytics — it's the
  * bounded, cheap Overview read (summary counts, filtered project list w/
@@ -108,7 +100,7 @@ export function ProjectsDashboard({
  * The scope is the project list's own manifest filters in the URL, so the
  * table, Overview and Analytics read one link the same way.
  */
-function MainDashboard({
+export function ProjectsDashboard({
   view,
   search,
   navigate,

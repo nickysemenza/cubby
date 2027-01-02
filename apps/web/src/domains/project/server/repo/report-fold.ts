@@ -13,6 +13,8 @@ import { TRADE_LABELS, type Trade } from "@cubby/schemas/task-fields";
 import { cents, dollars } from "@cubby/schemas/values/money";
 import { groupBy, partition, sumBy } from "es-toolkit";
 
+import { plainDateDaysBetween } from "~/lib/household-date";
+
 /**
  * The project report's arithmetic. Every figure folds from one list of ledger
  * cells in whole cents, so trades, months, phases and the residuals each sum
@@ -60,15 +62,6 @@ export function monthSpan(first: string, last: string): string[] {
   }
 }
 
-const dayOf = (value: string) => Date.parse(`${value}T00:00:00Z`) / 86_400_000;
-
-/**
- * The phase a cell belongs to: the one that claims the expense by id, else
- * among phases listing its trade, the one whose window holds its date, else
- * the nearest. Overlapping windows and equal
- * distances go to the phase that starts first. Undated spend is placed only
- * when a single phase lists the trade.
- */
 export function phaseOfCell(
   phases: readonly ProjectReportPhase[],
   cell: Pick<ProjectReportCell, "expenseId" | "trade" | "date">,
@@ -82,9 +75,12 @@ export function phaseOfCell(
   if (!only) return null;
   if (candidates.length === 1) return only.key;
   if (date === null) return null;
-  const day = dayOf(date);
   const distance = (phase: ProjectReportPhase) =>
-    Math.max(dayOf(phase.startDate) - day, day - dayOf(phase.endDate), 0);
+    Math.max(
+      plainDateDaysBetween(date, phase.startDate),
+      plainDateDaysBetween(phase.endDate, date),
+      0,
+    );
   return [...candidates].sort(
     (a, b) =>
       distance(a) - distance(b) || a.startDate.localeCompare(b.startDate),
