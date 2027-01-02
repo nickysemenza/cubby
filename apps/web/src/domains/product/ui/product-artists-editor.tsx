@@ -396,18 +396,32 @@ export function ProductArtistsDialog({
   const [draft, setDraft] = useState<ProductArtistRef[]>(() => [
     ...resolvedInitial,
   ]);
-  const [seededFor, setSeededFor] = useState<ProductShortcode | null>(null);
+  const [seeded, setSeeded] = useState<{
+    productId: ProductShortcode;
+    artists: readonly ProductArtistRef[];
+  } | null>(null);
 
   useEffect(() => {
     if (!open) {
-      setSeededFor(null);
+      setSeeded(null);
       return;
     }
-    if (ready && seededFor !== productId) {
+    if (!ready) return;
+    if (seeded === null || seeded.productId !== productId) {
       setDraft([...resolvedInitial]);
-      setSeededFor(productId);
+      setSeeded({ productId, artists: [...resolvedInitial] });
+      return;
     }
-  }, [open, ready, productId, seededFor, resolvedInitial]);
+    // Keep tracking server refetches while the member has not edited the draft;
+    // once edited, preserve local edits across background refetches.
+    if (
+      sameArtistSet(draft, seeded.artists) &&
+      !sameArtistSet(seeded.artists, resolvedInitial)
+    ) {
+      setDraft([...resolvedInitial]);
+      setSeeded({ productId, artists: [...resolvedInitial] });
+    }
+  }, [open, ready, productId, seeded, draft, resolvedInitial]);
 
   const { save, isPending, error, clearError } = useSaveProductArtists({
     productId,
@@ -418,7 +432,7 @@ export function ProductArtistsDialog({
   const dirty =
     open &&
     ready &&
-    seededFor === productId &&
+    seeded?.productId === productId &&
     !sameArtistSet(draft, resolvedInitial);
 
   return (

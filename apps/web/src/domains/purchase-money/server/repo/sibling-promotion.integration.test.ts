@@ -719,6 +719,13 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
     };
     const main = await seedVerifiedAmazonCharge(moneyToMinor(50), "Amazon.com");
     const tip = await seedVerifiedAmazonCharge(moneyToMinor(5), "Amazon Tips");
+    // Drop the "Amazon Tips" alias before promotion so it is a non-alias
+    // descriptor: convergeSiblingOrderVendor must still downgrade its
+    // confirmsMerchant flag rather than letting the moved allocation self-vote.
+    await h.db
+      .update(vendor)
+      .set({ aliases: ["Amazon", "Amazon.com"] })
+      .where(eq(vendor.id, h.amazon.id));
 
     const obsId = await insertObservation(h, {
       vendorId: h.amazon.id,

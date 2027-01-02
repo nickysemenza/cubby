@@ -174,4 +174,41 @@ describe("ProductArtistsDialog", () => {
       undoEntryKey: "audit-key-1",
     });
   });
+
+  it("reseeds an untouched open dialog when a refetch adds an artist and keeps Save disabled", async () => {
+    const { rerender } = render(
+      <ProductArtistsDialog
+        open
+        onOpenChange={() => undefined}
+        productId={PRODUCT_ID}
+        productName="Synthetic Vinyl"
+        initialArtists={[ARTIST_A]}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByText(ARTIST_A.name)).toBeTruthy();
+    expect(screen.queryByText(ARTIST_B.name)).toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+    ).toBe(true);
+
+    // Refetch brings in an artist linked elsewhere while the dialog is untouched.
+    rerender(
+      <ProductArtistsDialog
+        open
+        onOpenChange={() => undefined}
+        productId={PRODUCT_ID}
+        productName="Synthetic Vinyl"
+        initialArtists={[ARTIST_A, ARTIST_B]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(ARTIST_B.name)).toBeTruthy();
+    });
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+    ).toBe(true);
+  });
 });

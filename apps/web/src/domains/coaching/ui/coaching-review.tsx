@@ -657,20 +657,6 @@ export function WeeklyCheckInSection({
   const fatInputId = useId();
   const reasonInputId = useId();
 
-  const decide = useMutation(
-    coaching.decideCheckIn.mutationOptions({
-      onSuccess: (saved) => {
-        toast.success(
-          `Check-in ${CHECK_IN_STATUS_LABELS[saved.status].toLowerCase()} for ${formatCalendarDay(saved.checkInDate, "dateShort")}`,
-        );
-        setReason("");
-        setAcceptNoteOpen(false);
-        setValidationError(null);
-        onDecided();
-      },
-    }),
-  );
-
   const previewQuery = useQuery({
     ...coaching.previewCheckIn.queryOptions({ memberId }),
     ...EPHEMERAL_QUERY,
@@ -688,10 +674,33 @@ export function WeeklyCheckInSection({
     enabled: isOwner && pendingCheckIn != null && program != null,
   });
 
+  const decide = useMutation(
+    coaching.decideCheckIn.mutationOptions({
+      onSuccess: (saved) => {
+        toast.success(
+          `Check-in ${CHECK_IN_STATUS_LABELS[saved.status].toLowerCase()} for ${formatCalendarDay(saved.checkInDate, "dateShort")}`,
+        );
+        setReason("");
+        setAcceptNoteOpen(false);
+        setValidationError(null);
+        onDecided();
+      },
+      onError: () => {
+        if (pendingCheckIn != null) {
+          void pendingPreviewQuery.refetch();
+        }
+      },
+    }),
+  );
+
   const activeProposal =
-    pendingPreviewQuery.data?.liveProposal ?? pendingCheckIn;
+    pendingCheckIn != null
+      ? (pendingPreviewQuery.data?.liveProposal ?? pendingCheckIn)
+      : null;
   const expectedPreviewFingerprint =
-    pendingPreviewQuery.data?.previewFingerprint;
+    pendingCheckIn != null
+      ? pendingPreviewQuery.data?.previewFingerprint
+      : undefined;
 
   const calorieFloor = Math.max(
     COACHING_MIN_CALORIE_FLOOR_KCAL,

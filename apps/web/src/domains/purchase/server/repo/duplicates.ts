@@ -138,16 +138,18 @@ function hasLiveAllocationSql(alias: string): SQL {
   )`;
 }
 
-function emailHasNormalizedOrderKeySql(
-  emailAlias: string,
-  targetExpr: SQL,
-): SQL {
-  const e = sql.identifier(emailAlias);
-  return sql`EXISTS (
-    SELECT 1
-    FROM jsonb_array_elements_text(${e}."orderKeys") AS k(val)
-    WHERE ${normalizedOrderIdSql(sql`k.val`)} = ${targetExpr}
-  )`;
+function liveEmailOrderKeysCteSql(): SQL {
+  return sql`
+    live_email_order_keys AS MATERIALIZED (
+      SELECT DISTINCT e.id AS email_id, ${normalizedOrderIdSql(sql`k.val`)} AS order_key
+      FROM "Email" e
+      CROSS JOIN LATERAL jsonb_array_elements_text(e."orderKeys") AS k(val)
+      WHERE ${notDeleted("e")}
+        AND jsonb_typeof(e."orderKeys") = 'array'
+        AND jsonb_array_length(e."orderKeys") > 0
+        AND ${normalizedOrderIdSql(sql`k.val`)} <> ''
+    )
+  `;
 }
 
 /** SQL predicate matching `isBankOnly`: has live allocation(s), no itemized lines, and no order evidence. */
@@ -310,6 +312,7 @@ export function buildPurchaseCandidatePairsSql(
       ) src
       JOIN "Email" e ON e.id = src."emailId" AND ${notDeleted("e")}
     ),
+    ${liveEmailOrderKeysCteSql()},
     anchor_mail_keys AS MATERIALIZED (
       SELECT DISTINCT aml."purchaseId", ${normalizedOrderIdSql(sql`k.val`)} AS order_key
       FROM anchor_mail_links aml
@@ -355,12 +358,10 @@ export function buildPurchaseCandidatePairsSql(
     own_order_in_other_mail AS (
       SELECT ${emitPair(sql`a.id`, sql`b.id`)}
       FROM anchors a
-      JOIN "Email" e
-        ON ${notDeleted("e")}
-        AND jsonb_typeof(e."orderKeys") = 'array'
-        AND ${emailHasNormalizedOrderKeySql("e", sql`a.norm_order_id`)}
+      JOIN live_email_order_keys ek
+        ON ek.order_key = a.norm_order_id
       JOIN LATERAL (
-        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
+        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`ek.email_id` })}
       ) lnk ON true
       JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
       WHERE a.norm_order_id <> ''
@@ -378,12 +379,10 @@ export function buildPurchaseCandidatePairsSql(
       UNION
       SELECT ${emitPair(sql`amk."purchaseId"`, sql`b.id`)}
       FROM anchor_mail_keys amk
-      JOIN "Email" e
-        ON ${notDeleted("e")}
-        AND jsonb_typeof(e."orderKeys") = 'array'
-        AND ${emailHasNormalizedOrderKeySql("e", sql`amk.order_key`)}
+      JOIN live_email_order_keys ek
+        ON ek.order_key = amk.order_key
       JOIN LATERAL (
-        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
+        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`ek.email_id` })}
       ) lnk ON true
       JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
       WHERE ${pairOrder(sql`amk."purchaseId"`, sql`b.id`)}
@@ -1319,15 +1318,14 @@ export async function countLikelyCrossStorePurchasePairs(
         AND a.eff_total IS NOT NULL AND a.eff_total > 0
         AND a.eff_total = b.eff_total
     ),
+    ${liveEmailOrderKeysCteSql()},
     mail_cross_ref AS (
       SELECT LEAST(a.id, b.id) AS left_id, GREATEST(a.id, b.id) AS right_id
       FROM scoped a
-      JOIN "Email" e
-        ON ${notDeleted("e")}
-        AND jsonb_typeof(e."orderKeys") = 'array'
-        AND ${emailHasNormalizedOrderKeySql("e", sql`a.norm_order_id`)}
+      JOIN live_email_order_keys ek
+        ON ek.order_key = a.norm_order_id
       JOIN LATERAL (
-        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
+        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`ek.email_id` })}
       ) lnk ON true
       JOIN scoped b ON b.id = lnk."purchaseId"
         AND b."vendorId" <> a."vendorId"

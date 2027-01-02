@@ -195,4 +195,40 @@ describe("WeeklyCheckInSection concurrency guard", () => {
       harness.dispose();
     },
   );
+
+  it("keeps preview read-only without rendering Needs decision when pendingCheckIn is null", async () => {
+    const harness = createBrowserTestHarness();
+    const preview: CoachingCheckInPreviewOut = {
+      memberId: MEMBER_ID,
+      checkInDate: proposal.checkInDate,
+      previewFingerprint: FINGERPRINT,
+      existingDecision: null,
+      liveProposal: proposal,
+      recomputedDiffersFromDecision: false,
+    };
+    harness.queryClient.setQueryData(
+      coaching.previewCheckIn.queryKey({ memberId: MEMBER_ID }),
+      preview,
+    );
+    try {
+      render(
+        <WeeklyCheckInSection
+          memberId={MEMBER_ID}
+          isOwner
+          program={program}
+          pendingCheckIn={null}
+          onDecided={vi.fn()}
+        />,
+        { wrapper: harness.wrapper },
+      );
+
+      expect(
+        screen.queryByRole("button", { name: "Accept target" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Skip week" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Edit target" })).toBeNull();
+    } finally {
+      harness.dispose();
+    }
+  });
 });

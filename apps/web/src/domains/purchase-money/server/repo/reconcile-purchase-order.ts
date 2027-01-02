@@ -16933,8 +16933,21 @@ async function convergeSiblingOrderVendor(
       ),
     );
   if (attachedAllocs.length > 0) {
+    // Downgrade this Purchase's own allocations first so they cannot self-vote
+    // as confirmation history for `incomingVendor.id`, then re-confirm only
+    // those genuinely backed by `incomingVendor` or independent history.
+    await restoreSettlementAllocations(
+      tx,
+      {
+        updates: attachedAllocs.map((row) => ({
+          allocationId: row.allocationId,
+          confirmsMerchant: false,
+        })),
+      },
+      input.actor,
+    );
     const merchantCtx = await loadMerchantConfirmationContext(tx);
-    const downgrades: { allocationId: string; confirmsMerchant: boolean }[] =
+    const reconfirms: { allocationId: string; confirmsMerchant: boolean }[] =
       [];
     for (const row of attachedAllocs) {
       const stillConfirms = await resolveAllocationConfirmsMerchant(tx, {
@@ -16944,17 +16957,17 @@ async function convergeSiblingOrderVendor(
         requested: true,
         context: merchantCtx,
       });
-      if (!stillConfirms) {
-        downgrades.push({
+      if (stillConfirms) {
+        reconfirms.push({
           allocationId: row.allocationId,
-          confirmsMerchant: false,
+          confirmsMerchant: true,
         });
       }
     }
-    if (downgrades.length > 0) {
+    if (reconfirms.length > 0) {
       await restoreSettlementAllocations(
         tx,
-        { updates: downgrades },
+        { updates: reconfirms },
         input.actor,
       );
     }
