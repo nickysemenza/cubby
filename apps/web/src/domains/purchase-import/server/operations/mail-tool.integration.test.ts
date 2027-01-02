@@ -144,6 +144,34 @@ const receiptBytes = new TextEncoder().encode(
 
 describe("public mail tool", () => {
   const ctx = withTestDb();
+  const shipmentPacket = (
+    number: string,
+    kind: "delivered" | "in_transit",
+    rawStatus: string = kind,
+  ) =>
+    shipmentEvidence.parse({
+      shipmentId: null,
+      sourceShipmentKey: number,
+      distinctPackageEvidence: null,
+      carrierId: null,
+      carrierName: "Synthetic Lifecycle Carrier",
+      trackingNumber: number,
+      extraTrackingNumbers: [],
+      purpose: "incoming",
+      observations: [
+        {
+          sourceEventKey: null,
+          kind,
+          timeBasis: "stated_event",
+          time: { kind: "date", value: "2026-10-20" },
+          rawStatus,
+          location: null,
+          carrierId: null,
+          carrierName: "Synthetic Lifecycle Carrier",
+          trackingNumber: number,
+        },
+      ],
+    });
   afterEach(() => vi.restoreAllMocks());
 
   const acceptSource = async (input: {
@@ -234,30 +262,7 @@ describe("public mail tool", () => {
       checksum: "d".repeat(64),
       bodyText: "Order SYN-SPLIT-101: parcel A delivered; parcel B in transit.",
     });
-    const packet = (number: string, kind: "delivered" | "in_transit") =>
-      shipmentEvidence.parse({
-        shipmentId: null,
-        sourceShipmentKey: number,
-        distinctPackageEvidence: null,
-        carrierId: null,
-        carrierName: "Synthetic Lifecycle Carrier",
-        trackingNumber: number,
-        extraTrackingNumbers: [],
-        purpose: "incoming",
-        observations: [
-          {
-            sourceEventKey: null,
-            kind,
-            timeBasis: "stated_event",
-            time: { kind: "date", value: "2026-10-20" },
-            rawStatus: kind,
-            location: null,
-            carrierId: null,
-            carrierName: "Synthetic Lifecycle Carrier",
-            trackingNumber: number,
-          },
-        ],
-      });
+    const packet = shipmentPacket;
     const input = mailResolveInput.parse({
       mailboxId,
       messageId: original.messageId,
@@ -2737,29 +2742,7 @@ describe("public mail tool", () => {
 
   describe("order-independent Shipment convergence", () => {
     const lifecyclePacket = (number: string) =>
-      shipmentEvidence.parse({
-        shipmentId: null,
-        sourceShipmentKey: number,
-        distinctPackageEvidence: null,
-        carrierId: null,
-        carrierName: "Synthetic Lifecycle Carrier",
-        trackingNumber: number,
-        extraTrackingNumbers: [],
-        purpose: "incoming",
-        observations: [
-          {
-            sourceEventKey: null,
-            kind: "in_transit",
-            timeBasis: "stated_event",
-            time: { kind: "date", value: "2026-10-20" },
-            rawStatus: "In transit",
-            location: null,
-            carrierId: null,
-            carrierName: "Synthetic Lifecycle Carrier",
-            trackingNumber: number,
-          },
-        ],
-      });
+      shipmentPacket(number, "in_transit", "In transit");
     const shortcodeOf = async (mail: RetainedMail) =>
       (
         await getDb(ctx.db)

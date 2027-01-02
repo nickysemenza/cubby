@@ -56,6 +56,22 @@ function answerStore() {
   return { stored, restore: () => spy.mockRestore() };
 }
 
+function spyProduceOnce() {
+  return vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementationOnce(async (_db, spec, input, options) => {
+      const outcome = await (
+        await import("~/server/ai/produce-ledger")
+      ).runProduce(() =>
+        spec.produce(spec.input.parse(input), {
+          runId: options?.runId ?? null,
+        }),
+      );
+      if (outcome.status === "failed") throw outcome.error;
+      return spec.output.parse(outcome.value.output);
+    });
+}
+
 it("hashes the model request into requestHash under promptVersion 2 without passing raw request", async () => {
   const runId = crypto.randomUUID();
   const captured: Array<{
@@ -174,19 +190,7 @@ it.each([400, 402, 403, 429])(
     const throwingDb = createDatabase(() => {
       throw new Error("Failed turn must not query Run state");
     });
-    const directAnswerSpy = vi
-      .spyOn(directAnswer, "withDirectAnswer")
-      .mockImplementationOnce(async (_db, spec, input, options) => {
-        const outcome = await (
-          await import("~/server/ai/produce-ledger")
-        ).runProduce(() =>
-          spec.produce(spec.input.parse(input), {
-            runId: options?.runId ?? null,
-          }),
-        );
-        if (outcome.status === "failed") throw outcome.error;
-        return spec.output.parse(outcome.value.output);
-      });
+    const directAnswerSpy = spyProduceOnce();
     try {
       const response = await runAgentTurn(
         throwingDb,
@@ -214,19 +218,7 @@ it.each(["provider_capacity", "rate_limit"] as const)(
   async (reason) => {
     const runId = crypto.randomUUID();
     const until = new Date(Date.now() + 30_000);
-    const directAnswerSpy = vi
-      .spyOn(directAnswer, "withDirectAnswer")
-      .mockImplementationOnce(async (_db, spec, input, options) => {
-        const outcome = await (
-          await import("~/server/ai/produce-ledger")
-        ).runProduce(() =>
-          spec.produce(spec.input.parse(input), {
-            runId: options?.runId ?? null,
-          }),
-        );
-        if (outcome.status === "failed") throw outcome.error;
-        return spec.output.parse(outcome.value.output);
-      });
+    const directAnswerSpy = spyProduceOnce();
     try {
       await expect(
         runAgentTurn(
@@ -263,17 +255,7 @@ it.each([
   'data: {"sequence_number":3,"type":"response.failed","response":{}}',
   `data: {"type":"response.failed","response":{"instructions":"${"x".repeat(20_000)}"}}`,
 ])("sends the turn again after a 200 whose stream says %j", async (failure) => {
-  const stored: unknown[] = [];
-  const directAnswerSpy = vi
-    .spyOn(directAnswer, "withDirectAnswer")
-    .mockImplementation(async (_db, spec, input) => {
-      if (stored.length) return spec.output.parse(stored[0]);
-      const { output } = await spec.produce(spec.input.parse(input), {
-        runId: null,
-      });
-      stored.push(output);
-      return spec.output.parse(output);
-    });
+  const { restore } = answerStore();
   const overloaded = `event: response.created\ndata: {}\n\n${failure}\n\n`;
   // The model may quote such a line, also after U+2028, which JSON leaves as it is.
   const answer = `data: ${JSON.stringify({ type: "response.output_text.done", text: `\u2028${failure}` })}\n\n${COMPLETED}`;
@@ -297,22 +279,13 @@ it.each([
     expect(await turn()).toBe(answer);
     expect(send).toHaveBeenCalledTimes(2);
   } finally {
-    directAnswerSpy.mockRestore();
+    restore();
   }
 });
 
 it("aborts upstream, cancels reader, and never persists an Answer when no first byte arrives within 90s", async () => {
   vi.useFakeTimers();
-  const stored: unknown[] = [];
-  const directAnswerSpy = vi
-    .spyOn(directAnswer, "withDirectAnswer")
-    .mockImplementation(async (_db, spec, input) => {
-      const { output } = await spec.produce(spec.input.parse(input), {
-        runId: null,
-      });
-      stored.push(output);
-      return spec.output.parse(output);
-    });
+  const { stored, restore } = answerStore();
   let capturedSignal: AbortSignal | undefined;
   let streamCancelled = false;
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -357,23 +330,13 @@ it("aborts upstream, cancels reader, and never persists an Answer when no first 
     expect(streamCancelled).toBe(true);
     expect(stored).toHaveLength(0);
   } finally {
-    directAnswerSpy.mockRestore();
+    restore();
   }
 });
 
 it("resets the 60s inter-chunk idle timer on non-empty chunks, times out mid-stream without persisting a truncated 200, and replays once healthy", async () => {
   vi.useFakeTimers();
-  const stored: unknown[] = [];
-  const directAnswerSpy = vi
-    .spyOn(directAnswer, "withDirectAnswer")
-    .mockImplementation(async (_db, spec, input) => {
-      if (stored.length) return spec.output.parse(stored[0]);
-      const { output } = await spec.produce(spec.input.parse(input), {
-        runId: null,
-      });
-      stored.push(output);
-      return spec.output.parse(output);
-    });
+  const { stored, restore } = answerStore();
   let capturedSignal: AbortSignal | undefined;
   let streamCancelled = false;
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -462,21 +425,12 @@ it("resets the 60s inter-chunk idle timer on non-empty chunks, times out mid-str
     expect(await replayed.text()).toBe(healthy);
     expect(sendHealthy).toHaveBeenCalledTimes(1);
   } finally {
-    directAnswerSpy.mockRestore();
+    restore();
   }
 });
 
 it("propagates external abort to upstream signal and cancels reader without persisting", async () => {
-  const stored: unknown[] = [];
-  const directAnswerSpy = vi
-    .spyOn(directAnswer, "withDirectAnswer")
-    .mockImplementation(async (_db, spec, input) => {
-      const { output } = await spec.produce(spec.input.parse(input), {
-        runId: null,
-      });
-      stored.push(output);
-      return spec.output.parse(output);
-    });
+  const { stored, restore } = answerStore();
   const external = new AbortController();
   const streamStarted = Promise.withResolvers<void>();
   let upstreamSignal: AbortSignal | undefined;
@@ -515,7 +469,7 @@ it("propagates external abort to upstream signal and cancels reader without pers
     expect(cancelled).toBe(true);
     expect(stored).toHaveLength(0);
   } finally {
-    directAnswerSpy.mockRestore();
+    restore();
   }
 });
 

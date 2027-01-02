@@ -270,6 +270,30 @@ export function chargeSearchKey(charge: {
   return descriptor ? `descriptor:${descriptor}` : null;
 }
 
+function rankChargeSearchKeys<
+  T extends {
+    ledgerPartyId: UnallocatedCharge["ledgerPartyId"];
+    merchant: string | null;
+    rawDescription: string | null;
+  },
+>(
+  items: readonly T[],
+  memberId: string,
+  dayOf: (item: T) => string | null | undefined,
+) {
+  const latest = new Map<string, string>();
+  for (const item of items) {
+    if (item.ledgerPartyId !== memberId) continue;
+    const day = dayOf(item);
+    if (!day) continue;
+    const key = chargeSearchKey(item);
+    if (key && day > (latest.get(key) ?? "")) latest.set(key, day);
+  }
+  return [...latest]
+    .sort(([a, x], [b, y]) => y.localeCompare(x) || a.localeCompare(b))
+    .map(([key]) => key);
+}
+
 /** A card lead can move an already authorized search forward, never add a query. */
 export function recentChargeSearchKeys(
   charges: readonly UnallocatedCharge[],
@@ -277,23 +301,16 @@ export function recentChargeSearchKeys(
   today = householdLocalDate(),
 ) {
   const since = shiftPlainDate(today, -29);
-  const latest = new Map<string, string>();
-  for (const charge of charges) {
+  return rankChargeSearchKeys(charges, memberId, (charge) => {
     if (
-      charge.ledgerPartyId !== memberId ||
       charge.kind !== "purchase" ||
       (charge.status !== "pending" && charge.status !== "posted") ||
       charge.amount <= 0n
     )
-      continue;
+      return null;
     const day = charge.transactionDate ?? charge.postedDate;
-    if (!day || day < since || day > today) continue;
-    const key = chargeSearchKey(charge);
-    if (key && day > (latest.get(key) ?? "")) latest.set(key, day);
-  }
-  return [...latest]
-    .sort(([a, x], [b, y]) => y.localeCompare(x) || a.localeCompare(b))
-    .map(([key]) => key);
+    return day && day >= since && day <= today ? day : null;
+  });
 }
 
 // An allocation settles money, but the purchase may still need its receipt.
@@ -548,17 +565,11 @@ function recentChargeSearchKeysFromSummaries(
   summaries: readonly UnallocatedChargeSummary[],
   memberId: string,
 ) {
-  const latest = new Map<string, string>();
-  for (const summary of summaries) {
-    if (summary.ledgerPartyId !== memberId || !summary.recentPurchaseDay)
-      continue;
-    const key = chargeSearchKey(summary);
-    if (key && summary.recentPurchaseDay > (latest.get(key) ?? ""))
-      latest.set(key, summary.recentPurchaseDay);
-  }
-  return [...latest]
-    .sort(([a, x], [b, y]) => y.localeCompare(x) || a.localeCompare(b))
-    .map(([key]) => key);
+  return rankChargeSearchKeys(
+    summaries,
+    memberId,
+    (summary) => summary.recentPurchaseDay,
+  );
 }
 
 /** Each member mailbox with the targeted searches discovery runs in it. */

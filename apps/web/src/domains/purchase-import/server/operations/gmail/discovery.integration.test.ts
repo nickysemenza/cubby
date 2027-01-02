@@ -83,42 +83,31 @@ const gmail = (overrides: Partial<GmailProvider> = {}): GmailProvider => ({
   getAttachment: async () => ({}),
   ...overrides,
 });
-const listMailDiscovery = (
-  ...args: Parameters<typeof listMailDiscoveryImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => listMailDiscoveryImplementation(...args),
-    { generation: args[1].attempt },
-  );
-const saveMailDiscoveryBatch = (
-  ...args: Parameters<typeof saveMailDiscoveryBatchImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => saveMailDiscoveryBatchImplementation(...args),
-    { generation: args[1].attempt },
-  );
-const finishMailDiscovery = (
-  ...args: Parameters<typeof finishMailDiscoveryImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => finishMailDiscoveryImplementation(...args),
-    { generation: args[1].attempt },
-  );
-const continueMailDiscovery = (
-  ...args: Parameters<typeof continueMailDiscoveryImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => continueMailDiscoveryImplementation(...args),
-    { generation: args[1].attempt },
-  );
+const wrapMailDiscovery =
+  <
+    A extends [
+      Parameters<typeof listMailDiscoveryImplementation>[0],
+      Readonly<{ runId: string; attempt: number }>,
+      ...unknown[],
+    ],
+    R,
+  >(
+    fn: (...args: A) => Promise<R>,
+  ) =>
+  (...args: A) =>
+    withTestRunExecution(args[0], args[1].runId, () => fn(...args), {
+      generation: args[1].attempt,
+    });
+const listMailDiscovery = wrapMailDiscovery(listMailDiscoveryImplementation);
+const saveMailDiscoveryBatch = wrapMailDiscovery(
+  saveMailDiscoveryBatchImplementation,
+);
+const finishMailDiscovery = wrapMailDiscovery(
+  finishMailDiscoveryImplementation,
+);
+const continueMailDiscovery = wrapMailDiscovery(
+  continueMailDiscoveryImplementation,
+);
 describe("scheduled Gmail discovery", () => {
   const ctx = withTestDb();
   afterEach(() => {

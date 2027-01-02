@@ -2,7 +2,6 @@
  * Failures: one order is booked twice because one mail prints its number with
  * the store's name; two orders whose numbers only share a part become one.
  */
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -11,13 +10,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { bookUnconfirmedOrder } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import * as receipts from "~/domains/retailer-capture/server/operations/itemize-purchase.fixtures";
 import type { DecisionPort } from "~/server/ai/decision-model";
-import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email, purchase, run, user } from "~/server/db/schema";
 
 import { asks, bookedChargeWorldFixture } from "./fill-booked-charge.fixtures";
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
-import { mailSource } from "./order-import.fixtures";
+import { admitMailRunFixture, mailSource } from "./order-import.fixtures";
 
 const BARE = "864213";
 // The fixture's store is "Synthetic service merchant".
@@ -329,27 +327,9 @@ describe("a receipt Run's Purchase and the order's next mail", () => {
       },
       text: text.replace(BARE, `syntheticceramics-${BARE}`),
     });
-    const reader = await insert(ctx.db, "run", {
-      purpose: "mail_import",
-      coordinatorModel: coordinatorModelFor("mail_import"),
-      status: "running",
-      trigger: "discovery",
-      ledgerPartyId: home.party.id,
-      actorUserId: ctx.actor.userId,
-      actorName: home.party.name,
-      actorEmail: "synthetic@example.test",
-      actorLedgerPartyShortcode: home.party.shortcode,
-      actorLedgerPartyName: home.party.name,
-      actorLedgerPartyKind: "member",
-      input: mailResearchRunInput.parse({
-        kind: "mail_research",
-        sources: [{ orderMailId: second.id, checksum: second.rawChecksum }],
-      }),
-    });
-    await q()
-      .update(email)
-      .set({ runId: reader.id, status: "researching" })
-      .where(eq(email.id, second.emailId));
+    const { owner: reader } = await admitMailRunFixture(ctx, home.party, [
+      second,
+    ]);
     const items = [
       { title: "Pine mug", quantity: 2, amount: 12, lineKind: "principal" },
       { title: "Oak tray", quantity: 1, amount: 8, lineKind: "principal" },

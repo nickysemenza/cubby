@@ -21,10 +21,7 @@ import { emailReviewReport } from "~/domains/email/server/repo/report-email";
 import { answerEmailPurchase } from "~/domains/purchase-import/server/repo/email-actions";
 import { importPendingEmails } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
-import {
-  deletePurchases,
-  updatePurchase,
-} from "~/domains/purchase/server/repo/purchase";
+import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -237,11 +234,6 @@ describe("an order mail whose charge is already booked", () => {
       const order = await w.mail("order");
       await order.leaveOpen();
       await answer(order, target, "linked");
-      await deletePurchases(
-        ctx.db,
-        [parseShortcodeFor("purchase", target.shortcode)],
-        ctx.actor,
-      ).catch(() => undefined);
       await getDb(ctx.db)
         .update(purchase)
         .set({ deletedAt: new Date() })

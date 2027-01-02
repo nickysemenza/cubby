@@ -37,7 +37,7 @@ import {
   type PurchaseImportRunExecution,
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, count, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailLinkDecisionsReadForEmails } from "~/domains/email/server/repo/email-decision-sql";
@@ -800,40 +800,40 @@ export async function prepareProductCandidates(
         .innerJoinLateral(modelMatches, sql`true`)
     : Promise.resolve([]);
   const brandTokenSql = sql<string>`trim(regexp_replace(lower(${vendor.name}), '[^a-z0-9]+', ' ', 'g'))`;
-  const brandPoolPromise: Promise<CandidateIdentityRow[]> = database
-    .select({
-      id: product.id,
-      shortcode: product.shortcode,
-      name: product.name,
-      aliases: product.aliases,
-      brandId: product.brandId,
-      brandName: vendor.name,
-      categoryId: product.categoryId,
-      model: product.model,
-      size: product.size,
-      color: product.color,
-      fit: product.fit,
-      ...productVariantColumns,
-    })
-    .from(product)
-    .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
-    .where(
-      and(
-        notDeleted(product),
-        or(
-          eq(product.brandId, vendorId),
-          normalizedTitles.length
-            ? and(
-                sql`length(${brandTokenSql}) >= 3`,
-                sql`EXISTS (SELECT 1 FROM unnest(${textArrayParam(normalizedTitles)}) AS line_title(title)
+  const selectCandidateIdentities = (whereClause: SQL | undefined) =>
+    database
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        aliases: product.aliases,
+        brandId: product.brandId,
+        brandName: vendor.name,
+        categoryId: product.categoryId,
+        model: product.model,
+        size: product.size,
+        color: product.color,
+        fit: product.fit,
+        ...productVariantColumns,
+      })
+      .from(product)
+      .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+      .where(and(notDeleted(product), whereClause));
+  const brandPoolPromise: Promise<CandidateIdentityRow[]> =
+    selectCandidateIdentities(
+      or(
+        eq(product.brandId, vendorId),
+        normalizedTitles.length
+          ? and(
+              sql`length(${brandTokenSql}) >= 3`,
+              sql`EXISTS (SELECT 1 FROM unnest(${textArrayParam(normalizedTitles)}) AS line_title(title)
                   WHERE strpos(' ' || line_title.title || ' ', ' ' || ${brandTokenSql} || ' ') > 0)`,
-              )
-            : undefined,
-        ),
+            )
+          : undefined,
       ),
     )
-    .orderBy(asc(product.id))
-    .limit(500);
+      .orderBy(asc(product.id))
+      .limit(500);
   const [
     { requests, exactHits },
     names,
@@ -877,24 +877,9 @@ export async function prepareProductCandidates(
     ),
   ];
   if (extraCandidateIds.length) {
-    const extraRows = await database
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        aliases: product.aliases,
-        brandId: product.brandId,
-        brandName: vendor.name,
-        categoryId: product.categoryId,
-        model: product.model,
-        size: product.size,
-        color: product.color,
-        fit: product.fit,
-        ...productVariantColumns,
-      })
-      .from(product)
-      .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
-      .where(and(notDeleted(product), inArray(product.id, extraCandidateIds)));
+    const extraRows = await selectCandidateIdentities(
+      inArray(product.id, extraCandidateIds),
+    );
     for (const row of extraRows) identityById.set(row.id, row);
   }
   return new Map(

@@ -143,39 +143,39 @@ export async function lockMailboxMessagesInCanonicalOrder(
  * Upsert canonical mailbox identity under `(ledgerPartyId, provider, mailboxId, messageId)`.
  * Preserves `firstSeenAt`, canonical `checksum`, and `discoveryRunId`, and never stores body/HTML/text payloads.
  */
+function normalizeMailboxMessageRow(
+  input: MailboxMessageRecordInput,
+  now: Date,
+) {
+  return {
+    ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
+    provider: input.provider ?? "gmail",
+    mailboxId: input.mailboxId,
+    messageId: input.messageId,
+    threadId: input.threadId ?? null,
+    internalDate: input.internalDate ?? null,
+    senderAddress: normalizeMailboxSenderAddress(input.senderAddress),
+    subject: input.subject?.trim() || null,
+    classification: input.classification ?? null,
+    classificationVersion: input.classificationVersion ?? null,
+    checksum: input.checksum ?? null,
+    emailId: input.emailId ?? null,
+    discoveryRunId: input.discoveryRunId ?? null,
+    firstSeenAt: now,
+    lastSeenAt: now,
+    compactedAt: input.compactedAt ?? null,
+    providerRemovedAt: input.providerRemovedAt ?? null,
+  };
+}
+
 export async function recordMailboxMessage(
   db: Database | DrizzleTransaction,
   input: MailboxMessageRecordInput,
 ): Promise<typeof mailboxMessage.$inferSelect> {
   const now = new Date();
-  const normalizedSender = normalizeMailboxSenderAddress(input.senderAddress);
-  const subject = input.subject?.trim() || null;
   const [row] = await unwrapDb(db)
     .insert(mailboxMessage)
-    .values({
-      ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
-      provider: input.provider ?? "gmail",
-      mailboxId: input.mailboxId,
-      messageId: input.messageId,
-      threadId: input.threadId ?? null,
-      internalDate: input.internalDate ?? null,
-      senderAddress: normalizedSender,
-      subject,
-      classification: input.classification ?? null,
-      classificationVersion: input.classificationVersion ?? null,
-      checksum: input.checksum ?? null,
-      emailId: input.emailId ?? null,
-      discoveryRunId: input.discoveryRunId ?? null,
-      firstSeenAt: now,
-      lastSeenAt: now,
-      compactedAt:
-        input.compactedAt !== undefined
-          ? input.compactedAt
-          : input.emailId
-            ? null
-            : null,
-      providerRemovedAt: input.providerRemovedAt ?? null,
-    })
+    .values(normalizeMailboxMessageRow(input, now))
     .onConflictDoUpdate({
       target: [
         mailboxMessage.ledgerPartyId,
@@ -259,30 +259,7 @@ export async function recordMailboxMessagesBatch(
     }
   >();
   for (const item of items) {
-    const next = {
-      ledgerPartyId: parseEntityId("ledgerParty", item.ledgerPartyId),
-      provider: item.provider ?? "gmail",
-      mailboxId: item.mailboxId,
-      messageId: item.messageId,
-      threadId: item.threadId ?? null,
-      internalDate: item.internalDate ?? null,
-      senderAddress: normalizeMailboxSenderAddress(item.senderAddress),
-      subject: item.subject?.trim() || null,
-      classification: item.classification ?? null,
-      classificationVersion: item.classificationVersion ?? null,
-      checksum: item.checksum ?? null,
-      emailId: item.emailId ?? null,
-      discoveryRunId: item.discoveryRunId ?? null,
-      firstSeenAt: now,
-      lastSeenAt: now,
-      compactedAt:
-        item.compactedAt !== undefined
-          ? item.compactedAt
-          : item.emailId
-            ? null
-            : null,
-      providerRemovedAt: item.providerRemovedAt ?? null,
-    };
+    const next = normalizeMailboxMessageRow(item, now);
     const key = `${next.ledgerPartyId}\u0000${next.provider}\u0000${next.mailboxId}\u0000${next.messageId}`;
     const prev = deduped.get(key);
     if (!prev) {

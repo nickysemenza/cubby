@@ -1,14 +1,14 @@
-import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
-import {
-  emailLinkEvidenceKind,
-  emailPurchaseLinkState,
-} from "@cubby/schemas/email-fields";
 /**
  * The public `mail` tool: read a member's retained Email and record what it
  * means for their Purchases. Pi's Mail import and a member's Claude/Codex
  * session call the same functions; Pi's calls are additionally bound to the
  * Emails its Mail import Run admitted.
  */
+import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
+import {
+  emailLinkEvidenceKind,
+  emailPurchaseLinkState,
+} from "@cubby/schemas/email-fields";
 import {
   type EmailId,
   type LedgerPartyId,
@@ -945,6 +945,25 @@ async function resolveReceiptRun(
   execution: NonNullable<MailResolveInput["_runExecution"]>,
   create: boolean,
 ): Promise<{ id: RunId; shortcode: string; purpose: string } | null> {
+  const isOwnedActiveMemberSession = (
+    row:
+      | {
+          purpose: string;
+          actorUserId: UserId | null;
+          status: string;
+          retiredAt: Date | null;
+        }
+      | undefined,
+  ) =>
+    row?.purpose === "member_session" &&
+    row.actorUserId === actor.userId &&
+    ["running", "completed"].includes(row.status) &&
+    row.retiredAt === null;
+  const memberResolveRefused = () =>
+    createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A member's mail_resolve names only an owned active Member session or the file_import Run its preparation returned.",
+    );
   let runId = actor.runId ?? null;
   if (!runId && execution.run) {
     const namedRunId = await resolveOrThrow(db, "run", execution.run);
@@ -959,20 +978,11 @@ async function resolveReceiptRun(
       .where(eq(runTable.id, namedRunId))
       .limit(1);
     if (namedRun?.purpose === "file_import") {
-      // Keep the existing import ownership and membership checks unchanged.
       runId = (await loadImportScope(db, namedRunId, actor)).runId;
-    } else if (
-      namedRun?.purpose === "member_session" &&
-      namedRun.actorUserId === actor.userId &&
-      ["running", "completed"].includes(namedRun.status) &&
-      namedRun.retiredAt === null
-    ) {
+    } else if (isOwnedActiveMemberSession(namedRun)) {
       runId = namedRunId;
     } else {
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "A member's mail_resolve names only an owned active Member session or the file_import Run its preparation returned.",
-      );
+      throw memberResolveRefused();
     }
   }
   const clientKey = `mail-resolve:${actor.userId}:${execution.operationId}`;
@@ -1008,17 +1018,9 @@ async function resolveReceiptRun(
   if (
     !actor.runId &&
     row.purpose !== "file_import" &&
-    !(
-      row.purpose === "member_session" &&
-      row.actorUserId === actor.userId &&
-      ["running", "completed"].includes(row.status) &&
-      row.retiredAt === null
-    )
+    !isOwnedActiveMemberSession(row)
   )
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "A member's mail_resolve names only an owned active Member session or the file_import Run its preparation returned.",
-    );
+    throw memberResolveRefused();
   return { id, shortcode: row.shortcode, purpose: row.purpose };
 }
 
@@ -1575,7 +1577,6 @@ function needsResolutionObservation(
   );
 }
 
-/** Classification overrides preserve the prior prediction and append resolution history. */
 function settledMailJudgment(
   input: Pick<
     Parameters<typeof settleMail>[1],
@@ -1590,13 +1591,13 @@ function settledMailJudgment(
       kind: "unrelated",
       reason: input.detail.replace(/^unrelated: /u, ""),
     };
-  return mailImportOutcome.parse({
+  return {
     kind: "linked",
     event: input.detail.startsWith("linked:")
       ? input.detail.slice("linked:".length)
       : "financial",
     purchases: [],
-  });
+  };
 }
 
 function settlementRunIds(
@@ -3523,20 +3524,18 @@ export async function resolveMail(
     const writeStart = Date.now();
     const written = await writeResolution(tdb, receipt, lockedActorRun);
     writeMs = Date.now() - writeStart;
-    const recorded =
-      receipt && execution && fingerprint
-        ? recordedResolve.parse({
-            ledgerPartyId: written.mail.ledgerPartyId,
-            mailboxId: written.mail.mailboxId,
-            messageId: written.mail.messageId,
-            status: written.status,
-            disposition: disposition.kind,
-            shipmentId,
-            purchaseIds: written.purchaseIds,
-            runId: receipt.shortcode,
-          })
-        : null;
-    if (recorded && receipt && execution && fingerprint)
+    let recorded: z.output<typeof recordedResolve> | null = null;
+    if (receipt && execution && fingerprint) {
+      recorded = recordedResolve.parse({
+        ledgerPartyId: written.mail.ledgerPartyId,
+        mailboxId: written.mail.mailboxId,
+        messageId: written.mail.messageId,
+        status: written.status,
+        disposition: disposition.kind,
+        shipmentId,
+        purchaseIds: written.purchaseIds,
+        runId: receipt.shortcode,
+      });
       await insertOperation(getDb(tdb), {
         runId: receipt.id,
         operationId: execution.operationId,
@@ -3545,6 +3544,7 @@ export async function resolveMail(
         state: "completed",
         result: recorded,
       });
+    }
     callbackEnd = Date.now();
     return { written, recorded, replayed: false as const };
   };
@@ -4045,13 +4045,18 @@ async function applyLinkedMailEffects(
     discovery,
     actor,
   } = input;
-  if (disposition.shipments?.length) {
-    const message = await mailboxRow(tdb, mail);
-    if (!message)
+  let loadedMessage: Awaited<ReturnType<typeof mailboxRow>> | undefined;
+  const requireMessage = async () => {
+    loadedMessage ??= await mailboxRow(tdb, mail);
+    if (!loadedMessage)
       throw createAppError(
         "EMAIL_NOT_FOUND",
         "The reviewed Email no longer exists.",
       );
+    return loadedMessage;
+  };
+  if (disposition.shipments?.length) {
+    const message = await requireMessage();
     for (const packet of disposition.shipments) {
       const recorded = await recordShipmentEvidence(
         tdb,
@@ -4089,12 +4094,7 @@ async function applyLinkedMailEffects(
     });
   }
   if (disposition.event === "refunded") {
-    const message = await mailboxRow(tdb, mail);
-    if (!message)
-      throw createAppError(
-        "EMAIL_NOT_FOUND",
-        "The reviewed Email no longer exists.",
-      );
+    const message = await requireMessage();
     const emailPurchaseDecision = emailLinkDecisionsReadForOrderMail(
       sql`${mail.id}::uuid`,
     );

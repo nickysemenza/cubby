@@ -67,6 +67,119 @@ describe("controlled Mail import queue", () => {
     vi.restoreAllMocks();
   });
 
+  const commitFirstChildOrder = async (input: {
+    childId: RunId;
+    shop: Awaited<ReturnType<typeof seller>>;
+    messageId: string;
+    goodName: string;
+    key: string;
+    orderId: string;
+    orderedAt: string;
+    merchant: string;
+    amount: number;
+  }) => {
+    const [mailRow] = await getDb(ctx.db)
+      .select({
+        messageId: email.messageId,
+        checksum: email.checksum,
+        mailboxId: email.mailboxId,
+      })
+      .from(email)
+      .where(eq(email.messageId, input.messageId));
+    if (!mailRow) throw new Error("Expected retained Email row");
+    const good = await insertWithShortcode(ctx.db, "product", {
+      name: input.goodName,
+    });
+    const stableOrderId = `synthetic-${input.key}-order-1`;
+    const lineId = `${input.key}-item`;
+    const attributionPort: DecisionPort = async () => ({
+      answers: {
+        selection: {
+          type: "choice",
+          choice: "c0",
+          confidence: 0.97,
+          probabilities: { c0: 0.97, c1: 0.015, c2: 0.015 },
+        },
+      },
+    });
+    const prepared = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: input.childId,
+          operationId: `prepare:${input.key}-account`,
+        },
+        orders: [
+          {
+            stableOrderId,
+            itemOperationId: `item:${input.key}-account`,
+            vendorId: code(input.shop),
+            source: {
+              kind: "mail_message",
+              externalKey: `gmail:${mailRow.mailboxId}:${mailRow.messageId}`,
+              checksum: mailRow.checksum,
+            },
+            evidenceChecksum: mailRow.checksum,
+            extractionRevision: `synthetic-${input.key}@1`,
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: input.orderId,
+                orderedAt: input.orderedAt,
+                merchant: input.merchant,
+                currency: "USD",
+                printedGrandTotal: input.amount,
+                lines: [
+                  {
+                    title: input.goodName,
+                    amount: input.amount,
+                    quantity: 1,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+              },
+            },
+            lineIds: [lineId],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      ctx.actor,
+      attributionPort,
+    );
+    const imported = await commitPurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: input.childId,
+          operationId: `commit:${input.key}-account`,
+        },
+        prepareOperationId: prepared.operationId,
+        defaultTrade: "other",
+        resolutions: [
+          {
+            stableOrderId,
+            stableLineId: lineId,
+            resolution: {
+              kind: "existing",
+              productId: productShortcode.parse(good.shortcode),
+            },
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const committedPurchaseId = imported.items[0]?.purchaseId;
+    expect(committedPurchaseId).toBeTruthy();
+    const [committedPurchase] = await getDb(ctx.db)
+      .select({ vendorAccountId: purchase.vendorAccountId })
+      .from(purchase)
+      .where(eq(purchase.shortcode, committedPurchaseId!));
+    return committedPurchase;
+  };
+
   const connectMailbox = async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic controlled member",
@@ -487,104 +600,17 @@ describe("controlled Mail import queue", () => {
     const scope = await loadImportScope(ctx.db, child.id, ctx.actor);
     expect(scope.vendorAccountId).toBe(selectedAccount.id);
 
-    const [mailRow] = await getDb(ctx.db)
-      .select({
-        messageId: email.messageId,
-        checksum: email.checksum,
-        mailboxId: email.mailboxId,
-      })
-      .from(email)
-      .where(eq(email.messageId, "from-scoped-account"));
-    if (!mailRow) throw new Error("Expected retained Email row");
-    const good = await insertWithShortcode(ctx.db, "product", {
-      name: "Synthetic scoped kettle",
+    const committedPurchase = await commitFirstChildOrder({
+      childId: child.id,
+      shop,
+      messageId: "from-scoped-account",
+      goodName: "Synthetic scoped kettle",
+      key: "scoped",
+      orderId: "SCOPED-1001",
+      orderedAt: "2026-09-01",
+      merchant: "Synthetic Scoped Account Shop",
+      amount: 42,
     });
-    const stableOrderId = "synthetic-scoped-order-1";
-    const attributionPort: DecisionPort = async () => ({
-      answers: {
-        selection: {
-          type: "choice",
-          choice: "c0",
-          confidence: 0.97,
-          probabilities: { c0: 0.97, c1: 0.015, c2: 0.015 },
-        },
-      },
-    });
-    const prepared = await preparePurchaseImport(
-      ctx.db,
-      {
-        _runExecution: {
-          runId: child.id,
-          operationId: "prepare:scoped-account",
-        },
-        orders: [
-          {
-            stableOrderId,
-            itemOperationId: "item:scoped-account",
-            vendorId: code(shop),
-            source: {
-              kind: "mail_message",
-              externalKey: `gmail:${mailRow.mailboxId}:${mailRow.messageId}`,
-              checksum: mailRow.checksum,
-            },
-            evidenceChecksum: mailRow.checksum,
-            extractionRevision: "synthetic-scoped@1",
-            extraction: {
-              status: "ready",
-              candidate: {
-                orderId: "SCOPED-1001",
-                orderedAt: "2026-09-01",
-                merchant: "Synthetic Scoped Account Shop",
-                currency: "USD",
-                printedGrandTotal: 42,
-                lines: [
-                  {
-                    title: "Synthetic scoped kettle",
-                    amount: 42,
-                    quantity: 1,
-                    lineKind: "principal",
-                  },
-                ],
-                payments: [],
-              },
-            },
-            lineIds: ["scoped-kettle"],
-            primaryDocumentImageId: null,
-            screenshotImageId: null,
-          },
-        ],
-      },
-      ctx.actor,
-      attributionPort,
-    );
-    const imported = await commitPurchaseImport(
-      ctx.db,
-      {
-        _runExecution: {
-          runId: child.id,
-          operationId: "commit:scoped-account",
-        },
-        prepareOperationId: prepared.operationId,
-        defaultTrade: "other",
-        resolutions: [
-          {
-            stableOrderId,
-            stableLineId: "scoped-kettle",
-            resolution: {
-              kind: "existing",
-              productId: productShortcode.parse(good.shortcode),
-            },
-          },
-        ],
-      },
-      ctx.actor,
-    );
-    const committedPurchaseId = imported.items[0]?.purchaseId;
-    expect(committedPurchaseId).toBeTruthy();
-    const [committedPurchase] = await getDb(ctx.db)
-      .select({ vendorAccountId: purchase.vendorAccountId })
-      .from(purchase)
-      .where(eq(purchase.shortcode, committedPurchaseId!));
     expect(committedPurchase?.vendorAccountId).toBe(selectedAccount.id);
 
     // Ownership is re-verified on the mailbox owner's ledgerPartyId.
@@ -667,104 +693,17 @@ describe("controlled Mail import queue", () => {
     const scope = await loadImportScope(ctx.db, child.id, ctx.actor);
     expect(scope.vendorAccountId).toBe(legacyAccount.id);
 
-    const [mailRow] = await getDb(ctx.db)
-      .select({
-        messageId: email.messageId,
-        checksum: email.checksum,
-        mailboxId: email.mailboxId,
-      })
-      .from(email)
-      .where(eq(email.messageId, "from-legacy-account"));
-    if (!mailRow) throw new Error("Expected retained Email row");
-    const good = await insertWithShortcode(ctx.db, "product", {
-      name: "Synthetic legacy lamp",
+    const committedPurchase = await commitFirstChildOrder({
+      childId: child.id,
+      shop,
+      messageId: "from-legacy-account",
+      goodName: "Synthetic legacy lamp",
+      key: "legacy",
+      orderId: "LEGACY-2001",
+      orderedAt: "2026-09-02",
+      merchant: "Synthetic Legacy Account Shop",
+      amount: 29,
     });
-    const stableOrderId = "synthetic-legacy-order-1";
-    const attributionPort: DecisionPort = async () => ({
-      answers: {
-        selection: {
-          type: "choice",
-          choice: "c0",
-          confidence: 0.97,
-          probabilities: { c0: 0.97, c1: 0.015, c2: 0.015 },
-        },
-      },
-    });
-    const prepared = await preparePurchaseImport(
-      ctx.db,
-      {
-        _runExecution: {
-          runId: child.id,
-          operationId: "prepare:legacy-account",
-        },
-        orders: [
-          {
-            stableOrderId,
-            itemOperationId: "item:legacy-account",
-            vendorId: code(shop),
-            source: {
-              kind: "mail_message",
-              externalKey: `gmail:${mailRow.mailboxId}:${mailRow.messageId}`,
-              checksum: mailRow.checksum,
-            },
-            evidenceChecksum: mailRow.checksum,
-            extractionRevision: "synthetic-legacy@1",
-            extraction: {
-              status: "ready",
-              candidate: {
-                orderId: "LEGACY-2001",
-                orderedAt: "2026-09-02",
-                merchant: "Synthetic Legacy Account Shop",
-                currency: "USD",
-                printedGrandTotal: 29,
-                lines: [
-                  {
-                    title: "Synthetic legacy lamp",
-                    amount: 29,
-                    quantity: 1,
-                    lineKind: "principal",
-                  },
-                ],
-                payments: [],
-              },
-            },
-            lineIds: ["legacy-lamp"],
-            primaryDocumentImageId: null,
-            screenshotImageId: null,
-          },
-        ],
-      },
-      ctx.actor,
-      attributionPort,
-    );
-    const imported = await commitPurchaseImport(
-      ctx.db,
-      {
-        _runExecution: {
-          runId: child.id,
-          operationId: "commit:legacy-account",
-        },
-        prepareOperationId: prepared.operationId,
-        defaultTrade: "other",
-        resolutions: [
-          {
-            stableOrderId,
-            stableLineId: "legacy-lamp",
-            resolution: {
-              kind: "existing",
-              productId: productShortcode.parse(good.shortcode),
-            },
-          },
-        ],
-      },
-      ctx.actor,
-    );
-    const committedPurchaseId = imported.items[0]?.purchaseId;
-    expect(committedPurchaseId).toBeTruthy();
-    const [committedPurchase] = await getDb(ctx.db)
-      .select({ vendorAccountId: purchase.vendorAccountId })
-      .from(purchase)
-      .where(eq(purchase.shortcode, committedPurchaseId!));
     expect(committedPurchase?.vendorAccountId).toBe(legacyAccount.id);
 
     // Ownership (ledgerPartyId) and vendorId are validated identically on legacy parent.vendorAccountId.

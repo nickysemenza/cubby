@@ -58,6 +58,20 @@ type Message = Pick<
   "mailboxId" | "messageId" | "checksum"
 >;
 
+function mailAttemptSourceMatchSql(
+  source: Message,
+  messageHash = sql`md5(${source.messageId}::text)`,
+) {
+  return [
+    // Literal kind matches the partial lookup index on RunOperation.
+    sql`${runOperation.kind} = 'mail_extraction_attempt'`,
+    sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
+    sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
+    sql`${runOperation.result}->'source'->>'mailboxId' = ${source.mailboxId}`,
+    sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
+  ] as const;
+}
+
 // Literal kind and indexed hash narrow the search. The full source decides identity.
 function forMessage(
   source: Message,
@@ -69,11 +83,7 @@ function forMessage(
       ? eq(runOperation.runId, onlyRun)
       : eq(run.ledgerPartyId, ledgerPartyId),
     eq(run.purpose, "mail_import"),
-    sql`${runOperation.kind} = 'mail_extraction_attempt'`,
-    sql`md5(${runOperation.result} #>> '{source,messageId}') = md5(${source.messageId}::text)`,
-    sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
-    sql`${runOperation.result}->'source'->>'mailboxId' = ${source.mailboxId}`,
-    sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
+    ...mailAttemptSourceMatchSql(source),
   );
 }
 
@@ -557,12 +567,7 @@ export async function releaseNonPendingMailAttempts(
       })
       .where(
         and(
-          // Literal kind matches the partial lookup index on RunOperation.
-          sql`${runOperation.kind} = 'mail_extraction_attempt'`,
-          sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
-          sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
-          sql`${runOperation.result}->'source'->>'mailboxId' = ${source.mailboxId}`,
-          sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
+          ...mailAttemptSourceMatchSql(source, messageHash),
           sql`${runOperation.result}->>'charged' = 'true'`,
           sql`(${runOperation.result}->>'pending' = 'false' OR ${commitApplied})`,
           sql`/* includes-deleted: Historical mail_import Runs still hold receipts for re-queued Emails. */

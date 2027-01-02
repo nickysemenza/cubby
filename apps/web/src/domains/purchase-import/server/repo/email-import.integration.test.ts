@@ -204,6 +204,64 @@ describe("selected Email import", () => {
       },
       { timeout: 1_500, interval: 20 },
     );
+  const seedSiblingMailboxMail = async (
+    partyId: LedgerPartyId,
+    mailboxId: string,
+    options: { checksumChar: string; subject: string; bodyText: string },
+  ) => {
+    const mail = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: partyId,
+      mailboxId,
+      messageId: crypto.randomUUID(),
+      rawChecksum:
+        options.checksumChar.repeat(63) + Math.floor(Math.random() * 10),
+      sender: "orders@retailer.example.test",
+      subject: options.subject,
+      receivedAt: new Date(),
+      content: {
+        bodyText: options.bodyText,
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+    await updateEmailStateWhere(
+      ctx.db,
+      { classification: "related" },
+      eq(emailTable.orderMailId, mail.id),
+    );
+    return mail;
+  };
+  const seedMemberConnection = async (input: {
+    userId: ReturnType<typeof testUserId>;
+    partyId: LedgerPartyId;
+    name: string;
+    email: string;
+    connectionId: string;
+    mailboxId: string;
+  }) => {
+    await getDb(ctx.db).insert(user).values({
+      id: input.userId,
+      name: input.name,
+      email: input.email,
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      id: input.partyId,
+      name: input.name,
+      kind: "member",
+      userId: input.userId,
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: input.connectionId,
+      accountId: input.mailboxId,
+      providerId: "google",
+      userId: input.userId,
+      scope: GMAIL_READONLY_SCOPE,
+      updatedAt: new Date(),
+    });
+  };
   /** Run `work` while another transaction holds a member's party `FOR UPDATE`. */
   const withLockedParty = async <T>(
     partyId: LedgerPartyId,
@@ -673,43 +731,17 @@ describe("selected Email import", () => {
       mailboxId: siblingMailbox.mailboxId,
       enabled: true,
     });
-    const seedSiblingMailboxMail = async () => {
-      const mail = await syntheticRetainedMail(ctx.db, {
-        ledgerPartyId: siblingPartyId,
-        mailboxId: siblingMailbox.mailboxId,
-        messageId: crypto.randomUUID(),
-        rawChecksum: "e".repeat(63) + Math.floor(Math.random() * 10),
-        sender: "orders@retailer.example.test",
+    const seedMailboxMail = () =>
+      seedSiblingMailboxMail(siblingPartyId, siblingMailbox.mailboxId, {
+        checksumChar: "e",
         subject: "Synthetic order confirmation",
-        receivedAt: new Date(),
-        content: {
-          bodyText: "Synthetic order total $12.00",
-          bodyHtml: null,
-          snippet: null,
-        },
+        bodyText: "Synthetic order total $12.00",
       });
-      await updateEmailStateWhere(
-        ctx.db,
-        { classification: "related" },
-        eq(emailTable.orderMailId, mail.id),
-      );
-      return mail;
-    };
-    const waiters = (count: number) =>
-      vi.waitFor(
-        async () => {
-          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
-            SELECT count(*)::int AS count FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
-          expect(rows[0]?.count).toBe(count);
-        },
-        { timeout: 1_500, interval: 20 },
-      );
 
     // Barrier 1: holding AppSettings first queues lookup ahead of admission on
     // AppSettings; an inverted lookup (AppSettings -> LedgerParty) deadlocks
     // immediately against admission (LedgerParty -> AppSettings) upon release.
-    const mail1 = await seedSiblingMailboxMail();
+    const mail1 = await seedMailboxMail();
     const barrier1 = await withTransaction(ctx.db, async (tx) => {
       await tx
         .select({ id: appSettings.id })
@@ -750,7 +782,7 @@ describe("selected Email import", () => {
     // Barrier 2: holding the member's LedgerParty row first queues admission
     // ahead of lookup; an inverted lookup would hold AppSettings while waiting
     // on LedgerParty and deadlock once admission wakes.
-    const mail2 = await seedSiblingMailboxMail();
+    const mail2 = await seedMailboxMail();
     const barrier2 = await withTransaction(ctx.db, async (tx) => {
       await tx
         .select({ id: ledgerParty.id })
@@ -790,7 +822,7 @@ describe("selected Email import", () => {
 
     // Unconstrained concurrent runs across repeated races.
     for (let i = 0; i < 4; i++) {
-      const mail = await seedSiblingMailboxMail();
+      const mail = await seedMailboxMail();
       const [found, admitted] = await Promise.allSettled([
         withTransactionDatabase(ctx.db, (lookup) =>
           currentInvestigationConnection(
@@ -818,25 +850,10 @@ describe("selected Email import", () => {
   it("completes receipt-repair lookup + mail import admission racing a concurrent receipt lookup without deadlocking", async () => {
     const { own, sibling, siblingMailbox } = await seedLookup(lowId, highId);
     const ownPartyId = parseEntityId("ledgerParty", own.party.id);
-    const waiters = (count: number) =>
-      vi.waitFor(
-        async () => {
-          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
-            SELECT count(*)::int AS count FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
-          expect(rows[0]?.count).toBe(count);
-        },
-        { timeout: 1_500, interval: 20 },
-      );
-
-    let markFirstReady!: () => void;
-    const firstReady = new Promise<void>((resolve) => {
-      markFirstReady = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstCanAdmit = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    const { promise: firstReady, resolve: markFirstReady } =
+      Promise.withResolvers<void>();
+    const { promise: firstCanAdmit, resolve: releaseFirst } =
+      Promise.withResolvers<void>();
 
     // Receipt repair looks up the connection and then calls admitMailImport in
     // the same transaction. Locking LedgerParty FOR SHARE in that lookup allowed
@@ -1204,43 +1221,17 @@ describe("selected Email import", () => {
       mailboxId: siblingMailbox.mailboxId,
       enabled: true,
     });
-    const seedSiblingMailboxMail = async () => {
-      const mail = await syntheticRetainedMail(ctx.db, {
-        ledgerPartyId: siblingPartyId,
-        mailboxId: siblingMailbox.mailboxId,
-        messageId: crypto.randomUUID(),
-        rawChecksum: "f".repeat(63) + Math.floor(Math.random() * 10),
-        sender: "orders@retailer.example.test",
+    const seedMailboxMail = () =>
+      seedSiblingMailboxMail(siblingPartyId, siblingMailbox.mailboxId, {
+        checksumChar: "f",
         subject: "Synthetic receipt toggle race",
-        receivedAt: new Date(),
-        content: {
-          bodyText: "Synthetic order total $18.00",
-          bodyHtml: null,
-          snippet: null,
-        },
+        bodyText: "Synthetic order total $18.00",
       });
-      await updateEmailStateWhere(
-        ctx.db,
-        { classification: "related" },
-        eq(emailTable.orderMailId, mail.id),
-      );
-      return mail;
-    };
-    const waiters = (count: number) =>
-      vi.waitFor(
-        async () => {
-          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
-            SELECT count(*)::int AS count FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
-          expect(rows[0]?.count).toBe(count);
-        },
-        { timeout: 1_500, interval: 20 },
-      );
 
     // Barrier 1: holding AppSettings first queues setHouseholdReceiptLookup on
     // AppSettings while holding LedgerParty; an inverted toggle (AppSettings ->
     // LedgerParty) would deadlock against admission (LedgerParty -> AppSettings).
-    const mail1 = await seedSiblingMailboxMail();
+    const mail1 = await seedMailboxMail();
     const barrier1 = await withTransaction(ctx.db, async (tx) => {
       await tx
         .select({ id: appSettings.id })
@@ -1275,7 +1266,7 @@ describe("selected Email import", () => {
 
     // Barrier 2: holding LedgerParty first queues admission ahead of toggle;
     // an inverted toggle would hold AppSettings while waiting on LedgerParty.
-    const mail2 = await seedSiblingMailboxMail();
+    const mail2 = await seedMailboxMail();
     const barrier2 = await withTransaction(ctx.db, async (tx) => {
       await tx
         .select({ id: ledgerParty.id })
@@ -1310,7 +1301,7 @@ describe("selected Email import", () => {
 
     // Unconstrained repeated races.
     for (let i = 0; i < 4; i++) {
-      const mail = await seedSiblingMailboxMail();
+      const mail = await seedMailboxMail();
       const [toggled, admitted] = await Promise.allSettled([
         setHouseholdReceiptLookup(
           ctx.db,
@@ -1353,41 +1344,23 @@ describe("selected Email import", () => {
 
       // Insert a brand-new member outside outerTx after outerTx already locked
       // all live members and AppSettings.
-      await getDb(ctx.db).insert(user).values({
-        id: lateUserId,
+      await seedMemberConnection({
+        userId: lateUserId,
+        partyId: latePartyId,
         name: "Synthetic late member",
         email: "late-member@example.test",
-        emailVerified: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-      await insertWithShortcode(ctx.db, "ledgerParty", {
-        id: latePartyId,
-        name: "Synthetic late member",
-        kind: "member",
-        userId: lateUserId,
-      });
-      await getDb(ctx.db).insert(account).values({
-        id: lateConnectionId,
-        accountId: lateMailbox.mailboxId,
-        providerId: "google",
-        userId: lateUserId,
-        scope: GMAIL_READONLY_SCOPE,
-        updatedAt: new Date(),
+        connectionId: lateConnectionId,
+        mailboxId: lateMailbox.mailboxId,
       });
 
       // Hold FOR UPDATE on the newly inserted member in a separate transaction
       // while the nested savepoint runs. If the nested savepoint tried to
       // re-lock LedgerParty (either via lockInvestigationParties or
       // receiptLookupConnections), it would block on this lock and fail.
-      let holderLocked!: () => void;
-      const holderReady = new Promise<void>((resolve) => {
-        holderLocked = resolve;
-      });
-      let releaseHolder!: () => void;
-      const holderDone = new Promise<void>((resolve) => {
-        releaseHolder = resolve;
-      });
+      const { promise: holderReady, resolve: holderLocked } =
+        Promise.withResolvers<void>();
+      const { promise: holderDone, resolve: releaseHolder } =
+        Promise.withResolvers<void>();
       const holder = withTransaction(ctx.db, async (tx) => {
         await tx
           .select({ id: ledgerParty.id })
@@ -1458,27 +1431,13 @@ describe("selected Email import", () => {
           }),
         ).rejects.toThrow("rollback inner savepoint");
 
-        await getDb(ctx.db).insert(user).values({
-          id: postRollbackUserId,
+        await seedMemberConnection({
+          userId: postRollbackUserId,
+          partyId: postRollbackPartyId,
           name: "Synthetic post-rollback member",
           email: "post-rollback@example.test",
-          emailVerified: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        });
-        await insertWithShortcode(ctx.db, "ledgerParty", {
-          id: postRollbackPartyId,
-          name: "Synthetic post-rollback member",
-          kind: "member",
-          userId: postRollbackUserId,
-        });
-        await getDb(ctx.db).insert(account).values({
-          id: postRollbackConnectionId,
-          accountId: postRollbackMailbox.mailboxId,
-          providerId: "google",
-          userId: postRollbackUserId,
-          scope: GMAIL_READONLY_SCOPE,
-          updatedAt: new Date(),
+          connectionId: postRollbackConnectionId,
+          mailboxId: postRollbackMailbox.mailboxId,
         });
         await setHouseholdReceiptLookup(
           ctx.db,
@@ -1504,29 +1463,13 @@ describe("selected Email import", () => {
       const lateUserId = testUserId(`synthetic-promoted-late-${suffix}`);
       const latePartyId = parseEntityId("ledgerParty", crypto.randomUUID());
       const lateConnectionId = crypto.randomUUID();
-      await getDb(ctx.db)
-        .insert(user)
-        .values({
-          id: lateUserId,
-          name: `Synthetic promoted late ${suffix}`,
-          email: `promoted-late-${suffix}@example.test`,
-          emailVerified: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        });
-      await insertWithShortcode(ctx.db, "ledgerParty", {
-        id: latePartyId,
+      await seedMemberConnection({
+        userId: lateUserId,
+        partyId: latePartyId,
         name: `Synthetic promoted late ${suffix}`,
-        kind: "member",
-        userId: lateUserId,
-      });
-      await getDb(ctx.db).insert(account).values({
-        id: lateConnectionId,
-        accountId: mailboxId,
-        providerId: "google",
-        userId: lateUserId,
-        scope: GMAIL_READONLY_SCOPE,
-        updatedAt: new Date(),
+        email: `promoted-late-${suffix}@example.test`,
+        connectionId: lateConnectionId,
+        mailboxId,
       });
       return {
         latePartyId,
@@ -1718,29 +1661,13 @@ describe("selected Email import", () => {
     const seedDuplicateMember = async (suffix: string, mailboxId: string) => {
       const dupUserId = testUserId(`synthetic-dup-mailbox-${suffix}`);
       const dupPartyId = parseEntityId("ledgerParty", crypto.randomUUID());
-      await getDb(ctx.db)
-        .insert(user)
-        .values({
-          id: dupUserId,
-          name: `Synthetic duplicate mailbox ${suffix}`,
-          email: `dup-mailbox-${suffix}@example.test`,
-          emailVerified: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        });
-      await insertWithShortcode(ctx.db, "ledgerParty", {
-        id: dupPartyId,
+      await seedMemberConnection({
+        userId: dupUserId,
+        partyId: dupPartyId,
         name: `Synthetic duplicate mailbox ${suffix}`,
-        kind: "member",
-        userId: dupUserId,
-      });
-      await getDb(ctx.db).insert(account).values({
-        id: crypto.randomUUID(),
-        accountId: mailboxId,
-        providerId: "google",
-        userId: dupUserId,
-        scope: GMAIL_READONLY_SCOPE,
-        updatedAt: new Date(),
+        email: `dup-mailbox-${suffix}@example.test`,
+        connectionId: crypto.randomUUID(),
+        mailboxId,
       });
       return { dupUserId, dupPartyId };
     };

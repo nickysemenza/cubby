@@ -2378,119 +2378,113 @@ describe("coordinator idle settlement", () => {
   ])(
     "excludes local refusals from usage and records the funding pause for $label",
     async ({ response, expectedPause }, { signal }) => {
-      const runScenario = async (terminalResponse: () => Response) => {
-        const runId = crypto.randomUUID();
-        const identityName = importRunAgentIdentity(runId, "photo_inventory");
-        const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
-        return runInDurableObject(stub, async (instance, state) => {
-          // Pi's wake job fires this host's real alarm while the turn runs.
-          stubAlarmServices(instance);
-          const usageEvents: Array<{
-            provider: string;
-            model: string;
-            status: string;
-          }> = [];
-          const agent = new PurchaseImportRunAgent(
-            state,
-            fromPartial<PurchaseAgentEnvironment>({
-              modelTurn: async (
-                _input: unknown,
-                send: () => Promise<Response>,
-              ) => send(),
-              gateway: () => ({
-                id: "cubby",
-                environment: "development",
-                send: async () => {
-                  throw new Error("testModel handles requests");
-                },
-              }),
-              testModel: {
-                fetch: async (request: Request) => {
-                  const funding = request.headers.get(
-                    "x-cubby-inference-funding",
-                  );
-                  if (funding === "openai_credit")
-                    return creditRefusedResponse(
-                      {
-                        until: Date.parse("2099-01-01T00:00:00Z"),
-                        reason: "local openai hold",
-                      },
-                      "openai_credit",
-                    );
-                  if (funding === "subscriber_credit")
-                    return Response.json(
-                      { error: { message: "Your credit balance is too low" } },
-                      { status: 400 },
-                    );
-                  if (funding === "subscription")
-                    return Response.json(
-                      {
-                        error: {
-                          type: "cubby_subscription_unavailable",
-                          code: "subscription_unavailable",
-                        },
-                      },
-                      { status: 429 },
-                    );
-                  if (funding === "google_credit") return terminalResponse();
-                  throw new Error(
-                    `Unexpected funding rung after google_credit: ${String(funding)}`,
-                  );
-                },
+      const runId = crypto.randomUUID();
+      const identityName = importRunAgentIdentity(runId, "photo_inventory");
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
+      const result = await runInDurableObject(stub, async (instance, state) => {
+        // Pi's wake job fires this host's real alarm while the turn runs.
+        stubAlarmServices(instance);
+        const usageEvents: Array<{
+          provider: string;
+          model: string;
+          status: string;
+        }> = [];
+        const agent = new PurchaseImportRunAgent(
+          state,
+          fromPartial<PurchaseAgentEnvironment>({
+            modelTurn: async (_input: unknown, send: () => Promise<Response>) =>
+              send(),
+            gateway: () => ({
+              id: "cubby",
+              environment: "development",
+              send: async () => {
+                throw new Error("testModel handles requests");
               },
-              mcpTools: async () => [],
-              services: {
-                authorize: async () => {},
-                admitInference: async () => {},
-                recordAgentUsage: async (event: {
-                  provider: string;
-                  model: string;
-                  status: string;
-                }) => {
-                  usageEvents.push({
-                    provider: event.provider,
-                    model: event.model,
-                    status: event.status,
-                  });
-                },
-                reconcileSettledRun: async () => ({
-                  reconciled: true,
-                  status: "paused_review",
-                }),
-                updateAgentProgress: async () => ({ recorded: true }),
-              },
-              settlementPollMs: 60_000,
             }),
-          );
-          Object.defineProperty(agent, "name", { value: identityName });
-          await agent.__unsafe_ensureInitialized();
-          await agent.dispatch({
-            identity: { runId, purpose: "photo_inventory" },
-            operationId: "op-funding-check",
-            generation: "gen-funding-check",
-            signal: {
-              type: "photo-inventory.start_or_resume",
-              body: "Start photo inventory",
-              attributes: { eventId: "evt-funding-check" },
+            testModel: {
+              fetch: async (request: Request) => {
+                const funding = request.headers.get(
+                  "x-cubby-inference-funding",
+                );
+                if (funding === "openai_credit")
+                  return creditRefusedResponse(
+                    {
+                      until: Date.parse("2099-01-01T00:00:00Z"),
+                      reason: "local openai hold",
+                    },
+                    "openai_credit",
+                  );
+                if (funding === "subscriber_credit")
+                  return Response.json(
+                    { error: { message: "Your credit balance is too low" } },
+                    { status: 400 },
+                  );
+                if (funding === "subscription")
+                  return Response.json(
+                    {
+                      error: {
+                        type: "cubby_subscription_unavailable",
+                        code: "subscription_unavailable",
+                      },
+                    },
+                    { status: 429 },
+                  );
+                if (funding === "google_credit") return response();
+                throw new Error(
+                  `Unexpected funding rung after google_credit: ${String(funding)}`,
+                );
+              },
             },
-          });
-          const parked = await agent.waitUntilParked(signal);
-          const fundingUnavailable =
-            state.storage.sql
-              .exec<{ value: string }>(
-                "SELECT value FROM cubby_state WHERE key = 'funding_unavailable'",
-              )
-              .toArray()[0]?.value ?? "";
-          await agent.abortForRetirement();
-          await agent.harness.dispose();
-          state.storage.sql.exec("DELETE FROM cf_agents_jobs");
-          await state.storage.deleteAlarm();
-          expect(parked).toMatchObject({ active: false });
-          return { usageEvents, fundingUnavailable };
+            mcpTools: async () => [],
+            services: {
+              authorize: async () => {},
+              admitInference: async () => {},
+              recordAgentUsage: async (event: {
+                provider: string;
+                model: string;
+                status: string;
+              }) => {
+                usageEvents.push({
+                  provider: event.provider,
+                  model: event.model,
+                  status: event.status,
+                });
+              },
+              reconcileSettledRun: async () => ({
+                reconciled: true,
+                status: "paused_review",
+              }),
+              updateAgentProgress: async () => ({ recorded: true }),
+            },
+            settlementPollMs: 60_000,
+          }),
+        );
+        Object.defineProperty(agent, "name", { value: identityName });
+        await agent.__unsafe_ensureInitialized();
+        await agent.dispatch({
+          identity: { runId, purpose: "photo_inventory" },
+          operationId: "op-funding-check",
+          generation: "gen-funding-check",
+          signal: {
+            type: "photo-inventory.start_or_resume",
+            body: "Start photo inventory",
+            attributes: { eventId: "evt-funding-check" },
+          },
         });
-      };
-
-      const result = await runScenario(response);
+        const parked = await agent.waitUntilParked(signal);
+        const fundingUnavailable =
+          state.storage.sql
+            .exec<{ value: string }>(
+              "SELECT value FROM cubby_state WHERE key = 'funding_unavailable'",
+            )
+            .toArray()[0]?.value ?? "";
+        await agent.abortForRetirement();
+        await agent.harness.dispose();
+        state.storage.sql.exec("DELETE FROM cf_agents_jobs");
+        await state.storage.deleteAlarm();
+        expect(parked).toMatchObject({ active: false });
+        return { usageEvents, fundingUnavailable };
+      });
       // Local openai_credit and subscription_unavailable record no usage.
       // Only the remote credit attempts (Anthropic and Google) record usage rows.
       expect(result.usageEvents).toEqual([

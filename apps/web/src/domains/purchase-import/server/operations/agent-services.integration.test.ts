@@ -225,6 +225,42 @@ beforeEach(() => {
 // through the host adapter, even if a caller bypasses the tool registry.
 describe("non-agent host service authority", () => {
   const ctx = withTestDb();
+  const observationFixture = <
+    T extends Partial<
+      NonNullable<typeof browserAgentCommand.$inferInsert.observation>
+    > & {
+      url: string;
+      title: string;
+      kind: NonNullable<
+        typeof browserAgentCommand.$inferInsert.observation
+      >["kind"];
+    },
+  >(
+    overrides: T,
+  ) => ({
+    finalUrl: overrides.url,
+    origin: new URL(overrides.url).origin,
+    headings: [] as NonNullable<
+      typeof browserAgentCommand.$inferInsert.observation
+    >["headings"],
+    text: "",
+    tables: [] as NonNullable<
+      typeof browserAgentCommand.$inferInsert.observation
+    >["tables"],
+    identifiers: {} as NonNullable<
+      typeof browserAgentCommand.$inferInsert.observation
+    >["identifiers"],
+    links: [] as NonNullable<
+      typeof browserAgentCommand.$inferInsert.observation
+    >["links"],
+    images: [] as NonNullable<
+      typeof browserAgentCommand.$inferInsert.observation
+    >["images"],
+    challenge: { detected: false },
+    truncated: false,
+    observedAt: new Date().toISOString(),
+    ...overrides,
+  });
   const pendingWaitUntil: Promise<unknown>[] = [];
   const testExecutionCtx = {
     waitUntil: (promise: Promise<unknown>) => {
@@ -2053,24 +2089,14 @@ describe("non-agent host service authority", () => {
         outcome: "completed",
         claimToken: command.claimToken,
         captureMs,
-        observation: {
+        observation: observationFixture({
           url,
-          finalUrl: url,
-          origin: new URL(url).origin,
           title: "Synthetic cup",
           kind: "product",
-          headings: [],
-          text: "",
-          tables: [],
-          identifiers: {},
           links: [
             { href: nextPage, ref: "1", label: "Earlier", kind: "other" },
           ],
-          images: [],
-          challenge: { detected: false },
-          truncated: false,
-          observedAt: new Date().toISOString(),
-        },
+        }),
       },
       new Date(claimAt.getTime() + 1234),
     );
@@ -2430,22 +2456,15 @@ describe("non-agent host service authority", () => {
         status: "completed",
         expiresAt: new Date(Date.now() + 60_000),
         completedAt: new Date(),
-        observation: {
+        observation: observationFixture({
           url: input.url,
-          finalUrl: input.url,
           origin: parsedUrl.origin,
           title: input.title,
           kind: input.kind,
-          headings: [],
           text: input.text,
-          tables: [],
-          identifiers: {},
           links: input.links ?? [],
           images: input.images ?? [],
-          challenge: { detected: false },
-          truncated: false,
-          observedAt: new Date().toISOString(),
-        },
+        }),
       })
       .returning({ id: browserAgentCommand.id });
   }
@@ -4049,10 +4068,7 @@ describe("non-agent host service authority", () => {
       expect(JSON.stringify(undone).includes("Undo repair_")).toBe(
         scenario === "saved page",
       );
-      const assertDependencies = async () => {
-        expect(await dependencies()).toEqual(initial);
-      };
-      if (initial) await assertDependencies();
+      expect(initial ? await dependencies() : initial).toEqual(initial);
       expect(!!undone.isError).toBe(scenario !== "clean");
       expect(await read()).toBe(
         scenario === "clean"
@@ -4061,10 +4077,7 @@ describe("non-agent host service authority", () => {
             ? "MEMBER-2"
             : number,
       );
-      const assertUndoReplay = async () => {
-        expect((await undo()).isError).toBe(true);
-      };
-      if (scenario === "clean") await assertUndoReplay();
+      expect(scenario === "clean" ? (await undo()).isError : true).toBe(true);
       // An old approval cannot be replayed after undo or an intervening edit.
       expect((await update({ receiptNumber })).isError).toBe(true);
     },
@@ -4743,24 +4756,15 @@ describe("non-agent host service authority", () => {
       ...base,
       status: "completed",
       completedAt: new Date(),
-      observation: {
+      observation: observationFixture({
         url,
-        finalUrl: url,
-        origin: new URL(url).origin,
         title: "Order",
         kind: "order",
-        headings: [],
         text: "Notebook",
-        tables: [],
-        identifiers: {},
         links: [
           { href: listing, ref: "1", label: "Notebook", kind: "product" },
         ],
-        images: [],
-        challenge: { detected: false },
-        truncated: false,
-        observedAt: new Date().toISOString(),
-      },
+      }),
     });
     const follow = (href: string) =>
       enqueueBrowserCommand(ctx.db, owned.id, {
@@ -9105,24 +9109,14 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       .update(browserAgentCommand)
       .set({
         status: "completed",
-        observation: {
+        observation: observationFixture({
           url: historyUrl,
-          finalUrl: historyUrl,
-          origin: new URL(historyUrl).origin,
           title: "Purchases",
           kind: "order_list",
-          headings: [],
-          text: "",
-          tables: [],
-          identifiers: {},
           links: [
             { href: nextPage, ref: "1", label: "Earlier", kind: "other" },
           ],
-          images: [],
-          challenge: { detected: false },
-          truncated: false,
-          observedAt: new Date().toISOString(),
-        },
+        }),
       })
       .where(
         and(
@@ -9811,16 +9805,11 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       }),
     };
     const url = "https://shop.example.com/lamp";
-    const observation = {
+    const observation = observationFixture({
       url,
-      finalUrl: url,
-      origin: new URL(url).origin,
       kind: "product" as const,
       title: "Lamp",
       text: "Original",
-      headings: [],
-      tables: [],
-      identifiers: {},
       links: [
         {
           ref: "safe",
@@ -9836,12 +9825,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
         },
       ],
       visibleOrders: [{ orderId: "TEST-1", linkRef: "outside" }],
-
-      images: [],
-      observedAt: new Date().toISOString(),
-      challenge: { detected: false },
-      truncated: false,
-    };
+    });
     const start = () =>
       withCfEnv(bindings, () =>
         startPurchaseRepairRun(

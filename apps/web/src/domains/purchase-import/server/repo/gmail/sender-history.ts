@@ -29,6 +29,18 @@ export type SenderHistoryLookup = {
 const seenBand = (count: number): SenderHistory["emailsSeen"] =>
   count >= 20 ? "20+" : count >= 5 ? "5-19" : count >= 1 ? "1-4" : "0";
 
+export function unpromotedMailboxMessageSql(alias = "mm") {
+  const ref = sql.raw(alias);
+  return sql`NOT EXISTS (
+    SELECT 1 FROM "Email" live_e
+    WHERE live_e."ledgerPartyId" = ${ref}."ledgerPartyId"
+      AND live_e.provider = ${ref}.provider
+      AND live_e."mailboxId" = ${ref}."mailboxId"
+      AND live_e."messageId" = ${ref}."messageId"
+      AND ${notDeleted("live_e")}
+  )`;
+}
+
 /** Counts accepted outcomes, never past model verdicts, so a wrong verdict cannot reinforce itself. */
 export async function readSenderHistory(
   db: Database,
@@ -63,14 +75,7 @@ export async function readSenderHistory(
           mm."mailboxId" <> ${input.mailboxId}
           OR mm."messageId" <> ${input.messageId}
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM "Email" live_e
-          WHERE live_e."ledgerPartyId" = mm."ledgerPartyId"
-            AND live_e.provider = mm.provider
-            AND live_e."mailboxId" = mm."mailboxId"
-            AND live_e."messageId" = mm."messageId"
-            AND ${notDeleted("live_e")}
-        )
+        AND ${unpromotedMailboxMessageSql("mm")}
     ) seen
   `);
   const row = rows[0];

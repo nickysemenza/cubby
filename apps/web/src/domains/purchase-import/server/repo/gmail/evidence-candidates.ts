@@ -187,7 +187,7 @@ function readyEventReservation(value: StructuredEvidence) {
         )
       : null;
   const totalPrice = reservation.totalPrice ?? ticketSum;
-  if (totalPrice === null || totalPrice === undefined || totalPrice < 0) {
+  if (totalPrice === null || totalPrice < 0) {
     throw new Error("EventReservation is missing a non-negative totalPrice");
   }
   const eventLabel = [
