@@ -1668,31 +1668,37 @@ const chooseGroupingMenuEntries = (
   }
 };
 
-const ACRONYM_WORDS = new Set([
-  "ai",
-  "api",
-  "csv",
-  "gtin",
-  "html",
-  "id",
-  "iso",
-  "json",
-  "mcp",
-  "pdf",
-  "r2",
-  "sku",
-  "upc",
-  "url",
-  "usda",
+const LABEL_ACRONYMS = new Set([
+  "AI",
+  "API",
+  "CSV",
+  "FDC",
+  "GTIN",
+  "HTML",
+  "ID",
+  "IDS",
+  "ISBN",
+  "ISO",
+  "JSON",
+  "MCP",
+  "OS",
+  "PDF",
+  "QR",
+  "R2",
+  "SKU",
+  "UPC",
+  "URL",
+  "USDA",
 ]);
 
-/** Sentence-case fallback for undeclared attribute labels, preserving acronyms. */
-const humanizeAttributeLabel = (key: string): string => {
+/** Sentence-case fallback for undeclared labels, preserving common acronyms. */
+export const humanizeAttributeLabel = (key: string): string => {
   const words = humanize(key).split(/\s+/u).filter(Boolean);
   return words
     .map((word, index) => {
+      const upper = word.toUpperCase();
+      if (LABEL_ACRONYMS.has(upper)) return upper === "IDS" ? "IDs" : upper;
       const lower = word.toLowerCase();
-      if (ACRONYM_WORDS.has(lower)) return lower.toUpperCase();
       return index === 0
         ? `${lower.charAt(0).toUpperCase()}${lower.slice(1)}`
         : lower;

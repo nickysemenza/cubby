@@ -61,7 +61,7 @@ import {
   validateDataQualityDeclarations,
 } from "./data-quality.ts";
 import { compileEntityTable } from "./table-storage.ts";
-import { compileListFields } from "./list-fields.ts";
+import { compileListFields, humanizeAttributeLabel } from "./list-fields.ts";
 import { validateClassificationPolicies } from "./classification-policies.ts";
 import { deriveInverseRelations, deriveRelationSections } from "./derive.ts";
 import { isCountedRelation } from "@cubby/schemas/record-page";
@@ -96,43 +96,13 @@ const SENTINELS = new Set([FILTER_ANY, FILTER_NONE]);
 const DISPLAY_READ_PATH =
   /^[A-Za-z_]\w*(?:\[\d*\])*(?:\.[A-Za-z_]\w*(?:\[\d*\])*)*$/u;
 
-const FIELD_ACRONYMS = new Set([
-  "AI",
-  "API",
-  "FDC",
-  "GTIN",
-  "ID",
-  "IDS",
-  "ISBN",
-  "MCP",
-  "OS",
-  "QR",
-  "SKU",
-  "UPC",
-  "URL",
-  "USDA",
-]);
-
 /** A `<field>Presence` filter field reads as "<Field> present". */
 const PRESENCE_SUFFIX = /Presence$/u;
 
 const inferredFieldLabel = (key: string, isReference: boolean): string => {
   if (PRESENCE_SUFFIX.test(key))
     return `${inferredFieldLabel(key.replace(PRESENCE_SUFFIX, ""), false)} present`;
-  const source = isReference ? key.replace(/Id$/u, "") : key;
-  const words = source
-    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
-    .replace(/[_-]+/gu, " ")
-    .split(/\s+/u)
-    .filter(Boolean);
-  return words
-    .map((word, index) => {
-      const upper = word.toUpperCase();
-      if (FIELD_ACRONYMS.has(upper)) return upper === "IDS" ? "IDs" : upper;
-      const lower = word.toLowerCase();
-      return index === 0 ? lower[0]!.toUpperCase() + lower.slice(1) : lower;
-    })
-    .join(" ");
+  return humanizeAttributeLabel(isReference ? key.replace(/Id$/u, "") : key);
 };
 
 /** Preserve the explicitly named declaration exceptions for the catalog. */
@@ -538,16 +508,20 @@ const validateFieldOverrides = (
     );
 };
 
-const unwrapFieldSchema = (input: z.ZodType): z.ZodType => {
+export const unwrapZodSchema = (input: z.core.$ZodType): z.core.$ZodType => {
   let schema = input;
   while (
     schema instanceof z.ZodOptional ||
     schema instanceof z.ZodNullable ||
-    schema instanceof z.ZodDefault
+    schema instanceof z.ZodDefault ||
+    schema instanceof z.ZodPrefault
   )
-    schema = z.instanceof(z.ZodType).parse(schema.unwrap());
+    schema = schema.unwrap();
   return schema;
 };
+
+const unwrapFieldSchema = (input: z.ZodType): z.ZodType =>
+  z.instanceof(z.ZodType).parse(unwrapZodSchema(input));
 
 const validateEnumField = (
   field: EntityFieldModelMetadata["fields"][number],

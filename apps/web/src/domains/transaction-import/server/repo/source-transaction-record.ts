@@ -534,8 +534,4 @@ export async function updateSourceTransactionRecords(
   });
 }
 
-export {
-  sourceTransactionRecordRepository,
-  sourceTransactionRecordScaffold,
-} from "./entity-repositories";
-export { assertSourceTransactionRecordDeletionAllowed } from "./source-transaction-record-lifecycle";
+export { sourceTransactionRecordRepository } from "./entity-repositories";

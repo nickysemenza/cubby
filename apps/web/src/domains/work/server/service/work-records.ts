@@ -292,6 +292,120 @@ async function hydrateByShortcodes(
     .filter((item): item is WorkRecordBrowseItem => item !== undefined);
 }
 
+type NonSearchableEntityStrategy =
+  | { kind: "memberPrivate" }
+  | { kind: "nativeText"; filterKey: string }
+  | { kind: "fallback" };
+
+function nonSearchableEntityStrategy(
+  entity: ListEntity,
+): NonSearchableEntityStrategy {
+  if (isMemberPrivateEntity(entity)) return { kind: "memberPrivate" };
+  const filterKey = NATIVE_TEXT_FILTER_KEY[entity];
+  if (filterKey) return { kind: "nativeText", filterKey };
+  return { kind: "fallback" };
+}
+
+async function readNonSearchableEntitySlice(
+  context: WorkRecordsContext,
+  entity: ListEntity,
+  query: string,
+  offset: number,
+  take: number,
+  memberPartyId: LedgerPartyId | null,
+  exactShortcode?: string,
+): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
+  const strategy = nonSearchableEntityStrategy(entity);
+  switch (strategy.kind) {
+    case "memberPrivate": {
+      const { shortcodes, totalCount } = await findMemberVisibleSlice(
+        context.db,
+        entity,
+        memberPartyId,
+        exactShortcode
+          ? { exactShortcode, offset, take }
+          : { query, offset, take },
+      );
+      const items = await hydrateByShortcodes(
+        context,
+        shortcodes.map((id) => ({ entity, id })),
+      );
+      return { items, totalCount };
+    }
+    case "nativeText":
+      return readEntitySlice(
+        context,
+        entity,
+        offset,
+        take,
+        { [strategy.filterKey]: query },
+        memberPartyId,
+      );
+    case "fallback": {
+      const { shortcodes, totalCount } = await findFallbackShortcodesSlice(
+        context.db,
+        entity,
+        query,
+        offset,
+        take,
+        memberPartyId,
+      );
+      const items = await hydrateByShortcodes(
+        context,
+        shortcodes.map((id) => ({ entity, id })),
+      );
+      return { items, totalCount };
+    }
+  }
+}
+
+async function countNonSearchableEntityMatches(
+  context: WorkRecordsContext,
+  entity: ListEntity,
+  query: string,
+  memberPartyId: LedgerPartyId | null,
+): Promise<number> {
+  const strategy = nonSearchableEntityStrategy(entity);
+  switch (strategy.kind) {
+    case "memberPrivate": {
+      const { totalCount } = await findMemberVisibleSlice(
+        context.db,
+        entity,
+        memberPartyId,
+        { query, offset: 0, take: 0 },
+      );
+      return totalCount;
+    }
+    case "nativeText": {
+      const operations = await listOperations(entity);
+      const page = await operations.listFields(
+        context,
+        {
+          filters: { [strategy.filterKey]: query },
+          pagination: { pageIndex: 0, pageSize: 1 },
+          includeCount: true,
+          includeTotals: false,
+          includeSummaries: false,
+          includeActions: false,
+        },
+        ["id"],
+      );
+      return page.meta.totalCount ?? 0;
+    }
+    case "fallback": {
+      const { totalCount } = await findFallbackShortcodesSlice(
+        context.db,
+        entity,
+        query,
+        0,
+        0,
+        memberPartyId,
+      );
+      return totalCount;
+    }
+  }
+}
+
 async function searchSingleListEntity(
   context: WorkRecordsContext,
   entity: ListEntity,
@@ -301,29 +415,27 @@ async function searchSingleListEntity(
   memberPartyId: LedgerPartyId | null,
 ): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
   const parsedCode = parseShortcode(query);
+  const exactShortcode =
+    parsedCode && parsedCode.type === entity ? parsedCode.shortcode : undefined;
+  const offset = pageIndex * pageSize;
   if (isMemberPrivateEntity(entity)) {
-    const offset = pageIndex * pageSize;
-    const { shortcodes, totalCount } = await findMemberVisibleSlice(
-      context.db,
-      entity,
-      memberPartyId,
-      parsedCode && parsedCode.type === entity
-        ? { exactShortcode: parsedCode.shortcode, offset, take: pageSize }
-        : { query, offset, take: pageSize },
-    );
-    const items = await hydrateByShortcodes(
+    return readNonSearchableEntitySlice(
       context,
-      shortcodes.map((id) => ({ entity, id })),
+      entity,
+      query,
+      offset,
+      pageSize,
+      memberPartyId,
+      exactShortcode,
     );
-    return { items, totalCount };
   }
-  if (parsedCode && parsedCode.type === entity) {
+  if (exactShortcode) {
     return readEntitySlice(
       context,
       entity,
-      pageIndex * pageSize,
+      offset,
       pageSize,
-      { ids: [parsedCode.shortcode] },
+      { ids: [exactShortcode] },
       memberPartyId,
     );
   }
@@ -331,37 +443,20 @@ async function searchSingleListEntity(
     return readEntitySlice(
       context,
       entity,
-      pageIndex * pageSize,
+      offset,
       pageSize,
       { searchQuery: query },
       memberPartyId,
     );
   }
-  const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
-  if (nativeKey) {
-    return readEntitySlice(
-      context,
-      entity,
-      pageIndex * pageSize,
-      pageSize,
-      { [nativeKey]: query },
-      memberPartyId,
-    );
-  }
-  const offset = pageIndex * pageSize;
-  const { shortcodes, totalCount } = await findFallbackShortcodesSlice(
-    context.db,
+  return readNonSearchableEntitySlice(
+    context,
     entity,
     query,
     offset,
     pageSize,
     memberPartyId,
   );
-  const items = await hydrateByShortcodes(
-    context,
-    shortcodes.map((id) => ({ entity, id })),
-  );
-  return { items, totalCount };
 }
 
 export async function browseWorkRecords(
@@ -548,43 +643,15 @@ export async function browseWorkRecords(
       query,
       entityKinds: searchableListKinds,
     }),
-    mapConcurrently(nonSearchableEntities, 3, async (entity) => {
-      if (isMemberPrivateEntity(entity)) {
-        const { totalCount } = await findMemberVisibleSlice(
-          context.db,
-          entity,
-          memberPartyId,
-          { query, offset: 0, take: 0 },
-        );
-        return { entity, count: totalCount };
-      }
-      const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
-      if (nativeKey) {
-        const operations = await listOperations(entity);
-        const page = await operations.listFields(
-          context,
-          {
-            filters: { [nativeKey]: query },
-            pagination: { pageIndex: 0, pageSize: 1 },
-            includeCount: true,
-            includeTotals: false,
-            includeSummaries: false,
-            includeActions: false,
-          },
-          ["id"],
-        );
-        return { entity, count: page.meta.totalCount ?? 0 };
-      }
-      const { totalCount } = await findFallbackShortcodesSlice(
-        context.db,
+    mapConcurrently(nonSearchableEntities, 3, async (entity) => ({
+      entity,
+      count: await countNonSearchableEntityMatches(
+        context,
         entity,
         query,
-        0,
-        0,
         memberPartyId,
-      );
-      return { entity, count: totalCount };
-    }),
+      ),
+    })),
     summary.usdaLinked.available
       ? summary.usdaLinked.count && summary.usdaLinked.count > 0
         ? countLinkedUsdaFoods(context.usdaService, query).then((result) => {
@@ -684,44 +751,16 @@ export async function browseWorkRecords(
         return [];
       }
     }
-    const { entity } = slice.bucket;
-    if (isMemberPrivateEntity(entity)) {
-      const { shortcodes } = await findMemberVisibleSlice(
-        context.db,
-        entity,
-        memberPartyId,
-        { query, offset: slice.offset, take: slice.take },
-      );
-      return hydrateByShortcodes(
+    return (
+      await readNonSearchableEntitySlice(
         context,
-        shortcodes.map((id) => ({ entity, id })),
-      );
-    }
-    const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
-    if (nativeKey) {
-      return (
-        await readEntitySlice(
-          context,
-          entity,
-          slice.offset,
-          slice.take,
-          { [nativeKey]: query },
-          memberPartyId,
-        )
-      ).items;
-    }
-    const { shortcodes } = await findFallbackShortcodesSlice(
-      context.db,
-      entity,
-      query,
-      slice.offset,
-      slice.take,
-      memberPartyId,
-    );
-    return hydrateByShortcodes(
-      context,
-      shortcodes.map((id) => ({ entity, id })),
-    );
+        slice.bucket.entity,
+        query,
+        slice.offset,
+        slice.take,
+        memberPartyId,
+      )
+    ).items;
   });
 
   const items = hydratedSlices.flat();

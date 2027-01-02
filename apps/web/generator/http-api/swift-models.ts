@@ -214,10 +214,7 @@ function deduplicateDeclarations(
 }
 
 /** A constrained Swift model emitter: unsupported wire shapes fail generation. */
-export function renderSwiftModels(
-  contract: NativeContract,
-  pinnedNames: ReadonlySet<string> = new Set(),
-): SwiftModels {
+export function renderSwiftModels(contract: NativeContract): SwiftModels {
   type RenderMode = {
     readonly decode: boolean;
     readonly encode: boolean;
@@ -234,7 +231,7 @@ export function renderSwiftModels(
   const codablePinned = new Set<string>();
   const constructiblePinned = new Set<string>();
   const declarationSchemas = new Map<string, string>();
-  const nominalPinned = new Set<string>(pinnedNames);
+  const nominalPinned = new Set<string>();
   const singleConstScalar = (
     schema: Schema,
   ): { swiftType: string; swiftLiteral: string } | undefined => {
@@ -607,11 +604,11 @@ export function renderSwiftModels(
       resolve(schema.properties.current).properties?.controls,
     );
 
-  const inlineAnonymous = (schema: Schema): string | undefined => {
-    if (isJSONValue(schema)) return "JSONValue";
-    const { schema: inner, nullable } = withoutNull(schema);
-    if (nullable) return `${emit(inner, anonymousName(inner))}?`;
-    if (schema.$ref) return refType(schema.$ref);
+  const emitSimpleSchema = (
+    schema: Schema,
+    resolveName: () => string,
+    allowTupleArray: boolean,
+  ): string | undefined => {
     if (isFieldEnvelope(schema)) return "JSONValue";
     if (schema.const === null || schema.type === "null") return "JSONNull";
     const singleConst = singleConstScalar(schema);
@@ -622,17 +619,31 @@ export function renderSwiftModels(
     if (schema.type === "integer") return "Int";
     if (schema.type === "number") return "Double";
     if (schema.type === "boolean") return "Bool";
-    if (schema.type === "array" && !Array.isArray(schema.prefixItems))
-      return emitArray(schema, anonymousName(schema));
     if (
+      schema.type === "array" &&
+      (allowTupleArray || !Array.isArray(schema.prefixItems))
+    )
+      return emitArray(schema, resolveName());
+    if (
+      !schema.oneOf &&
+      !schema.anyOf &&
+      !schema.allOf &&
       (schema.type === "object" || schema.properties) &&
       Object.keys(schema.properties ?? {}).length === 0
     ) {
       if (typeof schema.additionalProperties === "object")
-        return `[String: ${emit(schema.additionalProperties, `${anonymousName(schema)}Value`)}]`;
+        return `[String: ${emit(schema.additionalProperties, `${resolveName()}Value`)}]`;
       return "JSONValue";
     }
     return undefined;
+  };
+
+  const inlineAnonymous = (schema: Schema): string | undefined => {
+    if (isJSONValue(schema)) return "JSONValue";
+    const { schema: inner, nullable } = withoutNull(schema);
+    if (nullable) return `${emit(inner, anonymousName(inner))}?`;
+    if (schema.$ref) return refType(schema.$ref);
+    return emitSimpleSchema(schema, () => anonymousName(schema), false);
   };
 
   const pinMeta = (target: string, raw: Schema, schema: Schema) => {
@@ -678,7 +689,6 @@ export function renderSwiftModels(
         },
         name,
       );
-    if (schema.const === null) return "JSONNull";
     const literalArms = schema.oneOf ?? schema.anyOf;
     if (literalArms) {
       const values = literalArms.map((arm) => resolve(arm).const);
@@ -691,17 +701,10 @@ export function renderSwiftModels(
         return emit({ enum: values }, name);
       }
     }
-    const singleConst = singleConstScalar(schema);
-    if (singleConst !== undefined) return singleConst.swiftType;
+    const simple = emitSimpleSchema(schema, () => name, true);
+    if (simple !== undefined) return simple;
     if (schema.enum || schema.const !== undefined)
       return emitEnum(schema, name);
-    if (schema.type === "string")
-      return schema.format === "date-time" ? "Date" : "String";
-    if (schema.type === "integer") return "Int";
-    if (schema.type === "number") return "Double";
-    if (schema.type === "boolean") return "Bool";
-    if (schema.type === "null") return "JSONNull";
-    if (schema.type === "array") return emitArray(schema, name);
     const variants = schema.oneOf ?? schema.anyOf;
     if (variants) {
       if (claimDeclaration(name, schema)) return name;
@@ -831,11 +834,6 @@ export function renderSwiftModels(
       );
     if (schema.type === "object" || schema.properties) {
       const entries = Object.entries(schema.properties ?? {});
-      if (entries.length === 0) {
-        if (typeof schema.additionalProperties === "object")
-          return `[String: ${emit(schema.additionalProperties, `${name}Value`)}]`;
-        return "JSONValue";
-      }
       if (claimDeclaration(name, schema)) return name;
       const required = new Set(schema.required ?? []);
       const fields = entries.map(([key, child]) => {

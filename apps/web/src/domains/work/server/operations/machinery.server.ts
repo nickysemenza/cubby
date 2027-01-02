@@ -12,32 +12,19 @@ import { runBackgroundWorkNow } from "~/domains/work/server/repo/background-work
 import { readBackgroundWorkSnapshot } from "~/domains/work/server/repo/background-work-read";
 import { readScheduledJobsSnapshot } from "~/domains/work/server/repo/scheduled-jobs";
 import { runScheduledJobNow } from "~/domains/work/server/service/run-scheduled-job-now";
-import { createAppError } from "~/server/errors/app-error";
 import {
   workRead,
   workReadFailure,
 } from "~/server/generic/work-queue/repo/work-read";
-import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
+
+import {
+  directMemberParty,
+  requireDirectMemberParty,
+} from "./work-records.server";
 
 /** A summary read defaults to Today's handful of clusters. */
 const SUMMARY_LIMIT = 5;
-
-/** The live member party acting directly, or null for anyone acting for one. */
-const directParty = async (
-  context: Pick<AuthenticatedOperationContext, "actorContext" | "currentParty">,
-) =>
-  isDirectMember(context.actorContext) ? await context.currentParty() : null;
-
-async function requireDirectParty(
-  context: Parameters<typeof directParty>[0],
-  message: string,
-) {
-  const party = await directParty(context);
-  if (!party) throw createAppError("HOUSEHOLD_MEMBER_REQUIRED", message);
-  return party;
-}
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   healthDigest: async (ctx) => healthDigest.parse(await memberPulse(ctx)),
@@ -71,7 +58,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   runScheduledJobNow: (context, input) =>
     runScheduledJobNow(context.db, context.actorContext, input.jobKey),
   needsYou: async (context, input) => {
-    const party = await directParty(context);
+    const party = await directMemberParty(context);
     return readNeedsYouQuestions(context.db, {
       memberPartyId: party?.id ?? null,
       directMember: party !== null,
@@ -84,7 +71,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     });
   },
   decide: async (context, input) => {
-    const party = await requireDirectParty(
+    const party = await requireDirectMemberParty(
       context,
       "A household member must answer this question.",
     );
@@ -111,7 +98,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     };
   },
   decideCluster: async (context, input) => {
-    const party = await requireDirectParty(
+    const party = await requireDirectMemberParty(
       context,
       "A household member must answer a Needs you cluster.",
     );

@@ -1092,154 +1092,107 @@ export const renderFieldEnvelopeArtifacts = (
         ? `EnvelopeObjectSchema<${typeName}, ${arrayKeys.map((k) => JSON.stringify(k)).join(" | ")}>`
         : `EnvelopeObjectSchema<${typeName}>`;
 
-    // Render output, list, detail first.
-    const outputRaw = rawTypeNameFor("output", "Output");
-    const outputArrayKeys = renderEnvelopedInterface(
-      readSchemaFor("output"),
-      outputRaw,
-      `${pascal}Output`,
-      meta,
-      {
-        interfaceName: `${pascal}OutputEnvelope`,
-        media: null,
-        embeddedBindings: embeddedSpecByProjection.get("output"),
-        exportInterface: false,
-      },
-    );
-
-    const listRaw = rawTypeNameFor("list", "List");
-    const listArrayKeys = renderEnvelopedInterface(
-      readSchemaFor("list"),
-      listRaw,
-      `${pascal}List`,
-      meta,
-      {
-        interfaceName: `${pascal}ListEnvelope`,
-        media: "list",
-        embeddedBindings: embeddedSpecByProjection.get("list"),
-        exportInterface: false,
-      },
-    );
-
-    const detailRaw = rawTypeNameFor("detail", "Detail");
-    const detailRecursive = recursiveEdgesByProjection.get("detail");
-    let detailNodeArrayKeys: string[] = [];
-    let detailArrayKeys: string[];
-    if (detailRecursive) {
-      detailNodeArrayKeys = renderEnvelopedInterface(
-        readSchemaFor("detail"),
-        detailRaw,
-        `${pascal}Detail`,
-        meta,
-        {
-          interfaceName: `${pascal}DetailNode`,
-          media: null,
-          embeddedBindings: embeddedSpecByProjection.get("detail"),
-          recursiveEdges: detailRecursive,
-          exportInterface: false,
-        },
-      );
-      detailArrayKeys = [...detailNodeArrayKeys, "attachments"];
-      usesEntityDetailMediaFields = true;
-      typeDecls.push(
-        `type ${pascal}DetailEnvelope = ${pascal}DetailNode & EntityDetailMediaFields;`,
-      );
-    } else {
-      detailArrayKeys = renderEnvelopedInterface(
-        readSchemaFor("detail"),
-        detailRaw,
-        `${pascal}Detail`,
-        meta,
-        {
-          interfaceName: `${pascal}DetailEnvelope`,
-          media: "detail",
-          embeddedBindings: embeddedSpecByProjection.get("detail"),
-          exportInterface: false,
-        },
-      );
-    }
-
-    // Reuse base interfaces for MCP projections whenever their raw schema & embeddings match.
-    let mcpOutputType = `${pascal}OutputEnvelope`;
-    let mcpOutputArrayKeys = outputArrayKeys;
-    if (projectionSpecKey("mcpOutput") !== projectionSpecKey("output")) {
-      const mcpOutputRaw = rawTypeNameFor("mcpOutput", "McpOutput");
-      mcpOutputType = `${pascal}McpOutputEnvelope`;
-      mcpOutputArrayKeys = renderEnvelopedInterface(
-        readSchemaFor("mcpOutput"),
-        mcpOutputRaw,
-        `${pascal}McpOutput`,
-        meta,
-        {
-          interfaceName: mcpOutputType,
-          media: null,
-          embeddedBindings: embeddedSpecByProjection.get("mcpOutput"),
-          exportInterface: false,
-        },
-      );
-    }
-
-    let mcpListType = `${pascal}ListEnvelope`;
-    let mcpListArrayKeys = listArrayKeys;
-    if (projectionSpecKey("mcpList") !== projectionSpecKey("list")) {
-      const mcpListRaw = rawTypeNameFor("mcpList", "McpList");
-      mcpListType = `${pascal}McpListEnvelope`;
-      mcpListArrayKeys = renderEnvelopedInterface(
-        readSchemaFor("mcpList"),
-        mcpListRaw,
-        `${pascal}McpList`,
-        meta,
-        {
-          interfaceName: mcpListType,
-          media: "list",
-          embeddedBindings: embeddedSpecByProjection.get("mcpList"),
-          exportInterface: false,
-        },
-      );
-    }
-
-    let mcpDetailType = `${pascal}DetailEnvelope`;
-    let mcpDetailArrayKeys = detailArrayKeys;
-    if (projectionSpecKey("mcpDetail") !== projectionSpecKey("detail")) {
-      const mcpDetailRaw = rawTypeNameFor("mcpDetail", "McpDetail");
-      mcpDetailType = `${pascal}McpDetailEnvelope`;
-      const mcpDetailRecursive = recursiveEdgesByProjection.get("mcpDetail");
-      if (mcpDetailRecursive) {
-        mcpDetailArrayKeys = [
-          ...renderEnvelopedInterface(
-            readSchemaFor("mcpDetail"),
-            mcpDetailRaw,
-            `${pascal}McpDetail`,
-            meta,
-            {
-              interfaceName: `${pascal}McpDetailNode`,
-              media: null,
-              embeddedBindings: embeddedSpecByProjection.get("mcpDetail"),
-              recursiveEdges: mcpDetailRecursive,
-              exportInterface: false,
-            },
-          ),
-          "attachments",
-        ];
-        usesEntityDetailMediaFields = true;
-        typeDecls.push(
-          `type ${mcpDetailType} = ${pascal}McpDetailNode & EntityDetailMediaFields;`,
-        );
-      } else {
-        mcpDetailArrayKeys = renderEnvelopedInterface(
-          readSchemaFor("mcpDetail"),
-          mcpDetailRaw,
-          `${pascal}McpDetail`,
+    const renderProjection = (
+      projection: ProjectionName,
+      suffix: string,
+      media: "list" | "detail" | null,
+    ): { typeName: string; arrayKeys: string[]; nodeArrayKeys: string[] } => {
+      const raw = rawTypeNameFor(projection, suffix);
+      const interfaceName = `${pascal}${suffix}Envelope`;
+      const embeddedBindings = embeddedSpecByProjection.get(projection);
+      const recursiveEdges =
+        projection === "detail" || projection === "mcpDetail"
+          ? recursiveEdgesByProjection.get(projection)
+          : undefined;
+      if (recursiveEdges) {
+        const nodeName = `${pascal}${suffix}Node`;
+        const nodeArrayKeys = renderEnvelopedInterface(
+          readSchemaFor(projection),
+          raw,
+          `${pascal}${suffix}`,
           meta,
           {
-            interfaceName: mcpDetailType,
-            media: "detail",
-            embeddedBindings: embeddedSpecByProjection.get("mcpDetail"),
+            interfaceName: nodeName,
+            media: null,
+            embeddedBindings,
+            recursiveEdges,
             exportInterface: false,
           },
         );
+        usesEntityDetailMediaFields = true;
+        typeDecls.push(
+          `type ${interfaceName} = ${nodeName} & EntityDetailMediaFields;`,
+        );
+        return {
+          typeName: interfaceName,
+          arrayKeys: [...nodeArrayKeys, "attachments"],
+          nodeArrayKeys,
+        };
       }
-    }
+      return {
+        typeName: interfaceName,
+        arrayKeys: renderEnvelopedInterface(
+          readSchemaFor(projection),
+          raw,
+          `${pascal}${suffix}`,
+          meta,
+          {
+            interfaceName,
+            media,
+            embeddedBindings,
+            exportInterface: false,
+          },
+        ),
+        nodeArrayKeys: [],
+      };
+    };
+
+    const renderOrReuseMcpProjection = (
+      mcpProjection: "mcpOutput" | "mcpList" | "mcpDetail",
+      baseProjection: "output" | "list" | "detail",
+      suffix: string,
+      media: "list" | "detail" | null,
+      base: { typeName: string; arrayKeys: string[]; nodeArrayKeys: string[] },
+    ) =>
+      projectionSpecKey(mcpProjection) === projectionSpecKey(baseProjection)
+        ? base
+        : renderProjection(mcpProjection, suffix, media);
+
+    // Render output, list, detail first.
+    const outputProj = renderProjection("output", "Output", null);
+    const listProj = renderProjection("list", "List", "list");
+    const detailRecursive = recursiveEdgesByProjection.get("detail");
+    const detailProj = renderProjection("detail", "Detail", "detail");
+    const outputArrayKeys = outputProj.arrayKeys;
+    const listArrayKeys = listProj.arrayKeys;
+    const detailArrayKeys = detailProj.arrayKeys;
+    const detailNodeArrayKeys = detailProj.nodeArrayKeys;
+
+    // Reuse base interfaces for MCP projections whenever their raw schema & embeddings match.
+    const { typeName: mcpOutputType, arrayKeys: mcpOutputArrayKeys } =
+      renderOrReuseMcpProjection(
+        "mcpOutput",
+        "output",
+        "McpOutput",
+        null,
+        outputProj,
+      );
+    const { typeName: mcpListType, arrayKeys: mcpListArrayKeys } =
+      renderOrReuseMcpProjection(
+        "mcpList",
+        "list",
+        "McpList",
+        "list",
+        listProj,
+      );
+    const { typeName: mcpDetailType, arrayKeys: mcpDetailArrayKeys } =
+      renderOrReuseMcpProjection(
+        "mcpDetail",
+        "detail",
+        "McpDetail",
+        "detail",
+        detailProj,
+      );
 
     // Build runtime compileFieldEnvelopeSchemas spec.
     const embeddedEntries = [...embeddedSpecByProjection.entries()].map(

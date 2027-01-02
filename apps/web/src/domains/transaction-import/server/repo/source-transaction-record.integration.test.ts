@@ -50,13 +50,13 @@ import {
   kernelRequestContext,
 } from "~/server/testing/mcp-test-utils";
 
+import { sourceTransactionRecordScaffold } from "./entity-repositories";
 import { lockAndLoadSourceIntake, prepareRows } from "./source-intake-stages";
 import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
   getSourceTransactionRecordSummary,
   findSourceTransactionRecordDrift,
-  sourceTransactionRecordScaffold,
 } from "./source-transaction-record";
 import {
   historicalEvidenceFixture,

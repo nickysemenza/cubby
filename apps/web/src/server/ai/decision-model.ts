@@ -1006,14 +1006,22 @@ async function runDecisionChoiceWithDirectAnswer(
   return validate(result.value);
 }
 
-async function runDecisionChoiceAtRung(
+async function runPreparedDecisionChoice(
   args: DecisionChoiceArgs,
-  rung: number,
-  pending: PendingDecision,
+  options: {
+    captureInput: boolean;
+    execute: (
+      runArgs: DecisionChoiceArgs,
+      prepared: ReturnType<typeof prepareDecisionChoice>,
+    ) => Promise<{
+      value: DecisionChoiceResult;
+      model: SupportedDecisionModel;
+    }>;
+  },
 ): Promise<DecisionChoiceResult> {
-  const { input, validate, models, primaryModel } = prepareDecisionChoice(args);
-  const model = models[rung]!;
-  if (rung === 0) {
+  const prepared = prepareDecisionChoice(args);
+  const { input, validate, models, primaryModel } = prepared;
+  if (options.captureInput) {
     const extractionModel = isExtractionModel(primaryModel)
       ? primaryModel
       : null;
@@ -1044,86 +1052,57 @@ async function runDecisionChoiceAtRung(
       models,
       primaryModel,
       validate,
-      async () => ({
-        value: await executeDecisionChoice(
+      () =>
+        options.execute(
           { ...args, usage: { ...args.usage, applicationCache: false } },
+          prepared,
+        ),
+    );
+  }
+  const answered = await options.execute(args, prepared);
+  args.onAnswered?.(answered.model);
+  args.usage.onDecisionAnswered?.(answered.model);
+  return answered.value;
+}
+
+async function runDecisionChoiceAtRung(
+  args: DecisionChoiceArgs,
+  rung: number,
+  pending: PendingDecision,
+): Promise<DecisionChoiceResult> {
+  return runPreparedDecisionChoice(args, {
+    captureInput: rung === 0,
+    execute: async (runArgs, { input, validate, models }) => {
+      const model = models[rung]!;
+      return {
+        value: await executeDecisionChoice(
+          runArgs,
           input,
           model,
           validate,
           pending,
         ),
         model,
-      }),
-    );
-  }
-  const value = await executeDecisionChoice(
-    args,
-    input,
-    model,
-    validate,
-    pending,
-  );
-  args.onAnswered?.(model);
-  args.usage.onDecisionAnswered?.(model);
-  return value;
+      };
+    },
+  });
 }
 
 async function runDecisionChoiceInternal(
   args: DecisionChoiceArgs,
 ): Promise<DecisionChoiceResult> {
-  const { input, validate, models, primaryModel } = prepareDecisionChoice(args);
-  const extractionModel = isExtractionModel(primaryModel) ? primaryModel : null;
-  const feature = { ...args.feature, model: primaryModel };
-  const capturedInput = extractionModel
-    ? buildClairicRequest({
-        state: args.subject,
-        fields: buildClairicEnumFields(args),
-        images: args.images,
-      })
-    : input;
-  await captureAiInput(
-    extractionModel ? { ...feature, tier: "extraction" } : feature,
-    args.usage.operation,
-    capturedInput,
-  );
-  if (preparingAiInputs())
-    return {
-      selectedIndex: null,
-      confidence: "low",
-      probability: null,
-      ranked: [],
-    };
-  const executeLadder = async (
-    runArgs: DecisionChoiceArgs,
-  ): Promise<{
-    value: DecisionChoiceResult;
-    model: SupportedDecisionModel;
-  }> => {
-    const answered = await runSequentialLadder({
-      rungs: models,
-      emptyMessage: "Decision question has no eligible model.",
-      run: (candidateModel) =>
-        executeDecisionChoice(runArgs, input, candidateModel, validate),
-    });
-    return { value: answered.value, model: answered.rung };
-  };
-  if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
-    return runDecisionChoiceWithDirectAnswer(
-      args,
-      models,
-      primaryModel,
-      validate,
-      () =>
-        executeLadder({
-          ...args,
-          usage: { ...args.usage, applicationCache: false },
-        }),
-    );
-  }
-  const answered = await executeLadder(args);
-  args.onAnswered?.(answered.model);
-  args.usage.onDecisionAnswered?.(answered.model);
-  return answered.value;
+  return runPreparedDecisionChoice(args, {
+    captureInput: true,
+    execute: async (runArgs, { input, validate, models }) => {
+      const answered = await runSequentialLadder({
+        rungs: models,
+        emptyMessage: "Decision question has no eligible model.",
+        run: (candidateModel) =>
+          executeDecisionChoice(runArgs, input, candidateModel, validate),
+      });
+      return { value: answered.value, model: answered.rung };
+    },
+  });
 }
 
 async function executeDecisionChoice(

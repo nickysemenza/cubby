@@ -21,24 +21,22 @@ import {
 } from "~/domains/work/server/service/work-queue-read";
 import { readWorkResearch } from "~/domains/work/server/service/work-research";
 import { readWorkStatusSnapshot } from "~/domains/work/server/service/work-status";
-import { createAppError } from "~/server/errors/app-error";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
+import {
+  directMemberParty,
+  requireDirectMemberParty,
+} from "./work-records.server";
+
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   research: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Research requires the member’s own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to read Research.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Research requires the member’s own session.",
+      "Sign in as a household member to read Research.",
+    );
     return readWorkResearch(
       context.db,
       { ledgerPartyId: member.id, userId: context.actorContext.userId },
@@ -47,17 +45,11 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
     );
   },
   researchAction: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Research actions require the member’s own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to act on Research.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Research actions require the member’s own session.",
+      "Sign in as a household member to act on Research.",
+    );
     return requestProductResearchAction(
       context.db,
       { ledgerPartyId: member.id, userId: context.actorContext.userId },
@@ -65,46 +57,27 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
     );
   },
   causes: async (context, input) => {
-    const actor = context.actorContext;
-    if (!isDirectMember(actor))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Open checks require the household member's own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to see open checks.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Open checks require the household member's own session.",
+      "Sign in as a household member to see open checks.",
+    );
     return readMemberWorkCauses(context.db, member.id, input);
   },
   recordChecks: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Record checks require the member's own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to see open checks.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Record checks require the member's own session.",
+      "Sign in as a household member to see open checks.",
+    );
     return readMemberRecordChecks(context.db, member.id, input.id);
   },
   attempts: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Work attempts require the member’s own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to see Work attempts.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Work attempts require the member’s own session.",
+      "Sign in as a household member to see Work attempts.",
+    );
     return readWorkAttempts(
       context.db,
       {
@@ -117,17 +90,11 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   diagnostics: (context) =>
     readKernelDiagnosticsSnapshot(context.db, context.actorContext),
   priority: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Work priority controls require the household member's own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to manage Work priority.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Work priority controls require the household member's own session.",
+      "Sign in as a household member to manage Work priority.",
+    );
     return mutateWorkPriority(
       context.db,
       context.actorContext,
@@ -172,31 +139,19 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       readOnly: input.readOnly,
     }),
   ledger: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "The Work ledger requires the household member’s own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to see the Work ledger.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "The Work ledger requires the household member’s own session.",
+      "Sign in as a household member to see the Work ledger.",
+    );
     return readMemberWorkLedger(context.db, member.id, input);
   },
   checklists: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Work checklists require the household member’s own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to see Work checklists.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Work checklists require the household member’s own session.",
+      "Sign in as a household member to see Work checklists.",
+    );
     return readMemberWorkChecklists(
       context.db,
       member.id,
@@ -205,26 +160,17 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
     );
   },
   receipts: async (context, input) => {
-    if (!isDirectMember(context.actorContext))
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Work receipts require the household member’s own session.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Sign in as a household member to see Work receipts.",
-      );
+    const member = await requireDirectMemberParty(
+      context,
+      "Work receipts require the household member’s own session.",
+      "Sign in as a household member to see Work receipts.",
+    );
     return readMemberWorkReceipts(context.db, member.id, input);
   },
   forRecord: async (context, input) => {
     const record = await resolveShortcode(context.db, input.id);
     if (!record) return { items: [] };
-    const direct = isDirectMember(context.actorContext);
-    const memberPartyId = direct
-      ? ((await context.currentParty())?.id ?? null)
-      : null;
+    const memberPartyId = (await directMemberParty(context))?.id ?? null;
     return {
       items: await readNeedsYouForRecord(context.db, {
         entity: record.entity,

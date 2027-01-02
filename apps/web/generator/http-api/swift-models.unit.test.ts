@@ -209,18 +209,15 @@ describe("native model generation guards", () => {
       },
       required: ["kind"],
     };
-    const models = renderSwiftModels(
-      {
-        operations: [],
-        records: ["output/First", "output/Second", "output/Third"],
-        models: {
-          "output/First": pair,
-          "output/Second": pair,
-          "output/Third": pair,
-        },
+    const models = renderSwiftModels({
+      operations: [],
+      records: ["output/First", "output/Second", "output/Third"],
+      models: {
+        "output/First": pair,
+        "output/Second": pair,
+        "output/Third": { ...pair, "x-swift-nominal": true },
       },
-      new Set(["Third"]),
-    );
+    });
     const source = models.artifacts
       .map((artifact) => artifact.source)
       .join("\n");

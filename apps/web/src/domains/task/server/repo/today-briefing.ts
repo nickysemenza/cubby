@@ -19,15 +19,12 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 import { openTaskBlockingCtes } from "./blocking-sql";
 import { completeTaskCommand } from "./briefing-commands";
+import { openTaskRollupCountsSql } from "./summary";
 
 const doneTask = sqlEnumConstant(taskStatusSchema, taskStatusSchema.enum.done);
 const inProgressTask = sqlEnumConstant(
   taskStatusSchema,
   taskStatusSchema.enum.in_progress,
-);
-const laterTask = sqlEnumConstant(
-  taskStatusSchema,
-  taskStatusSchema.enum.later,
 );
 const notStartedTask = sqlEnumConstant(
   taskStatusSchema,
@@ -78,20 +75,15 @@ export async function getTaskTodayBriefing(
         AND t."parentTaskId" IS NULL
     ), summary AS (
       SELECT
-        COUNT(*) FILTER (
-          WHERE NOT "isBlocked" AND "status" IN (${notStartedTask}, ${inProgressTask})
-        )::int AS "nextCount",
-        COUNT(*) FILTER (
-          WHERE NOT "isBlocked" AND "status" = ${laterTask}
-        )::int AS "laterCount",
-        COUNT(*) FILTER (WHERE "isBlocked")::int AS "blockedCount",
-        COUNT(*) FILTER (
-          WHERE ${effectiveTaskDueDateSql("briefing_tasks")} < ${today}
-        )::int AS "overdueCount",
-        COUNT(*) FILTER (
-          WHERE ${effectiveTaskDueDateSql("briefing_tasks")} >= ${today}
-            AND ${effectiveTaskDueDateSql("briefing_tasks")} <= ${weekOut}
-        )::int AS "dueThisWeekCount"
+        ${openTaskRollupCountsSql({
+          tableAlias: "briefing_tasks",
+          statusExpr: sql`"status"`,
+          isBlockedExpr: sql`"isBlocked"`,
+          notBlockedExpr: sql`NOT "isBlocked"`,
+          today,
+          weekOut,
+          aliasSuffix: "Count",
+        })}
       FROM briefing_tasks
     ), ranked_next AS (
       SELECT

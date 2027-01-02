@@ -131,16 +131,8 @@ export function UsdaFoodChecklistTab({
   ].sort((a, b) => checkOrder(a) - checkOrder(b) || b.weight - a.weight);
 
   const effectiveScore = breakdown ? breakdown.score : (quality?.score ?? null);
-  const points =
-    breakdown?.totalWeight ??
-    breakdown?.expectedWeight ??
-    quality?.totalWeight ??
-    0;
-  const earned =
-    breakdown?.earnedWeight ??
-    breakdown?.satisfiedWeight ??
-    quality?.earnedWeight ??
-    0;
+  const points = breakdown?.totalWeight ?? quality?.totalWeight ?? 0;
+  const earned = breakdown?.earnedWeight ?? quality?.earnedWeight ?? 0;
   const scoreHalved = breakdown?.scoreHalved ?? quality?.halved ?? false;
   const blankReason = breakdown?.blankReason ?? quality?.blankReason ?? null;
   const blankReasonText =
