@@ -201,8 +201,9 @@ export function cleanApple(root: string, apply: boolean) {
   ]
     .map((path) => join(apple, path))
     .filter((path) => {
-      if (!existsSync(path)) return false;
-      if (lstatSync(path).isSymbolicLink() || realpathSync(path) !== path)
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) return false;
+      if (stat.isSymbolicLink() || realpathSync(path) !== path)
         throw new Error(`Refusing symlink in Apple cleanup path: ${path}`);
       return true;
     });

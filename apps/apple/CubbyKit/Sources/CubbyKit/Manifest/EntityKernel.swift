@@ -360,15 +360,23 @@ extension EntityDescriptor {
                 throw EntityFilterError.unknownParameter(key, name)
             }
             let converted = try parameter.json(value, name: name)
-            switch path.count {
-            case 1: result[path[0]] = converted
-            default:
-                var nested = result[path[0]]?.objectValue ?? [:]
-                nested[path[1]] = converted
-                result[path[0]] = .object(nested)
-            }
+            Self.insert(converted, at: path[...], into: &result)
         }
         return result
+    }
+
+    private static func insert(
+        _ value: JSONValue, at path: ArraySlice<String>, into object: inout [String: JSONValue]
+    ) {
+        guard let head = path.first else { return }
+        let tail = path.dropFirst()
+        if tail.isEmpty {
+            object[head] = value
+        } else {
+            var nested = object[head]?.objectValue ?? [:]
+            insert(value, at: tail, into: &nested)
+            object[head] = .object(nested)
+        }
     }
 }
 

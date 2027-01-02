@@ -29,6 +29,7 @@ public final class RelationSectionModel: Identifiable {
     public private(set) var connectionEvidence: [String: ConnectedRecord] = [:]
     public private(set) var connectionError: String?
     private let client: CubbyClient
+    private var connectionEvidenceGeneration = 0
 
     /// Creates a relation section from a resolved `RecordPageSection`.
     public convenience init?(
@@ -272,6 +273,8 @@ public final class RelationSectionModel: Identifiable {
     }
 
     public func loadConnectionEvidence() async {
+        connectionEvidenceGeneration += 1
+        let generation = connectionEvidenceGeneration
         guard hasIndirectConnections else {
             connectionEvidence = [:]
             connectionError = nil
@@ -286,16 +289,22 @@ public final class RelationSectionModel: Identifiable {
         do {
             var evidence: [String: ConnectedRecord] = [:]
             for start in stride(from: 0, to: ids.count, by: 50) {
+                try Task.checkCancellation()
+                guard generation == connectionEvidenceGeneration else { return }
                 let page = try await client.connectedRecords(
                     source: EntityRef(entity: source.key, id: recordID),
                     viewKey: "relation:\(spec.relation)", limit: 50,
                     targetIDs: Array(ids[start..<min(start + 50, ids.count)])
                 )
+                guard generation == connectionEvidenceGeneration else { return }
                 for item in page.items { evidence[item.target.entityId] = item }
             }
+            guard generation == connectionEvidenceGeneration else { return }
             connectionEvidence = evidence
             connectionError = nil
+        } catch  where error.isCancellation {
         } catch {
+            guard generation == connectionEvidenceGeneration else { return }
             connectionError = error.userMessage
         }
     }

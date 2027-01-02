@@ -345,6 +345,7 @@ public final class ReportSlotModel: PolledReadOwner {
             restartPolling()
             return outcome
         } catch {
+            guard !Task.isCancelled, !error.isCancellation else { return nil }
             actionError = error.userMessage
             return nil
         }
@@ -382,6 +383,7 @@ public final class ReportSlotModel: PolledReadOwner {
             restartPolling()
             return outcome
         } catch {
+            guard !Task.isCancelled, !error.isCancellation else { return nil }
             actionError = error.userMessage
             return nil
         }

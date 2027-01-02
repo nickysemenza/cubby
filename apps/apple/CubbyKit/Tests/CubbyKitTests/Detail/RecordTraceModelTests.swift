@@ -1,5 +1,7 @@
 import CubbyAPI
+import CubbyTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CubbyKit
@@ -411,5 +413,43 @@ struct RecordTraceModelTests {
         #expect(evidence.catalog.first?.dueAt != nil)
         #expect(evidence.catalog.last?.dueAt == nil)
         #expect(evidence.catalog.last?.research?.run.shortcode == "RUN-7B21")
+    }
+
+    @Test @MainActor func reloadIgnoresStaleOutOfOrderResponse() async throws {
+        let firstGate = Gate()
+        defer { firstGate.open() }
+        let calls = Mutex(0)
+        let staleTrace = try Self.decodeTrace(
+            """
+            {"root":{"entity":"purchase","shortcode":"PUR-9A1B","label":"Stale"},"steps":[],"hops":[],"fieldHops":[]}
+            """)
+        let freshTrace = try Self.decodeTrace(Self.syntheticFiveHopJSON)
+
+        let model = RecordTraceModel(
+            subject: EntityRef(entity: .purchase, id: "PUR-9A1B"),
+            fetcher: { _ in
+                let call = calls.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if call == 1 {
+                    await firstGate.hold()
+                    return staleTrace
+                }
+                return freshTrace
+            }
+        )
+
+        let firstTask = Task { await model.reload(replacing: true) }
+        await firstGate.arrivals(1)
+        await model.reload(replacing: true)
+        #expect(model.steps.count == 5)
+        #expect(!model.isLoading)
+
+        firstGate.open()
+        await firstTask.value
+        #expect(model.steps.count == 5)
+        #expect(model.errorMessage == nil)
+        #expect(!model.isLoading)
     }
 }

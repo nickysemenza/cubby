@@ -315,6 +315,9 @@ public struct PhotoFile: Sendable, Hashable {
             && lhs.width == rhs.width
             && lhs.height == rhs.height
             && lhs.capturedAt == rhs.capturedAt
+            && lhs.captureTimeZoneOffsetMinutes == rhs.captureTimeZoneOffsetMinutes
+            && lhs.camera == rhs.camera
+            && lhs.gpsLocation == rhs.gpsLocation
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -325,6 +328,9 @@ public struct PhotoFile: Sendable, Hashable {
         hasher.combine(width)
         hasher.combine(height)
         hasher.combine(capturedAt)
+        hasher.combine(captureTimeZoneOffsetMinutes)
+        hasher.combine(camera)
+        hasher.combine(gpsLocation)
     }
 }
 

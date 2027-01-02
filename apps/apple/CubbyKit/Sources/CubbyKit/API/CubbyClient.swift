@@ -517,12 +517,20 @@ public actor CubbyClient {
         return query
     }
 
+    private static let emptyGroupedSearchJSON = Data(
+        #"{"groups":[],"countsByKind":{},"cappedKinds":[],"diagnostics":{"totalMs":0,"readPolicy":"cached","returnedCount":0,"stages":[]}}"#
+            .utf8)
+
     /// Grouped search (`search.grouped`) that folds Product size/version groups post-retrieval.
     public func searchGrouped(_ text: String, kinds: [EntityKey]? = nil, limit: Int = 30)
         async throws -> GroupedSearchOut
     {
         let trimmed = String(
             text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SearchHit.maxQueryLength))
+        guard !trimmed.isEmpty else {
+            return try JSONDecoder.cubby().decode(
+                GroupedSearchOut.self, from: Self.emptyGroupedSearchJSON)
+        }
         var query = SearchQueryInput(
             query: trimmed, limit: min(max(limit, 1), SearchHit.maxLimit)
         )

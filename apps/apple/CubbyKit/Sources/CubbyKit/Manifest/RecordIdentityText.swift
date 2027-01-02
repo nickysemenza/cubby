@@ -11,7 +11,10 @@ public enum RecordIdentityText {
             title.prefix(qualifier.count).lowercased() == qualifier.lowercased()
         else { return title }
         let separators: Set<Character> = [":", ",", "·", "–", "—", "-"]
-        let rest = title.dropFirst(qualifier.count).drop { $0.isWhitespace || separators.contains($0) }
+        let suffix = title.dropFirst(qualifier.count)
+        guard let boundary = suffix.first, boundary.isWhitespace || separators.contains(boundary)
+        else { return title }
+        let rest = suffix.drop { $0.isWhitespace || separators.contains($0) }
         guard let first = rest.first else { return title }
         return first.uppercased() + rest.dropFirst()
     }

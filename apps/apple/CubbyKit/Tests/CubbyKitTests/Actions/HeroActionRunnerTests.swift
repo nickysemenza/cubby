@@ -182,7 +182,7 @@ struct HeroActionRunnerTests {
             Issue.record("Expected an operation plan")
             return
         }
-        #expect(throws: HeroActionError.missing("location")) {
+        #expect(throws: HeroActionError.missing("Location")) {
             try HeroActionRunner.resolvedValues(
                 operation.fields, values: ["amount": ["value": 1, "unit": "each"]])
         }

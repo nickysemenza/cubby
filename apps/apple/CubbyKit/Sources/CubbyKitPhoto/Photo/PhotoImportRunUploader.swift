@@ -1016,7 +1016,8 @@ public actor PhotoImportRunUploader {
 
 extension Array {
     public func chunked(into size: Int) -> [[Element]] {
-        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
+        guard size > 0 else { return [] }
+        return stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
     }
 }
 
@@ -1097,18 +1098,22 @@ public final class PhotoImportRunSession {
                 }
                 phase = .complete
             } catch  where error.isCancellation {
-                if interruptionRequested {
-                    phase = .interrupted
-                } else if await uploader.snapshot.sealed {
-                    phase = .complete
-                } else {
-                    phase = .cancelled
-                }
+                await handleCancellation()
             } catch {
                 reportDiagnostic(error)
                 phase = .failed(error.userMessage)
             }
             task = nil
+        }
+    }
+
+    private func handleCancellation() async {
+        if interruptionRequested {
+            phase = .interrupted
+        } else if await uploader.snapshot.sealed {
+            phase = .complete
+        } else {
+            phase = .cancelled
         }
     }
 
@@ -1148,6 +1153,7 @@ public final class PhotoImportRunSession {
 
     public func retryPhoto(_ id: String) {
         guard !hasActiveWork else { return }
+        interruptionRequested = false
         phase = .running
         task = Task { [self] in
             do {
@@ -1155,6 +1161,8 @@ public final class PhotoImportRunSession {
                 phase =
                     await uploader.failedUploadPhotos.isEmpty
                     ? .complete : .failed("Some photos still need a retry.")
+            } catch  where error.isCancellation {
+                await handleCancellation()
             } catch {
                 reportDiagnostic(error)
                 phase = .failed(error.userMessage)
@@ -1165,6 +1173,7 @@ public final class PhotoImportRunSession {
 
     public func continueWithoutFailedUploads() {
         guard !hasActiveWork else { return }
+        interruptionRequested = false
         phase = .running
         task = Task { [self] in
             do {
@@ -1172,6 +1181,8 @@ public final class PhotoImportRunSession {
                     try await uploader.continueWithoutFailedUploads(report: report)
                 }
                 phase = .complete
+            } catch  where error.isCancellation {
+                await handleCancellation()
             } catch {
                 reportDiagnostic(error)
                 phase = .failed(error.userMessage)

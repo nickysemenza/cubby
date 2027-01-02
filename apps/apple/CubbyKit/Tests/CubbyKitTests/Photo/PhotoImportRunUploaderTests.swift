@@ -983,4 +983,58 @@ struct PhotoImportRunUploaderTests {
         #expect(
             script.deviceWorkReports(forImageID: "IMG-resilient").map(\.state) == ["queued", "running"])
     }
+
+    @Test func chunkedHandlesNonPositiveSizesWithoutTrapping() {
+        #expect([1, 2, 3].chunked(into: 0).isEmpty)
+        #expect([1, 2, 3].chunked(into: -2).isEmpty)
+    }
+
+    @Test @MainActor func retryAndContinueCancellationDoesNotReportFailureDiagnostic() async throws {
+        defer {
+            PhotoImportRunUploaderStub.handler.withLock { $0 = nil }
+            PhotoImportRunUploaderStub.cancelNextResponse.withLock { $0 = nil }
+        }
+        enum SyntheticPutFailure: Error { case failOnce }
+        let script = RunUploaderScript()
+        PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
+
+        let attempts = Mutex(0)
+        let retryGate = Gate()
+        defer { retryGate.open() }
+        let diagnostics = Mutex(0)
+        let uploader = PhotoImportRunUploader(
+            client: try makeClient(),
+            put: { _, _, _, _ in
+                let call = attempts.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if call == 1 { throw SyntheticPutFailure.failOnce }
+                try await retryGate.pass()
+            })
+        let session = PhotoImportRunSession(
+            uploader: uploader,
+            reportDiagnostic: { _ in diagnostics.withLock { $0 += 1 } })
+
+        // First upload fails so photo "a" lands in failedUploadPhotos.
+        session.start([try photo("a")], runID: "RUN-TEST")
+        await session.waitUntilIdle()
+        #expect(session.failedUploadPhotos.map(\.id) == ["a"])
+        let diagnosticsAfterInitialFailure = diagnostics.withLock { $0 }
+
+        // Interrupting retryPhoto must transition to .interrupted without reporting a new diagnostic.
+        session.retryPhoto("a")
+        await retryGate.arrivals(1)
+        session.interrupt()
+        await session.waitUntilIdle()
+        #expect(session.phase == .interrupted)
+        #expect(diagnostics.withLock { $0 } == diagnosticsAfterInitialFailure)
+
+        // Cancelling continueWithoutFailedUploads must transition to .cancelled without reporting a diagnostic.
+        PhotoImportRunUploaderStub.cancelNextResponse.withLock { $0 = "/photoImport/sealBatch" }
+        session.continueWithoutFailedUploads()
+        await session.waitUntilIdle()
+        #expect(session.phase == .cancelled)
+        #expect(diagnostics.withLock { $0 } == diagnosticsAfterInitialFailure)
+    }
 }

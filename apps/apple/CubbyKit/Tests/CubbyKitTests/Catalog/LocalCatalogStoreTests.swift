@@ -609,6 +609,73 @@ struct LocalCatalogStoreTests {
         #expect(p95Ms < p95BudgetMs, "Expected 5k FTS5 query p95 < \(p95BudgetMs) ms, measured \(p95Ms) ms")
     }
 
+    @Test func applyDeltaPersistsScopeSchemaVersionInsteadOfServerVersion() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-catalog-schema-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("catalog.sqlite")
+
+        let store = try LocalCatalogStore.make(scope: defaultScope, fileURL: fileURL)
+        try await store.applyDelta(
+            Self.makeDeltaOutput(
+                schemaVersion: defaultScope.schemaVersion + 1,
+                serverRevision: "1",
+                hasMore: false,
+                nextCursor: "cur-1",
+                items: [
+                    Self.upsertDict(
+                        entityKind: "product", entityId: "u-keep", shortcode: "PRD-KEEP",
+                        title: "Synthetic Kettle", revision: "1")
+                ]
+            ))
+        #expect(try await store.metadata().schemaVersion == defaultScope.schemaVersion)
+
+        // A subsequent delta and reopen with the same scope must not treat the prior write as a mismatch.
+        try await store.applyDelta(
+            Self.makeDeltaOutput(
+                schemaVersion: defaultScope.schemaVersion + 1,
+                serverRevision: "2",
+                hasMore: false,
+                nextCursor: "cur-2",
+                items: [
+                    Self.upsertDict(
+                        entityKind: "product", entityId: "u-next", shortcode: "PRD-NEXT",
+                        title: "Synthetic Mug", revision: "2")
+                ]
+            ))
+        #expect(try await store.itemCount() == 2)
+
+        let reopened = try LocalCatalogStore.make(scope: defaultScope, fileURL: fileURL)
+        #expect(reopened.isReady)
+        #expect(try await reopened.itemCount() == 2)
+    }
+
+    @Test func clearRemovingFilesGuardsSubsequentCalls() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-catalog-close-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("catalog.sqlite")
+
+        let store = try LocalCatalogStore.make(scope: defaultScope, fileURL: fileURL)
+        try await store.clear(removeFiles: true)
+        #expect(store.isClosed)
+        #expect(!store.isReady)
+        // Repeating clear on a closed store is a safe no-op.
+        try await store.clear(removeFiles: true)
+
+        await #expect(throws: LocalCatalogStore.Failure.closed) {
+            _ = try await store.metadata()
+        }
+        await #expect(throws: LocalCatalogStore.Failure.closed) {
+            _ = try await store.itemCount()
+        }
+        #expect(throws: LocalCatalogStore.Failure.closed) {
+            _ = try store.search("Synthetic")
+        }
+    }
+
     // MARK: - Helpers
 
     static func makeDeltaOutput(

@@ -247,7 +247,7 @@ struct CollectionActionTests {
 
     @Test func attachingNeedsATarget() async throws {
         let recorder = capture { _ in (200, Data()) }
-        await #expect(throws: HeroActionError.missing("targetId")) {
+        await #expect(throws: HeroActionError.missing("Record shortcode")) {
             try await makeRunner().perform(
                 try plan(.attachImage, .image), on: .image, row: Self.row("IMG-4K7M"),
                 values: ["targetId": "  "], confirmed: false)

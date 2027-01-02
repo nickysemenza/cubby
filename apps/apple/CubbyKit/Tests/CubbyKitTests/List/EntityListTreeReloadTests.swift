@@ -84,4 +84,29 @@ struct EntityListTreeReloadTests {
         await model.loadMoreChildren(of: "PCT-2A01")
         #expect(lines(model) == open)
     }
+
+    @Test func aFailedRootRefreshDoesNotWipeOrRereadOpenBranches() async throws {
+        defer { TreeStub.handler.withLock { $0 = nil } }
+        let model = try await expandedModel(failing: FailureSwitch())
+        #expect(lines(model) == open)
+
+        let childRequests = Mutex(0)
+        TreeStub.handler.withLock { handler in
+            handler = { request in
+                guard let data = try? StubNetworking.requestBody(request),
+                    let input = try? JSONDecoder().decode(JSONValue.self, from: data)["input"]
+                else { return (500, Data()) }
+                if input["nesting"]?["scope"] == "children" {
+                    childRequests.withLock { $0 += 1 }
+                    return (200, Self.page([]))
+                }
+                return (500, Data(#"{"code":"INTERNAL","message":"root refresh failed"}"#.utf8))
+            }
+        }
+
+        await model.refresh()
+        #expect(model.refreshError != nil)
+        #expect(childRequests.withLock { $0 } == 0)
+        #expect(lines(model) == open)
+    }
 }

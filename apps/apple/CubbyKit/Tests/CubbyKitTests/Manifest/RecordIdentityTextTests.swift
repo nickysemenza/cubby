@@ -13,6 +13,7 @@ struct RecordIdentityTextTests {
             RecordIdentityText.titleWithoutQualifier("Synthetic Co: refill", qualifier: "synthetic co")
                 == "Refill")
         #expect(RecordIdentityText.titleWithoutQualifier("Amazon", qualifier: "Amazon") == "Amazon")
+        #expect(RecordIdentityText.titleWithoutQualifier("Amazonas", qualifier: "Amazon") == "Amazonas")
         #expect(
             RecordIdentityText.titleWithoutQualifier("Pantry shelf", qualifier: "Garage") == "Pantry shelf")
         #expect(RecordIdentityText.titleWithoutQualifier("Pantry shelf", qualifier: nil) == "Pantry shelf")

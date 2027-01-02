@@ -109,7 +109,7 @@ resolve_profile() {
       /usr/libexec/PlistBuddy \
         -c 'Print :Entitlements:com.apple.developer.associated-domains' "$decoded"
     )"
-    grep -Eq '^\*$|applinks:cubby\.nickysemenza\.com' <<< "$associated_domains"
+    grep -Eq '^[[:space:]]*\*[[:space:]]*$|applinks:cubby\.nickysemenza\.com' <<< "$associated_domains"
   fi
 
   printf '%s' "$uuid"

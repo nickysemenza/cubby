@@ -16,7 +16,7 @@ test("Mac approval guard reads the installed requirement and rejects incompatibl
       `#!${process.execPath}\nconst args=process.argv.slice(2);\nif(args[0]==='-d') { console.error('designated => identifier "synthetic.app"'); process.exit(args.at(-1)==='unreadable' ? 1 : 0); }\nif(!args.includes('-R=identifier "synthetic.app"') || args.at(-1)==='incompatible') process.exit(1);\n`,
       { mode: 0o755 },
     );
-    process.env.PATH = `${root}:${previousPath}`;
+    process.env.PATH = previousPath ? `${root}:${previousPath}` : root;
     const verify = installedApprovalVerifier("installed");
     verify("compatible");
     assert.throws(() => verify("incompatible"), /privacy requirement/);
@@ -25,7 +25,11 @@ test("Mac approval guard reads the installed requirement and rejects incompatibl
       /read.*requirement/,
     );
   } finally {
-    process.env.PATH = previousPath;
+    if (previousPath === undefined) {
+      delete process.env.PATH;
+    } else {
+      process.env.PATH = previousPath;
+    }
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });

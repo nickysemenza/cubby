@@ -1,4 +1,5 @@
 import CubbyTestSupport
+import Foundation
 import Testing
 
 @testable import CubbyKit
@@ -129,5 +130,20 @@ struct RecipeCookPlanTests {
         #expect(RecipeScaling.factor(forTotalWeight: 600, scaledWeight: 800, currentFactor: 2) == 1.5)
         // Without a known weight there is nothing to anchor on.
         #expect(RecipeScaling.factor(forTotalWeight: 600, scaledWeight: 0, currentFactor: 1) == 1)
+    }
+
+    @Test func unrecognizedCostStillScalesNutritionTotals() throws {
+        let unknownCost = try JSONDecoder.cubby().decode(
+            MeasureEstimate.self, from: Data(#"{"status":"future_status"}"#.utf8))
+        let kcal = MeasureEstimate.complete(
+            .init(lower: 100, upper: nil, coverage: .init(covered: 1, total: 1)))
+        let scaled = RecipeScaling.scaleNutritionTotals(
+            cost: unknownCost, nutrition: ["kcal": kcal], by: 2)
+        #expect(scaled.cost == unknownCost)
+        guard case .complete(let scaledKcal) = scaled.nutrition["kcal"] else {
+            Issue.record("Expected scaled kcal estimate to remain complete")
+            return
+        }
+        #expect(scaledKcal.lower == 200)
     }
 }

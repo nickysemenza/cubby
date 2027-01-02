@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   openSync,
@@ -54,6 +55,9 @@ test("Apple cleanup previews, preserves open build files, and refuses redirected
   symlinkSync(outside, derived);
   assert.throws(() => cleanApple(root, true), /symlink/);
   assert.ok(existsSync(join(outside, "keep")));
+  rmSync(derived);
+  symlinkSync(join(root, "does-not-exist"), derived);
+  assert.throws(() => cleanApple(root, true), /symlink/);
 });
 
 test("Apple FFI host checks default to mac/ci and swift builds serialize locally via lockf", () => {
@@ -275,4 +279,77 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
   assert.equal(buildCalls, 7);
   assert.equal(prepareAppleFfiWithCache(undefined, collidingPrefix), "current");
   assert.equal(buildCalls, 7);
+});
+
+test("check-icon-names ignores trailing and block comments while catching literal arguments", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "cubby-icon-check-"));
+  t.onTestFinished(() =>
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const okFile = join(dir, "Ok.swift");
+  writeFileSync(
+    okFile,
+    [
+      'let url = "https://example.invalid/path" // systemName: "star"',
+      '/* block comment with systemImage: "star" and /* nested systemName: "bolt" */ */',
+      "let img = Image(systemName: icon.systemName)",
+    ].join("\n") + "\n",
+  );
+  const okRun = spawnSync(
+    "perl",
+    [join(import.meta.dirname, "check-icon-names.pl"), okFile],
+    { encoding: "utf8" },
+  );
+  assert.equal(okRun.status, 0, okRun.stdout + okRun.stderr);
+
+  const badFile = join(dir, "Bad.swift");
+  writeFileSync(
+    badFile,
+    ["/* comment\nline 2 */", 'let img = Image(systemName: "star")'].join(
+      "\n",
+    ) + "\n",
+  );
+  const badRun = spawnSync(
+    "perl",
+    [join(import.meta.dirname, "check-icon-names.pl"), badFile],
+    { encoding: "utf8" },
+  );
+  assert.equal(badRun.status, 1);
+  assert.match(badRun.stdout, /:3: systemName: "star"/);
+});
+
+test("testflight associated-domains pattern accepts PlistBuddy array wildcard output", (t) => {
+  if (process.platform !== "darwin") return t.skip("PlistBuddy is macOS-only");
+  const script = readFileSync(
+    join(import.meta.dirname, "testflight.sh"),
+    "utf8",
+  );
+  const match = script.match(/grep -Eq '([^']+)' <<< "\$associated_domains"/);
+  assert.ok(match, "expected associated-domains grep in testflight.sh");
+  const pattern = match[1];
+  const dir = mkdtempSync(join(tmpdir(), "cubby-plist-"));
+  t.onTestFinished(() =>
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const plist = join(dir, "profile.plist");
+  writeFileSync(
+    plist,
+    '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.developer.associated-domains</key><array><string>*</string></array></dict></dict></plist>',
+  );
+  const printed = spawnSync(
+    "/usr/libexec/PlistBuddy",
+    ["-c", "Print :Entitlements:com.apple.developer.associated-domains", plist],
+    { encoding: "utf8" },
+  );
+  assert.equal(printed.status, 0, printed.stderr);
+  const matched = spawnSync("grep", ["-Eq", pattern], {
+    input: printed.stdout,
+    encoding: "utf8",
+  });
+  assert.equal(matched.status, 0);
+  const rejected = spawnSync("grep", ["-Eq", pattern], {
+    input: "Array {\n    applinks:other.example\n}\n",
+    encoding: "utf8",
+  });
+  assert.equal(rejected.status, 1);
 });

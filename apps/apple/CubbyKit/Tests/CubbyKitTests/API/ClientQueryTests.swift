@@ -11,6 +11,8 @@ import Testing
 /// Captures every request the stub session sees; `CubbyClient` methods make exactly one call
 /// each, so the last-seen request is enough.
 private typealias QueryStub = StubURLProtocol<ClientQueryTests>
+private enum MergeRaceStubMarker {}
+private typealias MergeRaceStub = StubURLProtocol<MergeRaceStubMarker>
 
 /// The shared operation route carries every input as JSON in a POST envelope. These pin that
 /// shape through `CubbyClient`'s public surface, so a regression is one a real call site would hit.
@@ -343,5 +345,78 @@ struct ClientQueryTests {
         #expect(body["query"] == "sample")
         #expect(body["limit"] == 5)
         #expect(body["entityKinds"] == ["product", "location"])
+    }
+
+    @Test func searchGroupedReturnsEmptyWithoutSendingBlankQuery() async throws {
+        defer { QueryStub.handler.withLock { $0 = nil } }
+        let calls = Mutex(0)
+        QueryStub.handler.withLock { handler in
+            handler = { _ in
+                calls.withLock { $0 += 1 }
+                return (500, Data())
+            }
+        }
+        let result = try await makeClient().searchGrouped("   \n\t ")
+        #expect(result.groups.isEmpty)
+        #expect(calls.withLock { $0 } == 0)
+    }
+
+    @MainActor @Test func mergeModelDropsStaleResponseAcrossABAKeepIDRace() async throws {
+        defer { MergeRaceStub.handler.withLock { $0 = nil } }
+        let firstAGate = Gate()
+        defer { firstAGate.open() }
+        let aCalls = Mutex(0)
+        let store = InMemorySessionTokenStore()
+        try store.save(.bearer("tok"), for: "localhost:3000")
+        let client = CubbyClient(
+            baseURL: URL(string: "http://localhost:3000")!,
+            credentials: CredentialProvider(host: "localhost:3000", store: store),
+            session: MergeRaceStub.session { request in
+                let input = StubNetworking.operationInput(of: request) ?? .null
+                let keep = input["keepId"]?.stringValue ?? "PRD-2345"
+                func previewPayload(keepID: String, blockers: String) -> Data {
+                    Data(
+                        #"""
+                        {"entity":"product","suggestedKeepId":"PRD-2345","keepId":"\#(keepID)",
+                         "candidates":[
+                           {"id":"PRD-2345","name":"Lantern","connectionCount":1,"createdAt":"2026-09-01T00:00:00.000Z","connections":[]},
+                           {"id":"PRD-3456","name":"Lantern","connectionCount":1,"createdAt":"2026-08-01T00:00:00.000Z","connections":[]}],
+                         "conflicts":[],"blockers":\#(blockers)}
+                        """#.utf8)
+                }
+                if keep == "PRD-2345" {
+                    let call = aCalls.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if call == 1 {
+                        await firstAGate.hold()
+                        return .operation(
+                            request,
+                            (200, previewPayload(keepID: "PRD-2345", blockers: #"["stale blocker"]"#)))
+                    }
+                    return .operation(request, (200, previewPayload(keepID: "PRD-2345", blockers: "[]")))
+                }
+                return .operation(request, (200, previewPayload(keepID: "PRD-3456", blockers: "[]")))
+            }
+        )
+        let model = EntityMergeModel(
+            descriptor: EntityCatalog[.product], ids: ["PRD-2345", "PRD-3456"], client: client)
+        model.keepID = "PRD-2345"
+        let staleTask = Task { await model.load() }
+        await firstAGate.arrivals(1)
+
+        model.keepID = "PRD-3456"
+        await model.load()
+        #expect(model.preview?.keepId == "PRD-3456")
+
+        model.keepID = "PRD-2345"
+        await model.load()
+        #expect(model.blockers.isEmpty)
+
+        firstAGate.open()
+        await staleTask.value
+        #expect(model.blockers.isEmpty)
+        #expect(model.loadError == nil)
     }
 }

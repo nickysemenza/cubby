@@ -200,4 +200,17 @@ struct ErrorDiagnosticTests {
         #expect(CubbyObservability.validatedSentryURL("javascript:alert(1)") == nil)
         #expect(CubbyObservability.validatedCloudflareURL("https://evil.invalid/") == nil)
     }
+
+    @Test func whitespaceDetailIdentifiersFallBackToResponseHeaders() {
+        let blankBody = """
+            {"code":"INTERNAL_SERVER_ERROR","message":"Failed","requestId":"   ",
+             "diagnostics":{"origin":"server","operation":"synthetic.read","stage":"run","causes":[],"cfRayId":"  \\t "}}
+            """
+        let api = CubbyAPIError.decode(
+            status: 500, operationID: "synthetic.read", body: Data(blankBody.utf8),
+            responseRequestId: "header-request", responseCFRayId: "header-ray")
+        let diagnostic = ErrorDiagnostic(error: api)
+        #expect(diagnostic.requestId == "header-request")
+        #expect(diagnostic.cfRayId == "header-ray")
+    }
 }

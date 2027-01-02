@@ -157,7 +157,7 @@ public struct HeroActionRunner: Sendable {
     ) throws -> [String: JSONValue] {
         let normalized = normalizedValues(fields, values: values)
         for field in fields where !field.optional && normalized[field.key] == .null {
-            throw HeroActionError.missing(field.key)
+            throw HeroActionError.missing(field.label.isEmpty ? field.key : field.label)
         }
         return normalized
     }

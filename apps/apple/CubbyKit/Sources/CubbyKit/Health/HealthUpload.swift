@@ -18,7 +18,7 @@ public enum HealthUpload {
         var parts: [String] = []
         for index in scalars.indices {
             let length = scalars[index].utf8.count
-            if size + length > limit {
+            if size > 0, size + length > limit {
                 parts.append(String(scalars[start..<index]))
                 start = index
                 size = 0

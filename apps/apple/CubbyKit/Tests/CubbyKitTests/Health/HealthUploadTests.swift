@@ -54,4 +54,8 @@ struct HealthUploadTests {
         } catch HealthUpload.Failure.rejected {
         } catch { Issue.record(error) }
     }
+
+    @Test func chunksDoesNotEmitLeadingEmptyPartWhenFirstScalarExceedsLimit() {
+        #expect(HealthUpload.chunks("😀a", limit: 2) == ["😀", "a"])
+    }
 }

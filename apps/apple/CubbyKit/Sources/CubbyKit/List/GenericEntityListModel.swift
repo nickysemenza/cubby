@@ -1110,6 +1110,7 @@ public final class GenericEntityListModel {
         let sameQuery = requestedActivity == .refreshing && meta != nil
         let lastPage = sameQuery ? max(page, 1) : requestedPage
         let task = Task {
+            var succeeded = false
             do {
                 try Task.checkCancellation()
                 let pages = try await ListPage.range(from: requestedPage, through: lastPage) { page in
@@ -1151,6 +1152,7 @@ public final class GenericEntityListModel {
                 }
                 meta = last.meta.preservingTotals(from: replacing ? first.meta : meta)
                 phase = .loaded
+                succeeded = true
             } catch is CancellationError {
                 // A refresh or newer request owns the state now.
             } catch {
@@ -1167,7 +1169,7 @@ public final class GenericEntityListModel {
                 }
             }
             let rereadsExpansions =
-                requestedActivity != .loadingNextPage && generation == requestGeneration
+                succeeded && requestedActivity != .loadingNextPage && generation == requestGeneration
             if rereadsExpansions { expansionRereads += 1 }
             defer { if rereadsExpansions { expansionRereads -= 1 } }
             finishRequest(generation)

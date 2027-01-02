@@ -57,7 +57,7 @@ exempt_check() {
   hits="$(grep -rnE --include='*.swift' "$pattern" "${targets[@]}" \
     | grep -vE "/(Tests|Generated)/|/Format/DatePresentation\.swift:|/API/(CubbyAPIError|ErrorDiagnostic)\.swift:|^[^:]+:[0-9]+:[[:space:]]*//|$tag: " \
     | while IFS=: read -r file line text; do
-      sed -n "$((line - 1))p" "$file" | grep -q "^[[:space:]]*// $tag: " || echo "$file:$line:$text"
+      { [ "$line" -gt 1 ] && sed -n "$((line - 1))p" "$file" | grep -q "^[[:space:]]*// $tag: "; } || echo "$file:$line:$text"
     done || true)"
   [ -z "$hits" ] && return
   printf '%s\n%s\n' "$hits" "$message" >&2
@@ -95,7 +95,7 @@ if grep -rnE --include='*.swift' '^\s*import\s+Sentry\b' apps/apple/CubbyKit; th
   exit 1
 fi
 
-if grep -rnE --include='*.swift' '\bTask\.sleep\b' apps/apple/CubbyKit/Tests apps/apple/App/Tests | grep -v 'clock-watchdog'; then
+if grep -rnE --include='*.swift' '\bTask\.sleep\b' apps/apple/CubbyKit/Tests apps/apple/CubbyFeatures/Tests apps/apple/App/Tests | grep -v 'clock-watchdog'; then
   echo "Tests must await Gate or model hooks instead of sleeping on the clock." >&2
   exit 1
 fi
@@ -123,7 +123,7 @@ ui_token_check() {
   hits="$(grep -rnE --include='*.swift' "$pattern" apps/apple/App apps/apple/CubbyFeatures/Sources \
     | grep -vE '/(Tests|Generated|CubbyDesignSystemKitchenSink)/|/CubbyDesignSystem/Tokens/|/App/LiveActivity/|^[^:]+:[0-9]+:[[:space:]]*//|token-ok: ' \
     | while IFS=: read -r file line text; do
-      sed -n "$((line - 1))p" "$file" | grep -q '^[[:space:]]*// token-ok: ' || echo "$file:$line:$text"
+      { [ "$line" -gt 1 ] && sed -n "$((line - 1))p" "$file" | grep -q '^[[:space:]]*// token-ok: '; } || echo "$file:$line:$text"
     done || true)"
   [ -z "$hits" ] && return
   printf '%s\n%s\n' "$hits" "$message" >&2
