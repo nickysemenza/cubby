@@ -145,6 +145,12 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
             failedImageURL = nil
         }
     }
+
+    package func entityBadge(_ entity: EntityKey?) -> Self {
+        var copy = self
+        copy.entityBadge = entity
+        return copy
+    }
 }
 
 package extension CompactEntityRow where Supplement == EmptyView {
@@ -153,7 +159,6 @@ package extension CompactEntityRow where Supplement == EmptyView {
         imageURL: URL? = nil,
         symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
-        entityBadge: EntityKey? = nil,
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
@@ -162,7 +167,7 @@ package extension CompactEntityRow where Supplement == EmptyView {
         @ViewBuilder rail: () -> Rail
     ) {
         self.init(
-            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, entityBadge: entityBadge,
+            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji,
             thumbnailSize: thumbnailSize, titleIdentifier: titleIdentifier,
             titleLineLimit: titleLineLimit, showsFallbackImage: showsFallbackImage,
             context: context, rail: rail, supplement: { EmptyView() })
@@ -175,7 +180,6 @@ package extension CompactEntityRow where Rail == EmptyView, Supplement == EmptyV
         imageURL: URL? = nil,
         symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
-        entityBadge: EntityKey? = nil,
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
@@ -183,7 +187,7 @@ package extension CompactEntityRow where Rail == EmptyView, Supplement == EmptyV
         @ViewBuilder context: () -> Context
     ) {
         self.init(
-            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, entityBadge: entityBadge,
+            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji,
             thumbnailSize: thumbnailSize, titleIdentifier: titleIdentifier,
             titleLineLimit: titleLineLimit, showsFallbackImage: showsFallbackImage,
             context: context, rail: { EmptyView() }, supplement: { EmptyView() })

@@ -78,14 +78,14 @@ private struct ConnectedRecordRow: View {
                 CompactEntityRow(
                     title: item.target.label,
                     imageURL: item.target.imageURL,
-                    symbol: EntityCatalog[item.target.entityKind].icon,
-                    entityBadge: item.target.entityKind
+                    symbol: EntityCatalog[item.target.entityKind].icon
                 ) {
                     Text(EntityCatalog[item.target.entityKind].singular)
                 } rail: {
                     // A direct record needs no hop count; only an indirect one says how far.
                     if item.shortestHops > 1 { Text(ConnectedPathPresentation.hopLabel(item.shortestHops)) }
                 }
+                .entityBadge(item.target.entityKind)
             }
             .navigationLinkIndicatorVisibility(.hidden)
             RecordPathView(paths: item.paths)
