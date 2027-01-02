@@ -987,17 +987,9 @@ private struct TokenListRow: View {
                         Text(token)
                     }
                     Spacer()
-                    Button {
+                    EditorRemoveIconButton(accessibilityLabel: "Remove \(token)") {
                         commit(tokens.filter { $0 != token })
-                    } label: {
-                        Label("Remove", icon: .clear)
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
-                            .contentShape(Rectangle())
                     }
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove \(token)")
                     .accessibilityHint(note ?? "")
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
@@ -1026,5 +1018,23 @@ private struct TokenListRow: View {
                 AttributeLabel(title, icon: icon)
             }
         }
+    }
+}
+
+/// Icon-only remove control used in editor rows with a full 44pt hit target.
+struct EditorRemoveIconButton: View {
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Remove", icon: .clear)
+                .labelStyle(.iconOnly)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(.secondary)
+        .buttonStyle(.borderless)
+        .accessibilityLabel(accessibilityLabel)
     }
 }

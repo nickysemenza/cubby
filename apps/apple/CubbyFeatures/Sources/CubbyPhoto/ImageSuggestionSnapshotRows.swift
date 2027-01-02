@@ -59,31 +59,33 @@ struct ImageSuggestionSnapshotRows: View {
         var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                            Text("\(candidate.rank)").foregroundStyle(.secondary).monospacedDigit()
-                            titleView
-                        }
-                        HStack(spacing: CubbyTokens.Space.sm) {
-                            if candidate.assigned {
-                                Image(.verified).foregroundStyle(.tint).accessibilityLabel("Assigned")
-                            }
-                            Text(Self.score(candidate.combined)).monospacedDigit()
-                        }
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                        rankAndTitle
+                    }
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        scoreMetadata
                     }
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        Text("\(candidate.rank)").foregroundStyle(.secondary).monospacedDigit()
-                        titleView
+                        rankAndTitle
                         Spacer(minLength: CubbyTokens.Space.sm)
-                        if candidate.assigned {
-                            Image(.verified).foregroundStyle(.tint).accessibilityLabel("Assigned")
-                        }
-                        Text(Self.score(candidate.combined)).monospacedDigit()
+                        scoreMetadata
                     }
                 }
                 Text(evidence).font(.caption).foregroundStyle(.secondary)
             }
+        }
+
+        @ViewBuilder private var rankAndTitle: some View {
+            Text("\(candidate.rank)").foregroundStyle(.secondary).monospacedDigit()
+            titleView
+        }
+
+        @ViewBuilder private var scoreMetadata: some View {
+            if candidate.assigned {
+                Image(.verified).foregroundStyle(.tint).accessibilityLabel("Assigned")
+            }
+            Text(Self.score(candidate.combined)).monospacedDigit()
         }
 
         @ViewBuilder private var titleView: some View {

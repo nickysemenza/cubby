@@ -294,7 +294,13 @@ struct CalendarWeekGrid: View {
             let isToday = day == model.today
             let summary = window.day(day)
             let count = window.entries(on: day, where: model.isVisible).count
-            Button {
+            CalendarDayCellButton(
+                day: day,
+                summary: summary,
+                visibleCount: count,
+                today: model.today,
+                isSelected: selected
+            ) {
                 onSelect(day)
             } label: {
                 VStack(alignment: .leading, spacing: 0) {
@@ -316,17 +322,7 @@ struct CalendarWeekGrid: View {
                         Rectangle().strokeBorder(CubbyTokens.cta, lineWidth: 2)
                     }
                 }
-                .overlay(alignment: .trailing) {
-                    Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                CalendarStyle.accessibilityLabel(
-                    day: day, summary: summary, visibleCount: count, today: model.today)
-            )
-            .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityHint("Shows the day")
         } else {
             Color.clear

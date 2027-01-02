@@ -65,3 +65,34 @@ struct FoodPortionFields: View {
         }
     }
 }
+
+extension View {
+    /// Inline navigation title, Cancel / async Confirm toolbar, and interactive dismiss guard
+    /// shared by nutrition logging and portion sheets.
+    func nutritionSheetChrome(
+        title: String,
+        confirmTitle: String,
+        isSaving: Bool,
+        canConfirm: Bool,
+        onCancel: @escaping () -> Void,
+        onConfirm: @escaping () async -> Void
+    ) -> some View {
+        navigationTitle(title)
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                        .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(confirmTitle) {
+                        Task { await onConfirm() }
+                    }
+                    .disabled(!canConfirm || isSaving)
+                }
+            }
+            .interactiveDismissDisabled(isSaving)
+    }
+}

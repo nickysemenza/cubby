@@ -540,24 +540,14 @@ private struct DiaryFoodRowView: View {
         let hasRecordLink = !isUnderSharedTitle && food.markKey != nil
         Group {
             if selection != nil {
-                Button(action: primaryAction) {
-                    HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                        Image(isSelected ? CubbyIcon.checkboxChecked : CubbyIcon.checkbox)
-                            .font(.title3)
-                            .foregroundStyle(
-                                isSelected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
-                            )
-                            .accessibilityHidden(true)
-                        rowMedia
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                            titleLine(state: state, interactiveLink: false)
-                            detailLine
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .contentShape(Rectangle())
+                primaryRowButton {
+                    Image(isSelected ? CubbyIcon.checkboxChecked : CubbyIcon.checkbox)
+                        .font(.title3)
+                        .foregroundStyle(
+                            isSelected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
+                        )
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
                 .accessibilityAddTraits(selectionTraits)
             } else {
                 HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
@@ -578,18 +568,7 @@ private struct DiaryFoodRowView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
-                        Button(action: primaryAction) {
-                            HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                                rowMedia
-                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                    titleLine(state: state, interactiveLink: false)
-                                    detailLine
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        primaryRowButton { EmptyView() }
                     }
                     actionsMenu
                 }
@@ -613,6 +592,24 @@ private struct DiaryFoodRowView: View {
         .padding(.vertical, CubbyTokens.Space.sm)
         .frame(minHeight: CubbyTokens.rowHeight)
         .background(isSelected ? CubbyTokens.linkSurface : .clear)
+    }
+
+    private func primaryRowButton<Leading: View>(
+        @ViewBuilder leading: () -> Leading
+    ) -> some View {
+        Button(action: primaryAction) {
+            HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                leading()
+                rowMedia
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    titleLine(state: food.diaryState, interactiveLink: false)
+                    detailLine
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var rowMedia: some View {

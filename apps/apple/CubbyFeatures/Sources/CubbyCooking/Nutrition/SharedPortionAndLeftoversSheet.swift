@@ -308,24 +308,15 @@ struct SharedPortionAndLeftoversSheet: View {
                 }
             }
             .disabled(isSaving)
-            .interactiveDismissDisabled(isSaving)
-            .navigationTitle("Shared portions & leftovers")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save portions") {
-                        Task { await savePortions() }
-                    }
-                    .disabled(
-                        selectedPrep == nil || details?.mealRecipeId != selectedPrep?.id
-                            || batchInputError != nil || needsReload || isSaving)
-                }
+            .nutritionSheetChrome(
+                title: "Shared portions & leftovers",
+                confirmTitle: "Save portions",
+                isSaving: isSaving,
+                canConfirm: selectedPrep != nil && details?.mealRecipeId == selectedPrep?.id
+                    && batchInputError == nil && !needsReload,
+                onCancel: { dismiss() }
+            ) {
+                await savePortions()
             }
             .task(id: batchLoad) {
                 let request = batchLoad

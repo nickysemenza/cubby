@@ -260,7 +260,15 @@ struct CalendarYearGrid: View {
         let inSelection = selection?.contains(day) ?? false
         let isSelectedDay = model.selectedDay == day && selection == nil
         let heatStep = out ? 0 : heat.step(summary)
-        return Button {
+        return CalendarDayCellButton(
+            day: day,
+            summary: summary,
+            visibleCount: window.entries(on: day, where: model.isVisible).count,
+            today: model.today,
+            isSelected: inSelection || isSelectedDay,
+            accessibilitySuffix: shade == .events
+                ? "" : ", \(shade.title) level \(heat.step(summary)) of \(CubbyTokens.heatStepCount)"
+        ) {
             selection = nil
             onSelectDay(day)
         } label: {
@@ -298,22 +306,9 @@ struct CalendarYearGrid: View {
                         isToday ? CubbyTokens.cta : CubbyTokens.interaction, lineWidth: 2)
                 }
             }
-            .overlay(alignment: .trailing) {
-                Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .disabled(out)
         .accessibilityHidden(out)
-        .accessibilityAddTraits(inSelection || isSelectedDay ? .isSelected : [])
-        .accessibilityLabel(
-            CalendarStyle.accessibilityLabel(
-                day: day, summary: summary,
-                visibleCount: window.entries(on: day, where: model.isVisible).count,
-                today: model.today)
-                + (shade == .events
-                    ? "" : ", \(shade.title) level \(heat.step(summary)) of \(CubbyTokens.heatStepCount)"))
     }
 }
 

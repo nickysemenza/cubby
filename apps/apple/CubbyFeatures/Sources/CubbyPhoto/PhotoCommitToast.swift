@@ -199,40 +199,19 @@ private struct PhotoCommitToast: View {
                 Text("Added to \(added.title)").lineLimit(1)
                 Spacer(minLength: 0)
             case .failure(let failure):
-                Button {
-                    expandedDiagnostic = ToastDiagnostic(diagnostic: .from(message: failure.message))
-                } label: {
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        Image(.warning).foregroundStyle(CubbyTokens.destructive)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text("Couldn’t add photos").lineLimit(1)
-                            Text(failure.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Shows full error details")
+                diagnosticSummaryButton(
+                    title: "Couldn’t add photos",
+                    detail: failure.message,
+                    iconColor: CubbyTokens.destructive
+                )
                 Spacer(minLength: 0)
                 toastButton("OK") { coordinator.failure = nil }
             case .attention(let job):
-                let detail = attentionDetail(job)
-                Button {
-                    expandedDiagnostic = ToastDiagnostic(diagnostic: .from(message: detail))
-                } label: {
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        Image(.warning).foregroundStyle(CubbyTokens.warningInk)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(job.title).lineLimit(1)
-                            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Shows full error details")
+                diagnosticSummaryButton(
+                    title: job.title,
+                    detail: attentionDetail(job),
+                    iconColor: CubbyTokens.warningInk
+                )
                 Spacer(minLength: 0)
                 attentionActions(job)
             case .attached(let attached):
@@ -261,6 +240,28 @@ private struct PhotoCommitToast: View {
         .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("photos.toast")
+    }
+
+    private func diagnosticSummaryButton(
+        title: String,
+        detail: String,
+        iconColor: Color
+    ) -> some View {
+        Button {
+            expandedDiagnostic = ToastDiagnostic(diagnostic: .from(message: detail))
+        } label: {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Image(.warning).foregroundStyle(iconColor)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).lineLimit(1)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows full error details")
     }
 
     private func attentionDetail(_ job: PendingPhotoCommitQueue.Job) -> String {

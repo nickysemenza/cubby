@@ -197,23 +197,15 @@ struct BarcodeFoodLogSheet: View {
                     }
                 }
             #endif
-            .navigationTitle("Barcode to log")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Log") {
-                        Task { await saveSelectedProduct() }
-                    }
-                    .disabled(assignments == nil || isSaving)
-                }
+            .nutritionSheetChrome(
+                title: "Barcode to log",
+                confirmTitle: "Log",
+                isSaving: isSaving,
+                canConfirm: assignments != nil,
+                onCancel: { dismiss() }
+            ) {
+                await saveSelectedProduct()
             }
-            .interactiveDismissDisabled(isSaving)
         }
     }
 

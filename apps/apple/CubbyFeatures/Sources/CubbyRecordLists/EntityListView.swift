@@ -1194,14 +1194,7 @@ package struct EntityListView: View {
                     }
                 }
                 .padding(CubbyTokens.Space.xs)
-                .background(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .fill(CubbyTokens.well)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-                )
+                .sunroomSurface(.sheet, fill: CubbyTokens.well)
                 .padding(.horizontal, CubbyTokens.Space.md)
                 .padding(.vertical, CubbyTokens.Space.sm)
                 .background(CubbyTokens.canvas)

@@ -436,22 +436,15 @@ struct QuickLogFoodSheet: View {
                     }
                 }
             }
-            .navigationTitle(editing == nil ? "Log food" : "Edit food")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(editing == nil ? "Save" : "Update") {
-                        Task { await save() }
-                    }
-                    .disabled(!canSave || isSaving)
-                }
+            .nutritionSheetChrome(
+                title: editing == nil ? "Log food" : "Edit food",
+                confirmTitle: editing == nil ? "Save" : "Update",
+                isSaving: isSaving,
+                canConfirm: canSave,
+                onCancel: { dismiss() }
+            ) {
+                await save()
             }
-            .interactiveDismissDisabled(isSaving)
             .sheet(item: $selectedRecipe) { recipe in
                 NavigationStack {
                     RecipeQuickLogSheet(

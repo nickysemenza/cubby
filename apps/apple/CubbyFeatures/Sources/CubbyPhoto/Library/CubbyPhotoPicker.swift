@@ -100,14 +100,7 @@ package struct CubbyPhotoPicker: View {
                         }
                     }
                     .padding(CubbyTokens.Space.md)
-                    .background(
-                        CubbyTokens.warningSurface,
-                        in: .rect(cornerRadius: CubbyTokens.Radius.sheet)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                            .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-                    )
+                    .sunroomSurface(.sheet, fill: CubbyTokens.warningSurface)
                     .padding(.horizontal, CubbyTokens.Space.md)
                     .padding(.top, CubbyTokens.Space.xs)
                 }

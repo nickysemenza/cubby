@@ -495,26 +495,19 @@ struct ReportCommandFormSheet: View {
                     ActionFailureNotice(message: error)
                 }
             }
-            .navigationTitle(draft.command.label)
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        draftDismissal.request(isDirty: isDirty, isSaving: isSaving, dismiss: dismiss)
-                    }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(isSaving)
+            .draftSheetToolbar(
+                title: draft.command.label,
+                confirmTitle: draft.command.label,
+                confirmDisabled: !draft.form.isComplete || isSaving,
+                confirmAccessibilityID: "report.input.run",
+                isSaving: isSaving,
+                onCancel: {
+                    draftDismissal.request(isDirty: isDirty, isSaving: isSaving, dismiss: dismiss)
+                },
+                onConfirm: {
+                    if draft.command.declaredConfirmation == nil { run() } else { confirming = true }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(draft.command.label) {
-                        if draft.command.declaredConfirmation == nil { run() } else { confirming = true }
-                    }
-                    .disabled(!draft.form.isComplete || isSaving)
-                    .accessibilityIdentifier("report.input.run")
-                }
-            }
+            )
             .draftDismissal(
                 $draftDismissal, isDirty: isDirty, isSaving: isSaving, confirmInteractiveDismissal: true
             ) { dismiss() }

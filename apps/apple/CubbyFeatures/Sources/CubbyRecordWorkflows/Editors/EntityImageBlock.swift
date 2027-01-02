@@ -98,18 +98,10 @@ struct EntityImageBlock: View {
                         }
                     }
                     Spacer()
-                    Button {
+                    EditorRemoveIconButton(accessibilityLabel: "Remove new photo") {
                         selections.removeAll { $0.id == item.id }
-                    } label: {
-                        Label("Remove", icon: .clear)
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
-                            .contentShape(Rectangle())
                     }
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.borderless)
                     .disabled(disabled)
-                    .accessibilityLabel("Remove new photo")
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
             }

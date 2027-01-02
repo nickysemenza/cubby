@@ -1258,62 +1258,20 @@ private struct ReportChecklistView: View {
         let color = item.tone?.color ?? defaultColor(for: item.state)
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        Image(icon)
-                            .foregroundStyle(color)
-                            .cubbyIconSlot(relativeTo: .callout)
-                            .accessibilityHidden(true)
-                        itemLabel(item)
-                    }
-                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                        if let badge = item.badge {
-                            Text(badge.label)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(badge.tone?.color ?? CubbyTokens.graphiteSecondary)
-                                .padding(.horizontal, CubbyTokens.Space.xs)
-                                .padding(.vertical, CubbyTokens.Space.xs)
-                                .background(Capsule().fill(CubbyTokens.well))
-                        }
-                        if let stateLabel = item.stateLabel, !stateLabel.isEmpty {
-                            Text(stateLabel)
-                                .font(.caption)
-                                .foregroundStyle(color)
-                        }
-                        if let value = item.value, !value.isEmpty {
-                            Text(value)
-                                .font(.cubbyData)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        }
-                    }
-                    .padding(.leading, CubbyTokens.Space.xl)
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    checklistLead(item, icon: icon, color: color)
                 }
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    checklistBadge(item)
+                    checklistTrailing(item, color: color)
+                }
+                .padding(.leading, CubbyTokens.Space.xl)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    Image(icon)
-                        .foregroundStyle(color)
-                        .cubbyIconSlot(relativeTo: .callout)
-                        .accessibilityHidden(true)
-                    itemLabel(item)
-                    if let badge = item.badge {
-                        Text(badge.label)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(badge.tone?.color ?? CubbyTokens.graphiteSecondary)
-                            .padding(.horizontal, CubbyTokens.Space.xs)
-                            .padding(.vertical, CubbyTokens.Space.xs)
-                            .background(Capsule().fill(CubbyTokens.well))
-                    }
+                    checklistLead(item, icon: icon, color: color)
+                    checklistBadge(item)
                     Spacer(minLength: CubbyTokens.Space.xs)
-                    if let stateLabel = item.stateLabel, !stateLabel.isEmpty {
-                        Text(stateLabel)
-                            .font(.caption)
-                            .foregroundStyle(color)
-                    }
-                    if let value = item.value, !value.isEmpty {
-                        Text(value)
-                            .font(.cubbyData)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
+                    checklistTrailing(item, color: color)
                 }
             }
             if let detail = item.detail, !detail.isEmpty {
@@ -1343,6 +1301,45 @@ private struct ReportChecklistView: View {
         }
         .padding(.vertical, CubbyTokens.Space.xs)
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func checklistLead(
+        _ item: ReportPresentation.Checklist.Item, icon: CubbyIcon, color: Color
+    ) -> some View {
+        Image(icon)
+            .foregroundStyle(color)
+            .cubbyIconSlot(relativeTo: .callout)
+            .accessibilityHidden(true)
+        itemLabel(item)
+    }
+
+    @ViewBuilder
+    private func checklistBadge(_ item: ReportPresentation.Checklist.Item) -> some View {
+        if let badge = item.badge {
+            Text(badge.label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(badge.tone?.color ?? CubbyTokens.graphiteSecondary)
+                .padding(.horizontal, CubbyTokens.Space.xs)
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .background(Capsule().fill(CubbyTokens.well))
+        }
+    }
+
+    @ViewBuilder
+    private func checklistTrailing(
+        _ item: ReportPresentation.Checklist.Item, color: Color
+    ) -> some View {
+        if let stateLabel = item.stateLabel, !stateLabel.isEmpty {
+            Text(stateLabel)
+                .font(.caption)
+                .foregroundStyle(color)
+        }
+        if let value = item.value, !value.isEmpty {
+            Text(value)
+                .font(.cubbyData)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
     }
 
     @ViewBuilder

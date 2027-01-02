@@ -260,12 +260,7 @@ struct WeightTrendChart: View {
                     }
             }
 
-            if let selected {
-                RuleMark(x: .value("Selected date", selected.date))
-                    .foregroundStyle(CubbyTokens.hairlineStrong)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .accessibilityHidden(true)
-            }
+            selectedDateRuleMark(selected?.date)
 
             if showImportedBenchmark {
                 importedBenchmarkMarks(
@@ -344,34 +339,14 @@ struct WeightTrendChart: View {
         .dateXAxis()
         .valueYAxis { CoachingFormat.decimal($0, fractionDigits: 1) }
         .frame(height: 184)
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let frame = proxy.plotFrame {
-                    let rect = geometry[frame]
-                    let days = plottedDays
-                    let carried = carriedDates
-                    Color.clear.frame(width: rect.width, height: rect.height)
-                        .markReading(
-                            $reading,
-                            ids: days.map(\.id),
-                            label: "Weight trend chart",
-                            spoken: { id in
-                                guard let id, let point = days.first(where: { $0.id == id }) else {
-                                    return accessibilitySummary
-                                }
-                                return spokenReadout(point, isCarried: carried.contains(point.id))
-                            },
-                            locate: { point, _ in
-                                guard let date = proxy.value(atX: point.x, as: Date.self) else { return nil }
-                                return days.min {
-                                    abs($0.date.timeIntervalSince(date))
-                                        < abs($1.date.timeIntervalSince(date))
-                                }?.id
-                            }
-                        )
-                        .position(x: rect.midX, y: rect.midY)
-                }
-            }
+        .datedChartMarkReadingOverlay(
+            $reading,
+            points: plottedDays,
+            date: \.date,
+            label: "Weight trend chart",
+            summary: accessibilitySummary
+        ) { point in
+            spokenReadout(point, isCarried: carriedDates.contains(point.id))
         }
     }
 
@@ -746,12 +721,7 @@ struct ExpenditureIntakeChart: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
             }
 
-            if let selected {
-                RuleMark(x: .value("Selected date", selected.date))
-                    .foregroundStyle(CubbyTokens.hairlineStrong)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .accessibilityHidden(true)
-            }
+            selectedDateRuleMark(selected?.date)
 
             ForEach(expenditureRuns) { run in
                 if run.status == .active {
@@ -858,33 +828,14 @@ struct ExpenditureIntakeChart: View {
         .dateXAxis()
         .valueYAxis { ValueFormat.count($0.rounded(), maxFractionDigits: 0) }
         .frame(height: 184)
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let frame = proxy.plotFrame {
-                    let rect = geometry[frame]
-                    let plotted = points
-                    Color.clear.frame(width: rect.width, height: rect.height)
-                        .markReading(
-                            $reading,
-                            ids: plotted.map(\.id),
-                            label: "Adaptive expenditure and daily intake chart",
-                            spoken: { id in
-                                guard let id, let point = plotted.first(where: { $0.id == id }) else {
-                                    return accessibilitySummary
-                                }
-                                return spokenReadout(point)
-                            },
-                            locate: { point, _ in
-                                guard let date = proxy.value(atX: point.x, as: Date.self) else { return nil }
-                                return plotted.min {
-                                    abs($0.date.timeIntervalSince(date))
-                                        < abs($1.date.timeIntervalSince(date))
-                                }?.id
-                            }
-                        )
-                        .position(x: rect.midX, y: rect.midY)
-                }
-            }
+        .datedChartMarkReadingOverlay(
+            $reading,
+            points: points,
+            date: \.date,
+            label: "Adaptive expenditure and daily intake chart",
+            summary: accessibilitySummary
+        ) { point in
+            spokenReadout(point)
         }
     }
 
@@ -974,6 +925,73 @@ struct ExpenditureIntakeChart: View {
 }
 
 // MARK: - Shared chart chrome
+
+@ChartContentBuilder
+func selectedDateRuleMark(_ date: Date?) -> some ChartContent {
+    if let date {
+        RuleMark(x: .value("Selected date", date))
+            .foregroundStyle(CubbyTokens.hairlineStrong)
+            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Attaches a `markReading` hit overlay aligned to the chart's plot frame.
+    func chartMarkReadingOverlay(
+        _ selection: Binding<MarkSelection>,
+        ids: [String],
+        label: String,
+        spoken: @escaping (String?) -> String,
+        locate: @escaping (ChartProxy, CGPoint, CGSize) -> String?
+    ) -> some View {
+        chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let frame = proxy.plotFrame {
+                    let rect = geometry[frame]
+                    Color.clear.frame(width: rect.width, height: rect.height)
+                        .markReading(
+                            selection,
+                            ids: ids,
+                            label: label,
+                            spoken: spoken,
+                            locate: { point, size in locate(proxy, point, size) }
+                        )
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
+    }
+
+    /// Plot-frame `markReading` overlay that resolves x-positions to the nearest dated point.
+    func datedChartMarkReadingOverlay<Point: Identifiable>(
+        _ selection: Binding<MarkSelection>,
+        points: [Point],
+        date: KeyPath<Point, Date>,
+        label: String,
+        summary: String,
+        spoken: @escaping (Point) -> String
+    ) -> some View where Point.ID == String {
+        chartMarkReadingOverlay(
+            selection,
+            ids: points.map(\.id),
+            label: label,
+            spoken: { id in
+                guard let id, let point = points.first(where: { $0.id == id }) else {
+                    return summary
+                }
+                return spoken(point)
+            },
+            locate: { proxy, point, _ in
+                guard let target = proxy.value(atX: point.x, as: Date.self) else { return nil }
+                return points.min {
+                    abs($0[keyPath: date].timeIntervalSince(target))
+                        < abs($1[keyPath: date].timeIntervalSince(target))
+                }?.id
+            }
+        )
+    }
+}
 
 private func chartHeader<Title: View>(
     alignment: VerticalAlignment,

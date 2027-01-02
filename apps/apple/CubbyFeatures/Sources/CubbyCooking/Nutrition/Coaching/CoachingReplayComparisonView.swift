@@ -394,12 +394,7 @@ private struct ReplayComparisonChart: View {
                 .accessibilityElement(children: .combine)
             }
             Chart {
-                if let selected {
-                    RuleMark(x: .value("Selected date", selected.date))
-                        .foregroundStyle(CubbyTokens.hairlineStrong)
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                        .accessibilityHidden(true)
-                }
+                selectedDateRuleMark(selected?.date)
                 ForEach(pairs) { row in
                     LineMark(
                         x: .value("Date", row.date),
@@ -423,37 +418,15 @@ private struct ReplayComparisonChart: View {
             .chartYScale(domain: yDomain)
             .dateXAxis(desiredCount: 3, grid: false)
             .frame(height: 128)
-            .chartOverlay { proxy in
-                GeometryReader { geometry in
-                    if let frame = proxy.plotFrame {
-                        let rect = geometry[frame]
-                        Color.clear.frame(width: rect.width, height: rect.height)
-                            .markReading(
-                                $reading,
-                                ids: pairs.map(\.id),
-                                label: chartLabel,
-                                spoken: { id in
-                                    guard let id, let row = pairs.first(where: { $0.id == id }) else {
-                                        return summary
-                                    }
-                                    let day =
-                                        DatePresentation.format(day: row.id, as: .weekdayMonthDay) ?? row.id
-                                    return
-                                        "\(day): computed \(format(row.computed)), imported \(format(row.imported))"
-                                },
-                                locate: { point, _ in
-                                    guard let date = proxy.value(atX: point.x, as: Date.self) else {
-                                        return nil
-                                    }
-                                    return pairs.min {
-                                        abs($0.date.timeIntervalSince(date))
-                                            < abs($1.date.timeIntervalSince(date))
-                                    }?.id
-                                }
-                            )
-                            .position(x: rect.midX, y: rect.midY)
-                    }
-                }
+            .datedChartMarkReadingOverlay(
+                $reading,
+                points: pairs,
+                date: \.date,
+                label: chartLabel,
+                summary: summary
+            ) { row in
+                let day = DatePresentation.format(day: row.id, as: .weekdayMonthDay) ?? row.id
+                return "\(day): computed \(format(row.computed)), imported \(format(row.imported))"
             }
         }
     }
