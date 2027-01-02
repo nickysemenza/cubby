@@ -164,4 +164,33 @@ struct HostedWorkspaceNavigationTests {
         defer { fallbackHost.stop() }
         #expect(fallbackHost.documentURL == NativeWorkspacePolicy(baseURL: base).workspaceURL(surface))
     }
+
+    @Test func transientRefreshDispatchErrorPreservesReadyPageAndRequeuesKeys() async throws {
+        let model = AppModel.preview(signedIn: true, baseURL: base)
+        let surface = NativeWorkspaceSurface.explore(query: [:])
+        let host = HostedWorkspaceHost(model: model, surface: surface)
+        defer { host.stop() }
+
+        host.credentialRevision = await model.credentials.authenticationRevision()
+        await host.handle(try NativeWorkspaceMessage.decode(["version": 1, "type": "ready"]))
+        #expect(host.ready)
+        #expect(host.error == nil)
+
+        host.dispatchOverride = { _, _ in throw URLError(.cannotLoadFromNetwork) }
+        host.entitiesChanged([.purchase])
+        await host.refreshTask?.value
+
+        #expect(host.ready)
+        #expect(host.error == nil)
+        #expect(host.pendingRefresh == [.purchase])
+
+        var dispatched: [String] = []
+        host.dispatchOverride = { event, _ in dispatched.append(event) }
+        await host.flushRefresh()?.value
+
+        #expect(dispatched == ["cubby-workspace-refresh"])
+        #expect(host.pendingRefresh.isEmpty)
+        #expect(host.ready)
+        #expect(host.error == nil)
+    }
 }

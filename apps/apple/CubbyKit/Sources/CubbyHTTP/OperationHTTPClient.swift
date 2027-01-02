@@ -63,7 +63,7 @@ package struct OperationHTTPClient: Sendable {
             withJSONObject: envelope(operationID: operationID, body: body, nullInput: nullInput),
             options: [.fragmentsAllowed, .sortedKeys])
         return try await post(
-            path: encodedID(operationID), body: requestBody, accept: "application/json",
+            path: operationID, body: requestBody, accept: "application/json",
             operationName: operationID, idempotencyKey: idempotencyKey)
     }
 
@@ -105,7 +105,7 @@ package struct OperationHTTPClient: Sendable {
         }
         let requestBody = try JSONSerialization.data(
             withJSONObject: ["batch": envelopes], options: [.fragmentsAllowed, .sortedKeys])
-        let path = try "batch~" + items.map { try encodedID($0.operationID) }.joined(separator: ",")
+        let path = "batch~" + items.map(\.operationID).joined(separator: ",")
         // Matches the server's diagnostic name for a batch request.
         let operationName = items.map(\.operationID).joined(separator: ", ")
         let (chunks, continuation) = AsyncStream.makeStream(of: Data.self)
@@ -213,12 +213,6 @@ package struct OperationHTTPClient: Sendable {
         return trimmed
     }
 
-    private func encodedID(_ operationID: String) throws -> String {
-        guard let encoded = operationID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
-        else { throw URLError(.badURL) }
-        return encoded
-    }
-
     private func envelope(operationID: String, body: Data?, nullInput: Bool) throws -> [String: Any] {
         guard isDeclared(operationID) else {
             throw NativeRequestError.unknownOperation(operationID)
@@ -312,8 +306,9 @@ package struct OperationHTTPClient: Sendable {
     ) async throws -> (Data, Int) {
         defer { stream?.finish() }
         return try await perform(
-            method: "POST", url: baseURL.appending(path: "api/operations/\(path)"), body: body,
-            accept: accept, operationName: operationName, idempotencyKey: idempotencyKey, stream: stream)
+            method: "POST", url: baseURL.appending(path: "api/operations").appending(component: path),
+            body: body, accept: accept, operationName: operationName, idempotencyKey: idempotencyKey,
+            stream: stream)
     }
 
     private func perform(

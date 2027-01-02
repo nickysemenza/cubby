@@ -1321,6 +1321,7 @@ package final class PhotoImportManifest {
             finishCommit(committed: committedClientIDs)
             return committedClientIDs
         } catch let failure as PhotoImportTransaction.Failure {
+            let activeTransaction = transaction
             switch failure {
             case .commitOutcomeUncertain, .commitInvariant:
                 commitRequiresReview = true
@@ -1333,7 +1334,7 @@ package final class PhotoImportManifest {
             default:
                 progress = "Try again"
             }
-            if let transaction { await recordPartialCommit(transaction) }
+            if let activeTransaction { await recordPartialCommit(activeTransaction) }
             errorMessage = failure.userMessage
             appendAnalysisLog(
                 "Commit stopped",
@@ -1342,6 +1343,7 @@ package final class PhotoImportManifest {
             Diagnostics.report(failure, context: "photos.manifest.commit")
             return nil
         } catch {
+            if let activeTransaction = transaction { await recordPartialCommit(activeTransaction) }
             errorMessage = Self.importErrorMessage(error)
             progress = "Try again"
             appendAnalysisLog(

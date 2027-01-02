@@ -217,7 +217,7 @@ struct SourceStackImageStrip: View {
                                 PhotoMetadataFooter(
                                     primary: primaryLine,
                                     secondary: (image.marks + [image.captureDeviceLabel].compactMap { $0 })
-                                        .joined(separator: " · "))
+                                        .filter { !$0.isEmpty }.joined(separator: " · "))
                             }
                             .frame(width: 180, alignment: .leading)
                             .padding(CubbyTokens.Space.xs)

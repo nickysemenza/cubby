@@ -3,6 +3,7 @@ import CubbyKit
 import CubbyKitPhoto
 import CubbyTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CubbyPhotoServices
@@ -270,6 +271,71 @@ struct PhotoImportPlanTests {
         #expect(!manifest.isEagerStaging)
     }
 
+    @Test(arguments: [true, false])
+    func commitRecordsPartialCommitsOnStagedImagesExpiredAndGenericErrors(expired: Bool) async throws {
+        let count = PhotoImportLimits.maximumItemsPerRequest + 1
+        var items: [PhotoSelectionItem] = []
+        var preparedByID: [String: (PhotoFile, PhotoLocalAnalysis)] = [:]
+        for index in 0..<count {
+            let id = "p\(index)"
+            let selection = try item(id, 12)
+            items.append(selection)
+            let file = try PhotoFile(
+                url: URL(fileURLWithPath: "/unused-\(id)"), filename: "\(id).jpg",
+                contentType: "image/jpeg", size: 1, width: 2, height: 2, capturedAt: nil)
+            let analysis = PhotoLocalAnalysis(
+                id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-\(id)",
+                capturedAt: nil, contentType: "image/jpeg", width: 2, height: 2,
+                classifications: [], recognizedText: [],
+                featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
+                provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"))
+            preparedByID[id] = (file, analysis)
+        }
+        let manifest = PhotoImportManifest(
+            items: items, analysisStore: try PhotoAnalysisStore.make(inMemory: true))
+        manifest.prepared = preparedByID
+        manifest.markSelectedUnattached()
+        for index in 0..<count {
+            manifest.chooseExisting(ImageCode("IMG-\(index)"), for: "p\(index)")
+        }
+
+        let firstChunkIDs = (0..<PhotoImportLimits.maximumItemsPerRequest).map { "\"IMG-\($0)\"" }
+            .joined(separator: ", ")
+        let commitSuccess =
+            """
+            {"committedPhotoIds": [\(firstChunkIDs)], "createdDestinations": [], \
+            "committedAt": "2026-01-01T00:00:00.000Z"}
+            """
+        let scripted: [(status: Int, data: Data)]
+        if expired {
+            scripted = [
+                (200, Data(commitSuccess.utf8)),
+                (
+                    412,
+                    Data(
+                        #"{"code": "PRECONDITION_FAILED", "reason": "IMAGE_PRECONDITION_FAILED", "message": "stale"}"#
+                            .utf8)
+                ),
+                (200, Data(#"{"items": [], "missing": ["IMG-100"]}"#.utf8)),
+            ]
+        } else {
+            scripted = [
+                (200, Data(commitSuccess.utf8)),
+                (409, Data(#"{"code": "CONFLICT", "message": "unrelated conflict"}"#.utf8)),
+            ]
+        }
+
+        let client = try makeScriptedClient(scripted)
+        let result = await manifest.commit(photoIDs: nil, client: client)
+
+        #expect(result == nil)
+        #expect(manifest.committedPhotoIDs.count == PhotoImportLimits.maximumItemsPerRequest)
+        #expect(!manifest.committedPhotoIDs.contains("p100"))
+        #expect(manifest.pendingPhotoIDs == ["p100"])
+        #expect(manifest.selectedIDs == ["p100"])
+        #expect(manifest.progress == (expired ? "Stage again" : "Try again"))
+    }
+
     private let record = EntityRow(
         id: "REC-1", title: "Synthetic record", subtitle: nil, imageURL: nil, raw: ["id": "REC-1"])
     private static let identity = PhotoEvidenceScorer.Score(text: 0, classifier: 0, date: 0, identity: 1)
@@ -295,6 +361,26 @@ struct PhotoImportPlanTests {
             baseURL: try #require(URL(string: "https://cubby.example")),
             credentials: CredentialProvider(host: "cubby.example", store: store),
             session: StubURLProtocol<PhotoImportPlanTests>.session { _ in StubResponse(200, Data(json.utf8)) }
+        )
+    }
+
+    private func makeScriptedClient(_ responses: [(status: Int, data: Data)]) throws -> CubbyClient {
+        let pending = Mutex(responses)
+        let store = InMemorySessionTokenStore()
+        try store.save(.bearer("synthetic-token"), for: "cubby.example")
+        return CubbyClient(
+            baseURL: try #require(URL(string: "https://cubby.example")),
+            credentials: CredentialProvider(host: "cubby.example", store: store),
+            session: StubURLProtocol<PhotoImportPlanTests>.session { request in
+                let next = pending.withLock { queue -> (status: Int, data: Data)? in
+                    queue.isEmpty ? nil : queue.removeFirst()
+                }
+                guard let next else {
+                    Issue.record("Unexpected request: \(request.url?.path ?? "")")
+                    return StubResponse(500, Data("{}".utf8))
+                }
+                return .operation(request, next)
+            }
         )
     }
 }

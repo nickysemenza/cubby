@@ -178,14 +178,22 @@ final class RecordPageLoadStore {
         }
     }
 
+    static func selfReportedRelation(for section: RecordPageSection) -> String? {
+        guard reportsItself(section),
+            let output = section.draws.first,
+            output.hasPrefix("relation:")
+        else { return nil }
+        return String(output.dropFirst("relation:".count))
+    }
+
     /// Relations with neither a table, a Run list nor a section that reports them: the page counts
     /// these itself.
-    private var countedRelations: [String] {
+    var countedRelations: [String] {
         var owned = Set<String>()
         for section in sections {
             if case .relation(let spec) = section.body { owned.insert(spec.relation) }
-            if Self.reportsItself(section), let output = section.draws.first {
-                owned.insert(String(output.dropFirst("relation:".count)))
+            if let relation = Self.selfReportedRelation(for: section) {
+                owned.insert(relation)
             }
         }
         if descriptor.key == .run { owned.formUnion(Self.runRelationTargets.keys) }

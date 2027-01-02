@@ -424,7 +424,7 @@ package final class PhotoImportRunFlow {
     /// finalized ones stay finalized — the server has them).
     package func cancel() {
         userCancelled = true
-        if let url = selectionCheckpointURL {
+        if let url = selectionCheckpointURL, FileManager.default.fileExists(atPath: url.path) {
             do {
                 var archive = try JSONDecoder().decode(
                     PhotoImportSelectionCheckpoint.self, from: Data(contentsOf: url))

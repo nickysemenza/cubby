@@ -389,4 +389,9 @@ struct ReportTableRenderingTests {
         #expect(succeeded)
         #expect(!actions.isBusy)
     }
+
+    @Test func clearingActionNoticeDoesNotTriggerEntityMutation() {
+        #expect(!ReportDetailSlot.shouldRecordMutation(forActionNotice: nil))
+        #expect(ReportDetailSlot.shouldRecordMutation(forActionNotice: "Updated"))
+    }
 }

@@ -257,8 +257,8 @@ package struct EntityRowView: View {
                         && !contextFields.contains($0.id)
                         && descriptor.field($0.id)?.mobileSlot == "trailing"
                 }.min { left, right in
-                    (descriptor.field(left.id)?.mobilePriority ?? 0)
-                        < (descriptor.field(right.id)?.mobilePriority ?? 0)
+                    (descriptor.field(left.id)?.mobilePriority ?? .max)
+                        < (descriptor.field(right.id)?.mobilePriority ?? .max)
                 }.map { EntityRowPresentation.aligned($0, descriptor: descriptor, row: row) }
         }
         let omitted = Set(

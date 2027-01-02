@@ -162,6 +162,47 @@ struct PhotoMealShelfTests {
         #expect(result.placements["away"] == .apart(mealID: "meal"))
     }
 
+    @Test func reviewOnlyDraftCandidatesStayEligibleForMealShelf() throws {
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-10-31T19:00:00Z"))
+        let zone = try #require(TimeZone(identifier: "UTC"))
+        let draftCandidate = DedupCandidate(
+            id: ImageCode("draft:sibling"), basis: .content, confidence: .strong, distance: 0)
+        let storedCandidate = DedupCandidate(
+            id: ImageCode("IMG-STORED"), basis: .content, confidence: .strong, distance: 0)
+        let membership = PhotoMatchMembership(
+            candidates: [
+                "draftOnly": [draftCandidate],
+                "stored": [storedCandidate],
+            ])
+
+        let draftEvidence = PhotoMealShelf.Evidence(
+            reading: Self.reading("draftOnly", at: date), labels: [Self.food(0.9)],
+            membership: membership, handedOff: [], timeZone: zone)
+        #expect(draftEvidence.excluded == nil)
+        #expect(draftEvidence.photo != nil)
+
+        let storedEvidence = PhotoMealShelf.Evidence(
+            reading: Self.reading("stored", at: date), labels: [Self.food(0.9)],
+            membership: membership, handedOff: [], timeZone: zone)
+        #expect(storedEvidence.excluded == .inCubby)
+        #expect(storedEvidence.photo == nil)
+    }
+
+    @Test func strongStoredImageIDSkipsDraftCandidates() {
+        let draft = DedupCandidate(
+            id: ImageCode("draft:sibling"), basis: .content, confidence: .strong, distance: 0)
+        let stored = DedupCandidate(
+            id: ImageCode("IMG-REAL"), basis: .content, confidence: .strong, distance: 0)
+        let membership = PhotoMatchMembership(
+            candidates: [
+                "mixed": [draft, stored],
+                "draftOnly": [draft],
+            ])
+
+        #expect(PhotoMealShelfModel.strongStoredImageID(for: "mixed", in: membership) == ImageCode("IMG-REAL"))
+        #expect(PhotoMealShelfModel.strongStoredImageID(for: "draftOnly", in: membership) == nil)
+    }
+
     private static func reading(
         _ id: String, at date: Date, latitude: Double? = nil, isScreenshot: Bool = false
     ) -> PhotoMealShelf.Reading {

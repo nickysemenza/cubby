@@ -744,7 +744,9 @@ package struct EntityFieldControl: View {
                         set: { unit in
                             var object = value.objectValue ?? [:]
                             object["unit"] = unit.isEmpty ? nil : .string(unit)
-                            model.draft[key] = .object(object)
+                            let hasValue = object["value"] != nil && object["value"] != .null
+                            model.draft[key] =
+                                !hasValue && object["unit"] == nil ? .null : .object(object)
                         })
                 )
                 .frame(maxWidth: 96)

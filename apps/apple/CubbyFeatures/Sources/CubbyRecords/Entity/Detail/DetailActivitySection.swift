@@ -5,12 +5,16 @@ import CubbyRecordUI
 import SwiftUI
 
 enum DetailActivityDate {
-    static func day(for date: Date, allDay: Bool) -> String {
-        guard allDay else { return HouseholdDay.string(for: date) }
+    private static let utcDayFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withFullDate]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    static func day(for date: Date, allDay: Bool) -> String {
+        guard allDay else { return HouseholdDay.string(for: date) }
+        return utcDayFormatter.string(from: date)
     }
 }
 

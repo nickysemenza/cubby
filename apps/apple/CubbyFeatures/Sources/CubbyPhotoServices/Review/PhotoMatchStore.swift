@@ -659,13 +659,15 @@ package final class PhotoMatchStore {
             guard let self, generation == token, !Task.isCancelled else { return }
             let additions = Dictionary(
                 uniqueKeysWithValues: pendingQueries.prefix(32).map { ($0.key, $0.value) })
-            _ = await registerBatch(additions, reviewCandidates: [:], queued: true)
+            let published = await registerBatch(additions, reviewCandidates: [:], queued: true)
             if generation == token {
-                for (id, query) in additions where pendingQueries[id] == query {
+                for id in published.keys where pendingQueries[id] == additions[id] {
                     pendingQueries[id] = nil
                 }
                 registrationTask = nil
-                schedulePendingRegistrations()
+                if !published.isEmpty {
+                    schedulePendingRegistrations()
+                }
             }
         }
     }

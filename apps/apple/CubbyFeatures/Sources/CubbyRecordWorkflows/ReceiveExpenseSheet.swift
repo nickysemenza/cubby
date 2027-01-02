@@ -98,7 +98,7 @@ package struct PurchaseReceivingSlot: View {
             lines = rows.filter { seen.insert($0.id).inserted }
             error = nil
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            guard !Task.isCancelled, !error.isCancellation else { return }
             self.error = error.userMessage
             Diagnostics.report(error, context: "receive.lines")
         }

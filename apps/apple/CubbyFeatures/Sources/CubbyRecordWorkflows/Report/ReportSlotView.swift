@@ -23,6 +23,10 @@ extension EnvironmentValues {
 /// sentence and command; this loads, polls while the server says the record is live (a run's
 /// slots share one batched read), and draws.
 package struct ReportDetailSlot: View {
+    static func shouldRecordMutation(forActionNotice notice: String?) -> Bool {
+        notice != nil
+    }
+
     package let slot: ReportSlot
     package let id: String
     /// The record the slot belongs to; a `records` block's verbs act on it.
@@ -172,8 +176,10 @@ private struct ReportSlotContent: View {
         }
         .onAppear { model.retain() }
         .onDisappear { model.release() }
-        .onChange(of: model.actionNotice) { appModel.recordEntityMutation(keys: Self.written) }
-
+        .onChange(of: model.actionNotice) { _, notice in
+            guard ReportDetailSlot.shouldRecordMutation(forActionNotice: notice) else { return }
+            appModel.recordEntityMutation(keys: Self.written)
+        }
     }
 
     /// A command can change the run and the records its fix writes (a re-parse writes a recipe

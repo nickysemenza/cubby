@@ -442,8 +442,9 @@ struct LocalCatalogStoreTests {
                 ]
             )
         )
-        #expect(!mintHits.isEmpty)
-        #expect(try store.search("Mint", limit: 20).first?.hit.id != "PLT-MINT")
+        let mintHitsAfter = try store.search("Mint", limit: 20)
+        #expect(!mintHitsAfter.isEmpty)
+        #expect(mintHitsAfter.first?.hit.id != "PLT-MINT")
         #expect(try store.search("Spearmint", limit: 20).first?.hit.id != "PLT-SPRM")
         #expect(try store.search("Garden Mint", limit: 20).first?.hit.id == "PLT-SPRM")
         #expect(try store.search("herb-999", limit: 20).first?.hit.id != "PLT-SPRM")

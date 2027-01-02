@@ -7,6 +7,13 @@ import SwiftUI
 /// Loads one category's catalog tables (`product.catalog`) and, only when subcategories can exist,
 /// its non-empty subcategory tiles from `product.catalogHome`.
 package struct CategoryCatalogView: View {
+    package static func subcategoryListFilters(categoryId: String) -> EntityFilterState {
+        EntityFilterState([
+            "categoryFilter": [categoryId],
+            "includeSubProductCategories": ["true"],
+        ])
+    }
+
     package let categoryId: String
     package let groupOnly: Bool
     package let subtreeProductCount: Int?
@@ -122,10 +129,7 @@ package struct CategoryCatalogView: View {
                             NavigationLink(
                                 value: Route.entityList(
                                     .product,
-                                    filters: EntityFilterState([
-                                        "category": [categoryId],
-                                        "includeSubProductCategories": ["true"],
-                                    ]))
+                                    filters: Self.subcategoryListFilters(categoryId: categoryId))
                             ) {
                                 Text("\(ValueFormat.count(below)) more in subcategories")
                                     .font(.footnote.weight(.medium))
@@ -154,10 +158,7 @@ package struct CategoryCatalogView: View {
                             NavigationLink(
                                 value: Route.entityList(
                                     .product,
-                                    filters: EntityFilterState([
-                                        "category": [categoryId],
-                                        "includeSubProductCategories": ["true"],
-                                    ]))
+                                    filters: Self.subcategoryListFilters(categoryId: categoryId))
                             ) {
                                 Text("\(ValueFormat.count(subtreeProductCount)) in subcategories")
                                     .font(.footnote.weight(.medium))

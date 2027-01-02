@@ -47,8 +47,9 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     @ObservationIgnored private let credentials: CredentialProvider
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var readinessTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var urlObservation: NSKeyValueObservation?
-    @ObservationIgnored private var credentialRevision: Int?
+    @ObservationIgnored var credentialRevision: Int?
     @ObservationIgnored private var lease: NativeWorkspaceContext.Lease?
     @ObservationIgnored private(set) var isStopped = false
     @ObservationIgnored private(set) var attempt = UUID()
@@ -64,8 +65,9 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     @ObservationIgnored private var processEnded = false
     @ObservationIgnored private var lastProcessReload: ContinuousClock.Instant?
     @ObservationIgnored private var lastReauthentication: ContinuousClock.Instant?
-    @ObservationIgnored private var pendingRefresh: Set<EntityKey> = []
+    @ObservationIgnored private(set) var pendingRefresh: Set<EntityKey> = []
     @ObservationIgnored private var opening: (start: ContinuousClock.Instant, warm: Bool)?
+    @ObservationIgnored var dispatchOverride: ((String, [String: Any]?) async throws -> Void)?
 
     init(
         model: AppModel, surface: NativeWorkspaceSurface, documentURL: URL? = nil,
@@ -150,6 +152,8 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
             opening = (opening?.start ?? .now, false)
         }
         loadTask?.cancel()
+        refreshTask?.cancel()
+        refreshTask = nil
         webView.stopLoading()
         let attempt = beginAttempt()
         documentRequested = false
@@ -241,6 +245,8 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         attempt = UUID()
         loadTask?.cancel()
         readinessTask?.cancel()
+        refreshTask?.cancel()
+        refreshTask = nil
         urlObservation?.invalidate()
         urlObservation = nil
         handlers = Handlers()
@@ -344,8 +350,9 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
 
     /// A hidden page waits until it is seen, so one write does not make every retained page refetch.
     /// A spare waits for `open`.
-    private func flushRefresh() {
-        guard isVisible, !isSpare, bridgeReady, !pendingRefresh.isEmpty else { return }
+    @discardableResult
+    func flushRefresh() -> Task<Void, Never>? {
+        guard isVisible, !isSpare, bridgeReady, !pendingRefresh.isEmpty else { return nil }
         let keys = pendingRefresh
         pendingRefresh = []
         // Only hosted records understand a narrower refresh.
@@ -353,18 +360,25 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
             isHostedRecord && keys.count < EntityKey.allCases.count
             ? ["entities": keys.map(\.rawValue).sorted()] : nil
         let attempt = attempt
-        Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self, await authorized(attempt) else { return }
             do {
                 try await dispatch("cubby-workspace-refresh", detail: detail)
             } catch {
                 guard await authorized(attempt) else { return }
-                fail(error)
+                Diagnostics.report(error, context: "nativeWorkspaces.refresh")
+                pendingRefresh.formUnion(keys)
             }
         }
+        refreshTask = task
+        return task
     }
 
     private func dispatch(_ event: String, detail: [String: Any]?) async throws {
+        if let dispatchOverride {
+            try await dispatchOverride(event, detail)
+            return
+        }
         _ = try await webView.callAsyncJavaScript(
             "window.dispatchEvent(new CustomEvent(event, { detail: detail ?? undefined }))",
             arguments: ["event": event, "detail": detail ?? NSNull()], contentWorld: .page)

@@ -85,5 +85,31 @@
             #expect(!WardrobeBrandName.matches("Fieldwork", "Fieldwork Studio"))
             #expect(!WardrobeBrandName.matches("?", "-"))
         }
+
+        @Test func refreshPaginationStopsOnRepeatedCursorAndDeduplicatesIDs() async throws {
+            var requestedCursors: [String] = []
+            let paged = try await WardrobeGridView.collectRefreshPages(
+                first: (items: ["a", "b"], nextCursor: "cursor-2"),
+                targetCount: 5,
+                id: { $0 }
+            ) { cursor in
+                requestedCursors.append(cursor)
+                return (items: ["b", "c"], nextCursor: "cursor-2")
+            }
+
+            #expect(requestedCursors == ["cursor-2"])
+            #expect(paged.items == ["a", "b", "c"])
+            #expect(paged.nextCursor == nil)
+        }
+
+        @Test func lookEditorValidatesUTF16LengthAndTrimsName() {
+            #expect(WardrobeLooksView.validLookName("  Spring layers \n") == "Spring layers")
+            #expect(WardrobeLooksView.validLookName("   \n ") == nil)
+
+            let exactly120UTF16 = String(repeating: "🧥", count: 60)
+            let over120UTF16 = String(repeating: "🧥", count: 61)
+            #expect(WardrobeLooksView.validLookName(exactly120UTF16) == exactly120UTF16)
+            #expect(WardrobeLooksView.validLookName(over120UTF16) == nil)
+        }
     }
 #endif

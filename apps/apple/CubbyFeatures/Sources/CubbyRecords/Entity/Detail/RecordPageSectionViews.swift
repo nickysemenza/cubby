@@ -1370,7 +1370,7 @@ struct RecordPageSectionView: View {
         let emptyPhotoBatchMessage = RunWorkPresentation.emptyPhotoBatchMessage(
             in: row.raw, photos: photos)
         // A finished photo run says nothing about its photos until its review has answered.
-        let awaitsPhotos = RunWorkPresentation.awaitsPhotoReview(in: row.raw)
+        let awaitsPhotos = runSession != nil && RunWorkPresentation.awaitsPhotoReview(in: row.raw)
         let photosFailed = awaitsPhotos && photos == .failed
         // When `needs_review`, the repair notice at the top of the page already carries its action.
         let showsRepairLink = purpose == "purchase_repair" && status != "needs_review"

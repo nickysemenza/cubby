@@ -31,6 +31,7 @@ struct ExperienceForm: View {
 
     let model: CategoryRatingsModel
     let mode: Mode
+    private let initialDate: PlainDate?
 
     @Environment(\.dismiss) private var dismiss
     @State private var product: EntityPick?
@@ -70,11 +71,13 @@ struct ExperienceForm: View {
         // Presented by `.sheet(item:)` or `.sheet(isPresented:)`, so each opening seeds afresh (state-init-ok).
         switch mode {
         case .log(let known):
+            let now = Date.now
             _product = State(
                 initialValue: known.map { EntityPick(id: $0.id.rawValue, title: model.title($0)) })
             _facts = State(initialValue: ProductFactsDraft())
-            _date = State(initialValue: .now)
+            _date = State(initialValue: now)
             _people = State(initialValue: Set([model.me].compactMap(\.self)))
+            initialDate = PlainDate(now, in: HouseholdDay.timeZone)
         case .edit(let experience), .correct(let experience):
             _facts = State(initialValue: ProductFactsDraft(experience.product))
             _date = State(
@@ -85,6 +88,7 @@ struct ExperienceForm: View {
                 initialValue: experience.photo.map { Photo(id: $0.id, url: URL(string: $0.url)) })
             _people = State(
                 initialValue: Set(experience.participants.map(\.ledgerPartyId)))
+            initialDate = experience.date
         }
     }
 
@@ -142,9 +146,49 @@ struct ExperienceForm: View {
         }
     }
 
+    static func isLogDirty(
+        initialProductID: String?,
+        productID: String?,
+        initialCategoryID: String?,
+        categoryID: String?,
+        initialDate: PlainDate?,
+        date: PlainDate?,
+        placeID: String?,
+        hasPhoto: Bool,
+        initialPeople: Set<String>,
+        people: Set<String>,
+        score: Double?,
+        note: String,
+        facts: ProductFactsDraft
+    ) -> Bool {
+        productID != initialProductID
+            || categoryID != initialCategoryID
+            || date != initialDate
+            || placeID != nil
+            || hasPhoto
+            || people != initialPeople
+            || score != nil
+            || !note.isEmpty
+            || facts.normalized != .init()
+    }
+
     private var isDirty: Bool {
         switch mode {
-        case .log: photo != nil || !note.isEmpty || score != nil || facts.normalized != .init()
+        case .log(let known):
+            Self.isLogDirty(
+                initialProductID: known?.id.rawValue,
+                productID: product?.id,
+                initialCategoryID: model.scope.filing(for: nil),
+                categoryID: categoryId,
+                initialDate: initialDate,
+                date: plainDate,
+                placeID: place?.id,
+                hasPhoto: photo != nil,
+                initialPeople: Set([model.me].compactMap(\.self)),
+                people: people,
+                score: score,
+                note: note,
+                facts: facts)
         case .edit(let experience):
             plainDate != experience.date || place?.id != experience.place?.id
                 || photo?.id != experience.photo?.id

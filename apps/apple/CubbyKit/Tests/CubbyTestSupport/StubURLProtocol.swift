@@ -43,11 +43,26 @@ public nonisolated final class StubURLProtocol<Suite>: URLProtocol, @unchecked S
         return URLSession(configuration: configuration)
     }
 
-    private let answering = Mutex<Task<Void, Never>?>(nil)
+    private struct AnswerState: Sendable {
+        var task: Task<Void, Never>?
+        var stopped = false
+    }
+
+    private let answering = Mutex(AnswerState())
+
+    private var isStopped: Bool { answering.withLock { $0.stopped } }
 
     override public class func canInit(with request: URLRequest) -> Bool { true }
     override public class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override public func stopLoading() { answering.withLock { $0?.cancel() } }
+    override public func stopLoading() {
+        let task = answering.withLock { state -> Task<Void, Never>? in
+            state.stopped = true
+            let task = state.task
+            state.task = nil
+            return task
+        }
+        task?.cancel()
+    }
 
     override public func startLoading() {
         let slot = Self.handler
@@ -57,13 +72,20 @@ public nonisolated final class StubURLProtocol<Suite>: URLProtocol, @unchecked S
             let task = Task { @Sendable in
                 do {
                     let response = try await answer(request)
+                    guard !self.isStopped else { return }
                     try Task.checkCancellation()
                     self.send(response)
                 } catch {
+                    guard !self.isStopped else { return }
                     self.client?.urlProtocol(self, didFailWithError: error)
                 }
             }
-            answering.withLock { $0 = task }
+            let alreadyStopped = answering.withLock { state -> Bool in
+                if state.stopped { return true }
+                state.task = task
+                return false
+            }
+            if alreadyStopped { task.cancel() }
             return
         }
         guard let handler = slot.withLock({ $0 }) else {

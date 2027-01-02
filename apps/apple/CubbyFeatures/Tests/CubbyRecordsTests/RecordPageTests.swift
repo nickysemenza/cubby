@@ -1625,4 +1625,19 @@ struct RecordPageTests {
         let averagedHeight = try renderHeight("$2.50/oz · $0.088/g · average of 3")
         #expect(averagedHeight > shortHeight)
     }
+
+    @Test("Self-reporting view section does not strip relation: prefix from view:product-group")
+    func selfReportedProductGroupViewDoesNotStripRelationPrefix() throws {
+        let product = EntityCatalog[.product]
+        let productGroup = try #require(
+            product.presentation.page.sections.first { $0.id == "product-group" })
+        #expect(RecordPageLoadStore.selfReportedRelation(for: productGroup) == nil)
+        let productLoads = RecordPageLoadStore(descriptor: product, recordID: "PRD-0001")
+        #expect(!productLoads.countedRelations.contains("duct-group"))
+
+        let category = EntityCatalog[.productCategory]
+        let catalog = try #require(
+            category.presentation.page.sections.first { $0.id == "catalog" })
+        #expect(RecordPageLoadStore.selfReportedRelation(for: catalog) == "products")
+    }
 }

@@ -509,9 +509,7 @@ struct RecordPageContent: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
-                        if purchaseTab == nil {
-                            RecordPageNoticeStack(notices: effectiveNotices)
-                        }
+                        RecordPageNoticeStack(notices: effectiveNotices)
                         #if os(macOS)
                             if descriptor.key == .product {
                                 DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
@@ -770,13 +768,11 @@ struct RecordPageContent: View {
         if let tab = purchaseTab {
             switch tab {
             case .overview:
-                RecordPageNoticeStack(notices: effectiveNotices)
                 needsCard
                 purchaseReceiptStatus(plan: plan)
             case .checklist:
                 checklist(plan: plan)
             case .work:
-                RecordPageNoticeStack(notices: effectiveNotices)
                 needsCard
                 PurchaseWorkReceipts(purchaseID: row.id, revision: detailRefreshToken)
             case .stored:
@@ -1097,8 +1093,8 @@ struct RecordPageContent: View {
                     .keptMounted(hidden: item.hidden)
                     .id(item.id)
             }
-            if RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page)
-                == RecordPageTabs.overview
+            if Self.showsSideProseCards(
+                activeTab: activeTab, purchaseTab: purchaseTab, in: plan, page: page)
             {
                 ForEach(plan.side) { section in
                     if let prose = proseFields(in: section) {
@@ -1107,6 +1103,16 @@ struct RecordPageContent: View {
                 }
             }
         }
+    }
+
+    static func showsSideProseCards(
+        activeTab: String,
+        purchaseTab: RecordPageTabs.Purchase?,
+        in plan: DetailPagePlanner.Plan,
+        page: RecordPageSpec
+    ) -> Bool {
+        if let purchaseTab { return purchaseTab == .overview }
+        return RecordPageTabs.current(activeTab, in: plan, page: page) == RecordPageTabs.overview
     }
 
     /// The long text of a facts-column section, under that section's own title.

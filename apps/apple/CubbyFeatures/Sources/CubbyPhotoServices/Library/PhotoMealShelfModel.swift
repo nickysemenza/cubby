@@ -481,13 +481,21 @@ package final class PhotoMealShelfModel {
         return detail
     }
 
+    static func strongStoredImageID(
+        for photoID: String, in membership: PhotoMatchMembership?
+    ) -> ImageCode? {
+        membership?.candidates[photoID]?.first(where: {
+            $0.confidence == .strong && !$0.id.rawValue.hasPrefix("draft:")
+        })?.id
+    }
+
     private func linkedInputs(
         _ context: MealPhotoShelfContextOutput, days: Range<String>, month: Date
     ) -> [RestaurantInput] {
         let membership = matches?.membershipSnapshot
         let items = library?.months.first(where: { $0.id == month })?.items ?? []
         let associated = items.compactMap { item in
-            membership?.candidates[item.id]?.first(where: { $0.confidence == .strong }).map { ($0.id, item) }
+            Self.strongStoredImageID(for: item.id, in: membership).map { ($0, item) }
         }
         let photosByImage = Dictionary(grouping: associated, by: \.0)
         return context.linkedMealsNeedingInfo.compactMap { meal in

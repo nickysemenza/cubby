@@ -267,7 +267,7 @@ nonisolated package enum PhotoMealShelf {
             #endif
             if isScreenshot {
                 excluded = .screenshot
-            } else if handedOff.contains(id) || membership.candidates[id]?.isEmpty == false {
+            } else if handedOff.contains(id) || membership.kind(for: id) != .unmatched {
                 excluded = .inCubby
             } else if membership.candidates[id] == nil || labels == nil {
                 excluded = .unchecked

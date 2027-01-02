@@ -315,6 +315,32 @@
             selectColor(nil)
         }
 
+        static func collectRefreshPages<Item, ID: Hashable>(
+            first: (items: [Item], nextCursor: String?),
+            targetCount: Int,
+            id: (Item) -> ID,
+            fetchPage: (String) async throws -> (items: [Item], nextCursor: String?)
+        ) async throws -> (items: [Item], nextCursor: String?) {
+            var seenIDs = Set<ID>()
+            var items = first.items.filter { seenIDs.insert(id($0)).inserted }
+            var nextCursor = first.nextCursor
+            var seenCursors: Set<String> = []
+            while items.count < targetCount,
+                let next = nextCursor,
+                seenCursors.insert(next).inserted
+            {
+                let response = try await fetchPage(next)
+                try Task.checkCancellation()
+                items.append(contentsOf: response.items.filter { seenIDs.insert(id($0)).inserted })
+                if let cursor = response.nextCursor, seenCursors.contains(cursor) {
+                    nextCursor = nil
+                    break
+                }
+                nextCursor = response.nextCursor
+            }
+            return (items, nextCursor)
+        }
+
         private func load(_ request: WardrobeInput) async {
             failure = nil
             pageFailure = nil
@@ -322,14 +348,18 @@
             let previousCount = sameInput ? (result?.items.count ?? 0) : 0
             do {
                 var refreshed = try await app.client.wardrobe(request)
-                while refreshed.items.count < previousCount, let next = refreshed.nextCursor {
+                let paged = try await Self.collectRefreshPages(
+                    first: (refreshed.items, refreshed.nextCursor),
+                    targetCount: previousCount,
+                    id: \.id
+                ) { next in
                     var page = request
                     page.cursor = next
                     let response = try await app.client.wardrobe(page)
-                    try Task.checkCancellation()
-                    refreshed.items.append(contentsOf: response.items)
-                    refreshed.nextCursor = response.nextCursor
+                    return (response.items, response.nextCursor)
                 }
+                refreshed.items = paged.items
+                refreshed.nextCursor = paged.nextCursor
                 guard input == request, !Task.isCancelled else { return }
                 loadedInput = request
                 result = refreshed
