@@ -3,7 +3,7 @@ const priorities: Readonly<Record<string, readonly string[]>> = {
   financialTransaction: [
     "amount",
     "likelyPurchaserId",
-    "transactionDate",
+    "effectiveDate",
     "accountId",
     "purchaseId",
     "spendingCategorySummary",

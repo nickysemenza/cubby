@@ -2,7 +2,7 @@ import { MINE_FILTER } from "../../filter-sentinel-fields.js";
 import { defineEntityPresentation } from "../definition.js";
 
 export const financialTransactionPresentation = defineEntityPresentation({
-  searchFacts: ["transactionDate", "amount"],
+  searchFacts: ["effectiveDate", "amount"],
   edit: {
     sections: [
       {
@@ -31,7 +31,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
   },
   list: {
     embeddedColumns: [
-      "transactionDate",
+      "effectiveDate",
       "likelyPurchaserId",
       "amount",
       "accountId",
@@ -39,7 +39,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
       "status",
       "purchaseId",
     ],
-    rail: [{ field: "amount", sub: "transactionDate" }],
+    rail: [{ field: "amount", sub: "effectiveDate" }],
     // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
     initialFilter: [{ id: "cardholderId", value: MINE_FILTER }],
     triageStrip: {
@@ -153,6 +153,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
         "vendorInference",
         "kind",
         "status",
+        "transactionDate",
         "postedDate",
         "proofTier",
         "spendingCategorySummary",
@@ -176,7 +177,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
   // Settlement names every purchase this transaction pays, with its share.
   sameOutput: [["field:allocations", "relation:purchase"]],
   detail: {
-    hero: { when: { field: "transactionDate", label: "Date" } },
+    hero: { when: { field: "effectiveDate", label: "Date" } },
     activityRelations: [
       { relation: "purchase", dateField: "date" },
       { relation: "expenses", dateField: "date" },
