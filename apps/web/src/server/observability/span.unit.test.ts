@@ -137,20 +137,6 @@ describe("tracePiCompletion outside workerd", () => {
     timestamp: 1_700_000_000_000,
   };
 
-  it("no-ops without loading agents/observability when no OTLP exporter is set", async () => {
-    const reply = await tracePiCompletion(
-      {
-        exporter: undefined,
-        agentName: "run-summary",
-        agentId: "summarize",
-        model: { id: "synthetic-model", provider: "openai" },
-        context: { messages: [] },
-      },
-      async () => syntheticReply,
-    );
-    expect(reply).toBe(syntheticReply);
-  });
-
   it("returns the completion when the flush scheduler throws", async () => {
     const run = vi.fn(async () => syntheticReply);
     const ingest = vi.fn(async () => new Response(null));

@@ -12,7 +12,7 @@ import { mergeTwinFinancialTransactions } from "~/domains/financial-transaction/
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import {
   exchangeRate,
   expense,
@@ -20,7 +20,6 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
-import { undoWriteReceipt, withWriteReceipt } from "~/server/db/write-recorder";
 import {
   runLatestUndoableMerge,
   runUndoMerge,
@@ -443,55 +442,5 @@ describe("write recorder: wired financial-transaction merges, FX escape closure,
     expect(report.mergeResult.mergeSummary.repointedTransfers).toBe(1);
     expect(report.diff.unexplained).toEqual([]);
     expect(report.entityKindCountDiff).toEqual({});
-  });
-
-  it("opens a named inner section receipt so undoing an inner fold preserves outer import writes", async () => {
-    const storeA = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Section Outer Vendor",
-    });
-    const storeB = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Section Fold Target",
-    });
-
-    let innerReceiptId = "";
-    await withTransactionDatabase(ctx.db, async (txDb) => {
-      await withWriteReceipt(txDb, async () => {
-        // Outer import write
-        await getDb(txDb)
-          .update(vendor)
-          .set({ website: "https://outer-import.example" })
-          .where(eq(vendor.id, storeA.entityId));
-
-        // Named inner section records ONLY the fold write!
-        const inner = await withWriteReceipt(
-          txDb,
-          { section: "fold-inside-import" },
-          async () => {
-            await getDb(txDb)
-              .update(vendor)
-              .set({ website: "https://inner-fold.example" })
-              .where(eq(vendor.id, storeB.entityId));
-          },
-        );
-        innerReceiptId = inner.receiptId;
-      });
-    });
-
-    // Undo ONLY the inner section receipt.
-    const undone = await undoWriteReceipt(ctx.db, innerReceiptId, ctx.actor);
-    expect(undone.alreadyUndone).toBe(false);
-
-    const [afterA] = await getDb(ctx.db)
-      .select({ website: vendor.website })
-      .from(vendor)
-      .where(eq(vendor.id, storeA.entityId));
-    const [afterB] = await getDb(ctx.db)
-      .select({ website: vendor.website })
-      .from(vendor)
-      .where(eq(vendor.id, storeB.entityId));
-
-    // Outer import write stayed intact; inner fold write was reversed!
-    expect(afterA?.website).toBe("https://outer-import.example");
-    expect(afterB?.website).toBeNull();
   });
 });

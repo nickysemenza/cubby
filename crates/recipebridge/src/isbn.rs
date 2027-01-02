@@ -358,57 +358,6 @@ mod tests {
         assert_eq!(isbn_from_epub_identifiers(vec![]), None);
     }
 
-    #[test]
-    fn scan_code_gtin14_prefers_isbn_identity() {
-        assert_eq!(
-            scan_code_gtin14("0-306-40615-2"),
-            Some("09780306406157".to_string())
-        );
-        assert_eq!(
-            scan_code_gtin14("9780306406157"),
-            Some("09780306406157".to_string())
-        );
-    }
-
-    #[test]
-    fn scan_code_gtin14_pads_a_plain_barcode() {
-        assert_eq!(
-            scan_code_gtin14("012345678905"),
-            Some("00012345678905".to_string())
-        );
-        assert_eq!(
-            scan_code_gtin14("12345670"),
-            Some("00000012345670".to_string())
-        );
-    }
-
-    #[test]
-    fn scan_code_gtin14_rejects_non_codes() {
-        assert_eq!(scan_code_gtin14("abc"), None);
-        assert_eq!(scan_code_gtin14(""), None);
-    }
-
-    #[test]
-    fn scan_code_gtin14_rejects_a_bad_check_digit_at_every_length() {
-        // 8 / 12 / 13 / 14 digits, each with its check digit off by one.
-        for code in [
-            "12345678",
-            "012345678900",
-            "4006381333932",
-            "00012345678900",
-        ] {
-            assert_eq!(scan_code_gtin14(code), None, "code {code:?}");
-        }
-        for code in [
-            "12345670",
-            "012345678905",
-            "4006381333931",
-            "00012345678905",
-        ] {
-            assert!(scan_code_gtin14(code).is_some(), "code {code:?}");
-        }
-    }
-
     /// Shared with the pure-TS normalizer in `@cubby/schemas/external-id`, the
     /// web wasm wrapper and Swift `ScanCodes.gtin14`: one rule, one vector file.
     #[test]

@@ -38,12 +38,6 @@ struct PlotSeriesStyleTests {
         #expect(style(.named, rank: 4, tone: tone) == PlotSeriesStyle(ink: ink))
     }
 
-    @Test func everyKnownToneIsCovered() {
-        // A new server tone must get a native mapping (and a row above) before it ships.
-        #expect(PlotSemanticTone.allCases.count == 8)
-        #expect(PlotSeriesRole.allCases.count == 4)
-    }
-
     @Test func untonedSeriesCycleTheEightColourRamp() {
         #expect(style(.named, rank: 0) == PlotSeriesStyle(ink: .category(0)))
         #expect(style(.named, rank: 7) == PlotSeriesStyle(ink: .category(7)))

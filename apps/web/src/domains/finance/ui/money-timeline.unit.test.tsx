@@ -7,7 +7,6 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { ContributionGapReview } from "./contribution-gap-summary";
 import {
   buildMoneyTimelineBoundarySeries,
-  MONEY_TIMELINE_BOUNDARY_TOKENS,
   MoneyTimeline,
   type MoneyMonth,
 } from "./money-timeline";
@@ -108,15 +107,7 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
     expect(screen.getByText("Forecast")).toBeVisible();
   });
 
-  it("uses defined surface and hairline tokens with translucent forecast shading", () => {
-    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.border).toBe(
-      "var(--hairline-strong)",
-    );
-    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.shade).toBe("var(--muted)");
-    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.label).toBe(
-      "var(--muted-foreground)",
-    );
-
+  it("draws the forecast boundary with translucent shading", () => {
     const series = buildMoneyTimelineBoundarySeries({
       visibleBoundary: 2,
       lastVisibleIndex: 5,

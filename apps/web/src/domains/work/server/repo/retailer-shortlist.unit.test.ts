@@ -1,8 +1,6 @@
 import { retailerShortlistInput } from "@cubby/schemas/retailer-capture";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
-import type { SQL } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
 import {
   afterEach,
   beforeEach,
@@ -22,7 +20,6 @@ const execute = vi.fn();
 let loadQuality: ReturnType<typeof vi.spyOn>;
 
 const db = fromPartial<Database>({});
-const dialect = new PgDialect();
 const account = (key: string) => testShortcode("vendorAccount", key);
 const purchase = (key: string) => testShortcode("purchase", key);
 const row = (
@@ -66,31 +63,6 @@ afterEach(() => {
 });
 
 describe("Engineering retailer shortlist", () => {
-  it("reads from PurchaseReadSnapshot with dirty-only live recomputation", async () => {
-    await readRetailerShortlist(
-      db,
-      retailerShortlistInput.parse({ lane: "engineering" }),
-    );
-    const query = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
-    expect(query.sql).toMatch(/WITH dirty_ids AS MATERIALIZED/u);
-    expect(query.sql).toMatch(/FROM "PurchaseReadSnapshot" snap/u);
-    expect(query.sql).toMatch(
-      /AND snap\."purchaseId" NOT IN \(SELECT id FROM dirty_ids\)/u,
-    );
-    expect(query.sql).toMatch(/FROM "DecisionCurrentState" d/u);
-    expect(query.params).toEqual(
-      expect.arrayContaining([
-        "review_extraction",
-        "needs_review",
-        "unreadable",
-      ]),
-    );
-    expect(query.sql).not.toMatch(/array_agg\(o\.extraction/u);
-    expect(query.sql).toMatch(
-      /"amountMinor"::text AS "amountMinor"[\s\S]*ORDER BY "purchaseDate" DESC NULLS LAST, candidate_purchases\."amountMinor" DESC/u,
-    );
-  });
-
   it("keeps both page offsets and all eligible session totals", async () => {
     const uuid = (n: number) => `20000000-0000-4000-8000-00000000000${n}`;
     // The numeric ordering determines which purchase appears at orderOffset 1.

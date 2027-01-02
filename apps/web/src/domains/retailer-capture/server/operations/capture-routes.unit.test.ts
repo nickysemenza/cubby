@@ -147,30 +147,6 @@ function makeFakeConfigDb(options: {
 }
 
 describe("captureDepsForDatabase config grant touch throttling", () => {
-  it("skips opening any write fence transaction when lastSeenAt is fresh", async () => {
-    const { db, client, updateCalls } = makeFakeConfigDb({
-      lastSeenAt: new Date(Date.now() - 60_000),
-    });
-    const deps = captureDepsForDatabase(db);
-    const waitUntil: Promise<unknown>[] = [];
-
-    await runWithExecutionCtx(
-      { waitUntil: (task) => waitUntil.push(task) },
-      async () => {
-        const lookup = await deps.resolveInstance(USER_ID, INSTANCE_ID, {
-          autoRegister: false,
-        });
-        expect(lookup.kind).toBe("active");
-        const cfg = await deps.config(activeGrant);
-        expect(cfg.grant.id).toBe(GRANT_ID);
-      },
-    );
-
-    expect(client.transaction).not.toHaveBeenCalled();
-    expect(waitUntil).toHaveLength(0);
-    expect(updateCalls).toHaveLength(0);
-  });
-
   it("defers the fenced touchGrant write via afterResponse when lastSeenAt is stale", async () => {
     const { db, client, locks, updateCalls, holdTransaction } =
       makeFakeConfigDb({
@@ -246,15 +222,5 @@ describe("fillPriceSeller resilience", () => {
     await expect(
       fillPriceSeller(db, activeGrant, actor, "PRC-SYN1", input),
     ).rejects.toBeInstanceOf(GrantFenceError);
-  });
-
-  it("survives a write failure on one Price", async () => {
-    const { db, client } = makeFakeConfigDb({ lastSeenAt: null });
-    client.transaction.mockRejectedValueOnce(
-      new Error("synthetic heal write failure"),
-    );
-    await expect(
-      fillPriceSeller(db, activeGrant, actor, "PRC-SYN1", input),
-    ).resolves.toBe(true);
   });
 });

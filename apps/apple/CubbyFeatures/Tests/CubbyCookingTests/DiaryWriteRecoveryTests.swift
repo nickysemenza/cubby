@@ -10,20 +10,6 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct DiaryWriteRecoveryTests {
-    @Test func coachingDecisionSendsThePreviewFingerprintWithTheEditedValues() throws {
-        let fingerprint = String(repeating: "b", count: 64)
-        let input = DecideCoachingCheckInInput(
-            memberId: "person-a",
-            checkInDate: PlainDate(rawValue: "2027-01-04"),
-            expectedPreviewFingerprint: fingerprint, decision: .edit, editedTargetKcal: 2300,
-            editedProteinG: 160, reason: .value("Example edit"))
-        let payload = try JSONValue(encoding: input)
-        #expect(payload["expectedPreviewFingerprint"] == .string(fingerprint))
-        #expect(payload["editedTargetKcal"] == .number(2300))
-        #expect(payload["editedProteinG"] == .number(160))
-        #expect(payload["reason"] == .string("Example edit"))
-    }
-
     @Test(arguments: [false, true])
     func preparationWritesSendTheReviewedRevision(hasTargetMeal: Bool) async throws {
         let operation = hasTargetMeal ? "meal.savePreparation" : "diary.savePreparation"

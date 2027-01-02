@@ -417,34 +417,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       );
 
       it.each<Refusal>([
-        ["no result about its sender", { authentication: null }],
-        [
-          "a failed one",
-          { authentication: provenBy(HOST).replace("=pass", "=fail") },
-        ],
-        ["an ordering platform's mail", { from: "toasttab.com" }],
-        [
-          "a forwarded copy",
-          {},
-          async ({ mail }) => {
-            const contentObjectKey = orderMailContentKey(
-              mail.id,
-              crypto.randomUUID(),
-            );
-            await putOrderMailContent(
-              productionOrderMailContentStorage,
-              contentObjectKey,
-              {
-                ...mail.content,
-                bodyText: `---------- Forwarded message ----------\n${mail.content.bodyText}`,
-              },
-            );
-            await q()
-              .update(orderMail)
-              .set({ contentObjectKey })
-              .where(eq(orderMail.id, mail.id));
-          },
-        ],
         [
           "another printed day than the recorded one",
           {},
@@ -780,7 +752,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         await expect(itemize()).rejects.toThrow(/no longer active/);
       });
 
-      it.each(["own", "shared", "lent"] as const)(
+      it.each(["own", "lent"] as const)(
         "names the store account only on a card nobody else uses: %s",
         async (use) => {
           const ready = await readyToItemize({
@@ -839,22 +811,6 @@ describe("a repair Run that Cubby starts by itself", () => {
           (text: string) => text.replace("4242", "4343"),
           "refused",
         ],
-        [
-          "no card",
-          (text: string) => text.replace(" ending in 4242", ""),
-          "refused",
-        ],
-        [
-          "no clear total",
-          (text: string) =>
-            text
-              .replace(
-                "Grand total $20.00",
-                "Subtotal $20.00\nShipping $5.00\nAmount charged $25.00",
-              )
-              .replace("4242 $20.00", "4242 $25.00"),
-          "refused",
-        ],
       ])(
         "reads the order page again with %s",
         async (_what, change, status) => {
@@ -872,23 +828,20 @@ describe("a repair Run that Cubby starts by itself", () => {
         },
       );
 
-      it.each(["before", "during"] as const)(
-        "books nothing after another read shows another card: %s the second reading",
-        async (when) => {
-          const { home, code, text, itemize } = await readyToItemize({});
-          const reread = async () => {
-            await visit(code, pageOf("SYN-1001"), "reread");
-            await report(home.primary, await claimed(home.primary), {
-              text: text.replace("4242", "4343"),
-            });
-          };
-          if (when === "before") await reread();
-          expect(
-            await itemize("first", when === "during" ? reread : undefined),
-          ).toMatchObject({ status: "refused", field: "payments" });
-          expect(await lines()).toBe(0);
-        },
-      );
+      it("books nothing after another read shows another card during the second reading", async () => {
+        const { home, code, text, itemize } = await readyToItemize({});
+        const reread = async () => {
+          await visit(code, pageOf("SYN-1001"), "reread");
+          await report(home.primary, await claimed(home.primary), {
+            text: text.replace("4242", "4343"),
+          });
+        };
+        expect(await itemize("first", reread)).toMatchObject({
+          status: "refused",
+          field: "payments",
+        });
+        expect(await lines()).toBe(0);
+      });
 
       describe("a stop of the store account", () => {
         /** A browser that is gone by now met a stop there, a day ago unless

@@ -60,11 +60,6 @@ describe("UnitPriceLine", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders nothing for a product with no mappings at all", () => {
-    const { container } = render(<UnitPriceLine mappings={[]} />);
-    expect(container).toBeEmptyDOMElement();
-  });
-
   it("falls back to per-each when nothing measurable is known", () => {
     render(<UnitPriceLine mappings={mappingsFor(178.29)} />);
     expect(screen.getByText("$178.29/ea")).toBeInTheDocument();

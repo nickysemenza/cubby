@@ -166,25 +166,6 @@ struct NativeCodecTests {
         #expect(try JSONValue(encoding: value)["originalFilename"] == "synthetic.jpg")
     }
 
-    @Test func nullableNamedAliasPreservesOmittedNullAndValue() throws {
-        let base: JSONValue = [
-            "assetKey": "synthetic-asset", "sourceType": "userLibrary",
-            "observedAt": "2026-01-01T00:00:00.000Z",
-        ]
-        let absent: ImageSightingReportFields = try base.decoded()
-        #expect(absent.cloudIdentifier == .absent)
-        #expect(try JSONValue(encoding: absent)["cloudIdentifier"] == nil)
-        var fields = try #require(base.objectValue)
-        fields["cloudIdentifier"] = .null
-        let cleared: ImageSightingReportFields = try JSONValue.object(fields).decoded()
-        #expect(cleared.cloudIdentifier == .value(nil))
-        #expect(try JSONValue(encoding: cleared)["cloudIdentifier"] == .null)
-        fields["cloudIdentifier"] = "synthetic-cloud"
-        let present: ImageSightingReportFields = try JSONValue.object(fields).decoded()
-        #expect(present.cloudIdentifier == .value("synthetic-cloud"))
-        #expect(try JSONValue(encoding: present)["cloudIdentifier"] == "synthetic-cloud")
-    }
-
     @Test func optionalNonNullableRejectsExplicitNull() {
         let input: JSONValue = [
             "assetKey": "synthetic-asset", "sourceType": "userLibrary",

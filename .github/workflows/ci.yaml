@@ -3,6 +3,10 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  # Qualify main end-to-end every 6 hours (when main moved) and refresh
+  # main-scoped caches such as xcode-apple-v9.
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       fresh:
@@ -23,65 +27,125 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
-  # PR updates supersede old runs; manual dispatches run to completion.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id || github.ref) }}-${{ github.event_name }}
+  # PR updates supersede old runs; manual dispatches get unique groups and run to completion.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
   pull-requests: read
   statuses: read
+  actions: read
 
 env:
-  # Cache reads are public. Only same-repo PR jobs publish.
+  # Cache reads are public. Only same-repo PR and scheduled main jobs publish.
   VP_REMOTE_CACHE_URL: https://cubby-vp-cache.nicky.workers.dev/projects/cubby
   VP_REMOTE_CACHE: ${{ inputs.fresh && 'off' || 'read' }}
 
-# Same-repo owner PRs with verified local proof run Playwright smoke unless CI,
-# E2E harness, or broad browser paths changed; routine paths also skip hosted
-# validation and Vitest. Missing proof, forks, and manual runs stay full.
+# Routine web PRs run built-in Vitest `--changed` across 4 compact runners
+# alongside full Playwright shards; broad/shared/config edits, manual runs,
+# and 6-hour scheduled main runs execute the full 9-shard Vitest suite.
+# Non-web PRs (Apple/Rust/docs) skip Vitest and Playwright entirely.
 jobs:
   plan:
     name: Select checks
     runs-on: ubuntu-slim
     timeout-minutes: 10
     outputs:
-      wasm: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.filter.outputs.wasm == 'true' }}
-      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
-      chrome: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
-      apple: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.apple == 'true') }}
-      purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
-      hosted_full: ${{ steps.proof.outputs.trusted_local != 'true' || steps.filter.outputs.broad != 'false' || steps.filter.outputs.full_e2e != 'false' }}
-      e2e_shards: ${{ steps.proof.outputs.trusted_local == 'true' && steps.filter.outputs.full_e2e == 'false' && '["smoke"]' || '[1,2,3,4,5,6]' }}
+      run_validation: ${{ github.event_name != 'schedule' || steps.schedule_gate.outputs.run == 'true' }}
+      run_web: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') || (github.event_name == 'pull_request' && steps.filter.outputs.web == 'true') }}
+      vitest_mode: ${{ (github.event_name == 'pull_request' && steps.filter.outputs.web == 'true' && steps.filter.outputs.vitest_full == 'false') && 'changed' || 'full' }}
+      vitest_shards: ${{ (github.event_name == 'pull_request' && steps.filter.outputs.web == 'true' && steps.filter.outputs.vitest_full == 'false') && '["changed-node","changed-ui","changed-browser","changed-integration"]' || '[1,2,3,4,5,6,"node","ui","browser"]' }}
+      wasm: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.filter.outputs.wasm == 'true') || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') }}
+      rust: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') || (github.event_name == 'pull_request' && steps.filter.outputs.rust == 'true') }}
+      chrome: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') || (github.event_name == 'pull_request' && steps.filter.outputs.chrome == 'true') }}
+      apple: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') || (github.event_name == 'pull_request' && steps.filter.outputs.apple == 'true') }}
+      purchase: ${{ inputs.purchase-import || (github.event_name == 'pull_request' && steps.filter.outputs.purchase == 'true') }}
     steps:
+      - name: Skip scheduled full run when main has not moved
+        id: schedule_gate
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -o pipefail
+          run_full=true
+          if gh api "repos/${REPO}/actions/workflows/ci.yaml/runs?branch=main&status=success&per_page=20" 2>/dev/null \
+            | jq -e --arg sha "$SHA" \
+              'any(.workflow_runs[]; .head_sha == $sha and (.event == "schedule" or .event == "workflow_dispatch"))' >/dev/null 2>&1; then
+            run_full=false
+            echo "::notice::main ($SHA) already has a passing full CI run; skipping scheduled run."
+          fi
+          echo "run=${run_full}" >> "$GITHUB_OUTPUT"
       - id: filter
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
-            all:
-              - '**'
-            smoke_ok:
-              - 'apps/web/src/**'
-              - 'apps/web/drizzle/**'
-              - 'packages/schemas/**'
-              - 'apps/apple/**'
-              - 'apps/chrome/**'
-              - 'crates/**'
-              - 'docs/**'
+            web:
+              - 'apps/web/**'
+              - 'packages/**'
+              - 'tools/**'
+              - 'fixtures/**'
+              - 'docs/guide/**'
               - '.agents/**'
-            full_e2e:
-              - 'apps/web/src/routes/__root.tsx'
-              - 'apps/web/src/styles.css'
-              - 'apps/web/src/server/{auth,http,worker}/**'
-            broad:
-              - 'apps/web/drizzle/**'
-              - 'packages/schemas/**'
-              - 'apps/web/src/server/**'
-              - 'apps/web/src/domains/*/server/**'
-              - 'apps/web/src/contracts/**'
+              - 'AGENTS.md'
+              - 'apps/*/AGENTS.md'
               - 'apps/apple/tooling/**'
-              - 'apps/chrome/scripts/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.json'
+              - 'vite.config.ts'
+              - '.nvmrc'
+              - '.fallowrc.jsonc'
+              - '.github/workflows/ci.yaml'
+              - '.github/actions/setup-node-with-deps/**'
+              - '.github/actions/setup-playwright/**'
+              - 'crates/recipebridge/**'
+              - 'crates/cubby-media/**'
+              - 'crates/cubby-html/**'
+              - 'crates/cubby-capture/**'
+              - 'crates/cookbook-wasm/**'
+              - 'Cargo.{toml,lock}'
+              - 'rust-toolchain.toml'
+            vitest_full:
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.json'
+              - 'vite.config.ts'
+              - '.nvmrc'
+              - '.fallowrc.jsonc'
+              - '.github/workflows/ci.yaml'
+              - '.github/actions/setup-node-with-deps/**'
+              - '.github/actions/setup-playwright/**'
+              - 'tools/**'
+              - 'packages/**'
+              - 'fixtures/**'
+              - 'crates/**'
+              - 'Cargo.{toml,lock}'
+              - 'rust-toolchain.toml'
+              - 'docs/guide/**'
+              - '.agents/**'
+              - 'AGENTS.md'
+              - 'apps/*/AGENTS.md'
+              - 'apps/apple/tooling/**'
+              - 'apps/web/package.json'
+              - 'apps/web/vitest.config.ts'
+              - 'apps/web/tsconfig*.json'
+              - 'apps/web/drizzle/**'
+              - 'apps/web/tooling/**'
+              - 'apps/web/generator/**'
+              - 'apps/web/tests/e2e/fixtures/**'
+              - 'apps/web/src/**/fixtures/**'
+              - 'apps/web/src/**/__fixtures__/**'
+              - 'apps/web/src/**/*.sql'
+              - 'apps/web/src/styles.css'
+              - 'apps/web/src/contracts/**'
+              - 'apps/web/src/server/{db,entity-kernel,http,auth,worker}/**'
             wasm:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
@@ -147,36 +211,6 @@ jobs:
               - 'apps/web/src/server/mcp/purchase-agent-protocol.ts'
               - '.agents/skills/purchase-import/**'
               - 'packages/schemas/src/purchase*'
-      - name: Check trusted local proof
-        id: proof
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.event.pull_request.user.login == github.repository_owner &&
-          steps.filter.outputs.all_count != '0' &&
-          steps.filter.outputs.smoke_ok_count == steps.filter.outputs.all_count
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
-          ALL_COUNT: ${{ steps.filter.outputs.all_count }}
-        run: |
-          set -o pipefail
-          trusted=false
-          if [[ "$CHANGED_FILES" =~ ^[1-9][0-9]*$ && "$ALL_COUNT" =~ ^[1-9][0-9]*$ ]] \
-            && (( ALL_COUNT >= CHANGED_FILES )) \
-            && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] \
-            && gh api "repos/${REPO}/commits/${HEAD_SHA}/statuses?per_page=100" 2>/dev/null \
-              | jq -e --arg o "$OWNER" --arg d "base=${BASE_SHA}" \
-                'map(select(.context == "cubby/local-proof"))[0] | . != null and .creator.login == $o and .state == "success" and .description == $d' >/dev/null 2>&1 \
-            && gh api "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" 2>/dev/null \
-              | jq -e '(.behind_by == 0) and (.status == "ahead" or .status == "identical")' >/dev/null 2>&1; then
-            trusted=true
-          fi
-          echo "trusted_local=${trusted}" >> "$GITHUB_OUTPUT"
 
   # Compile changed WASM modules once on x86_64 Linux so downstream jobs
   # restore them from Vite Task remote cache instead of compiling in parallel.
@@ -190,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      VP_REMOTE_CACHE: &publish-cache ${{ inputs.fresh && 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'read-write' || 'read' }}
+      VP_REMOTE_CACHE: &publish-cache ${{ inputs.fresh && 'off' || (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'read-write' || 'read' }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -240,7 +274,7 @@ jobs:
 
   validation:
     needs: [plan, wasm]
-    if: ${{ !cancelled() && needs.plan.outputs.hosted_full == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.outputs.run_validation == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
     name: Validation and docs
     runs-on: ubuntu-latest
@@ -253,6 +287,7 @@ jobs:
         with:
           # Clone checks compare with the common ancestor of the PR and main.
           fetch-depth: 0
+          filter: blob:none
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
       - name: Validate workspace
@@ -286,6 +321,9 @@ jobs:
       - name: Check generated Apple directories
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: node apps/apple/tooling/apple-release.ts hash-generated
+      - name: Check repository and documentation invariants
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: pnpm --dir apps/web exec vp test run --project scripts tooling/checks/repo-invariants.test.ts
       - name: Check relative Markdown links
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
@@ -316,39 +354,98 @@ jobs:
   # test-services.ts starts isolated PostgreSQL only for commands that run.
   vitest:
     needs: [plan, wasm]
-    if: ${{ !cancelled() && needs.plan.outputs.hosted_full == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.outputs.run_web == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
-    name: Vitest (${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || format('{0}/6', matrix.shard) }})
+    name: Vitest (${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser' || startsWith(matrix.shard, 'changed-')) && matrix.shard || format('{0}/6', matrix.shard) }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Six integration shards plus three parallel non-integration lanes
-        # (`node`: unit/mcp-contract/scripts/packages, `ui`: jsdom, `browser`: workers/capability).
-        shard: [1, 2, 3, 4, 5, 6, node, ui, browser]
+        # Full runs: six integration shards plus `node`, `ui`, `browser`.
+        # Routine web PRs: four `--changed` lanes (`changed-node`, `changed-ui`, `changed-browser`, `changed-integration`).
+        shard: ${{ fromJSON(needs.plan.outputs.vitest_shards) }}
     env: &test-env
       VP_REMOTE_CACHE: *publish-cache
       NODE_OPTIONS: "--max-old-space-size=4096"
       BETTER_AUTH_SECRET: ci-secret-TbGFDRAbhlR8e3RaXsfHR9CQ7r4nIc9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: ${{ startsWith(matrix.shard, 'changed-') && '0' || '1' }}
+          filter: ${{ startsWith(matrix.shard, 'changed-') && 'blob:none' || '' }}
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          # Only `node` runs repo-wide `scripts` tests that touch other workspaces.
-          workspace-filter: ${{ matrix.shard != 'node' && 'cubby @cubby/web...' || '' }}
+          # Only `node` / `changed-node` run repo-wide `scripts` tests that touch other workspaces.
+          workspace-filter: ${{ (matrix.shard != 'node' && matrix.shard != 'changed-node') && 'cubby @cubby/web...' || '' }}
       - name: Setup Chromium
-        if: matrix.shard == 'browser'
+        if: matrix.shard == 'browser' || matrix.shard == 'changed-browser'
         uses: ./.github/actions/setup-playwright
       # Keep reusable prerequisites in the local cache before bypassing remote test results.
-      - name: Restore prerequisites for fresh tests
-        if: ${{ inputs.fresh-tests && !inputs.fresh }}
+      - name: Restore prerequisites
+        if: ${{ startsWith(matrix.shard, 'changed-') || (inputs.fresh-tests && !inputs.fresh) }}
         run: pnpm exec vp run prepare-web
       - name: Run Vitest shard
         env:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
-          CUBBY_VITEST_SHARD: ${{ (matrix.shard != 'node' && matrix.shard != 'ui' && matrix.shard != 'browser') && format('{0}/6', matrix.shard) || '' }}
-        run: pnpm exec vp run vitest-${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || 'integration' }}
+          SHARD: ${{ matrix.shard }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CUBBY_VITEST_SHARD: ${{ (!startsWith(matrix.shard, 'changed-') && matrix.shard != 'node' && matrix.shard != 'ui' && matrix.shard != 'browser') && format('{0}/6', matrix.shard) || '' }}
+        run: |
+          if [[ "$SHARD" == changed-* ]]; then
+            base_sha=""
+            if [[ -n "$PR_BASE_SHA" ]]; then
+              base_sha="$(git merge-base HEAD "$PR_BASE_SHA" 2>/dev/null || true)"
+            fi
+            if [[ -z "$base_sha" ]]; then
+              echo "::warning::Could not resolve PR merge-base ($PR_BASE_SHA); falling back to full suite for $SHARD."
+              case "$SHARD" in
+                changed-node) pnpm exec vp run vitest-node ;;
+                changed-ui) pnpm exec vp run vitest-ui ;;
+                changed-browser) pnpm exec vp run vitest-browser ;;
+                changed-integration) CUBBY_TASK=1 pnpm --dir apps/web run test:postgres ;;
+              esac
+              exit 0
+            fi
+            case "$SHARD" in
+              changed-node)
+                CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
+                  --project mcp-contract --project unit --project scripts --project packages \
+                  --changed="$base_sha" --passWithNoTests
+                # Filesystem-scanning and generated-file audits are invisible to Vitest's import graph.
+                CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
+                  --project unit --project mcp-contract --project scripts \
+                  src/server/testing/write-boundary.unit.test.ts \
+                  src/domains/system/ui/ui-catalog/catalog-completeness.unit.test.ts \
+                  src/lib/http-route-template.unit.test.ts \
+                  src/server/mcp/doc-mcp-pointers.unit.test.ts \
+                  tooling/checks/tsconfig-split.test.ts
+                ;;
+              changed-ui)
+                CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
+                  --project ui --changed="$base_sha" --passWithNoTests
+                ;;
+              changed-browser)
+                CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
+                  --project workers --project capability --changed="$base_sha" --passWithNoTests
+                ;;
+              changed-integration)
+                list_status=0
+                affected="$(CUBBY_TASK=1 pnpm --dir apps/web exec vp test list \
+                  --project integration --changed="$base_sha" --filesOnly --passWithNoTests 2>&1)" || list_status=$?
+                if [[ "$list_status" -ne 0 ]]; then
+                  echo "::warning::Failed to list changed integration tests (exit $list_status); falling back to full integration suite."
+                  CUBBY_TASK=1 pnpm --dir apps/web run test:postgres
+                elif ! grep -q '^\[integration\] ' <<< "$affected"; then
+                  echo "No integration test files affected by diff against $base_sha; skipping PostgreSQL startup."
+                else
+                  CUBBY_TASK=1 pnpm --dir apps/web run test:postgres --changed="$base_sha" --passWithNoTests
+                fi
+                ;;
+            esac
+          else
+            pnpm exec vp run vitest-${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || 'integration' }}
+          fi
       - name: Upload Vitest failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -362,16 +459,16 @@ jobs:
           retention-days: 7
 
   playwright:
-    name: Playwright (${{ matrix.shard == 'smoke' && 'smoke' || format('{0}/6', matrix.shard) }})
+    name: Playwright (${{ format('{0}/6', matrix.shard) }})
     needs: [plan, wasm]
-    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.outputs.run_web == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
+        shard: [1, 2, 3, 4, 5, 6]
     env: *test-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -385,18 +482,8 @@ jobs:
       - name: Run Playwright shard
         env:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
-          SHARD: ${{ matrix.shard }}
-          CUBBY_E2E_SHARD: ${{ matrix.shard != 'smoke' && format('{0}/6', matrix.shard) || '' }}
-        run: |
-          if [[ "$SHARD" == "smoke" ]]; then
-            pnpm exec vp run build-cf
-            pnpm --dir apps/web run test:e2e:ci:desktop --workers=2 \
-              tests/e2e/unauth.pages.spec.ts tests/e2e/browser-operation-dispatch.spec.ts \
-              tests/e2e/workspace-roots.spec.ts tests/e2e/financial-booking-review.spec.ts \
-              tests/e2e/work-operations.spec.ts
-          else
-            pnpm exec vp run e2e
-          fi
+          CUBBY_E2E_SHARD: ${{ format('{0}/6', matrix.shard) }}
+        run: pnpm exec vp run e2e
       - name: Upload Playwright failure traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -530,9 +617,9 @@ jobs:
           prune-prefix: ${{ steps.apple.outputs.spm-clones-prune-prefix }}
 
   # The required check rejects failures, cancellation, and unplanned skips.
-  # Manual diagnostics never satisfy the PR merge check.
+  # Manual diagnostics and scheduled main runs never satisfy the PR merge check.
   ci-passed:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI diagnostics' || 'CI passed' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI diagnostics' || (github.event_name == 'schedule' && 'Scheduled full CI' || 'CI passed') }}
     needs:
       [
         plan,
@@ -558,8 +645,9 @@ jobs:
             ${{ needs.plan.outputs.rust == 'false' && 'rust,' || '' }}
             ${{ needs.plan.outputs.apple == 'false' && 'apple-inputs,' || '' }}
             ${{ needs.plan.outputs.apple == 'false' && 'apple,' || '' }}
-            ${{ needs.plan.outputs.hosted_full == 'false' && 'validation,' || '' }}
-            ${{ needs.plan.outputs.hosted_full == 'false' && 'vitest,' || '' }}
+            ${{ needs.plan.outputs.run_validation == 'false' && 'validation,' || '' }}
+            ${{ needs.plan.outputs.run_web == 'false' && 'vitest,' || '' }}
+            ${{ needs.plan.outputs.run_web == 'false' && 'playwright,' || '' }}
 
   # Informative only, outside `CI passed` and allowed to fail: the purchase
   # agent driven through the browser against a scripted model and gateway,

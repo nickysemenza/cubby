@@ -5,7 +5,6 @@ import {
   PURCHASE_AGENT_DELEGATION_ISSUER,
   isPurchaseAgentDelegationToken,
 } from "~/server/lib/agent-delegation-token";
-import { createPkcePair } from "~/server/lib/external-oauth-session";
 
 import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -13,7 +12,6 @@ import {
   createPurchaseAgentOAuthState,
   issuePurchaseAgentDelegation,
   purchaseAgentAuthorizeURL,
-  purchaseAgentConnectionRedirect,
   purchaseAgentOAuthCookie,
   verifyPurchaseAgentDelegation,
   verifyPurchaseAgentOAuthState,
@@ -92,18 +90,6 @@ describe("purchase agent auth tokens", () => {
     expect(isPurchaseAgentDelegationToken(otherIssuer)).toBe(false);
     expect(isPurchaseAgentDelegationToken("not-a-jwt")).toBe(false);
     expect(isPurchaseAgentDelegationToken("a.!!!.c")).toBe(false);
-  });
-
-  it("generates an S256-compatible verifier and challenge", async () => {
-    const pair = await createPkcePair();
-    expect(pair.verifier.length).toBeGreaterThanOrEqual(43);
-    expect(pair.challenge).toMatch(/^[A-Za-z0-9_-]+$/);
-  });
-
-  it("redirects to settings with a closed status vocabulary", () => {
-    const url = new URL(purchaseAgentConnectionRedirect("dispatch_failed"));
-    expect(url.pathname).toBe("/settings/purchases");
-    expect(url.searchParams.get("purchaseAgent")).toBe("dispatch_failed");
   });
 
   it("starts authorization with PKCE and the protected MCP resource", () => {

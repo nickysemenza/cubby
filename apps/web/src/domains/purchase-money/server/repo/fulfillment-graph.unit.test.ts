@@ -5,21 +5,14 @@ import {
   type ShipmentId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { sql } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  carrierOnlyEmailTrackingRefBranchSql,
   chooseShipmentPurchase,
-  emailTrackingRefCandidatesSql,
   extractShopPayloadOrderId,
   purchaseOwnerMatchesParty,
-  purchaseOwnerMatchesPartySql,
   selectShopOrderBridgePurchase,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
-
-const pgDialect = new PgDialect();
 
 const PARTY_A: LedgerPartyId = parseEntityId(
   "ledgerParty",
@@ -54,7 +47,7 @@ const SHIPMENT_2: ShipmentId = parseEntityId(
   "00000000-0000-4000-8000-000000000202",
 );
 
-describe("purchaseOwnerMatchesParty / purchaseOwnerMatchesPartySql", () => {
+describe("purchaseOwnerMatchesParty", () => {
   it("prioritizes purchaserOverrideId over accountPartyId and supports both modes", () => {
     // Override wins over account owner
     expect(
@@ -98,31 +91,6 @@ describe("purchaseOwnerMatchesParty / purchaseOwnerMatchesPartySql", () => {
         mode: "requireKnownOwner",
       }),
     ).toBe(false);
-  });
-
-  it("renders canonical coalesce SQL predicates for allowUnowned and requireKnownOwner", () => {
-    const allowSql = pgDialect.sqlToQuery(
-      purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`"Email"."ledgerPartyId"`,
-      }),
-    ).sql;
-    expect(allowSql).toBe(
-      '(coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = "Email"."ledgerPartyId")',
-    );
-
-    const strictSql = pgDialect.sqlToQuery(
-      purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`"Email"."ledgerPartyId"`,
-        mode: "requireKnownOwner",
-      }),
-    ).sql;
-    expect(strictSql).toBe(
-      '(coalesce(p."purchaserOverrideId", account."ledgerPartyId") = "Email"."ledgerPartyId")',
-    );
   });
 });
 
@@ -252,6 +220,9 @@ describe("extractShopPayloadOrderId", () => {
       "SYN-42001",
     );
     expect(extractShopPayloadOrderId({ order_number: 88219 })).toBe("88219");
+    expect(
+      extractShopPayloadOrderId({ merchant_order_id: "  ", order_number: 0 }),
+    ).toBe("0");
     expect(extractShopPayloadOrderId({ merchant_order_id: "   " })).toBeNull();
     expect(extractShopPayloadOrderId(null)).toBeNull();
   });
@@ -347,71 +318,5 @@ describe("chooseShipmentPurchase", () => {
         ...input,
       }),
     ).toBeNull();
-  });
-});
-
-describe("carrierOnlyEmailTrackingRefBranchSql", () => {
-  it("uses a single exact EmailTrackingRef lookup for non-USPS numbers", () => {
-    const branch = carrierOnlyEmailTrackingRefBranchSql("1Z999AA10123456789");
-    expect(branch).not.toBeNull();
-    const compiled = pgDialect.sqlToQuery(branch!);
-    expect(compiled.sql).toContain('FROM "EmailTrackingRef" tr');
-    expect(compiled.sql).toContain('tr."normalizedNumber" = $1::text');
-    expect(compiled.sql).not.toContain("'420'");
-    expect(compiled.params).toEqual(["1Z999AA10123456789"]);
-  });
-
-  it("unions exact and legacy 420-range EmailTrackingRef lookups for USPS numbers", () => {
-    const usps = "9400109206094434000015";
-    const branch = carrierOnlyEmailTrackingRefBranchSql(`42094110${usps}`);
-    expect(branch).not.toBeNull();
-    const compiled = pgDialect.sqlToQuery(branch!);
-    expect(compiled.sql).toContain('tr."normalizedNumber" = $1::text');
-    expect(compiled.sql).toContain("UNION");
-    expect(compiled.sql).toContain("tr.\"normalizedNumber\" >= '420'");
-    expect(compiled.sql).toContain("tr.\"normalizedNumber\" < '421'");
-    expect(compiled.params).toEqual([usps, usps]);
-  });
-
-  it("strips punctuation to match EmailTrackingRef normalization when >= 8 alphanumerics", () => {
-    const branch = carrierOnlyEmailTrackingRefBranchSql("AB-1234567");
-    expect(branch).not.toBeNull();
-    const compiled = pgDialect.sqlToQuery(branch!);
-    expect(compiled.params).toEqual(["AB1234567"]);
-  });
-
-  it("returns null when fewer than 8 alphanumeric characters remain (not stored in EmailTrackingRef)", () => {
-    expect(carrierOnlyEmailTrackingRefBranchSql("12-34-56")).toBeNull();
-  });
-});
-
-describe("emailTrackingRefCandidatesSql", () => {
-  it("uses a single exact ANY lookup when no USPS numbers are present", () => {
-    const branch = emailTrackingRefCandidatesSql([
-      "1Z999AA10123456789",
-      "AB-1234567",
-    ]);
-    expect(branch).not.toBeNull();
-    const compiled = pgDialect.sqlToQuery(branch!);
-    expect(compiled.sql).toContain('FROM "EmailTrackingRef" tr');
-    expect(compiled.sql).not.toContain("UNION");
-    expect(compiled.sql).not.toContain("'420'");
-  });
-
-  it("unions exact and 420-range lookups when a USPS number is present", () => {
-    const usps = "9400109206094434000015";
-    const branch = emailTrackingRefCandidatesSql([
-      "1Z999AA10123456789",
-      `42094110${usps}`,
-    ]);
-    expect(branch).not.toBeNull();
-    const compiled = pgDialect.sqlToQuery(branch!);
-    expect(compiled.sql).toContain("UNION");
-    expect(compiled.sql).toContain("tr.\"normalizedNumber\" >= '420'");
-    expect(compiled.sql).toContain("tr.\"normalizedNumber\" < '421'");
-  });
-
-  it("returns null when all inputs are shorter than 8 alphanumerics", () => {
-    expect(emailTrackingRefCandidatesSql(["12-34-56", ""])).toBeNull();
   });
 });

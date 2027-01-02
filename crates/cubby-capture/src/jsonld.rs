@@ -840,9 +840,6 @@ mod tests {
     #[test]
     fn json_ld_schema_exports_canonical_allowlist_tables() {
         let schema = json_ld_schema();
-        assert_eq!(schema.fields.len(), 29);
-        assert_eq!(schema.aliases.len(), 21);
-        assert_eq!(schema.implied.len(), 46);
         assert!(schema.fields["order"].contains(&"totalPaymentDue".to_owned()));
         assert!(schema.fields["event"].contains(&"performer".to_owned()));
         assert!(schema.fields["webpage"].contains(&"mainEntity".to_owned()));

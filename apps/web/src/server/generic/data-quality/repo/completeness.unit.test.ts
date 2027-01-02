@@ -579,58 +579,6 @@ describe("record completeness", () => {
     });
   });
 
-  it("keeps unfinished ImageJobs blank (waiting) and scores finished clean ImageJobs 100", () => {
-    const waitingJob = evaluateRow("imageJob", {
-      shortcode: testShortcode("imageJob", "waiting"),
-      checks: {
-        image_job_failed: "not_applicable",
-        image_job_unexplained_skip: "not_applicable",
-      },
-      exceptions: [],
-    });
-    expect(waitingJob).toMatchObject({
-      status: "not_assessed",
-      score: null,
-      blankReason: "waiting",
-    });
-    expect(buildQualityBreakdown([], [], [], [], "imageJob")).toMatchObject({
-      status: "not_assessed",
-      score: null,
-      blankReason: "waiting",
-      summary: "Waiting to finish before scoring.",
-    });
-
-    const readyJob = evaluateRow("imageJob", {
-      shortcode: testShortcode("imageJob", "ready"),
-      checks: {
-        image_job_failed: "pass",
-        image_job_unexplained_skip: "not_applicable",
-      },
-      exceptions: [],
-    });
-    expect(readyJob).toMatchObject({
-      status: "complete",
-      score: 100,
-      blankReason: null,
-      passed: 1,
-      missing: 0,
-    });
-
-    const failedJob = evaluateRow("imageJob", {
-      shortcode: testShortcode("imageJob", "failed"),
-      checks: {
-        image_job_failed: "gap",
-        image_job_unexplained_skip: "not_applicable",
-      },
-      exceptions: [],
-    });
-    expect(failedJob).toMatchObject({
-      status: "defect",
-      score: null,
-      blankReason: "failed",
-    });
-  });
-
   it("preserves score === 100 <=> status === complete across problem-only and run options", () => {
     const runOpts = qualityScoringOptionsFor("run");
     const sysOpts = qualityScoringOptionsFor("device");

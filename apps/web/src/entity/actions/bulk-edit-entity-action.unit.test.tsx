@@ -61,10 +61,22 @@ function purchaseSearchProviderFor() {
   return SyntheticPurchaseSearch;
 }
 
+installFeatures();
+
+async function pickComboboxOption(picker: HTMLElement, optionLabel: string) {
+  picker.focus();
+  fireEvent.keyDown(picker, { key: "ArrowDown" });
+  const option = await screen.findByRole("option", { name: optionLabel });
+  // Choose-mode Base UI Select commits a click only on a highlighted row with
+  // pointerdown; search-mode Combobox handles pointerdown + click cleanly too.
+  if (picker.tagName !== "INPUT") fireEvent.mouseMove(option);
+  fireEvent.pointerDown(option);
+  fireEvent.click(option);
+}
+
 let harness: ReturnType<typeof createBrowserTestHarness>;
 
 beforeEach(() => {
-  installFeatures();
   harness = createBrowserTestHarness();
 });
 
@@ -100,6 +112,7 @@ describe("BulkEditDialogBody", () => {
       purchase.focus();
       fireEvent.keyDown(purchase, { key: "ArrowDown" });
       fireEvent.change(purchase, { target: { value: "Synthetic" } });
+      await screen.findByRole("option", { name: "Synthetic purchase" });
       fireEvent.keyDown(purchase, { key: "ArrowDown" });
       fireEvent.keyDown(purchase, { key: "Enter" });
       if (operation === "add")
@@ -107,6 +120,9 @@ describe("BulkEditDialogBody", () => {
           target: { value: "6" },
         });
     }
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Update" })).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith({
@@ -184,11 +200,18 @@ describe("BulkEditDialogBody", () => {
     purchase.focus();
     fireEvent.keyDown(purchase, { key: "ArrowDown" });
     fireEvent.change(purchase, { target: { value: "Synthetic" } });
-    fireEvent.click(screen.getByRole("option", { name: "Synthetic purchase" }));
-    expect(purchase).toHaveValue("Synthetic purchase");
+    const option = await screen.findByRole("option", {
+      name: "Synthetic purchase",
+    });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(purchase).toHaveValue("Synthetic purchase"));
     fireEvent.change(within(additions).getByLabelText("Amount"), {
       target: { value: "6" },
     });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Update" })).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith({
@@ -384,16 +407,12 @@ describe("BulkEditDialogBody", () => {
       );
 
       const picker = screen.getByRole("combobox", { name: fieldLabel });
-      picker.focus();
-      fireEvent.keyDown(picker, { key: "ArrowDown" });
-      const option = await screen.findByRole("option", { name: optionLabel });
-      // A choose-mode picker (a button, Base UI Select) commits a click only
-      // on a highlighted row; a search-mode input commits it directly.
-      if (picker.tagName !== "INPUT") fireEvent.mouseMove(option);
-      fireEvent.click(option);
+      await pickComboboxOption(picker, optionLabel);
 
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Update" })).toBeEnabled(),
+      await waitFor(
+        () =>
+          expect(screen.getByRole("button", { name: "Update" })).toBeEnabled(),
+        { timeout: 5_000 },
       );
       fireEvent.click(screen.getByRole("button", { name: "Update" }));
 
@@ -463,9 +482,11 @@ describe("BulkEditDialogBody", () => {
     fireEvent.click(modes.getByRole("button", { name: "Leave unchanged" }));
     expect(screen.getByRole("button", { name: "Update" })).toBeDisabled();
     const input = screen.getByRole("combobox", { name: "Trade" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.click(
-      screen.getByRole("option", { name: "Electrical & Lighting" }),
+    await pickComboboxOption(input, "Electrical & Lighting");
+    await waitFor(
+      () =>
+        expect(screen.getByRole("button", { name: "Update" })).toBeEnabled(),
+      { timeout: 5_000 },
     );
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() =>

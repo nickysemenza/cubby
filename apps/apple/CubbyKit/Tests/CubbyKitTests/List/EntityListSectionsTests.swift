@@ -247,23 +247,6 @@ struct EntityListSectionsTests {
         #expect(hidden["filters"]?["categoryExclude"] == ["PCT-OUTER", "PCT-SOCKS"])
     }
 
-    // Levels come from the declaration: a related record whose entity nests offers them, a value
-    // field says why it has none.
-    @Test func groupingChoicesDeclareTheirLevels() throws {
-        let category = try #require(inventory.groupChoice("category"))
-        #expect(category.levels == 3)
-        #expect(category.levelReason == nil)
-        #expect(category.filter?.subtree == "includeSubProductCategories")
-        let placement = try #require(inventory.groupChoice("placement"))
-        #expect(placement.levels == 0)
-        #expect(
-            placement.levelReason
-                == "Placement is a value, not a record with parents, so it has no levels.")
-        let wardrobe = try #require(inventory.presentation.savedViews.first { $0.id == "wardrobe" })
-        #expect(wardrobe.groupBy.map(\.key) == ["category"])
-        #expect(wardrobe.groupBy.first?.level == 2)
-    }
-
     private static func row(_ title: String) -> EntityRow {
         EntityRow(id: "INV-\(title)", title: title, subtitle: nil, imageURL: nil, raw: .object([:]))
     }

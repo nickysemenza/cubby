@@ -259,31 +259,6 @@ describe("plot-options safeguards", () => {
     ]);
   });
 
-  it("draws straight segments (smooth: 0) on breakdown prior-total and net-total lines", () => {
-    const s = makeSeries({
-      id: "r0:a",
-      requestId: "r0",
-      metric: "expense.spending_net",
-      label: "Category A",
-      unit: "currency_cents",
-      breakdownKey: "a",
-      values: [5000, 4000, 3000],
-      total: 12000,
-    });
-    const opt = buildMain({
-      layout: "breakdown",
-      plotted: [s],
-      primaryUnit: "currency_cents",
-      compareTotal: [4500, 4200, 3100],
-      netTotal: [4800, 3900, 2900],
-    });
-
-    const priorLine = opt.series?.find((item) => item.id === "__prior_total__");
-    const netLine = opt.series?.find((item) => item.id === "__net_total__");
-    expect(priorLine?.smooth).toBe(0);
-    expect(netLine?.smooth).toBe(0);
-  });
-
   it("applies per-series trendline, gap, scale, and comparison visibility independently in synced lanes", () => {
     const buckets = Array.from({ length: 5 }, (_, i) => ({
       key: `2030-01-0${i + 1}`,

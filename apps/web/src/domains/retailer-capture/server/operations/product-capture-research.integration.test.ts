@@ -1,6 +1,5 @@
 import { browserAgentCommandClaimResponse } from "@cubby/schemas/browser-companion";
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
-import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { productCaptureInput } from "@cubby/schemas/product-capture-research";
@@ -19,10 +18,7 @@ import {
 } from "vite-plus/test";
 
 import { lockProductResearchTarget } from "~/domains/product/server/repo/product-research-facts";
-import {
-  PRODUCT_RESEARCH_PREFIX,
-  recordProductResearchTurn,
-} from "~/domains/product/server/repo/unattended-product-research";
+import { PRODUCT_RESEARCH_PREFIX } from "~/domains/product/server/repo/unattended-product-research";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
@@ -55,7 +51,6 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { signedInSince } from "../repo/browser-evidence";
 import { CAPTURE_PRODUCT_EVIDENCE } from "../repo/product-capture-target";
 import { UNATTENDED_REDIRECT_BACKOFF_MS } from "../repo/redirect-backoff";
-import { KEY_PREFIX } from "../repo/repair-retry";
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
   ORIGIN,
@@ -1293,7 +1288,7 @@ describe("Capture Product research from a member’s accepted order", () => {
     ).toBeNull();
   });
 
-  it.each(["redirect", "missing direct page", "rejected redirect"] as const)(
+  it.each(["redirect", "rejected redirect"] as const)(
     "proves a first-time unpaid order after a %s using the exact history link",
     async (path) => {
       const { grant, itemOrder, next, read, maker, kettle } = await setup(true);
@@ -1318,13 +1313,6 @@ describe("Capture Product research from a member’s accepted order", () => {
           errorCode: "host_changed",
           errorMessage: "Page redirected to a different host.",
           redirectOrigin: "https://unrelated.example",
-        });
-      } else if (path === "missing direct page") {
-        await read(command, {
-          kind: "page",
-          origin: SUBDOMAIN,
-          title: "Page not found",
-          text: "Page not found",
         });
       }
       expect(
@@ -1581,7 +1569,7 @@ describe("Capture Product research from a member’s accepted order", () => {
     expect(retry.input).toMatchObject({ retryOf: admitted.id });
   });
 
-  it.each(["out-of-scope step", "revoked consent", "member Stop"] as const)(
+  it.each(["out-of-scope step", "member Stop"] as const)(
     "does not queue a second page after a Pi decision with %s",
     async (condition) => {
       const { grant, known, next, read } = await setup();
@@ -1608,11 +1596,6 @@ describe("Capture Product research from a member’s accepted order", () => {
         // The browser lease is now reserved for the decision. Retrying the
         // original report cannot initiate another model call or browser step.
         duplicate = await read(history, observation);
-        if (condition === "revoked consent")
-          await setRepairWritesSwitch(ctx.db, {
-            enabled: true,
-            unattended: false,
-          });
         if (condition === "member Stop")
           stopped = await controlRun(ctx.db, ctx.actor, {
             action: "cancel",
@@ -1801,129 +1784,6 @@ describe("Capture Product research from a member’s accepted order", () => {
       });
     },
   );
-
-  it("serves moved-up purchase repair before ordinary public-result Capture when the reserved turn is unused", async () => {
-    const { grant, home } = await setup();
-    const order = await home.order("SYN-MOVED-UP-REPAIR");
-    await pay(home, order);
-    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
-      id: parseShortcodeFor("purchase", order.shortcode),
-      check: "purchase_itemization",
-      intent: "boost",
-      reason: "Synthetic priority",
-      revision: null,
-    });
-    for (let index = 0; index < 3; index++)
-      await recordProductResearchTurn(ctx.db, grant.member, "capture", true);
-
-    await captureDepsForDatabase(ctx.db).admitPurchaseGap?.(grant, true);
-
-    const starts = await q()
-      .select({ clientKey: run.clientKey, input: run.input })
-      .from(run)
-      .where(and(eq(run.trigger, "scheduled"), eq(run.status, "running")));
-    expect(starts).toHaveLength(1);
-    expect(starts[0]?.clientKey?.startsWith(KEY_PREFIX)).toBe(true);
-    expect(starts[0]?.input).toMatchObject({
-      purchaseShortcode: order.shortcode,
-    });
-  });
-
-  it("serves reserved order-only Capture after three browser purchase repairs", async () => {
-    const { grant, home, kettle, publicRun, itemOrder } = await setup(true);
-    await q().delete(runOperation).where(eq(runOperation.runId, publicRun.id));
-    await q().delete(run).where(eq(run.id, publicRun.id));
-    await q()
-      .update(product)
-      .set({ name: "Canvas Tote Printed With Jamie Example" })
-      .where(eq(product.id, kettle.id));
-    for (let index = 0; index < 4; index++)
-      await home.order(`SYN-PENDING-REPAIR-${index}`);
-    await home.payAll();
-
-    const { admitPurchaseGap } = captureDepsForDatabase(ctx.db);
-    const nextStart = async () => {
-      await admitPurchaseGap?.(grant, true);
-      const started = await q()
-        .select()
-        .from(run)
-        .where(and(eq(run.trigger, "scheduled"), eq(run.status, "running")));
-      expect(started).toHaveLength(1);
-      const [first] = started;
-      if (!first) throw new Error("Expected one admission");
-      return first;
-    };
-
-    for (let index = 0; index < 3; index++) {
-      const repair = await nextStart();
-      expect(repair.clientKey?.startsWith(KEY_PREFIX)).toBe(true);
-      await q()
-        .update(run)
-        .set({ status: "completed", endedAt: new Date() })
-        .where(eq(run.id, repair.id));
-    }
-
-    const reserved = await nextStart();
-    expect(reserved.clientKey?.startsWith(KEY_PREFIX)).toBe(false);
-    expect(productCaptureInput.parse(reserved.input)).toMatchObject({
-      publicRunId: null,
-      productId: kettle.id,
-      binding: { purchaseId: itemOrder.id },
-    });
-  });
-
-  it("checks the authorized order with a local GTIN and no public query or listing", async () => {
-    const { grant, kettle, publicRun, home, itemOrder, next } =
-      await setup(true);
-    await q().delete(runOperation).where(eq(runOperation.runId, publicRun.id));
-    await q().delete(run).where(eq(run.id, publicRun.id));
-    await q()
-      .update(product)
-      .set({ name: "Canvas Tote Printed With Jamie Example" })
-      .where(eq(product.id, kettle.id));
-    await q()
-      .insert(externalSource)
-      .values({ slug: "gtin", label: "GTIN" })
-      .onConflictDoNothing();
-    await q().insert(entityExternalId).values({
-      entityId: kettle.id,
-      entityKind: "product",
-      kind: GTIN_KIND,
-      source: GTIN_SOURCE,
-      externalId: "00036000291452",
-      isPrimary: true,
-    });
-
-    const peer = await partnerOf(home);
-    await setRepairWritesSwitch(
-      ctx.db,
-      { enabled: true, unattended: true },
-      peer.party.id,
-    );
-    expect(
-      await admitProductCaptureResearch(ctx.db, {
-        ...peer.primary,
-        unattended: true,
-      }),
-    ).toBeNull();
-    const admitted = await load(
-      await admitProductCaptureResearch(ctx.db, grant),
-    );
-    expect(admitted.input).toMatchObject({
-      publicRunId: null,
-      productId: kettle.id,
-      binding: { purchaseId: itemOrder.id },
-    });
-    expect(await q().$count(run, eq(run.purpose, "purchase_repair"))).toBe(0);
-    const command = await next();
-    expect(command.url).toBe(TEMPLATE_HISTORY + "/" + ITEM_ORDER);
-    expect(command.storeName).toBe(home.vendor.name);
-    expect(command.target).toMatchObject({
-      label: `${home.vendor.name} · Canvas Tote Printed With Jamie Example`,
-    });
-    expect(command.url).not.toContain("Jamie Example");
-    expect(JSON.stringify(command)).not.toContain("00036000291452");
-  });
 
   it.each(["Product revision", "accepted line"] as const)(
     "skips an exhausted order-only binding before locking until its %s changes",

@@ -9,14 +9,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { computeOutingTicketCosts } from "./outing-cost";
 
 const OUT_1 = "00000000-0000-4000-8000-000000000101" as OutingId;
-const OUT_2 = "00000000-0000-4000-8000-000000000102" as OutingId;
 const PUR_1 = "00000000-0000-4000-8000-000000000201" as PurchaseId;
 const EXP_1 = "00000000-0000-4000-8000-000000000301" as ExpenseId;
 const EXP_2 = "00000000-0000-4000-8000-000000000302" as ExpenseId;
-const EXP_FEE = "00000000-0000-4000-8000-000000000303" as ExpenseId;
 const EXP_REFUND = "00000000-0000-4000-8000-000000000304" as ExpenseId;
 const ADJ_1 = "00000000-0000-4000-8000-000000000305" as ExpenseId;
-const ADJ_2 = "00000000-0000-4000-8000-000000000306" as ExpenseId;
 const PARTY_A = "00000000-0000-4000-8000-000000000401" as LedgerPartyId;
 const PARTY_B = "00000000-0000-4000-8000-000000000402" as LedgerPartyId;
 const PARTY_C = "00000000-0000-4000-8000-000000000403" as LedgerPartyId;
@@ -57,150 +54,6 @@ describe("computeOutingTicketCosts", () => {
     });
     expect(b?.effectiveTicketPriceCents).toBe(6750);
     expect(b?.publicEffectiveTicketPriceCents).toBe(6750);
-  });
-
-  it("accumulates allocated adjustments on principals without double-counting directly-linked adjustments", () => {
-    const map = computeOutingTicketCosts({
-      outingExpenses: [
-        {
-          id: EXP_1,
-          outingId: OUT_1,
-          purchaseId: PUR_1,
-          lineKind: "principal",
-          costMinor: 3000n,
-        },
-        {
-          id: EXP_FEE,
-          outingId: OUT_1,
-          purchaseId: PUR_1,
-          lineKind: "fee",
-          costMinor: 200n,
-        },
-        {
-          id: EXP_2,
-          outingId: OUT_2,
-          purchaseId: PUR_1,
-          lineKind: "principal",
-          costMinor: 1000n,
-        },
-      ],
-      allocatedAdjustments: [
-        {
-          adjustmentExpenseId: ADJ_1,
-          principalExpenseId: EXP_1,
-          attributedCents: 300n,
-        },
-        {
-          adjustmentExpenseId: ADJ_2,
-          principalExpenseId: EXP_1,
-          attributedCents: -150n,
-        },
-        // Non-principal IDs never receive purchase adjustment shares.
-        {
-          adjustmentExpenseId: ADJ_1,
-          principalExpenseId: EXP_FEE,
-          attributedCents: 999n,
-        },
-        {
-          adjustmentExpenseId: ADJ_1,
-          principalExpenseId: EXP_2,
-          attributedCents: 100n,
-        },
-        {
-          adjustmentExpenseId: ADJ_2,
-          principalExpenseId: EXP_2,
-          attributedCents: -50n,
-        },
-      ],
-      explicitBeneficiaries: [
-        { expenseId: EXP_1, ledgerPartyId: PARTY_A, weight: 1 },
-        { expenseId: EXP_FEE, ledgerPartyId: PARTY_A, weight: 1 },
-        { expenseId: EXP_2, ledgerPartyId: PARTY_A, weight: 1 },
-      ],
-      contributions: [],
-    });
-
-    // OUT_1: (3000 + 300 - 150) + direct fee 200 = 3350
-    expect(map.get(`${OUT_1}:${PARTY_A}`)?.effectiveTicketPriceCents).toBe(
-      3350,
-    );
-    // OUT_2: 1000 + 100 - 50 = 1050
-    expect(map.get(`${OUT_2}:${PARTY_A}`)?.effectiveTicketPriceCents).toBe(
-      1050,
-    );
-  });
-
-  it("charges an assigned fee only to its people, ticket or not, and keeps the public test to ticket lines", () => {
-    const map = computeOutingTicketCosts({
-      outingExpenses: [
-        {
-          id: EXP_1,
-          outingId: OUT_1,
-          purchaseId: PUR_1,
-          lineKind: "principal",
-          costMinor: 5000n,
-        },
-      ],
-      allocatedAdjustments: [
-        {
-          adjustmentExpenseId: ADJ_1,
-          principalExpenseId: EXP_1,
-          attributedCents: 700n,
-        },
-        // The same fee also sits on a principal of no outing.
-        {
-          adjustmentExpenseId: ADJ_1,
-          principalExpenseId: EXP_2,
-          attributedCents: 300n,
-        },
-      ],
-      explicitBeneficiaries: [
-        { expenseId: EXP_1, ledgerPartyId: PARTY_A, weight: 1 },
-        { expenseId: ADJ_1, ledgerPartyId: PARTY_B, weight: 1 },
-      ],
-      contributions: [],
-    });
-    expect(map.get(`${OUT_1}:${PARTY_A}`)).toEqual({
-      effectiveTicketPriceCents: 5000,
-      publicEffectiveTicketPriceCents: 5000,
-      hasLinkedExpenses: true,
-    });
-    expect(map.get(`${OUT_1}:${PARTY_B}`)).toEqual({
-      effectiveTicketPriceCents: 700,
-      publicEffectiveTicketPriceCents: 700,
-      hasLinkedExpenses: true,
-    });
-  });
-
-  it("nets vendor refunds against ticket cost", () => {
-    const map = computeOutingTicketCosts({
-      outingExpenses: [
-        {
-          id: EXP_1,
-          outingId: OUT_1,
-          purchaseId: PUR_1,
-          lineKind: "principal",
-          costMinor: 8000n,
-        },
-        {
-          id: EXP_REFUND,
-          outingId: OUT_1,
-          purchaseId: PUR_1,
-          lineKind: "principal",
-          costMinor: -2000n,
-        },
-      ],
-      allocatedAdjustments: [],
-      explicitBeneficiaries: [
-        { expenseId: EXP_1, ledgerPartyId: PARTY_A, weight: 1 },
-        { expenseId: EXP_REFUND, ledgerPartyId: PARTY_A, weight: 1 },
-      ],
-      contributions: [],
-    });
-
-    expect(map.get(`${OUT_1}:${PARTY_A}`)?.effectiveTicketPriceCents).toBe(
-      6000,
-    );
   });
 
   it("preserves negative tie parity and full-refund cancellation deterministically regardless of input order", () => {

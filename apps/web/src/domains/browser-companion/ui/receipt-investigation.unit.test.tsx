@@ -1,10 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterAll, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import {
-  ReceiptInvestigationDetailActions,
-  receiptInvestigationActions,
-} from "./receipt-investigation";
+import { ReceiptInvestigationDetailActions } from "./receipt-investigation";
 
 vi.hoisted(() => vi.resetModules());
 afterAll(() => vi.resetModules());
@@ -83,19 +80,6 @@ it.each([
     await waitFor(() => expect(navigate).toHaveBeenCalledOnce());
   },
 );
-
-it("registers actions for the shipment row and inspector and requests its link", () => {
-  const actions = receiptInvestigationActions("shipment");
-  expect(actions.map(({ verb }) => verb)).toEqual([
-    "findReceipt",
-    "findPurchase",
-    "investigateOnly",
-  ]);
-  for (const action of actions) {
-    expect(action.surfaces).toEqual(["row", "inspector"]);
-    expect(action.readFields).toContain("purchaseId");
-  }
-});
 
 const product = { id: "PRD-TEST2" };
 const first = { purchaseId: "PUR-TEST2", displayLabel: "First order" };

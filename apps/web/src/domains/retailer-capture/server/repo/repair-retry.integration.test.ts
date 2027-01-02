@@ -45,9 +45,20 @@ const NEVER = /^Chrome was away\. .* will not try again by itself/u;
 
 describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
   async function setupWorld() {
-    // Work defers purchases dated after the household day, even when UTC has rolled over.
-    const today = householdLocalDate();
     const q = getDb(ctx.db);
+    // Read Postgres's own clock so Node/DB skew never splits a household day.
+    const { rows: clockRows } = await q.execute<{ now_ms: string }>(
+      sql`SELECT (extract(epoch from now()) * 1000)::bigint::text AS now_ms`,
+    );
+    const dbNow = new Date(Number(clockRows[0]!.now_ms));
+    // Work defers purchases dated after the household day, even when UTC has rolled over.
+    const today = householdLocalDate(dbNow);
+    // Pin Runs near `dbNow`, clamped to the start of the current household day,
+    // so they stay recent at every hour (including 23:55 PT) without crossing into yesterday.
+    const baseMs = Math.max(
+      householdDateTime(today).getTime(),
+      dbNow.getTime() - 60_000,
+    );
     const party = await insert(ctx.db, "ledgerParty", {
       name: "Synthetic member",
       kind: "member",
@@ -117,11 +128,8 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
       clientKey?: string | null;
     }) => {
       sequence += 1;
-      // Counted from midnight, so that no Run falls on the day before.
-      const createdAt = new Date(
-        householdDateTime(today).getTime() + sequence * 1000,
-      );
-      const endedAt = new Date(createdAt.getTime() + 500);
+      const createdAt = new Date(baseMs + sequence * 10);
+      const endedAt = new Date(createdAt.getTime() + 5);
       const row = await insert(ctx.db, "run", {
         actorUserId: ctx.actor.userId,
         actorName: "Synthetic member",
@@ -404,17 +412,45 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
       sql`ANALYZE "Run", "BrowserAgentCommand", "RunOperation", "Purchase"`,
     );
 
-    const explainBuffers = (query: SQL) => explainSharedBuffers(w.q, query);
+    type PlanNode = {
+      "Relation Name"?: string;
+      "Actual Rows"?: number;
+      "Actual Loops"?: number;
+      Plans?: PlanNode[];
+    };
+    const sumRelationProbes = (node: PlanNode, relation: string): number =>
+      (node["Relation Name"] === relation
+        ? Math.max(node["Actual Loops"] ?? 1, node["Actual Rows"] ?? 0)
+        : 0) +
+      (node.Plans ?? []).reduce(
+        (total, child) => total + sumRelationProbes(child, relation),
+        0,
+      );
+    const explainCommandProbes = async (query: SQL) => {
+      const { rows } = await w.q.execute<{
+        "QUERY PLAN": [{ Plan: PlanNode }];
+      }>(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`);
+      const plan = rows[0]?.["QUERY PLAN"]?.[0]?.Plan;
+      if (!plan) throw new Error("Missing EXPLAIN plan");
+      return sumRelationProbes(plan, "BrowserAgentCommand");
+    };
 
-    const unscopedBuffers = await explainBuffers(
-      sql`SELECT waiting.reason FROM ${waitingForChrome} waiting WHERE waiting."lastRun" = ${targetRun.id}`,
-    );
-    const scopedBuffers = await explainBuffers(
-      sql`SELECT waiting.reason FROM ${waitingForChromeFor(targetOrder.id)} waiting WHERE waiting."lastRun" = ${targetRun.id}`,
-    );
+    const unscopedQuery = sql`SELECT waiting.reason FROM ${waitingForChrome} waiting WHERE waiting."lastRun" = ${targetRun.id}`;
+    const scopedQuery = sql`SELECT waiting.reason FROM ${waitingForChromeFor(targetOrder.id)} waiting WHERE waiting."lastRun" = ${targetRun.id}`;
+
+    const explainBuffers = (query: SQL) => explainSharedBuffers(w.q, query);
+    const unscopedBuffers = await explainBuffers(unscopedQuery);
+    const scopedBuffers = await explainBuffers(scopedQuery);
+    const unscopedCommandProbes = await explainCommandProbes(unscopedQuery);
+    const scopedCommandProbes = await explainCommandProbes(scopedQuery);
 
     expect(unscopedBuffers).toBeGreaterThan(0);
-    expect(unscopedBuffers).toBeGreaterThanOrEqual(scopedBuffers * 5);
+    // Scoped lookup filters by purchaseId before evaluating correlated
+    // BrowserAgentCommand subqueries, avoiding ~600 noise probes and cutting
+    // shared buffers without depending on a brittle 5x buffer ratio.
+    expect(unscopedCommandProbes).toBeGreaterThanOrEqual(600);
+    expect(scopedCommandProbes).toBeLessThan(20);
+    expect(unscopedBuffers).toBeGreaterThanOrEqual(scopedBuffers * 2);
 
     // Scoped lookup for a non-lost run still takes the fast path and keeps ORIGINAL.
     const okOrder = await w.makeOrder("SYNTH-PERF-OK");

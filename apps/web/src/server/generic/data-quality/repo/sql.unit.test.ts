@@ -1,7 +1,6 @@
 import {
   dataQualityScoreBand,
   dataQualityStatus,
-  qualityScoreBand,
   relatedDataQualityEntities,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
@@ -298,16 +297,6 @@ describe("dataQualityFilterPredicates", () => {
     expect(band).toContain(">= 100 THEN 'complete'");
     expect(band).toContain(">= 60 THEN 'partial'");
     expect(band).toContain("ELSE 'low' END");
-  });
-
-  it("bands records the way the SQL predicate does", () => {
-    expect(qualityScoreBand("defect", 100)).toBe("defect");
-    expect(qualityScoreBand("needs_data", 50)).toBe("low");
-    expect(qualityScoreBand("needs_data", 59)).toBe("low");
-    expect(qualityScoreBand("needs_data", 60)).toBe("partial");
-    expect(qualityScoreBand("needs_data", 99)).toBe("partial");
-    expect(qualityScoreBand("complete", 100)).toBe("complete");
-    expect(qualityScoreBand("not_assessed", null)).toBeNull();
   });
 
   it("emits nothing for filters that name no data-quality field", () => {

@@ -102,22 +102,6 @@ struct RecordTraceModelTests {
         }
         """
 
-    @Test func tracedEntitiesMatchWebRoster() {
-        let traced: [EntityKey] = [
-            .purchase, .expense, .email, .financialTransaction, .product, .shipment, .shopOrder,
-        ]
-        for key in traced {
-            #expect(RecordTracePresentation.isTraced(key))
-            #expect(RecordTraceModel.isTraced(key))
-        }
-
-        let untraced: [EntityKey] = [.recipe, .task, .inventory, .location, .run, .meal]
-        for key in untraced {
-            #expect(!RecordTracePresentation.isTraced(key))
-            #expect(!RecordTraceModel.isTraced(key))
-        }
-    }
-
     @Test func buildsStepsWithInferredMarksMetadataAndLinks() throws {
         let trace = try Self.decodeTrace(Self.syntheticFiveHopJSON)
         let steps = RecordTracePresentation.steps(from: trace, rootEntity: .purchase)

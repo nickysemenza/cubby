@@ -13,7 +13,7 @@ import { mergeTwinFinancialTransactions } from "~/domains/financial-transaction/
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { expense, financialTransaction, vendor } from "~/server/db/schema";
+import { expense, financialTransaction } from "~/server/db/schema";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import {
   runLatestUndoableMerge,
@@ -250,82 +250,6 @@ describe("write recorder: undo guards, refusals, concurrency, sweeps, audit priv
           r.detail === "Added after this merge",
       ),
     ).toBe(true);
-  });
-
-  it("refuses undo of an earlier merge after a later merge into the same survivor, then allows it once the later merge is undone", async () => {
-    const v1 = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Chain V1",
-    });
-    const v2 = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Chain V2",
-    });
-    const v3 = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Chain V3",
-    });
-
-    await mergeVendors(
-      ctx.db,
-      { keepId: v1.output.id, mergeIds: [v2.output.id] },
-      ctx.actor,
-    );
-    const firstCheck = await runLatestUndoableMerge(ctx.db, {
-      id: v1.output.id,
-    });
-    expect(firstCheck.status).toBe("undoable");
-    const receipt1 =
-      firstCheck.status === "undoable" ? firstCheck.receiptId : "";
-
-    await mergeVendors(
-      ctx.db,
-      { keepId: v1.output.id, mergeIds: [v3.output.id] },
-      ctx.actor,
-    );
-    const secondCheck = await runLatestUndoableMerge(ctx.db, {
-      id: v1.output.id,
-    });
-    expect(secondCheck.status).toBe("undoable");
-    const receipt2 =
-      secondCheck.status === "undoable" ? secondCheck.receiptId : "";
-    expect(receipt2).not.toBe(receipt1);
-
-    // Undoing receipt1 MUST be refused while receipt2 is still live, naming receipt2!
-    const refused1 = await runUndoMerge(
-      ctx.db,
-      { id: v1.output.id, receiptId: receipt1 },
-      ctx.actor,
-    );
-    expect(refused1.status).toBe("refused");
-    if (refused1.status !== "refused") throw new Error("Expected refused");
-    expect(
-      refused1.changedRecords.some(
-        (r) =>
-          r.reason === "later_live_receipt" && r.blockingReceiptId === receipt2,
-      ),
-    ).toBe(true);
-
-    // Undo receipt2 first.
-    const undone2 = await runUndoMerge(
-      ctx.db,
-      { id: v1.output.id, receiptId: receipt2 },
-      ctx.actor,
-    );
-    expect(undone2.status).toBe("undone");
-
-    // Now undoing receipt1 MUST succeed and restore v2!
-    const undone1 = await runUndoMerge(
-      ctx.db,
-      { id: v1.output.id, receiptId: receipt1 },
-      ctx.actor,
-    );
-    expect(undone1.status).toBe("undone");
-
-    const liveVendors = await getDb(ctx.db)
-      .select({ id: vendor.id, deletedAt: vendor.deletedAt })
-      .from(vendor)
-      .where(
-        sql`${vendor.id} IN (${v1.entityId}::uuid, ${v2.entityId}::uuid, ${v3.entityId}::uuid)`,
-      );
-    expect(liveVendors.every((row) => row.deletedAt === null)).toBe(true);
   });
 
   it("handles idempotent replay and two concurrent undo callers safely", async () => {

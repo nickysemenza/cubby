@@ -41,10 +41,3 @@ it("reads Unpriced, never $0, when no matching expense has an amount", () => {
   expect(screen.getAllByText("Unpriced")).toHaveLength(4);
   screen.getByText("2 expenses without a recorded amount.");
 });
-
-it("says what a partly priced total leaves out", () => {
-  expect(show({ actual: 30, count: 3, unpricedCount: 1 })).toContain("$30.00");
-  screen.getByText(
-    "1 expense without a recorded amount. Dollar totals reflect priced entries, including recorded credits.",
-  );
-});

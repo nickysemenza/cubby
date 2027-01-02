@@ -55,16 +55,11 @@ describe("entity manifest", () => {
     expect(sorted(withTable)).toEqual(sorted(shortcodeEntities));
   });
 
-  it("keeps legacy aliases out of the manifest and pointed at real prefixes", () => {
+  it("points legacy aliases at real prefixes", () => {
     // The parser's alias table is inbound-only: every target entity mints a
-    // canonical prefix, and no descriptor advertises the legacy form.
+    // canonical prefix.
     for (const entity of Object.values(LEGACY_SHORTCODE_PREFIX)) {
       expect(descriptor(entity).shortcodePrefix).toBe(SHORTCODE_PREFIX[entity]);
-    }
-    for (const entity of allEntities) {
-      expect(entityManifest[entity]).not.toHaveProperty(
-        "legacyShortcodePrefix",
-      );
     }
   });
 

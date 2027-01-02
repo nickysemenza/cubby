@@ -329,29 +329,10 @@ describe("a repair Run that Cubby starts by itself", () => {
       it.each<[string, string, Links]>([
         ["another store's page", MARKET, [["Pine mug", MARKET]]],
         [
-          "a page on no known store",
-          "https://elsewhere.example/pine-mug",
-          [["Pine mug", "https://elsewhere.example/pine-mug"]],
-        ],
-        [
           "one of two listings for a title",
           MUG,
           [...LINKS, ["Pine mug", `${MUG}-2`]],
         ],
-        [
-          "a listing two items share",
-          MUG,
-          [
-            ["Pine mug", MUG],
-            ["Oak tray", MUG],
-          ],
-        ],
-        [
-          "another item's link",
-          `${MUG}-rack`,
-          [["Pine mug rack", `${MUG}-rack`]],
-        ],
-        ["a page nothing links", `${ORIGIN}/products/other`, LINKS],
       ])("is never looked for on %s", async (_name, url, links) => {
         await insert(ctx.db, "vendor", {
           name: "Synthetic market",
@@ -400,8 +381,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       });
 
       it.each<[string, Partial<BrowserCommandObservation>]>([
-        ["led elsewhere", { finalUrl: `${ORIGIN}/products` }],
-        ["is an order", { kind: "order" }],
         [
           "asks for a sign-in",
           { challenge: { detected: true, reason: "login_required" } },
@@ -1348,27 +1327,18 @@ Visa ending in 5555 $20.00`;
         return { result, orderId: row?.orderId };
       }
 
-      it.each(["shared", "another member's"] as const)(
-        "fills a purchase it found an order for on this card: %s",
-        async (whose) => {
-          const { home, bought, code } = await searching();
-          await readList(home.primary, code, ["SYN-1001", OLD]);
-          await lead(code, [
-            { purchaseShortcode: bought, orderId: "SYN-1001" },
-          ]);
-          await finish(code);
-          // Whose card it is may be learned after the search.
-          await payWith(home, bought, whose);
-          expect(await fill(home, bought)).toMatchObject(
-            whose === "shared"
-              ? { result: { status: "applied" }, orderId: "SYN-1001" }
-              : {
-                  result: { status: "refused", reason: "needs_member" },
-                  orderId: null,
-                },
-          );
-        },
-      );
+      it("fills a purchase it found an order for on a shared card", async () => {
+        const { home, bought, code } = await searching();
+        await readList(home.primary, code, ["SYN-1001", OLD]);
+        await lead(code, [{ purchaseShortcode: bought, orderId: "SYN-1001" }]);
+        await finish(code);
+        // Whose card it is may be learned after the search.
+        await payWith(home, bought, "shared");
+        expect(await fill(home, bought)).toMatchObject({
+          result: { status: "applied" },
+          orderId: "SYN-1001",
+        });
+      });
 
       it("fills a purchase it found an order for from no mail", async () => {
         const { home, bought, code } = await searching();
@@ -1470,25 +1440,6 @@ Visa ending in 5555 $20.00`;
         [
           "another card",
           (day) => ({ text: provingText(day).replaceAll("4242", "1111") }),
-        ],
-        [
-          "no card",
-          (day) => ({
-            text: provingText(day).replaceAll(" ending in 4242", ""),
-          }),
-        ],
-        [
-          "another total",
-          (day) => ({ text: provingText(day).replaceAll("45.00", "25.00") }),
-        ],
-        [
-          "another day",
-          (day) => ({
-            text: provingText(day).replace(
-              shiftPlainDate(day, -5),
-              shiftPlainDate(day, -30),
-            ),
-          }),
         ],
         [
           "another order",

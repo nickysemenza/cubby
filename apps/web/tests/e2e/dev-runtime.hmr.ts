@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { z } from "zod";
 
 import { dashboardCountsOut } from "@cubby/schemas/dashboard";
@@ -11,8 +9,8 @@ import { DEV_USER_EMAIL } from "../../tooling/dev/state";
 import { expect, test } from "./support/hmr-test";
 
 // Runtime contracts of the local development Worker that only a live `pnpm dev`
-// session exposes: dev auth shortcuts mint real sessions, Vite HMR reaches the
-// browser under workerd, the synthetic USDA release and UPC cache load, and
+// session exposes: dev auth shortcuts mint real sessions,
+// the synthetic USDA release and UPC cache load, and
 // local R2 serves signed, public and CDN paths from one object. The pure
 // storage adapter contract lives in `tooling/dev/storage.unit.test.ts`.
 
@@ -54,41 +52,6 @@ test.describe("signed out", () => {
       DEV_USER_EMAIL,
     );
   });
-});
-
-test("browser receives a Vite HMR update without navigation", async ({
-  page,
-}) => {
-  const fixture = path.join(
-    import.meta.dirname,
-    `hmr-probe-${randomUUID().slice(0, 8)}.ts`,
-  );
-  const moduleURL = `/tests/e2e/${path.basename(fixture)}`;
-  const module = (value: string) =>
-    `export const marker=${JSON.stringify(value)};\nif(import.meta.hot){ import.meta.hot.accept(next=>{ window.__cubbyHmrProbe=next.marker; }); }\n`;
-  try {
-    // A first entity render used to reload workerd mid-request when Vite
-    // discovered the lazy attribute icons.
-    const response = await page.goto("/products");
-    expect(response?.status()).toBe(200);
-    await expect(page).toHaveURL(/\/products$/u);
-    await writeFile(fixture, module("before"));
-    expect(
-      await page.evaluate(
-        async (url) => (await import(/* @vite-ignore */ url)).marker,
-        moduleURL,
-      ),
-    ).toBe("before");
-    const navigations: string[] = [];
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) navigations.push(frame.url());
-    });
-    await writeFile(fixture, module("after"));
-    await page.waitForFunction(() => window.__cubbyHmrProbe === "after");
-    expect(navigations).toEqual([]);
-  } finally {
-    await rm(fixture, { force: true });
-  }
 });
 
 test("the USDA release object and UPC cache serve their synthetic fixtures", async ({

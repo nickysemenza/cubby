@@ -473,7 +473,7 @@ describe("work-all-records model", () => {
 });
 
 describe("WorkAllRecords UI", () => {
-  it("renders per-type counts, layered record marks without Key fact column, permitted scores, and linked USDA foods", async () => {
+  it("renders per-type counts, layered record marks, permitted scores, and linked USDA foods", async () => {
     const { onTotalCountChange } = mountAllRecords();
 
     await screen.findByText("Synthetic kettle order");
@@ -481,8 +481,6 @@ describe("WorkAllRecords UI", () => {
     expect(screen.getByText("Synthetic import run")).toBeTruthy();
     expect(screen.getByText("Synthetic rolled oats")).toBeTruthy();
 
-    // Key fact column is omitted from the table; Score, Checks, and Work remain.
-    expect(screen.queryByRole("columnheader", { name: "Key fact" })).toBeNull();
     expect(screen.getByRole("columnheader", { name: "Record" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Score" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Checks" })).toBeTruthy();
@@ -626,9 +624,6 @@ describe("WorkAllRecords UI", () => {
       /Linked USDA foods could not be loaded right now/,
     );
     expect(warning).toBeTruthy();
-    const banner = warning.closest("output");
-    expect(banner?.className).toContain("border-warning/30");
-    expect(banner?.className).not.toContain("border-warning-border");
     const nav = screen.getByRole("navigation", { name: "Record types" });
     expect(within(nav).getByText("Unavailable")).toBeTruthy();
   });

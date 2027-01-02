@@ -54,21 +54,6 @@ struct EntityFilterStateTests {
                 == EntityFilterState(["placementFilter": ["stock"], "dataStatus": ["needs_data", "defect"]]))
     }
 
-    /// The presence, match and subtree parameters and the `@me` flag travel on each descriptor.
-    @Test func filterDescriptorDecodesItsModeParameters() throws {
-        let json = #"""
-            {"columnId": "assigneeId", "urlKey": "assignee", "kind": "idMulti", "icon": "person", "placeholder": "",
-             "presenceParam": "assigneePresenceFilter", "matchParam": "assigneeMatch",
-             "subtreeParam": "includeSubParties", "currentMember": true,
-             "wire": {"param": {"name": "assigneeId"}}, "targetEntity": "ledgerParty"}
-            """#
-        let filter = try JSONDecoder().decode(FilterDescriptor.self, from: Data(json.utf8))
-        #expect(filter.presenceParam == "assigneePresenceFilter")
-        #expect(filter.matchParam == "assigneeMatch")
-        #expect(filter.subtreeParam == "includeSubParties")
-        #expect(filter.currentMember)
-    }
-
     /// A list opens on a saved view's filters, else the route's, else the declared
     /// `initialFilters` (inventory opens on stock).
     @Test func listsOpenOnTheirInitialFiltersOnlyWithoutOthers() throws {

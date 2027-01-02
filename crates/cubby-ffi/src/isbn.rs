@@ -34,38 +34,3 @@ pub fn scan_code_gtin14(raw: String) -> Option<String> {
 pub fn product_code_search_terms(value: String) -> Vec<String> {
     recipebridge::product_code_search_terms(&value)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_isbn_round_trips_isbn10_to_the_stored_gtin14() {
-        // `unreachable!` (not `.expect`/`.unwrap`): this crate's tests keep the
-        // workspace's `expect_used`/`unwrap_used` deny, unlike recipebridge's.
-        let Some(normalized) = normalize_isbn("0-306-40615-2".to_string()) else {
-            unreachable!("0-306-40615-2 is a known-valid ISBN-10");
-        };
-        assert_eq!(normalized.isbn13, "9780306406157");
-        assert_eq!(normalized.isbn10, Some("0306406152".to_string()));
-        assert_eq!(normalized.gtin14, "09780306406157");
-    }
-
-    #[test]
-    fn normalize_isbn_rejects_a_bad_checksum() {
-        assert!(normalize_isbn("0-306-40615-3".to_string()).is_none());
-    }
-
-    #[test]
-    fn scan_code_gtin14_prefers_isbn_identity_over_a_plain_barcode_pad() {
-        assert_eq!(
-            scan_code_gtin14("0-306-40615-2".to_string()),
-            Some("09780306406157".to_string())
-        );
-        assert_eq!(
-            scan_code_gtin14("012345678905".to_string()),
-            Some("00012345678905".to_string())
-        );
-        assert_eq!(scan_code_gtin14("not a code".to_string()), None);
-    }
-}

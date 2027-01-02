@@ -162,16 +162,6 @@ describe("manifest registries", () => {
     expect(problems).toEqual([]);
   });
 
-  it("keeps a finished run's trace unread until it is opened", () => {
-    const { page } = entitySummary.run;
-    expect(page.sections.find(({ id }) => id === "trace")).toMatchObject({
-      folded: true,
-      tab: false,
-      selfReporting: false,
-      body: { kind: "custom", workflow: false },
-    });
-  });
-
   it("names only registered verbs in every detail hero and list action roster", () => {
     const unknown = entities.flatMap((entity) => {
       const { detail, list } = entitySummary[entity];

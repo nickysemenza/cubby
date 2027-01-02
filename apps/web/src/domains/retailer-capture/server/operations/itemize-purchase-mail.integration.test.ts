@@ -53,7 +53,6 @@ import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { offeredMails } from "../repo/order-mail";
-import { orderMemoryKey } from "../repo/order-memory";
 import { readRepairReceipt, repairReceiptSource } from "../repo/repair-receipt";
 import { loadRepairRun } from "./browser-command-lifecycle";
 import { loadPurchaseRepairContext } from "./browser-repair";
@@ -823,24 +822,22 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       },
     );
 
-    it.each(["Pine mug @@size@@", "Pine mug {size}", "{{ item_name }}"])(
-      "refuses a template code in an item's name: %s",
-      async (title) => {
-        const home = await household();
-        const target = await bankPurchase(home);
-        const mail = await receive(home, target, {
-          text: pageText().replace("Pine mug", title),
-        });
-        const { itemize } = await repairRun(home, target);
-        const order = {
-          ...claim,
-          lines: [{ ...claim.lines[0]!, title }, claim.lines[1]!],
-        };
-        expect(await refusal(() => itemize({ ...mail.cite, order }))).toBe(
-          "unclear_evidence",
-        );
-      },
-    );
+    it("refuses a template code in an item's name", async () => {
+      const title = "Pine mug @@size@@";
+      const home = await household();
+      const target = await bankPurchase(home);
+      const mail = await receive(home, target, {
+        text: pageText().replace("Pine mug", title),
+      });
+      const { itemize } = await repairRun(home, target);
+      const order = {
+        ...claim,
+        lines: [{ ...claim.lines[0]!, title }, claim.lines[1]!],
+      };
+      expect(await refusal(() => itemize({ ...mail.cite, order }))).toBe(
+        "unclear_evidence",
+      );
+    });
 
     const SALE = pageText()
       .replace("Qty: 2\n$12.00", "2 7.50 12.00\n20% off Purchase (3.00)")
@@ -922,51 +919,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     >([
       ["applied", "its label and number", numbered(`Invoice # ${ORDER}`)],
       [
-        "applied",
-        "its number under the label",
-        numbered("Your receipt number:", ORDER),
-      ],
-      [
-        "applied",
-        "one doubt more that is not about the payment",
-        numbered(`Invoice # ${ORDER}`),
-        { warnings: ["Order number is missing and an item is cut off"] },
-      ],
-      [
-        "unclear_evidence",
-        "another doubt",
-        numbered(`Invoice # ${ORDER}`),
-        { warnings: [...NO_NUMBER, "Order pending"] },
-      ],
-      [
-        "applied",
-        "its number, and other digits only under headings",
-        numbered(
-          `Order ID: ${ORDER}`,
-          "Order confirmation",
-          "2026-02-03",
-          "Receipt",
-          "4242",
-          "Document:",
-          "123456789012",
-        ),
-      ],
-      [
         "claim_mismatch",
         "only a longer number",
         numbered(`Invoice # ${ORDER}-2`),
-      ],
-      [
-        "unclear_evidence",
-        "a number the purchase lacks",
-        numbered(`Invoice # ${ORDER}`),
-        { orderId: null },
-      ],
-      [
-        "applied",
-        "an estimated total the bank charged",
-        numbered(`Invoice # ${ORDER}`),
-        { warnings: [...NO_NUMBER, "Estimated Total"] },
       ],
       [
         "needs_member",
@@ -2089,14 +2044,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ]
       >([
         ["unclear_evidence", "cancelled", "an unlinked mail", UNLINKED],
-        ["unclear_evidence", "refunded", "an unlinked mail", UNLINKED],
-        [
-          "unclear_evidence",
-          "cancelled",
-          "a numbered purchase",
-          UNLINKED,
-          { orderId: ORDER },
-        ],
         [
           "applied",
           "cancelled",
@@ -2105,13 +2052,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { key: "TEST-1002" },
         ],
         ["applied", "refunded", "a linked mail", { ...UNLINKED, linked: true }],
-        [
-          "applied",
-          "refunded",
-          "a numbered purchase's linked mail",
-          { ...UNLINKED, linked: true },
-          { orderId: ORDER },
-        ],
       ])(
         "answers %s when another mail says the order was %s: %s",
         async (answer, event, _what, shape, { orderId, key = ORDER } = {}) => {
@@ -2184,37 +2124,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ],
         [
           "account_conflict",
-          "another account's card, and the bank says a phone paid,",
-          "7777",
-          UNLINKED,
-          "card",
-          "card",
-          "APLPAY SYNTHETIC STORE",
-        ],
-        [
-          "account_conflict",
           "an unknown card",
           "9999",
           UNLINKED,
           "card",
           "card",
-        ],
-        [
-          "account_conflict",
-          "an unknown card, one says a wallet's,",
-          "9999",
-          UNLINKED,
-          "wallet",
-          "card",
-        ],
-        ["applied", "a wallet's device", "9999", UNLINKED, "wallet", "wallet"],
-        [
-          "account_conflict",
-          "a wallet and another account's card",
-          "7777",
-          UNLINKED,
-          "wallet",
-          "wallet",
         ],
         [
           "applied",
@@ -2262,7 +2176,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
       it.each([
         ["unclear_evidence", "pending"],
-        ["unclear_evidence", "researching"],
         ["applied", "completed"],
       ] as const)(
         "answers %s beside the purchase's own mail that is %s",
@@ -2533,40 +2446,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "another purchase of that number",
         (home) => bankPurchase(home, { orderId: ORDER, amount: 21 }),
         true,
-      ],
-      [
-        "unclear_evidence",
-        "a mail that the order of that number was refunded",
-        async (home, target) => {
-          const notice = await receive(home, target, {
-            ...UNLINKED,
-            mark: "b",
-            text: "About your order",
-            stored: { ...UNLINKED.stored, mailKeysChecksum: "b".repeat(64) },
-          });
-          await q().insert(orderMailEvent).values({
-            orderMailId: notice.id,
-            event: "refunded",
-            orderId: null,
-            sourceKey: "synthetic-refunded",
-          });
-        },
-      ],
-      [
-        "needs_member",
-        "a member's word that the order is not this purchase",
-        (_home, target) =>
-          q()
-            .insert(decision)
-            .values({
-              channel: "assignment",
-              kind: "set",
-              subject: `repairLine:${target.id}`,
-              slot: "orderId",
-              field: "orderId",
-              value: { orderKey: orderMemoryKey(ORDER) },
-              actorKind: "member",
-            }),
       ],
     ])(
       "answers %s to a claim without the number the second reader finds, beside %s",

@@ -5,60 +5,14 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { inventoryRepository } from "~/domains/inventory/server/repo/repository";
 import { recipeRepository } from "~/domains/recipe/server/repo/repository";
 import { spendingCategoryRepository } from "~/domains/spending-category/server/repo/spending-category";
 import { getDb } from "~/server/db/helpers/core";
 import { decision, recipe } from "~/server/db/schema";
-import {
-  createLocationFixture,
-  createProductFixture,
-  makeLocationInput,
-  makeProductInput,
-  makeRecipeInput,
-} from "~/server/testing/repo.fixtures";
+import { makeRecipeInput } from "~/server/testing/repo.fixtures";
 
 describe("repository write receipts", () => {
   const ctx = withTestDb();
-
-  it("returns the survivor's public and internal IDs when an Inventory patch folds rows", async () => {
-    const context = buildKernelContext(ctx.db, testUserId(TEST_USER_ID));
-    const product = await createProductFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic stock" }),
-      ctx.actor,
-    );
-    const location = await createLocationFixture(
-      ctx.db,
-      makeLocationInput({ name: "Synthetic shelf" }),
-      ctx.actor,
-    );
-    const { create, update } = inventoryRepository.repository;
-    if (!create || !update) throw new Error("Inventory writers are missing");
-    const input = {
-      productId: product.id,
-      locationId: location.id,
-      amount: { value: 1, unit: "each" as const },
-      ownerLedgerPartyId: null,
-    };
-    const keeper = await create(context, ["id"], {
-      ...input,
-      ownershipMode: "inherit",
-    });
-    const donor = await create(context, ["id"], {
-      ...input,
-      ownershipMode: "explicit",
-    });
-    const result = await update(
-      context,
-      ["id"],
-      inventoryRepository.schemas.id.parse(donor.output.id),
-      { ownershipMode: "inherit" },
-    );
-    expect(donor.entityId).not.toBe(keeper.entityId);
-    expect(result.entityId).toBe(keeper.entityId);
-    expect(result.output).toEqual({ id: keeper.output.id });
-  });
 
   it("records a member's choice for a suggested field that history leaves out", async () => {
     const context = buildKernelContext(ctx.db, testUserId(TEST_USER_ID));

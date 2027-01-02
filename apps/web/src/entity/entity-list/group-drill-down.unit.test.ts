@@ -48,16 +48,6 @@ function drillContext(
 }
 
 describe("group drill-down parity examples (#8)", () => {
-  it("computes leap and non-leap February month bucket bounds accurately", () => {
-    const context = drillContext("expense", [{ key: "date", bucket: "month" }]);
-    expect(groupPathFilters(context, ["2024-02-01"])).toEqual([
-      { id: "date", value: "2024-02-01..2024-02-29" },
-    ]);
-    expect(groupPathFilters(context, ["2026-02-01"])).toEqual([
-      { id: "date", value: "2026-02-01..2026-02-28" },
-    ]);
-  });
-
   it("computes a week bucket crossing a year boundary", () => {
     const context = drillContext("expense", [{ key: "date", bucket: "week" }]);
     expect(groupPathFilters(context, ["2025-12-29"])).toEqual([

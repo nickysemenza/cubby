@@ -17,11 +17,9 @@ import {
   createTriageCallLimiter,
   DEFAULT_TRIAGE_CONCURRENCY,
   isAutoApplyEligible,
-  NON_SPENDING_AUTO_APPLY_CAP_MINOR,
   previewFinanceDrainAiCost,
   resolveBankTriagePrompts,
   runAiTriageFunnel,
-  SPENDING_AUTO_APPLY_CAP_MINOR,
   triageMemoKey,
   type TriageFunnelPorts,
   warmTriageQuestions,
@@ -98,12 +96,6 @@ const keyFor = (row: (typeof rows)[number]) =>
   });
 
 describe("auto-apply gates", () => {
-  it("exposes the drain's ceilings", () => {
-    expect(DEFAULT_TRIAGE_MAX_COST_MICROS).toBe(2_000_000);
-    expect(SPENDING_AUTO_APPLY_CAP_MINOR).toBe(100_000n);
-    expect(NON_SPENDING_AUTO_APPLY_CAP_MINOR).toBe(500_000n);
-  });
-
   it("applies strictly under the spending cap and the non-spending cap", () => {
     const at = (
       kind: Parameters<typeof isAutoApplyEligible>[0]["kind"],

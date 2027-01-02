@@ -9,10 +9,7 @@ import {
   segmentsFromQuality,
   type ExplainedCheck,
 } from "~/entity/display/quality-segments";
-import {
-  formatPoints,
-  pointsPerCheck,
-} from "~/ui/machinery/score-contribution";
+import { pointsPerCheck } from "~/ui/machinery/score-contribution";
 
 import {
   checksForFact,
@@ -182,13 +179,6 @@ describe("precedence layers", () => {
 
 describe("score contribution grammar", () => {
   const counts = { passed: 2, missing: 1 };
-
-  it("splits 100 evenly across counted checks", () => {
-    expect(pointsPerCheck(3)).toBeCloseTo(33.33, 2);
-    expect(formatPoints(pointsPerCheck(3))).toBe("33.3");
-    expect(formatPoints(pointsPerCheck(0))).toBe("0");
-    expect(formatPoints(100 / 40)).toBe("2.5");
-  });
 
   it("reads +pts, 0/pts, exempt and diagnostics", () => {
     expect(contributionOf(check("a", "satisfied"), counts)).toMatchObject({

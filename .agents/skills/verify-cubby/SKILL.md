@@ -136,10 +136,6 @@ Every proof must meet four rules:
 
 Report any skipped or unreachable entry point with its attempted command and unmet precondition. Never mark a skipped path verified through a different route.
 
-## Trusted local proof
-
-For same-repo PRs (and pushes/rebases), verify clean `HEAD` with `scripts` and relevant tests, then post `cubby/local-proof` per [ADR 0037](../../../docs/adr/0037-vite-task.md#trusted-local-proof).
-
 ## Cleanup
 
 Tear down only what this verification run created. Never kill processes by generic name.

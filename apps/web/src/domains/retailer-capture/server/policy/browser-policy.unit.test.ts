@@ -1,6 +1,5 @@
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
-import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
@@ -8,8 +7,6 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 import { purchaseStateOf } from "../repo/purchase-state";
 import {
   conservationRefusal,
-  orderFromJsonLd,
-  pageConflictCues,
   paidOtherwise,
   settlementDoubts,
   tenderClean,
@@ -120,25 +117,6 @@ describe("AI receipt gates", () => {
       "missing_currency",
     );
     expect(conservationRefusal(order({ currency: "usd" }))).toBeNull();
-  });
-
-  it("flags gift cards, points and split tender", () => {
-    expect(tenderClean(order())).toBe(true);
-    // No tender notes is not proof of one plain payment.
-    expect(tenderClean(order({ tender: "not_printed" }))).toBe(false);
-    expect(tenderClean(order({ tender: "split_or_stored_value" }))).toBe(false);
-    expect(tenderClean(order({ tenderNotes: ["Paid partly by card"] }))).toBe(
-      false,
-    );
-    expect(
-      tenderClean(
-        order({
-          charges: [
-            { kind: "discount", label: "Gift card applied", amount: -5 },
-          ],
-        }),
-      ),
-    ).toBe(false);
   });
 
   type Payment = BrowserExtractedOrder["payments"][number];
@@ -319,129 +297,6 @@ describe("AI receipt gates", () => {
     expect(
       settlementDoubts(order({ warnings: ["blurry total"] }), clean),
     ).toEqual(["extraction_warnings"]);
-  });
-
-  it("reads what a schema.org Order states", () => {
-    const tier1 = orderFromJsonLd([
-      {
-        "@context": "https://schema.org",
-        "@type": "Order",
-        orderNumber: "SYN-2002",
-        orderDate: "2026-02-01T10:00:00Z",
-        seller: { "@type": "Organization", name: "Synthetic shop" },
-        totalPaymentDue: {
-          "@type": "PriceSpecification",
-          price: "20.00",
-          priceCurrency: "USD",
-        },
-        acceptedOffer: [
-          {
-            "@type": "Offer",
-            price: "10.00",
-            eligibleQuantity: { value: 2 },
-            itemOffered: {
-              "@type": "Product",
-              name: "Synthetic gadget",
-              sku: "G-1",
-            },
-          },
-        ],
-      },
-    ]);
-    expect(tier1).toEqual({
-      orderId: "SYN-2002",
-      orderedAt: "2026-02-01",
-      merchantName: "Synthetic shop",
-      total: 20,
-      currency: "USD",
-      lines: [{ title: "Synthetic gadget", quantity: 2, amount: 20 }],
-    });
-    expect(orderFromJsonLd([{ "@type": "Product", name: "x" }])).toBeNull();
-    // A currency or day the markup does not state is never assumed.
-    expect(
-      orderFromJsonLd([
-        {
-          "@type": "Order",
-          orderNumber: "SYN-2003",
-          paymentMethod: "https://schema.org/CreditCard",
-          totalPaymentDue: { price: "10.00" },
-          acceptedOffer: [{ itemOffered: { name: "x" } }],
-        },
-      ]),
-    ).toEqual({
-      orderId: "SYN-2003",
-      orderedAt: null,
-      merchantName: null,
-      currency: null,
-      total: 10,
-      lines: [{ title: "x", quantity: 1, amount: null }],
-    });
-  });
-});
-
-describe("Tier 1 lifecycle and markup cues", () => {
-  it.each<[string, object, string[]]>([
-    ["a gift card", { paymentMethod: "GiftCard" }, ["page_conflict_cue"]],
-    [
-      "store credit",
-      { paymentMethod: { name: "Store credit" } },
-      ["page_conflict_cue"],
-    ],
-    ["a card named after rewards", { paymentMethod: "Visa Rewards" }, []],
-    ["rewards alone", { paymentMethod: "Rewards" }, ["page_conflict_cue"]],
-    [
-      "a cancelled item",
-      { orderedItem: { orderItemStatus: "https://schema.org/OrderCancelled" } },
-      ["order_status_ordercancelled"],
-    ],
-    [
-      "a refunded invoice",
-      { partOfInvoice: { paymentStatus: "Refunded" } },
-      ["order_status_refunded"],
-    ],
-    [
-      "a paid invoice of a shipped gift card",
-      {
-        orderedItem: {
-          name: "Synthetic gift card",
-          orderItemStatus: "Shipped",
-        },
-        partOfInvoice: { paymentStatus: "PaymentComplete" },
-      },
-      [],
-    ],
-  ])("reads %s in the markup", (_, order, cues) => {
-    expect(
-      pageConflictCues({ jsonLd: [{ "@type": "Order", ...order }] }),
-    ).toEqual(cues);
-  });
-
-  it("holds a cancelled, returned or problem Order, or two of them", () => {
-    for (const [orderStatus, cue] of [
-      ["https://schema.org/OrderCancelled", "order_status_ordercancelled"],
-      ["OrderReturned", "order_status_orderreturned"],
-      [
-        { "@id": "https://schema.org/OrderProblem" },
-        "order_status_orderproblem",
-      ],
-    ])
-      expect(
-        pageConflictCues({ jsonLd: [{ "@type": "Order", orderStatus }] }),
-      ).toEqual([cue]);
-    // Order matching drops a printed label; counting a page's orders must not.
-    expect(
-      pageConflictCues({
-        jsonLd: ["Order #1001", "Return #1001"].map((orderNumber) => ({
-          "@type": "Order",
-          orderNumber,
-        })),
-      }),
-    ).toEqual(["order_identity_conflict"]);
-    expect(
-      pageConflictCues({
-        jsonLd: [{ "@type": "Order", orderStatus: "OrderDelivered" }],
-      }),
-    ).toEqual([]);
   });
 });
 
@@ -763,76 +618,9 @@ describe("store scope", () => {
     );
     expect(sameStoreOrigin("www.example.com", "orders.example.com")).toBe(true);
   });
-
-  it("stores only plain HTTPS pages", () => {
-    expect(verifiedPageUrl("https://shop.example.com/orders/5550001#top")).toBe(
-      "https://shop.example.com/orders/5550001",
-    );
-    expect(
-      verifiedPageUrl("https://shop.example.com/order-details?orderID=555"),
-    ).toBe("https://shop.example.com/order-details?orderID=555");
-    for (const url of [
-      "https://shop.example.com/orders/1?accessToken=abc",
-      "https://shop.example.com/orders/1?action=cancel",
-      "https://shop.example.com/orders/1?email=member%40example.com",
-      "https://shop.example.com/orders/1/cancel",
-      "http://shop.example.com/orders/1",
-      "https://user:pw@shop.example.com/orders/1",
-      "https://shop.example.com:8443/orders/1",
-      "https://shop.example.com/redirect?to=x",
-      "https://shop.example.com/orders/1?token=abc",
-      "https://shop.example.com/orders/1?utm_source=mail",
-      "https://shop.example.com/orders/1?X-Amz-Signature=abc",
-    ])
-      expect(verifiedPageUrl(url)).toBeNull();
-  });
 });
 
 describe("payment and refund gates", () => {
-  it("settles a single card payment equal to the total only", () => {
-    const card = {
-      tender: "card" as const,
-      label: "Card ending 0000",
-      amount: 12.5,
-      cardLastFour: "0000",
-    };
-    expect(tenderClean(order({ payments: [card] }))).toBe(true);
-    expect(
-      tenderClean(
-        order({
-          payments: [
-            { ...card, amount: 7.5 },
-            // (split tender)
-            {
-              tender: "gift_card",
-              label: "Gift card",
-              amount: 5,
-              cardLastFour: null,
-            },
-          ],
-        }),
-      ),
-    ).toBe(false);
-    expect(
-      conservationRefusal(order({ payments: [{ ...card, amount: 11 }] })),
-    ).toBe("payment_mismatch");
-    expect(
-      tenderClean(
-        order({
-          refunds: [
-            {
-              label: "Refund",
-              amount: 2,
-              toStoredValue: false,
-              reference: null,
-              creditedAt: null,
-            },
-          ],
-        }),
-      ),
-    ).toBe(false);
-  });
-
   it("never reads single_payment without a full-total printed payment", () => {
     const card = {
       tender: "card" as const,

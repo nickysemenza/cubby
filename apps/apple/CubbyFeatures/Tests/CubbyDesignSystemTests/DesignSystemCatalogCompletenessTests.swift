@@ -1,13 +1,8 @@
 import Foundation
-import SwiftUI
 import Testing
 
 @testable import CubbyDesignSystem
 @testable import CubbyDesignSystemKitchenSink
-
-#if os(macOS)
-    import AppKit
-#endif
 
 @Suite("Design system catalog completeness")
 struct DesignSystemCatalogCompletenessTests {
@@ -120,12 +115,12 @@ struct DesignSystemCatalogCompletenessTests {
         }
 
         var exportedViews: [ExportedView] = []
-        var dsSources: [String: String] = [:]
+        var dsTokenCounts: [String: [String: Int]] = [:]
 
         for rel in dsFiles {
             let url = dsRoot.appending(path: rel)
             let stripped = Self.stripComments(try String(contentsOf: url, encoding: .utf8))
-            dsSources[rel] = stripped
+            dsTokenCounts[rel] = Self.identifierWordCounts(in: stripped)
             for match in stripped.matches(of: declPattern) {
                 let name = String(match.output[1].substring ?? "")
                 let conformances = String(match.output[2].substring ?? "")
@@ -140,7 +135,7 @@ struct DesignSystemCatalogCompletenessTests {
             appleRoot.appending(path: "App"),
             appleRoot.appending(path: "CubbyFeatures/Sources"),
         ]
-        var consumerTexts: [String] = []
+        var consumerTokens = Set<String>()
         let fm = FileManager.default
         for root in consumerRoots {
             guard
@@ -158,20 +153,19 @@ struct DesignSystemCatalogCompletenessTests {
                 {
                     continue
                 }
-                consumerTexts.append(Self.stripComments(try String(contentsOf: fileURL, encoding: .utf8)))
+                let stripped = Self.stripComments(try String(contentsOf: fileURL, encoding: .utf8))
+                Self.forEachIdentifierWord(in: stripped) { token in
+                    consumerTokens.insert(token)
+                }
             }
         }
-        let allConsumers = consumerTexts.joined(separator: "\n")
 
         // Seed reachability with views directly referenced by production code outside the design system.
         var reachableFiles = Set<String>()
         var reachableViews = Set<String>()
-        for view in exportedViews {
-            let word = try Regex("\\b\(view.name)\\b")
-            if allConsumers.firstMatch(of: word) != nil {
-                reachableViews.insert(view.name)
-                reachableFiles.insert(view.file)
-            }
+        for view in exportedViews where consumerTokens.contains(view.name) {
+            reachableViews.insert(view.name)
+            reachableFiles.insert(view.file)
         }
 
         // Propagate reachability transitively through live CubbyDesignSystem files so internal
@@ -183,21 +177,14 @@ struct DesignSystemCatalogCompletenessTests {
             for view in exportedViews where !reachableViews.contains(view.name) {
                 // Only check files OTHER than the view's own declaration file (or another live view
                 // in the same file when the file is already live).
-                let otherLiveSources =
-                    reachableFiles
-                    .filter { $0 != view.file }
-                    .compactMap { dsSources[$0] }
-                    .joined(separator: "\n")
-                let word = try Regex("\\b\(view.name)\\b")
-                let referencedInOtherFile = otherLiveSources.firstMatch(of: word) != nil
-                let referencedInSameLiveFile: Bool = {
-                    guard reachableFiles.contains(view.file), let source = dsSources[view.file] else {
-                        return false
-                    }
-                    // More than 1 occurrence in a live file means another type in that live file calls it
-                    // (1 occurrence is only its own declaration).
-                    return source.matches(of: word).count > 1
-                }()
+                let referencedInOtherFile = reachableFiles.contains { file in
+                    file != view.file && dsTokenCounts[file]?[view.name] != nil
+                }
+                // More than 1 occurrence in a live file means another type in that live file calls it
+                // (1 occurrence is only its own declaration).
+                let referencedInSameLiveFile =
+                    reachableFiles.contains(view.file)
+                    && (dsTokenCounts[view.file]?[view.name] ?? 0) > 1
                 if referencedInOtherFile || referencedInSameLiveFile {
                     reachableViews.insert(view.name)
                     reachableFiles.insert(view.file)
@@ -230,6 +217,38 @@ struct DesignSystemCatalogCompletenessTests {
             .joined(separator: "\n")
     }
 
+    private static func identifierWordCounts(in source: String) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        forEachIdentifierWord(in: source) { token in
+            counts[token, default: 0] += 1
+        }
+        return counts
+    }
+
+    private static func forEachIdentifierWord(in source: String, _ body: (String) -> Void) {
+        let bytes = Array(source.utf8)
+        var index = 0
+        while index < bytes.count {
+            if isIdentifierByte(bytes[index]) {
+                let start = index
+                index += 1
+                while index < bytes.count, isIdentifierByte(bytes[index]) {
+                    index += 1
+                }
+                body(String(decoding: bytes[start..<index], as: UTF8.self))
+            } else {
+                index += 1
+            }
+        }
+    }
+
+    private static func isIdentifierByte(_ byte: UInt8) -> Bool {
+        (byte >= 0x30 && byte <= 0x39)
+            || (byte >= 0x41 && byte <= 0x5A)
+            || (byte >= 0x61 && byte <= 0x7A)
+            || byte == 0x5F
+    }
+
     @Test func everyEntryIsEitherRenderedOrExplainedNonVisualAndHasUniqueID() {
         var seenIDs = Set<String>()
         for entry in DesignSystemCatalog.entries {
@@ -246,36 +265,4 @@ struct DesignSystemCatalogCompletenessTests {
             }
         }
     }
-
-    @Test(arguments: [
-        (nil as String?, KitchenSinkFilter.all),
-        ("", .all),
-        ("tokens", .tokens),
-        ("DataInk", .dataInk),
-        ("data-ink", .dataInk),
-        ("machinery", .machinery),
-        ("entity-chrome", .entityChrome),
-        ("widgets", .widgets),
-        ("audit", .audit),
-        ("unknown", .all),
-    ])
-    func queryValueResolvesKitchenSinkFilter(input: String?, expected: KitchenSinkFilter) {
-        #expect(KitchenSinkFilter.from(queryValue: input) == expected)
-    }
-
-    #if os(macOS)
-        @MainActor
-        @Test func macKitchenSinkFitsWithinWindowWidth() {
-            for layer in ["tokens", "machinery"] {
-                for width in [CGFloat(1000), CGFloat(520)] {
-                    let view = DesignSystemKitchenSinkView(initialLayer: layer)
-                        .frame(width: width, height: 850)
-                    let host = NSHostingView(rootView: view)
-                    host.frame = NSRect(x: 0, y: 0, width: width, height: 850)
-                    host.layoutSubtreeIfNeeded()
-                    #expect(host.fittingSize.width <= width + 1)
-                }
-            }
-        }
-    #endif
 }

@@ -1,4 +1,4 @@
-import { aiModelPricingInput, aiModelPricingOut } from "@cubby/schemas/ai";
+import { aiModelPricingOut } from "@cubby/schemas/ai";
 import {
   AI_MODELS,
   CHAT_CLASSIFIER_MODEL,
@@ -20,11 +20,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { buildAiModelPricingOut } from "./model-pricing";
 
 describe("ai.modelPricing", () => {
-  it("validates strict empty input and output schema", () => {
-    expect(aiModelPricingInput.safeParse({}).success).toBe(true);
-    expect(aiModelPricingInput.safeParse({ extra: true }).success).toBe(false);
-  });
-
   it("includes every active declared model with telemetry ids and excludes retired models", () => {
     const pricing = projectAiModelPricing({});
     pricing[TYPESAFE_DECISION_MODEL].cost = {

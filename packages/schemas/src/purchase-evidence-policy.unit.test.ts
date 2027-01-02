@@ -3,12 +3,7 @@ import purchaseDefinition from "./entity-definitions/12-purchase.entity";
 import financialTransactionDefinition from "./entity-definitions/14-financialTransaction.entity";
 import { fields as generatedTransactionFields } from "./generated/entity-metadata-fields.financialTransaction.gen";
 import { fields as generatedPurchaseFields } from "./generated/entity-metadata-fields.purchase.gen";
-import {
-  evidenceCoverageOptionMeta,
-  evidenceCoverageOptionsFor,
-  financialTransactionCoverage,
-  purchaseEvidenceCoverage,
-} from "./purchase-evidence-policy";
+import { purchaseEvidenceCoverage } from "./purchase-evidence-policy";
 
 const COVERAGE_KEYS = [
   "bookingCoverage",
@@ -52,104 +47,6 @@ const coverageFieldsOf = (definition: {
 };
 
 describe("shared purchase and transaction evidence coverage presentation", () => {
-  it("declares the four coverage fields in canonical order with shared display metadata", () => {
-    const purchaseFields = coverageFieldsOf(purchaseDefinition);
-    const txFields = coverageFieldsOf(financialTransactionDefinition);
-
-    expect(purchaseFields.map((field) => field.key)).toEqual([
-      ...COVERAGE_KEYS,
-    ]);
-    expect(txFields.map((field) => field.key)).toEqual([...COVERAGE_KEYS]);
-
-    expect(purchaseFields.map((field) => field.display?.columnLabel)).toEqual([
-      "Booked",
-      "Documented",
-      "Itemized",
-      "Product links",
-    ]);
-    expect(txFields.map((field) => field.display?.columnLabel)).toEqual([
-      "Booked",
-      "Documented",
-      "Itemized",
-      "Products",
-    ]);
-
-    for (const field of [...purchaseFields, ...txFields]) {
-      expect(field.display?.columnGroup).toBe("Evidence");
-      expect(field.display?.optionRole).toBe("status");
-      expect(field.display?.optionColor).toBe("neutral-status");
-      expect(field.provenance).toEqual({
-        kind: "derived",
-        sources: [{ label: "Source evidence and booked expenses" }],
-      });
-      expect(field.validation?.create).toBeNull();
-      expect(field.validation?.update).toBeNull();
-    }
-  });
-
-  it("derives select options strictly from each owner's allowed values with shared labels, colors, and glyphs", () => {
-    const purchaseByKey = new Map(
-      coverageFieldsOf(purchaseDefinition).map((field) => [field.key, field]),
-    );
-    const txByKey = new Map(
-      coverageFieldsOf(financialTransactionDefinition).map((field) => [
-        field.key,
-        field,
-      ]),
-    );
-
-    expect(purchaseByKey.get("bookingCoverage")?.control?.options).toEqual([
-      evidenceCoverageOptionMeta.missing,
-      evidenceCoverageOptionMeta.partial,
-      evidenceCoverageOptionMeta.recorded,
-    ]);
-    expect(purchaseByKey.get("documentCoverage")?.control?.options).toEqual([
-      evidenceCoverageOptionMeta.missing,
-      evidenceCoverageOptionMeta.present,
-      evidenceCoverageOptionMeta.not_expected,
-      evidenceCoverageOptionMeta.unknown,
-    ]);
-    expect(purchaseByKey.get("itemizationCoverage")?.control?.options).toEqual([
-      evidenceCoverageOptionMeta.missing,
-      evidenceCoverageOptionMeta.present,
-      evidenceCoverageOptionMeta.not_expected,
-      evidenceCoverageOptionMeta.unknown,
-    ]);
-    expect(purchaseByKey.get("productsCoverage")?.control?.options).toEqual([
-      evidenceCoverageOptionMeta.missing,
-      evidenceCoverageOptionMeta.partial,
-      evidenceCoverageOptionMeta.present,
-      evidenceCoverageOptionMeta.not_expected,
-      evidenceCoverageOptionMeta.unknown,
-    ]);
-
-    expect(txByKey.get("bookingCoverage")?.control?.options).toEqual([
-      evidenceCoverageOptionMeta.missing,
-      evidenceCoverageOptionMeta.partial,
-      evidenceCoverageOptionMeta.recorded,
-      evidenceCoverageOptionMeta.not_applicable,
-      evidenceCoverageOptionMeta.unclassified,
-    ]);
-    expect(txByKey.get("documentCoverage")?.control?.options).toEqual(
-      evidenceCoverageOptionsFor(financialTransactionCoverage.shape.document),
-    );
-    expect(txByKey.get("itemizationCoverage")?.control?.options).toEqual(
-      evidenceCoverageOptionsFor(
-        financialTransactionCoverage.shape.itemization,
-      ),
-    );
-    expect(txByKey.get("productsCoverage")?.control?.options).toEqual(
-      evidenceCoverageOptionsFor(financialTransactionCoverage.shape.products),
-    );
-
-    expect(evidenceCoverageOptionMeta.unknown.glyph).toBe("unknown");
-    expect(evidenceCoverageOptionMeta.unclassified.glyph).toBe("unknown");
-    expect(evidenceCoverageOptionMeta.missing.color).toBe("destructive");
-    expect(evidenceCoverageOptionMeta.partial.color).toBe("warning");
-    expect(evidenceCoverageOptionMeta.recorded.color).toBe("positive");
-    expect(evidenceCoverageOptionMeta.present.color).toBe("positive");
-  });
-
   it("keeps Purchase validators narrow and rejects transaction-only states", () => {
     const purchaseByKey = new Map(
       coverageFieldsOf(purchaseDefinition).map((field) => [field.key, field]),

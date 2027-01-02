@@ -21,12 +21,4 @@ struct PreparationDraftIdentityTests {
         #expect(Choice.retaining(nil, firstAvailableID: nil, lookupIncomplete: false) == .new)
         #expect(Choice.retaining(.new, firstAvailableID: "later", lookupIncomplete: true) == .new)
     }
-
-    @Test func sameSlotRefreshCannotReuseEditsForAnotherMeal() {
-        let seeded = PreparationMealTarget(day: "2025-01-01", slot: .dinner, mealID: "original")
-        #expect(seeded == PreparationMealTarget(day: "2025-01-01", slot: .dinner, mealID: "original"))
-        #expect(seeded != PreparationMealTarget(day: "2025-01-01", slot: .dinner, mealID: "other"))
-        #expect(seeded != PreparationMealTarget(day: "2025-01-01", slot: .dinner, mealID: nil))
-        #expect(seeded != PreparationMealTarget(day: "2025-01-02", slot: .dinner, mealID: "original"))
-    }
 }

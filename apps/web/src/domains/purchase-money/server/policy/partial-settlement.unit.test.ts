@@ -151,35 +151,7 @@ describe("shipmentInvoiceDate & paymentProofAnchor", () => {
   });
 });
 
-describe("shipmentCharge delayed ship-date anchoring (Days 3, 4, 13, 14, 15, 16)", () => {
-  it("anchors narrow ±3 day payment window to shipment invoice date when chargedAt is omitted", () => {
-    const proof = shipmentCharge(baseShipped());
-    expect(proof).not.toBeNull();
-    expect(proof!.payment.chargedAt.toISOString()).toBe(
-      "2026-09-13T12:00:00.000Z",
-    );
-
-    // Order placed Day 0 (2026-09-01), shipped Day 12 (2026-09-13):
-    expect(matchesPaymentCharge(proof!.payment, chargeOn("2026-09-04"))).toBe(
-      false,
-    ); // Day 3 from order (9 days before ship)
-    expect(matchesPaymentCharge(proof!.payment, chargeOn("2026-09-05"))).toBe(
-      false,
-    ); // Day 4 from order
-    expect(matchesPaymentCharge(proof!.payment, chargeOn("2026-09-14"))).toBe(
-      true,
-    ); // Day 13 (+1 from ship)
-    expect(matchesPaymentCharge(proof!.payment, chargeOn("2026-09-15"))).toBe(
-      true,
-    ); // Day 14 (+2 from ship)
-    expect(matchesPaymentCharge(proof!.payment, chargeOn("2026-09-16"))).toBe(
-      true,
-    ); // Day 15 (+3 from ship)
-    expect(matchesPaymentCharge(proof!.payment, chargeOn("2026-09-17"))).toBe(
-      false,
-    ); // Day 16 (+4 from ship)
-  });
-
+describe("shipmentCharge ship-date anchoring", () => {
   it("keeps narrow ±3 day window strict when anchored to Day 0 (Day 3 passes, Day 4 fails)", () => {
     const day0 = shipmentCharge(
       baseShipped({

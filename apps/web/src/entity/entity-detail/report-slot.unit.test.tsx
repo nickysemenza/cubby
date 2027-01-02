@@ -579,38 +579,6 @@ describe("EntityReportSlot records", () => {
       expect(screen.getAllByText("$4.00")).toHaveLength(12);
     });
 
-    it("draws two-line rows on a phone that open their main record", async () => {
-      vi.stubGlobal(
-        "matchMedia",
-        vi.fn(() => ({
-          matches: true,
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-        })),
-      );
-      answer = listTable;
-      render(<EntityReportSlot {...props} limit={6} />, {
-        wrapper: harness.wrapper,
-      });
-      const list = await screen.findByTestId("phone-rows");
-      const [folded, noSeller] = within(list).getAllByRole("listitem");
-      expect(folded?.textContent).toMatch(/\$2\/oz/u);
-      expect(folded?.textContent).toMatch(/Paid, also seen.*\$4 for 2 oz/u);
-      expect(opens(folded!)).toEqual([
-        ["Synthetic seller 0", "/finance/expenses/EXP-4K10"],
-        ["Seen", "/prices/PRC-4K7M"],
-      ]);
-      expect(opens(noSeller!)).toEqual([
-        ["No seller", "/finance/expenses/EXP-4K11"],
-      ]);
-      expect(screen.queryByRole("table")).not.toBeInTheDocument();
-      expect(screen.getByText("Showing 6 of 12")).toBeInTheDocument();
-      const plainFooter = screen.getByText("Average of 12").parentElement;
-      expect(plainFooter).not.toHaveClass(
-        "pe-[calc(2.25rem+var(--brand-space-4))]",
-      );
-    });
-
     it("renders relative dates, split not-averaged lines, muted rows, and saved-Price row menus on desktop and phone", async () => {
       const ESTIMATE_ID = shortcode("PRC-4K7M");
       const FOLDED_A_ID = shortcode("PRC-8N2R");

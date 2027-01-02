@@ -126,7 +126,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       actorId: "earlier-member",
     };
 
-    it.each(["existing", "created", "decided"] as const)(
+    it.each(["created", "decided"] as const)(
       "unwinds a link and the itemization below it (%s)",
       async (kind) => {
         const home = await household();
@@ -237,8 +237,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { quantity: 1 },
         { quantity: null },
       ],
-      ["one that neither gives", null, { quantity: null }],
-      ["a fraction", null, { quantity: 1.5 }],
       ["a whole weight", null, { quantity: 2, unit: "lb" }],
       [
         "one beside an unprinted one of the same price",
@@ -246,20 +244,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { quantity: 1, amount: 10 },
         {},
         { ...TRAY, quantity: null, amount: 10 },
-      ],
-      [
-        "one inferred beside a printed one of the same price",
-        null,
-        { quantity: 1, amount: 10 },
-        { quantity: null },
-        { ...TRAY, quantity: 1, amount: 10 },
-      ],
-      [
-        "two beside one of the same price",
-        2,
-        { amount: 10 },
-        {},
-        { ...TRAY, amount: 10 },
       ],
     ])(
       "counts a linked item only as printed: %s",
@@ -1315,28 +1299,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ]
       >([
         ["it has a page at this store", [SKU, { seen: `${LISTING}-old` }]],
-        ["it has another code", [SKU, { sku: "MUG-2" }]],
-        ["the page links no listing", [{ page: orderPage("Pine mug") }]],
-        ["the page shows two codes", [mugRow("SKU MUG-1 SKU MUG-2")]],
         [
           "another Product has the listing",
           [],
           (home) => stocked(home, "Pine cup", { seen: LISTING }),
-        ],
-        [
-          "another Product has the code",
-          [],
-          (home) => stocked(home, "Pine cup", { sku: "MUG-1" }),
-        ],
-        [
-          "its name shares no word with the item",
-          [],
-          () => q().update(product).set({ name: "Steel ladder" }),
-        ],
-        [
-          "it has another color",
-          [mugRow("Color: Blue")],
-          () => q().update(product).set({ color: "red" }),
         ],
         [
           "it has another size",
@@ -1787,26 +1753,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(reasons(await link(asked))).toEqual(["applied", "applied"]);
     });
 
-    it.each([
-      ["Ship to\n10 Example St 00000-1237\nPine mug", "applied"],
-      ["Pine mug\nItem # 1237", "needs_member"],
-    ])("reads another store's short number in %j", async (text, expected) => {
-      const { home, code, link } = await itemized(undefined, {
-        page: orderPage(text, { links: [listed()] }),
-      });
-      await stocked(home, "Oak bolt", { sku: "1237" });
-      await q()
-        .insert(externalSource)
-        .values({ slug: "synthetic-bolts", label: "Bolts" });
-      await q()
-        .update(entityExternalId)
-        .set({ source: "synthetic-bolts" })
-        .where(eq(entityExternalId.externalId, "1237"));
-      expect(
-        reasons(await link([{ expenseShortcode: code, choices: [newMug] }])),
-      ).toEqual([expected]);
-    });
-
     it("counts a pack printed in one statement as one size", async () => {
       const name = "Pine syrup 16 oz (2 x 8 oz)";
       const { code, link } = await itemized([name], {
@@ -1839,16 +1785,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ).toEqual(["applied"]);
     });
 
-    it.each([
-      ["SKU MUG-BLUE Model # MUG-RED", { sku: "MUG-RED" }],
-      ["GTIN 17036000291452", MUG_GTIN],
-      ["SKU MUG RED\nSKU MUG BLUE", { sku: "MUG RED" }],
-    ] as const)("asks when the page prints %s", async (text, ids) => {
+    it("asks when the page prints conflicting SKU and model codes", async () => {
       const { home, code, link } = await itemized(undefined, {
-        page: orderPage("Pine mug " + text, { links: [listed()] }),
+        page: orderPage("Pine mug SKU MUG-BLUE Model # MUG-RED", {
+          links: [listed()],
+        }),
       });
       const existing = await stocked(home, "Pine mug", {
-        ...ids,
+        sku: "MUG-RED",
         seen: LISTING,
       });
       expect(

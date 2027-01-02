@@ -275,18 +275,35 @@ struct CompanionImageProcessorTests {
     }
 
     // Regression: full-resolution lifts from 48 MP photos exceeded the server's 64 MB decode
-    // limit and every such cutout failed.
+    // limit and every such cutout failed. Prove both the exact 48 MP cap arithmetic and the
+    // end-to-end Vision pipeline cap at a cheap resolution so Debug CI runs in ~1s instead of 120s.
+    @Test("Cutout sizing caps 48 MP subjects within the server's 64 MB decode budget")
+    func cutoutSizingCapsFortyEightMegapixelSubjects() {
+        let cap = SubjectLift.maximumPixelSize
+        #expect(cap == 2048)
+        #expect((cap * 4 + 1) * cap <= 64 * 1024 * 1024)
+
+        #expect(SubjectLift.cappedPixelSize(width: 8064, height: 6048) == (2048, 1536))
+        #expect(SubjectLift.cappedPixelSize(width: 6048, height: 8064) == (1536, 2048))
+        #expect(SubjectLift.cappedPixelSize(width: 3200, height: 3200) == (2048, 2048))
+        #expect(SubjectLift.cappedPixelSize(width: 1200, height: 800) == (1200, 800))
+        #expect(SubjectLift.cappedPixelSize(width: 360, height: 270, maximumPixelSize: 256) == (256, 192))
+    }
+
     @Test("Caps the uploaded cutout's longer side", .requiresSubjectLiftModels)
     func capsCutoutPixelSize() async throws {
-        // Keep the same oversized subject for Vision to crop, with less empty background.
+        // An oversized 300px subject on a 400px canvas with a 256px cap exercises the exact same
+        // downscale-after-crop path as a 48 MP photo against `SubjectLift.maximumPixelSize`.
+        let cap = 256
         let sourceBytes = try ImageEncoding.encode(
-            TestImages.canvas(width: 3200, height: 3200, subject: true, subjectDiameter: 2500), as: .png)
+            TestImages.canvas(width: 400, height: 400, subject: true, subjectDiameter: 300), as: .png)
         let upload = UploadProbe()
-        let processor = CompanionImageProcessor(
+        var processor = CompanionImageProcessor(
             download: { _ in sourceBytes },
             put: { data, url, contentType in
                 await upload.record(data, url: url, contentType: contentType)
             })
+        processor.maximumCutoutPixelSize = cap
 
         let result = try await processor.makeTransparentCutout(
             source: CompanionImageSource(
@@ -304,8 +321,8 @@ struct CompanionImageProcessorTests {
         let pixelSize = try #require(ImageEncoding.pixelSize(of: captured.data))
         // The cap covers the subject and the margin around it.
         let longerSide = max(pixelSize.width, pixelSize.height)
-        #expect(longerSide <= SubjectLift.maximumPixelSize)
-        #expect(longerSide > SubjectLift.maximumPixelSize * 3 / 4)
+        #expect(longerSide <= cap)
+        #expect(longerSide > cap * 3 / 4)
         #expect(pixelSize.width == artifact.width)
         #expect(pixelSize.height == artifact.height)
     }

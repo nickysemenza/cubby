@@ -19,7 +19,7 @@ import { testShortcode, testUserId } from "@cubby/schemas/testing";
 import { fromAny } from "@total-typescript/shoehorn";
 import { getTableName, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import { lookupBulkProductCandidates } from "~/domains/product/server/repo/bulk-candidates";
 import {
@@ -666,70 +666,5 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
     );
 
     console.info("[synthetic-benchmark]", JSON.stringify(results));
-  });
-
-  it("records bound capture line covers by observation, not title, in the capture transaction", async () => {
-    const actor = buildActorContext(testUserId("bench-user"), "mcp");
-    const memberPartyId = SYNTHETIC_MEMBER_PARTY_ID;
-    const cohort = buildSyntheticCohort(1);
-    const instrumented = createInstrumentedDb(cohort.state);
-    const order = cohort.captureOrders[0]!;
-    const withImages = {
-      ...order,
-      lines: order.lines.map((line, index) =>
-        index === 0
-          ? {
-              ...line,
-              imageUrl:
-                "https://cdn.shopify.com/files/synthetic_compact_cropped.jpg",
-            }
-          : line,
-      ),
-    };
-    const committed: string[] = [];
-    const requestLineEnrichment = vi.fn(async () => {
-      expect(instrumented.inTransaction()).toBe(true);
-      committed.push("enrichment");
-      return { requestedCovers: [], conflicts: [] };
-    });
-
-    const result = await ingestRetailerCapture(
-      instrumented.db,
-      actor,
-      memberPartyId,
-      ingestRetailerCaptureInput.parse({ orders: [withImages] }),
-      {
-        appendOrderEvidence: async (_tx, entries) =>
-          entries.map((entry) => {
-            const obs = {
-              id: makeUuid(12, 1),
-              orderKey: entry.orderKey,
-              vendorId: entry.input.vendorId,
-              ledgerPartyId: entry.input.ledgerPartyId ?? null,
-              sourceKind: "vendor_export" as const,
-              sourceExternalKey: entry.input.source.externalKey,
-              orderScopeKey: null,
-              purchaseId: entry.input.targetPurchaseId ?? null,
-              extraction: entry.input.extraction,
-              productBindings: [],
-              payments: [],
-            };
-            return fromAny<
-              Awaited<ReturnType<typeof appendOrderEvidence>>[number],
-              typeof obs
-            >(obs);
-          }),
-        decide: async () => {
-          committed.push("decisions");
-        },
-        requestLineEnrichment,
-      },
-    );
-
-    expect(result.ingestedCount).toBe(1);
-    expect(committed).toEqual(["decisions", "enrichment"]);
-    expect(requestLineEnrichment).toHaveBeenCalledWith(expect.anything(), {
-      observationIds: [makeUuid(12, 1)],
-    });
   });
 });

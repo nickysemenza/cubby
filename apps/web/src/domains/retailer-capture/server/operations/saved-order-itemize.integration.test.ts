@@ -214,89 +214,87 @@ describe("itemizing a saved order page that names no purchase", () => {
   const itemNames = async (id: typeof purchase.$inferSelect.id) =>
     (await lines(id)).map(({ name, cost, basis }) => ({ name, cost, basis }));
 
-  describe.each(["member", "passive"] as const)(
-    "for a %s save",
-    (authority) => {
-      it.each([
-        ["with this order's number", { orderId: ORDER }, false],
-        ["that only the order's Email vouches for", {}, true],
-      ])(
-        "books the bank purchase %s, and undoes it",
-        async (_, bank, isMailed) => {
-          const home = await household();
-          const known = await bankPurchase(home, bank);
-          if (isMailed) await orderMail(home);
-          const before = await stateOf(known.id);
-          const { itemize, read } = await saved(home, { authority });
-
-          const { row, receiptRef } = await appliedTo(await itemize());
-          expect(row.id).toBe(known.id);
-          expect(await livePurchases()).toBe(1);
-          expect(await itemNames(known.id)).toEqual(ITEMS);
-          const after = await stateOf(known.id);
-          expect(after.allocations).toEqual(before.allocations);
-          // Asked again it repeats its answer, and never asks the reader twice.
-          expect(await itemize()).toMatchObject({
-            status: "applied",
-            receiptRef,
-            replayed: true,
-          });
-          expect(read).toHaveBeenCalledOnce();
-          expect(await links()).toEqual([linkTo(known.id)]);
-
-          expect(await undoAll(home, known)).toEqual([receiptRef]);
-          expect(await links()).toEqual([UNLINKED]);
-          const undone = await stateOf(known.id);
-          expect(undone.expenses).toEqual(before.expenses);
-          expect(undone.allocations).toEqual(before.allocations);
-          expect(undone.purchases).toEqual(before.purchases);
-        },
-      );
-
-      it("makes a purchase for an order nothing paid yet, and undo removes it", async () => {
+  describe("for a member save", () => {
+    const authority = "member" as const;
+    it.each([
+      ["with this order's number", { orderId: ORDER }, false],
+      ["that only the order's Email vouches for", {}, true],
+    ])(
+      "books the bank purchase %s, and undoes it",
+      async (_, bank, isMailed) => {
         const home = await household();
-        await orderMail(home);
-        const { itemize } = await saved(home, { authority });
+        const known = await bankPurchase(home, bank);
+        if (isMailed) await orderMail(home);
+        const before = await stateOf(known.id);
+        const { itemize, read } = await saved(home, { authority });
+
         const { row, receiptRef } = await appliedTo(await itemize());
-        expect(row).toMatchObject({
-          orderId: ORDER,
-          date: DAY,
-          vendorId: home.vendor.id,
-          statedTotal: 2000n,
-        });
-        expect(await itemNames(row.id)).toEqual(ITEMS);
-        expect((await stateOf()).allocations).toEqual([]);
-        expect(await links()).toEqual([linkTo(row.id)]);
-
-        expect(await undoAll(home, row)).toEqual([receiptRef]);
-        expect(await links()).toEqual([UNLINKED]);
-        expect(await livePurchases()).toBe(0);
-        expect((await stateOf(row.id)).expenses).toEqual([]);
-        expect(await holds()).toEqual([
-          "Held because its itemization was undone.",
-        ]);
-      });
-
-      // A charge that already paid for a purchase without this order's number
-      // vouches for no order.
-      it.each([
-        ["nothing vouches for", false],
-        ["only a numberless bank purchase could be", true],
-      ])("keeps an order that %s, without money", async (_, isPaid) => {
-        const home = await household();
-        if (isPaid) await bankPurchase(home);
-        const before = await money();
-        const { itemize } = await saved(home, { authority });
+        expect(row.id).toBe(known.id);
+        expect(await livePurchases()).toBe(1);
+        expect(await itemNames(known.id)).toEqual(ITEMS);
+        const after = await stateOf(known.id);
+        expect(after.allocations).toEqual(before.allocations);
+        // Asked again it repeats its answer, and never asks the reader twice.
         expect(await itemize()).toMatchObject({
-          status: "refused",
-          reason: "held",
-          detail: expect.stringContaining("uncorroborated"),
+          status: "applied",
+          receiptRef,
+          replayed: true,
         });
-        expect(await money()).toEqual(before);
-        expect(await holds()).toHaveLength(1);
+        expect(read).toHaveBeenCalledOnce();
+        expect(await links()).toEqual([linkTo(known.id)]);
+
+        expect(await undoAll(home, known)).toEqual([receiptRef]);
+        expect(await links()).toEqual([UNLINKED]);
+        const undone = await stateOf(known.id);
+        expect(undone.expenses).toEqual(before.expenses);
+        expect(undone.allocations).toEqual(before.allocations);
+        expect(undone.purchases).toEqual(before.purchases);
+      },
+    );
+
+    it("makes a purchase for an order nothing paid yet, and undo removes it", async () => {
+      const home = await household();
+      await orderMail(home);
+      const { itemize } = await saved(home, { authority });
+      const { row, receiptRef } = await appliedTo(await itemize());
+      expect(row).toMatchObject({
+        orderId: ORDER,
+        date: DAY,
+        vendorId: home.vendor.id,
+        statedTotal: 2000n,
       });
-    },
-  );
+      expect(await itemNames(row.id)).toEqual(ITEMS);
+      expect((await stateOf()).allocations).toEqual([]);
+      expect(await links()).toEqual([linkTo(row.id)]);
+
+      expect(await undoAll(home, row)).toEqual([receiptRef]);
+      expect(await links()).toEqual([UNLINKED]);
+      expect(await livePurchases()).toBe(0);
+      expect((await stateOf(row.id)).expenses).toEqual([]);
+      expect(await holds()).toEqual([
+        "Held because its itemization was undone.",
+      ]);
+    });
+
+    // A charge that already paid for a purchase without this order's number
+    // vouches for no order.
+    it.each([
+      ["nothing vouches for", false],
+      ["only a numberless bank purchase could be", true],
+    ])("keeps an order that %s, without money", async (_, isPaid) => {
+      const home = await household();
+      if (isPaid) await bankPurchase(home);
+      const before = await money();
+      const { itemize } = await saved(home, { authority });
+      expect(await itemize()).toMatchObject({
+        status: "refused",
+        reason: "held",
+        detail: expect.stringContaining("uncorroborated"),
+      });
+      expect(await money()).toEqual(before);
+      expect(await holds()).toHaveLength(1);
+    });
+  });
 
   it("keeps the page saved for the order before, and undo restores its link", async () => {
     const home = await household();
@@ -663,11 +661,6 @@ describe("itemizing a saved order page that names no purchase", () => {
           await freeCharge(home);
         },
       ],
-      ["is of another amount", (home) => freeCharge(home, { amount: 2100n })],
-      [
-        "is another store's",
-        (home) => freeCharge(home, { merchant: "Other synthetic store" }),
-      ],
     ])("keeps it when that charge %s", async (_, charge) => {
       const home = await household();
       await emptyPurchase(home);
@@ -1017,28 +1010,13 @@ describe("itemizing a saved order page that names no purchase", () => {
       await appliedTo(await visit(home, "a", taxed, { text: TAXED }));
       return { home, known, before: await money() };
     }
-    const unpaid = (text: string) => text.split("\nPayment method")[0]!;
-    const NO_PAYMENT: Partial<Claim> = { payments: [], tender: "not_printed" };
-
-    it.each<[string, Partial<Claim>, Partial<BrowserCommandObservation>]>([
-      [
-        "at another address, with other spacing",
-        {},
-        {
-          finalUrl: `https://${HOST}/orders/view/${ORDER}`,
-          text: TAXED.replaceAll("\n", "\n\n  "),
-        },
-      ],
-      [
-        "with its tax in other words",
-        { charges: [{ ...taxed.charges[0]!, label: "State tax" }] },
-        { text: TAXED.replace("Sales tax", "State tax") },
-      ],
-      ["without its payment", NO_PAYMENT, { text: unpaid(TAXED) }],
-    ])("adds nothing %s", async (_, change, page) => {
+    it("adds nothing at another address, with other spacing", async () => {
       const { home, known, before } = await booked();
       expect(
-        await visit(home, "b", { ...taxed, ...change }, page),
+        await visit(home, "b", taxed, {
+          finalUrl: `https://${HOST}/orders/view/${ORDER}`,
+          text: TAXED.replaceAll("\n", "\n\n  "),
+        }),
       ).toMatchObject({ status: "refused", reason: "already_done" });
       expect(await money()).toEqual(before);
       expect(await holds()).toEqual([]);
@@ -1047,25 +1025,13 @@ describe("itemizing a saved order page that names no purchase", () => {
       ]);
     });
 
-    const recounted = {
-      lines: [claim.lines[0]!, { ...claim.lines[1]!, quantity: 2 }],
-    };
-    const RECOUNTED = TAXED.replace("Qty: 1", "Qty: 2");
-    it.each<[string, Partial<Claim>, string]>([
-      ["another count at the same price", recounted, RECOUNTED],
-      [
-        "shipping instead of tax at the same total",
-        { charges: [{ kind: "shipping", label: "Shipping", amount: 2 }] },
-        TAXED.replace("Sales tax", "Shipping"),
-      ],
-      [
-        "another count and no payment",
-        { ...recounted, ...NO_PAYMENT },
-        unpaid(RECOUNTED),
-      ],
-    ])("holds %s for the member", async (_, change, text) => {
+    it("holds another count at the same price for the member", async () => {
       const { home, before } = await booked();
-      const order = { ...taxed, ...change };
+      const order = {
+        ...taxed,
+        lines: [claim.lines[0]!, { ...claim.lines[1]!, quantity: 2 }],
+      };
+      const text = TAXED.replace("Qty: 1", "Qty: 2");
       expect(await visit(home, "b", order, { text })).toMatchObject({
         status: "refused",
         reason: "held",

@@ -177,6 +177,8 @@ const integrationSource = [
   ...testSource,
   "!apps/web/tests/e2e/**/*.spec.ts",
   "!apps/web/tests/e2e/support/**",
+  "!apps/web/src/**/*.tsx",
+  "!apps/web/src/domains/*/ui/**",
   "!apps/web/src/**/*.{live-eval,preview,unit,workers}.test.{ts,tsx}",
   "!apps/web/tooling/{ai,e2e,native,research,scenarios}/**",
 ];

@@ -3395,11 +3395,16 @@ it("keeps the last row of a 232-item virtual table in view after closing detail"
   expect(
     screen.queryByRole("navigation", { name: /pagination/i }),
   ).not.toBeInTheDocument();
-  pane.scrollTop = pane.scrollHeight;
-  await waitFor(() =>
-    expect(
-      within(pane).getByRole("button", { name: "Fixture shirt 232" }),
-    ).toBeVisible(),
+  // Rows are measured as they mount, so the scroll height can still grow after
+  // one jump to the end. Jump again until the last row renders.
+  await waitFor(
+    () => {
+      pane.scrollTop = pane.scrollHeight;
+      expect(
+        within(pane).getByRole("button", { name: "Fixture shirt 232" }),
+      ).toBeVisible();
+    },
+    { container: pane, timeout: 10_000 },
   );
   const lastRow = within(pane).getByRole("button", {
     name: "Fixture shirt 232",

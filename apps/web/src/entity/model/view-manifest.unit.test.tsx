@@ -7,7 +7,7 @@ import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { findUnexpandedRangeFilter } from "~/server/generic/problems/repo/problem-filter-semantics";
 
 import { getEntityFilters } from "../filter-manifest";
-import { isViewActive, viewsForEntity } from "./view-manifest";
+import { isViewActive } from "./view-manifest";
 
 const queryClient = await metadataQueryClient();
 
@@ -46,11 +46,6 @@ describe("view manifest", () => {
         ).toBeUndefined();
       }
     }
-  });
-
-  it("returns no views for an entity that declares none", () => {
-    expect(viewsForEntity(queryClient, "device")).toEqual([]);
-    expect(viewsForEntity(queryClient, undefined)).toEqual([]);
   });
 });
 

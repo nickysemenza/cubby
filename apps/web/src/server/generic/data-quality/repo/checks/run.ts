@@ -52,7 +52,7 @@ import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/sto
 const RUN_QUALITY_RULES_VERSION = 3;
 
 /** Run purposes whose saved results Cubby verifies against live records. */
-export const CHECKED_RUN_PURPOSES = [
+const CHECKED_RUN_PURPOSES = [
   "mail_import",
   "file_import",
   "purchase_repair",

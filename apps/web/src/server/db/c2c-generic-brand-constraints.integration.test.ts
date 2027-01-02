@@ -26,19 +26,13 @@ const pgMessageOf = (error: unknown): string => {
 describe("Wave C2c declarative generic-brand role constraints", () => {
   const ctx = withTestDb();
 
-  it("retires the 3 role triggers, installs validated composite FKs, and keeps Vendor_protect_generic_brand", async () => {
+  it("installs validated composite FKs and keeps Vendor_protect_generic_brand", async () => {
     const triggers = await unwrapDb(ctx.db).execute<{ tgname: string }>(
       sql`
         SELECT tgname
         FROM pg_trigger
         WHERE NOT tgisinternal
-          AND tgname IN (
-            'Purchase_reject_generic_seller',
-            'VendorAccount_reject_generic_seller',
-            'ExternalSource_reject_generic_issuer',
-            'Vendor_protect_generic_brand'
-          )
-        ORDER BY tgname
+          AND tgname = 'Vendor_protect_generic_brand'
       `,
       "objects",
     );

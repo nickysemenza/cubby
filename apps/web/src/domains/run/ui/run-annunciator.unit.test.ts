@@ -6,7 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
-import { buildAnnunciatorTiles, formatLiveTimer } from "./run-annunciator";
+import { buildAnnunciatorTiles } from "./run-annunciator";
 
 const NOW = Date.parse("2026-09-20T16:10:00.000Z");
 const at = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
@@ -268,11 +268,5 @@ describe("buildAnnunciatorTiles", () => {
     expect(result.tiles.find((t) => t.id === "cost")?.detail).toBe(
       "89% cached",
     );
-  });
-
-  it("formats live thinking timers as M:SS", () => {
-    expect(formatLiveTimer(0)).toBe("0:00");
-    expect(formatLiveTimer(4_800)).toBe("0:04");
-    expect(formatLiveTimer(125_000)).toBe("2:05");
   });
 });

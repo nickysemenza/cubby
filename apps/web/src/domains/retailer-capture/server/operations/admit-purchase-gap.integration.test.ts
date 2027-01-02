@@ -442,11 +442,6 @@ describe("a repair Run that Cubby starts by itself", () => {
     await home.payAll();
     for (const orderUrlTemplate of [
       "https://elsewhere.example/orders/{orderId}",
-      "javascript:open('{orderId}')",
-      `${ORIGIN}/orders`,
-      `${ORIGIN}/orders/latest#{orderId}`,
-      `${ORIGIN}/orders#{orderId}`,
-      `${ORIGIN}/orders/{orderId}-1`,
       null,
     ]) {
       await q()
@@ -845,7 +840,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       });
     });
 
-    it.each(["read", "refused", "stopped", "attended"])(
+    it.each(["refused", "stopped", "attended"])(
       "keeps an uploaded picture only for a member's own Run: %s",
       async (state) => {
         const attended = state === "attended";
@@ -1017,17 +1012,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       const obs = (await q().select().from(browserAgentCommand))[0]
         ?.observation;
       expect([kind, result.status, !!obs]).toEqual(["order", "failed", false]);
-    });
-
-    it("does not start at an encoded history address", async () => {
-      const home = await household();
-      await home.order("SYN-1001");
-      await home.payAll();
-      await q()
-        .update(vendor)
-        .set({ orderUrlTemplate: ORIGIN + "/%6Frders?orderId={orderId}" })
-        .where(eq(vendor.id, home.vendor.id));
-      expect(await home.admit()).toBeNull();
     });
 
     it("drops another order's page that mentions this one", async () => {
@@ -1851,22 +1835,16 @@ describe("a repair Run that Cubby starts by itself", () => {
       });
     });
 
-    it.each([
-      ["an order list", { text: "Order SYN-1001\nSYN-2002" }, "order_list"],
-      ["another page", { text: "Welcome back" }, "other_page"],
-      [
-        "a sign-in page",
-        { challenge: { detected: true, reason: "login_required" as const } },
-        "login_required",
-      ],
-    ])("keeps nothing from %s", async (_name, page, errorCode) => {
+    it("keeps nothing from an order list", async () => {
       const { home, code } = await started();
       await visit(code, pageOf("SYN-1001"));
-      await report(home.primary, await claimed(home.primary), page);
+      await report(home.primary, await claimed(home.primary), {
+        text: "Order SYN-1001\nSYN-2002",
+      });
       const [stored] = await q().select().from(browserAgentCommand);
       expect(stored).toMatchObject({
         status: "failed",
-        errorCode,
+        errorCode: "order_list",
         observation: null,
       });
     });

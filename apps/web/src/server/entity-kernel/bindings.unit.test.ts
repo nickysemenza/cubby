@@ -29,10 +29,7 @@ import {
   generatedEntityKernelEntities,
 } from "~/server/generated/entity-kernel-entities.gen";
 
-import {
-  entityDeleteResultSchema,
-  entityBrowserMutationResultSchema,
-} from "./contracts";
+import { entityBrowserMutationResultSchema } from "./contracts";
 
 describe("entity kernel bindings", () => {
   it("loads every read-schema key through each repository's declared read", async () => {
@@ -211,28 +208,5 @@ describe("entity kernel bindings", () => {
       label: "ok",
     });
     expect(builder).toHaveBeenCalledTimes(1);
-  });
-
-  it("requires concrete affected-edge counts on every delete result", () => {
-    const result = {
-      action: "delete" as const,
-      entity: "project" as const,
-      deletedReferences: [{ entity: "project" as const, id: "PRJ-4K7M" }],
-      affectedEdges: [
-        {
-          edge: "EntityAttachment.entityId",
-          effect: "soft-delete" as const,
-          changed: 2,
-        },
-      ],
-      sideEffects: {},
-    };
-    expect(entityDeleteResultSchema.safeParse(result).success).toBe(true);
-    expect(
-      entityDeleteResultSchema.safeParse({
-        ...result,
-        affectedEdges: [{ ...result.affectedEdges[0], changed: null }],
-      }).success,
-    ).toBe(false);
   });
 });

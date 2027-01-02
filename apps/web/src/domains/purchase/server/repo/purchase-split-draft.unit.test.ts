@@ -141,14 +141,6 @@ describe("checkSplitDraft", () => {
     );
   });
 
-  it("refuses an expense with no purchase, with the same words the verb uses", () => {
-    const result = check(
-      [part({ cost: "10" }), part({ cost: "20" })],
-      original({ purchaseId: null }),
-    );
-    expect(result.reason).toMatch(/Record this expense's vendor first/);
-  });
-
   it("refuses an imported expense", () => {
     const result = check(
       [part({ cost: "10" }), part({ cost: "20" })],

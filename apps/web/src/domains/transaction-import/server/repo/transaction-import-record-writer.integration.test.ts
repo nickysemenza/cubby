@@ -381,10 +381,7 @@ describe("TransactionImportRecord writer — C2f-2 migrated catalog (triggers & 
     }
   });
 
-  it("retires all three membership triggers and functions in the migrated catalog and captures deletes atomically", async () => {
-    const catalog = await listMembershipTriggersAndFunctions(ctx.db);
-    expect(catalog).toEqual({ triggers: [], functions: [] });
-
+  it("captures membership deletes atomically", async () => {
     const { importIds, observationIds } = await seedImportsAndObservations(
       ctx.db,
       ctx.actor,

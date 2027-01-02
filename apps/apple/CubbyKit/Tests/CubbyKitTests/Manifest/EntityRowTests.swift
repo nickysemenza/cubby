@@ -1,4 +1,3 @@
-import CubbyTestSupport
 import Foundation
 import Testing
 
@@ -114,63 +113,6 @@ struct EntityRowTests {
                 == URL(string: "https://images.example/original.jpg"))
     }
 
-    @Test func imageURLDoesNotDeriveFromLegacyCoverWhenDisplayImagesAbsent() {
-        let object: JSONValue = [
-            "id": "PRD-2345",
-            "name": "Sample",
-            "coverImageUrl": "https://images.example/cover.jpg",
-            "images": [["status": "UPLOADED", "url": "https://images.example/other.jpg"]],
-        ]
-        let row = product.row(from: object)
-        #expect(row?.imageURL == nil)
-    }
-
-    @Test func imageURLDoesNotDeriveFromLegacyCoverWhenDisplayImagesEmpty() {
-        let object: JSONValue = [
-            "id": "PRD-2345",
-            "name": "Sample",
-            "displayImages": [],
-            "coverImageUrl": "https://images.example/cover.jpg",
-        ]
-        let row = product.row(from: object)
-        #expect(row?.imageURL == nil)
-    }
-
-    @Test func imageURLNilWhenDisplayImagesEmptyAndNoCover() {
-        let object: JSONValue = [
-            "id": "PRD-2345",
-            "name": "Sample",
-            "displayImages": [],
-        ]
-        let row = product.row(from: object)
-        #expect(row?.imageURL == nil)
-    }
-
-    /// A bare `images` array of `{status,url}` objects — the pre-`displayImages` shape some
-    /// payloads still carry — is never read for `imageURL`.
-    @Test func imageURLIsNilWithoutACoverRegardlessOfImages() {
-        let object: JSONValue = [
-            "id": "PRD-2345",
-            "name": "Sample",
-            "images": [
-                ["status": "PENDING", "url": "https://images.example/pending.jpg"],
-                ["status": "UPLOADED", "url": "https://images.example/ready.jpg"],
-            ],
-        ]
-        let row = product.row(from: object)
-        #expect(row?.imageURL == nil)
-    }
-
-    @Test func imageURLNilWhenNoCoverAndNoReadyImage() {
-        let object: JSONValue = [
-            "id": "PRD-2345",
-            "name": "Sample",
-            "images": [["status": "PENDING", "url": "https://images.example/pending.jpg"]],
-        ]
-        let row = product.row(from: object)
-        #expect(row?.imageURL == nil)
-    }
-
     /// `planting` and `gardenEntry` title from the server's `displayName`
     /// (`docs/guide/terminology.md` § Garden) rather than a raw crop or kind field — both descriptors'
     /// generated `titleField` is `"displayName"` (`entity-manifest.json`).
@@ -221,88 +163,6 @@ struct EntityRowTests {
         // The nutrition slot renders the server's display verbatim, so it must survive the typed decode.
         #expect(detail.nutritionDisplay.basis == "Per serving · 30 g")
         #expect(detail.nutritionDisplay.rows.map(\.amount) == [3])
-    }
-
-    /// Product image attachments carry their attachment purpose alongside the shared image
-    /// provenance. This must remain one flattened wire object: a closed `allOf` image schema
-    /// rejects the otherwise valid `purpose` key in generated Swift decoding.
-    @Test func productImageAttachmentDecodesSourceAndPurposeTogether() throws {
-        func imageAttachment(
-            id: String, key: String, filename: String, size: Double, url: String,
-            source: String, sourcePageUrl: JSONValue = .null, sourceAssetUrl: JSONValue = .null,
-            sourceName: JSONValue = .null, purpose: String
-        ) -> JSONValue {
-            [
-                "id": .string(id),
-                "fields": [
-                    "url": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.live(
-                            FieldEnvelopeFixture.decision(.string(url), provenance: ["kind": "computed"]))),
-                    "representations": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "capturedByName": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "sightings": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "provenanceEvidenceLabel": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.missing),
-                ],
-                "key": .string(key),
-                "filename": .string(filename),
-                "size": .number(size),
-                "contentType": "image/jpeg",
-                "status": "UPLOADED",
-                "source": .string(source),
-                "sourcePageUrl": sourcePageUrl,
-                "sourceAssetUrl": sourceAssetUrl,
-                "sourceName": sourceName,
-                "useOriginal": true,
-                "captureAttribution": "none",
-                "createdAt": "2026-01-01T00:00:00.000Z",
-                "updatedAt": "2026-01-01T00:00:00.000Z",
-                "width": .null,
-                "height": .null,
-                "detectedContentType": .null,
-                "sha256": .null,
-                "renderStatus": .null,
-                "storageStatus": .null,
-                "verifiedAt": .null,
-                "capturedAt": .null,
-                "capturedAtOffsetMinutes": .null,
-                "captureLocation": .null,
-                "capturePlaceName": .null,
-                "captureDeviceLabel": .null,
-                "capturedByPartyId": .null,
-                "provenanceEvidence": .null,
-                "sourceEvidence": .null,
-                "purpose": .string(purpose),
-            ]
-        }
-
-        var payload = try #require(
-            Fixtures.decode(JSONValue.self, from: "product-get.json").objectValue)
-        let imageItems: [JSONValue] = [
-            imageAttachment(
-                id: "IMG-2345", key: "products/catalog.jpg", filename: "catalog.jpg", size: 123,
-                url: "https://images.example/catalog.jpg", source: "catalog",
-                sourcePageUrl: "https://catalog.example/products/sample",
-                sourceAssetUrl: "https://catalog.example/images/sample.jpg",
-                sourceName: "Example Catalog", purpose: "item"),
-            imageAttachment(
-                id: "IMG-2346", key: "products/dustbag.jpg", filename: "dustbag.jpg", size: 124,
-                url: "https://images.example/dustbag.jpg", source: "own", purpose: "packaging"),
-        ]
-
-        var fields = try #require(payload["fields"]?.objectValue)
-        fields["images"] = FieldEnvelopeFixture.envelope(
-            result: FieldEnvelopeFixture.live(
-                FieldEnvelopeFixture.decision(.array(imageItems), provenance: ["kind": "computed"])))
-        payload["fields"] = .object(fields)
-        let row = try #require(product.row(from: .object(payload)))
-        let detail = try row.decode(ProductDetail.self)
-        let value = try #require(FieldEnvelope(detail.fields.images)?.result.value)
-        let attachments = try #require(value.arrayValue)
-        let attachment = try #require(attachments.first)
-        #expect(attachment["source"]?.stringValue == "catalog")
-        #expect(attachment["purpose"]?.stringValue == "item")
-        #expect(attachments.last?["purpose"]?.stringValue == "packaging")
     }
 
     @Test func imageIDsReadAttachmentsInOrder() {

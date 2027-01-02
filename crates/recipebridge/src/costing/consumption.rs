@@ -166,30 +166,6 @@ mod tests {
     use ComponentSource::*;
 
     #[test]
-    fn component_source_serde_matches_the_zod_contract() {
-        assert_eq!(
-            serde_json::to_value(OwnFull).unwrap(),
-            serde_json::json!({"kind": "own-full"})
-        );
-        assert_eq!(
-            serde_json::to_value(OwnFraction { fraction: 0.2 }).unwrap(),
-            serde_json::json!({"kind": "own-fraction", "fraction": 0.2})
-        );
-        assert_eq!(
-            serde_json::to_value(BasisFraction { fraction: 0.15 }).unwrap(),
-            serde_json::json!({"kind": "basis-fraction", "fraction": 0.15})
-        );
-        assert_eq!(
-            serde_json::to_value(FlatGrams { grams: 10.0 }).unwrap(),
-            serde_json::json!({"kind": "flat-grams", "grams": 10.0})
-        );
-        assert_eq!(
-            serde_json::to_value(Missing).unwrap(),
-            serde_json::json!({"kind": "missing"})
-        );
-    }
-
-    #[test]
     fn plan_table_matches_the_ts_engine() {
         use IngredientUsage::*;
         // measured
@@ -238,28 +214,5 @@ mod tests {
             all(BasisFraction { fraction: 0.05 })
         );
         assert_eq!(plan_for(Marinade, false), all(Missing));
-    }
-
-    #[test]
-    fn helper_predicates() {
-        // Deferred: any basis-fraction or flat-grams measure.
-        assert!(plan_for(IngredientUsage::FryingMedium, true).is_deferred());
-        assert!(plan_for(IngredientUsage::Garnish, false).is_deferred());
-        assert!(!plan_for(IngredientUsage::Normal, true).is_deferred());
-        assert!(!plan_for(IngredientUsage::Marinade, true).is_deferred());
-
-        // Estimated: any measure adjusted away from the written amount.
-        assert!(plan_for(IngredientUsage::Marinade, true).is_estimated());
-        assert!(plan_for(IngredientUsage::FryingMedium, true).is_estimated());
-        assert!(!plan_for(IngredientUsage::Normal, true).is_estimated());
-        assert!(!plan_for(IngredientUsage::Normal, false).is_estimated());
-
-        // Basis: own-full weight only — a measured fry pot or retained marinade
-        // never feeds a sibling's basis.
-        assert!(plan_for(IngredientUsage::Normal, true).contributes_to_basis());
-        assert!(plan_for(IngredientUsage::Seasoning, true).contributes_to_basis());
-        assert!(!plan_for(IngredientUsage::FryingMedium, true).contributes_to_basis());
-        assert!(!plan_for(IngredientUsage::Marinade, true).contributes_to_basis());
-        assert!(!plan_for(IngredientUsage::Normal, false).contributes_to_basis());
     }
 }

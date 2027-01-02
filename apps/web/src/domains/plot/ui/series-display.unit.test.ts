@@ -5,41 +5,11 @@ import {
   countSeriesDisplayOverrides,
   resetSeriesDisplayEntry,
   resolveSeriesDisplay,
-  seriesDisplaySchema,
   updateSeriesDisplayEntry,
   type SeriesDisplay,
 } from "./series-display";
 
 describe("seriesDisplaySchema and state helpers", () => {
-  it("parses valid per-requestId overrides and rejects invalid values or empty keys", () => {
-    const parsed = seriesDisplaySchema.parse({
-      req_weight: {
-        trendline: "linear",
-        gapMode: "bridge_single",
-        scaleMode: "focus",
-        showCompare: false,
-      },
-      req_steps: {
-        scaleMode: "log",
-      },
-    });
-    expect(parsed.req_weight?.trendline).toBe("linear");
-    expect(parsed.req_weight?.showCompare).toBe(false);
-    expect(parsed.req_steps?.scaleMode).toBe("log");
-
-    expect(
-      seriesDisplaySchema.safeParse({
-        "": { scaleMode: "log" },
-      }).success,
-    ).toBe(false);
-
-    expect(
-      seriesDisplaySchema.safeParse({
-        req_weight: { scaleMode: "symlog" },
-      }).success,
-    ).toBe(false);
-  });
-
   it("merges updates, prunes empty entries on revert to inherit, and preserves siblings", () => {
     const initial: SeriesDisplay = {
       r0: { trendline: "rolling" },

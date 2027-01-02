@@ -63,22 +63,36 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
     const mem = createMemoryR2Bucket();
     const objectKey = "health/synth/1/2025-01/streaming-200k.ndjson.gz";
 
-    const baselineHeap = process.memoryUsage().heapUsed;
-    let peakHeap = baselineHeap;
-    const sampleHeap = () => {
-      const current = process.memoryUsage().heapUsed;
-      if (current > peakHeap) peakHeap = current;
-    };
+    const partBytes = 256 * 1024;
 
-    const hotStream = (async function* () {
-      let seen = 0;
-      for await (const rec of yieldSyntheticSamplesDesc(half, 0, 1)) {
-        seen++;
-        if (seen % 10_000 === 0) sampleHeap();
+    // Source progress at each part upload is what bounds memory: a merge that
+    // staged the whole month would pull every row before its first part. Heap
+    // readings depend on GC timing, so they are not asserted.
+    let pulled = 0;
+    const counted = async function* (
+      source: AsyncGenerator<ArchivedHealthSample, void, void>,
+    ) {
+      for await (const rec of source) {
+        pulled++;
         yield rec;
       }
-    })();
-    const coldStream = yieldSyntheticSamplesDesc(half, 1_000, 1_000_000);
+    };
+    const hotStream = counted(yieldSyntheticSamplesDesc(half, 0, 1));
+    const coldStream = counted(
+      yieldSyntheticSamplesDesc(half, 1_000, 1_000_000),
+    );
+
+    const parts: { bytes: number; pulled: number }[] = [];
+    const createUpload = mem.bucket.createMultipartUpload.bind(mem.bucket);
+    mem.bucket.createMultipartUpload = async (key, options) => {
+      const upload = await createUpload(key, options);
+      const uploadPart = upload.uploadPart.bind(upload);
+      upload.uploadPart = async (partNumber, value) => {
+        parts.push({ bytes: (value as Uint8Array).byteLength, pulled });
+        return uploadPart(partNumber, value);
+      };
+      return upload;
+    };
 
     let beforeWriteCalls = 0;
     const encoded = await streamMergeAndUploadHealthArchiveSegment(
@@ -91,18 +105,23 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
         streamId: 1,
         monthKey: "2025-01",
         generation: 1,
-        multipartPartBytes: 256 * 1024,
+        multipartPartBytes: partBytes,
         onBeforeR2Write: async () => {
           beforeWriteCalls++;
         },
       },
     );
-    sampleHeap();
 
     expect(beforeWriteCalls).toBe(1);
     expect(encoded.usedMultipart).toBe(true);
     expect(encoded.sampleCount).toBe(total);
-    expect(encoded.byteSize).toBeGreaterThan(256 * 1024);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts).toHaveLength(Math.ceil(encoded.byteSize / partBytes));
+    expect(parts.slice(0, -1).map((part) => part.bytes)).toEqual(
+      parts.slice(0, -1).map(() => partBytes),
+    );
+    expect(parts.at(-1)!.bytes).toBeLessThanOrEqual(partBytes);
+    expect(parts[0]!.pulled).toBeLessThan(total / 2);
     expect(encoded.minStart).toBeInstanceOf(Date);
     expect(encoded.maxStart).toBeInstanceOf(Date);
     expect(encoded.uuidBloom.byteLength).toBe((total * 32) / 8);
@@ -143,7 +162,6 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
       },
       { collectRecords: false },
     );
-    sampleHeap();
 
     expect(verification.ok).toBe(true);
     expect(verification.errors).toEqual([]);
@@ -174,7 +192,6 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
         prevUuid = rec.uuid;
         if (scanned % 25_000 === 0) {
           sampledUuids.push(rec.uuid);
-          sampleHeap();
         }
       },
     );
@@ -190,9 +207,6 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
         expect((encoded.uuidBloom[pos >> 3]! >> (pos & 7)) & 1).toBe(1);
       }
     }
-
-    const peakHeapDeltaMiB = (peakHeap - baselineHeap) / (1024 * 1024);
-    expect(peakHeapDeltaMiB).toBeLessThan(100);
   });
 
   it("propagates uploadPart rejection immediately without hanging and aborts the multipart upload", async () => {

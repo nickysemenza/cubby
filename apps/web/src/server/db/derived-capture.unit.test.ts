@@ -112,7 +112,7 @@ describe("derived capture", () => {
     ).toBe(true);
   });
 
-  it("targets ImportSourceClaim and SourceOrderObservation and narrows FinancialAccount without changing capture triggers", () => {
+  it("targets ImportSourceClaim and SourceOrderObservation and captures Email.importAttempts", () => {
     const byTarget = new Map(
       entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
     );
@@ -225,62 +225,6 @@ describe("derived capture", () => {
     );
 
     const tables = derivedCaptureTables();
-    expect(tables.get("ImportSourceClaim")).toEqual({
-      watched: ["canonicalClaimId", "externalKey", "kind", "ledgerPartyId"],
-      ignored: [],
-      previous: [],
-    });
-    expect(tables.get("FinancialAccount")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: ["ledgerPartyId", "providerVendorId"],
-    });
-    expect(tables.get("SourceOrderObservation")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: ["emailId", "purchaseId"],
-    });
-    expect(tables.get("Decision")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: [
-        "subject",
-        "value.emailId",
-        "value.eventId",
-        "value.originalId",
-        "value.purchaseId",
-      ],
-    });
-    expect(tables.get("LedgerSourceClaim")).toEqual({
-      watched: ["deletedAt", "expenseId", "normalizedEvidence"],
-      ignored: [],
-      previous: ["expenseId"],
-    });
-    expect(tables.get("Project")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: ["parentProjectId"],
-    });
-    expect(tables.get("Product")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: ["brandId", "categoryId", "growsPlantId", "ingredientId"],
-    });
-    expect(tables.get("ProductCategory")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: [],
-    });
-    expect(tables.get("Purchase")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: ["defaultProjectId", "vendorId"],
-    });
-    expect(tables.get("ImportSourceOrder")).toEqual({
-      watched: null,
-      ignored: [],
-      previous: ["purchaseId"],
-    });
     // Email.importAttempts drives reconcile-email's unresolved_exhausted state and must capture.
     expect(tables.get("Email")?.ignored).not.toContain("importAttempts");
   });

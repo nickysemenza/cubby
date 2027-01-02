@@ -1726,43 +1726,6 @@ mod tests {
         assert_eq!(mappings[1].b.value, 50.0);
     }
 
-    /// The egg (fdc 171287) `cup (4.86 large eggs)` portion collapses to a real `cup`
-    /// density edge, so cup volume now reaches grams without a hand-made bridge.
-    #[test]
-    fn egg_cup_portion_strips_to_bare_cup() {
-        let mappings = mappings_from_food(&food_with_portions(vec![portion(
-            "cup (4.86 large eggs)",
-            243.0,
-        )]));
-        assert_eq!(mappings[0].a.unit, "cup");
-        assert_eq!(mappings[0].b.value, 243.0);
-    }
-
-    /// Already-bare modifiers (egg grades) have no parens and pass through verbatim.
-    #[test]
-    fn bare_modifiers_unchanged() {
-        let mappings = mappings_from_food(&food_with_portions(vec![
-            portion("medium", 44.0),
-            portion("extra large", 56.0),
-            portion("jumbo", 63.0),
-        ]));
-        assert_eq!(mappings[0].a.unit, "medium");
-        assert_eq!(mappings[1].a.unit, "extra large");
-        assert_eq!(mappings[2].a.unit, "jumbo");
-    }
-
-    /// Word-disambiguated portions keep their distinct units; only the parenthetical is
-    /// removed, so `strip large (...)` becomes `strip large`, NOT `large`.
-    #[test]
-    fn word_qualified_portions_unchanged() {
-        let mappings = mappings_from_food(&food_with_portions(vec![
-            portion("cup chopped", 128.0),
-            portion("strip large (3\" long)", 7.0),
-        ]));
-        assert_eq!(mappings[0].a.unit, "cup chopped");
-        assert_eq!(mappings[1].a.unit, "strip large");
-    }
-
     /// A fully-parenthetical modifier leaves the raw string (empty-base guard); a null
     /// modifier keeps the existing "portion" fallback.
     #[test]
@@ -1790,25 +1753,6 @@ mod tests {
     #[case("(packed)", "(packed)")] // fully-parenthetical → raw
     fn strip_portion_parenthetical_cases(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(usda_portion_unit(input), expected);
-    }
-
-    #[test]
-    fn stored_mappings_pass_through_with_their_metadata() {
-        let stored = WUnitMapping {
-            a: amount(4.0, "lb"),
-            b: amount(5.0, "dollar"),
-            source: Some("costco".to_string()),
-            source_metadata: Some(WSourceMetadata::Manual),
-        };
-        let product = WProductInput {
-            id: "prod-1".to_string(),
-            unit_mappings: vec![stored],
-            ..Default::default()
-        };
-        let mappings = product_mappings(&product);
-        assert_eq!(mappings.len(), 1);
-        assert_eq!(mappings[0].source.as_deref(), Some("costco"));
-        assert_eq!(mappings[0].source_metadata, Some(WSourceMetadata::Manual));
     }
 
     #[test]

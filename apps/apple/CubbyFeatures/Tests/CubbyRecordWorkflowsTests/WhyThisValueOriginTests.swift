@@ -1,7 +1,4 @@
-import CubbyAppCore
-import CubbyDesignSystem
 import CubbyKit
-import SwiftUI
 import Testing
 
 @testable import CubbyRecordWorkflows
@@ -205,21 +202,6 @@ struct WhyThisValueOriginTests {
             WhyThisValueView.reviewPrediction(enumOrigin, field: enumField))
         #expect(enumPrediction.displayValue == .text("Expected"))
         #expect(enumPrediction.metadata == ["99% sure"])
-    }
-
-    @Test func reviewPredictionCardRendersHeadlessly() throws {
-        let card = ReviewPredictionCard(
-            prediction: .init(
-                heading: "Review prediction",
-                displayValue: .text("Groceries"),
-                metadata: ["Dec 20", "gpt-5-mini", "92% sure"],
-                run: "RUN-4K7M")
-        )
-        .frame(width: 320)
-        .environment(AppModel.preview(signedIn: true))
-        let image = try #require(ImageRenderer(content: card).cgImage)
-        #expect(image.width == 320)
-        #expect(image.height > 0)
     }
 
     @Test func reviewPredictionIncludesValidatedRunLinkAndPolicyHeading() throws {

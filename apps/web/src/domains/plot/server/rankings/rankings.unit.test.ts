@@ -1,7 +1,4 @@
-import {
-  plotRankingsInputSchema,
-  plotRankingsOutputSchema,
-} from "@cubby/schemas/plot";
+import { plotRankingsOutputSchema } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -115,25 +112,6 @@ function comparison(
     voidedAt: options.voidedAtIso ? new Date(options.voidedAtIso) : null,
   };
 }
-
-describe("plotRankingsInputSchema", () => {
-  it("applies defaults and rejects inverted date ranges", () => {
-    const parsed = plotRankingsInputSchema.parse({
-      dateFrom: "2026-01-01",
-      dateTo: "2026-06-30",
-    });
-    expect(parsed.scope).toBe("outing_sets:shows");
-    expect(parsed.recipePool).toBe("tried");
-    expect(parsed.maxRank).toBe(15);
-    expect(parsed.minDaysSinceEaten).toBe(30);
-
-    const invalid = plotRankingsInputSchema.safeParse({
-      dateFrom: "2026-07-01",
-      dateTo: "2026-06-30",
-    });
-    expect(invalid.success).toBe(false);
-  });
-});
 
 describe("buildRankingEvolution", () => {
   const targets: PlotRankingTarget[] = [

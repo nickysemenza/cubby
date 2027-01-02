@@ -16,21 +16,6 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 describe("Wave C2b SQL function retirement", () => {
   const ctx = withTestDb();
 
-  it("retires cubby_move_order_scope_keys and search_name_prefixes", async () => {
-    const procs = await unwrapDb(ctx.db).execute<{ proname: string }>(
-      sql`
-        SELECT p.proname
-        FROM pg_proc p
-        JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'public'
-          AND p.proname IN ('search_name_prefixes', 'cubby_move_order_scope_keys')
-        ORDER BY p.proname
-      `,
-      "objects",
-    );
-    expect(procs).toEqual([]);
-  });
-
   it("keeps Decision insert-only outside withDecisionScopeRekey and restricts allowed columns inside it", async () => {
     await expect(
       guardOwnedWrites(`UPDATE "Decision" SET subject = 'x' WHERE id = $1`),

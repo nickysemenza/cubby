@@ -1141,7 +1141,6 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a retained Shopify wrapped receipt with Product into posted charge",
     "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt",
-    "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt reusing an untyped good",
     "book household receipt from a retained Shopify wrapped receipt into a new Purchase on own receipt with a zero-price good",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt in the same run",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt",

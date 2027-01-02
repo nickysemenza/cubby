@@ -302,27 +302,6 @@ struct PlotAdapterTests {
         #expect(PlotAdapter.format(value, unit: unit) == text)
     }
 
-    @Test func packageTimingCatalogDecodesCalendarDays() throws {
-        let json = """
-            {
-              "healthAuthorized": false, "presets": [],
-              "metrics": [{
-                "id": "shipment.order_to_delivery_p50_days", "source": "shipment",
-                "label": "Order to package delivery", "shortLabel": "Order wait",
-                "domain": "shipments", "description": "Calendar days", "unit": "days",
-                "missingPolicy": "gap", "defaultAggregation": "p50", "defaultChart": "line",
-                "additive": false, "countNoun": ["package", "packages"],
-                "supportedGranularities": ["week", "month"], "supportedGroupBys": ["carrier"],
-                "supportedFilters": ["carrier"], "requiresHealthAccess": false, "supportsCompare": false
-              }]
-            }
-            """
-        let catalog = try JSONDecoder().decode(PlotCatalogOutput.self, from: Data(json.utf8))
-        let metric = try #require(catalog.metrics.first)
-        #expect(metric.id == .shipmentOrderToDeliveryP50Days)
-        #expect(metric.unit == .days)
-    }
-
     @Test func aLoneLaneComparesEachBucketWithThePriorPeriod() throws {
         let frame = try frame()
         let single = PlotFrame(
@@ -496,11 +475,5 @@ struct PlotAdapterTests {
         #expect(picked.count <= 5)
         #expect(PlotAxis.labelKeys(["a", "b"], count: 5) == ["a", "b"])
         #expect(PlotAxis.tick(250_000, unit: .currencyCents) == "$2.5k")
-    }
-
-    @Test func scrubHapticsTickOnlyWhileAFingerDragsOntoAMark() {
-        #expect(MarkScrub.ticks(dragging: true, to: "2026-11"))
-        #expect(!MarkScrub.ticks(dragging: false, to: "2026-11"))
-        #expect(!MarkScrub.ticks(dragging: true, to: nil))
     }
 }

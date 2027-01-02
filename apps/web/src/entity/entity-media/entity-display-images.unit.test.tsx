@@ -1,9 +1,4 @@
-import { entitySupportsDisplayImage } from "@cubby/schemas/display-images";
-import { entitySchema, type EntityRef } from "@cubby/schemas/entity";
-import {
-  imageDisplayPolicy,
-  shortcodeEntities,
-} from "@cubby/schemas/entity-manifest";
+import type { EntityRef } from "@cubby/schemas/entity";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { Profiler } from "react";
@@ -228,27 +223,6 @@ it("extracts seeded display images from a detail record and skips redundant RPCs
 });
 
 it("skips entityMedia.displayImages RPCs for media-less entities, explicit null EntityPill displayImage, and seeded vendorLogo nulls", async () => {
-  const shortcodeSet = new Set<string>(shortcodeEntities);
-  const supplemental = new Set([
-    "ledgerParty",
-    "shipment",
-    "sourceTransactionRecord",
-  ]);
-  for (const entity of entitySchema.options) {
-    const expected =
-      shortcodeSet.has(entity) &&
-      (supplemental.has(entity) ||
-        imageDisplayPolicy[entity].storage !== false ||
-        imageDisplayPolicy[entity].displaySources.length > 0);
-    expect({
-      entity,
-      supported: entitySupportsDisplayImage(entity),
-    }).toEqual({
-      entity,
-      supported: expected,
-    });
-  }
-
   const purchaseRecord = {
     id: "PUR-AAAAA",
     vendorId: "VEN-AAAAA",

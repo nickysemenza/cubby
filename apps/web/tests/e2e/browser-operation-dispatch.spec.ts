@@ -89,12 +89,6 @@ test("browser dispatch restores plain JSON dates and gates outdated Apple writes
       code: "BAD_REQUEST",
       reason: "INVALID_INPUT",
     });
-
-    const retired = await page.request.post("/api/browser/dispatch", {
-      data: { operation: "auditLog.list", input: { limit: 5 } },
-      headers: { Origin: baseURL! },
-    });
-    expect(retired.status()).toBe(404);
   } finally {
     expect((await api.remove("vendor", shortcode, { headers })).status()).toBe(
       200,

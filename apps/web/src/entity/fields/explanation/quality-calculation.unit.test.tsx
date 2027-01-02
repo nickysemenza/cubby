@@ -1,5 +1,6 @@
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { Suspense } from "react";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
@@ -65,7 +66,7 @@ function makeCheck(
 beforeAll(() => ensureEntityWebPlugin("purchase"));
 
 describe("QualityCalculation and ExceptionControls with tiered weights", () => {
-  it("explains score halving and groups checks by tier when an essential check is open", () => {
+  it("explains score halving and groups checks by tier when an essential check is open", async () => {
     const harness = createEditorBrowserTestHarness();
     try {
       const breakdown = {
@@ -97,30 +98,32 @@ describe("QualityCalculation and ExceptionControls with tiered weights", () => {
         ],
       };
       render(
-        <QualityCalculation
-          entity="purchase"
-          entityId={purchaseId}
-          breakdown={breakdown}
-          envelope={{
-            current: {
-              assignment: null,
-              controls: { kind: "readonly", reason: "computed" },
-            },
-            result: {
-              kind: "live",
-              decision: {
-                outcome: { kind: "value", value: 38 },
-                provenance: { kind: "computed" },
+        <Suspense fallback={null}>
+          <QualityCalculation
+            entity="purchase"
+            entityId={purchaseId}
+            breakdown={breakdown}
+            envelope={{
+              current: {
+                assignment: null,
+                controls: { kind: "readonly", reason: "computed" },
               },
-            },
-          }}
-          evaluatedAt="2026-04-01T12:00:00Z"
-          revision={12}
-          renderFieldWhy={() => null}
-        />,
+              result: {
+                kind: "live",
+                decision: {
+                  outcome: { kind: "value", value: 38 },
+                  provenance: { kind: "computed" },
+                },
+              },
+            }}
+            evaluatedAt="2026-04-01T12:00:00Z"
+            revision={12}
+            renderFieldWhy={() => null}
+          />
+        </Suspense>,
         { wrapper: harness.wrapper },
       );
-      expect(screen.getByText("38/100")).toBeTruthy();
+      expect(await screen.findByText("38/100")).toBeTruthy();
       expect(
         screen.getByText(/Essential check open: Itemization — score halved/),
       ).toBeTruthy();

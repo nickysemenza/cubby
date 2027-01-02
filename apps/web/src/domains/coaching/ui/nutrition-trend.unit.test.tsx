@@ -29,10 +29,7 @@ import * as echart from "~/ui/data-ink/echarts";
 import {
   buildUncertaintyBandSeries,
   classifyMeasurementDot,
-  EXPENDITURE_SERIES_ID,
   ExpenditureIntakeChart,
-  LOGGED_INTAKE_SERIES_ID,
-  SCALE_WEIGHT_SERIES_ID,
   WEIGHT_TREND_SERIES_ID,
   splitTrendSeries,
 } from "./coaching-charts";
@@ -840,11 +837,6 @@ describe("NutritionTrend", () => {
     expect(active).toEqual([2400, 2420, null, null]);
     // Bridges from index 1 (2420) so there is no white gap at the active→paused transition.
     expect(paused).toEqual([null, 2420, 2420, 2420]);
-
-    expect(WEIGHT_TREND_SERIES_ID).toBe("Trend weight");
-    expect(SCALE_WEIGHT_SERIES_ID).toBe("Scale weight");
-    expect(EXPENDITURE_SERIES_ID).toBe("Adaptive expenditure");
-    expect(LOGGED_INTAKE_SERIES_ID).toBe("Logged intake");
   });
 
   it("distinguishes measured, estimate, partial, and fasting intake markers and builds uncertainty bands with gaps", () => {

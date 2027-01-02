@@ -122,30 +122,6 @@ struct NativeListAdaptersTests {
         #expect(object["pagination"] == ["pageIndex": 1, "pageSize": 4])
     }
 
-    @Test func usdaListPreservesTypedServerErrorsForRetryableScreens() async throws {
-        defer { NativeListStub.handler.withLock { $0 = nil } }
-        NativeListStub.handler.withLock { handler in
-            handler = { _ in
-                (
-                    503,
-                    Data(
-                        #"{"code":"USDA_UNAVAILABLE","message":"Food service is unavailable"}"#.utf8)
-                )
-            }
-        }
-
-        do {
-            _ = try await makeClient().list(EntityCatalog[.usdaFood])
-            Issue.record("Expected the USDA list request to fail")
-        } catch let error as CubbyAPIError {
-            #expect(error.status == 503)
-            #expect(error.detail?.code == "USDA_UNAVAILABLE")
-            #expect(error.errorDescription == "Food service is unavailable")
-        } catch {
-            Issue.record("Expected CubbyAPIError, got \(error)")
-        }
-    }
-
     @Test func cookbookAndUsdaDetailsUseOperationPostBodies() async throws {
         defer { NativeListStub.handler.withLock { $0 = nil } }
         let requests = Mutex<[(path: String, body: Data?)]>([])

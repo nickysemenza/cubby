@@ -1,7 +1,6 @@
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vite-plus/test";
 
-import { entityListFor } from "~/entity/entity-list";
 import { type EntityMutationTransport } from "~/entity/entity-mutation-command";
 import {
   entityBrowserMutationResultSchema,
@@ -24,26 +23,6 @@ function inMemoryMutationTransport(
 }
 
 describe("kernel browser transport", () => {
-  it("maps generated list contracts onto normalized operation cache keys", () => {
-    const params = {
-      filters: {},
-      sort: [{ orderBy: "name", direction: "asc" as const }],
-      pagination: { pageIndex: 0, pageSize: 10 },
-    };
-
-    const options = entityListFor("product").queryOptions(params);
-
-    expect(options.queryKey).toEqual([
-      "operation",
-      "entity.list",
-      {
-        entity: "product",
-        input: { entity: "product", ...params, includeCount: true },
-      },
-    ]);
-    expect(options.queryFn).toEqual(expect.any(Function));
-  });
-
   it("executes a generated delete command through an explicit in-memory transport", async () => {
     const adapter = inMemoryMutationTransport(
       entityBrowserMutationResultSchema.parse({

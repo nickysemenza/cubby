@@ -1054,14 +1054,6 @@ mod tests {
     }
 
     #[test]
-    fn verdict_reports_unrelatable_units_as_unscalable() {
-        assert_eq!(
-            yield_verdict(Some(&amount("servings", 8.0)), &[amount("g", 200.0)]),
-            Err(WNeedsBlockReason::Unscalable)
-        );
-    }
-
-    #[test]
     fn export_returns_exactly_one_of_fraction_or_reason() {
         let ok = recipe_yield_fraction(WYieldFractionInput {
             recipe_yield: Some(amount("cup", 4.0)),

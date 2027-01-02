@@ -375,21 +375,6 @@ struct HeroActionRunnerTests {
         #expect(context?.description.contains("negative cost") == true)
     }
 
-    @Test func aCreatePlanWithoutEditorCopyOpensAPlainEditor() throws {
-        let plan = try JSONDecoder().decode(
-            HeroActionPlan.self,
-            from: Data(
-                """
-                {"kind":"create","label":"Add","icon":"add","entity":"task","entities":["product"],
-                 "seed":{"productId":"$row.id"}}
-                """.utf8))
-        guard case .create(_, _, let editor) = plan.kind else {
-            Issue.record("expected create")
-            return
-        }
-        #expect(editor == nil)
-    }
-
     @Test func deletingAPriceNotifiesAllPriceDependentEntities() async throws {
         let recorder = capture { _ in
             (

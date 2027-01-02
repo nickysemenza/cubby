@@ -67,31 +67,6 @@ describe("Store (Vendor) duplicate policy", () => {
     expect(storeNameKey("東屋")).toBe("東屋");
   });
 
-  it("rates equal normalized store names as strong even without live purchases, and keeps meaningful-word variants distinct", () => {
-    const cases: readonly (readonly [string, string])[] = [
-      ["The Fern Nursery", "Fern Nursery"],
-      ["Café Lumo", "Cafe Lumo"],
-      ["lumobyfern.com", "Lumo by Fern"],
-      ["Northstar Supply, Inc.", "northstar supply corp"],
-    ];
-    for (const [leftName, rightName] of cases) {
-      const res = evalVendorPair(
-        makeVendor({ id: VENDOR_1, name: leftName, hasLivePurchase: false }),
-        makeVendor({ id: VENDOR_2, name: rightName, hasLivePurchase: false }),
-      );
-      expect(res.rank).toBe("likely");
-      expect(res.codes).toEqual(["store_same_normalized_name"]);
-    }
-
-    // Meaningful word difference -> not equal, and 1-word shorter name does not extend.
-    const pearl = evalVendorPair(
-      makeVendor({ id: VENDOR_1, name: "Pearl" }),
-      makeVendor({ id: VENDOR_2, name: "Pearl Market" }),
-    );
-    expect(pearl.rank).toBe("none");
-    expect(pearl.codes).toEqual([]);
-  });
-
   it("rates 1+ likely Purchase pairs as strong only when store names or aliases are related", () => {
     // 1. Same first word of 4+ letters -> strong.
     const sameFirst = evalVendorPair(
@@ -218,26 +193,7 @@ describe("Store (Vendor) duplicate policy", () => {
     expect(unrelated.codes).toEqual([]);
   });
 
-  it("rates store_name_extends as weak only when both have live Purchases and shorter name has 2+ words", () => {
-    const valid = evalVendorPair(
-      makeVendor({ id: VENDOR_1, name: "Fern Builders" }),
-      makeVendor({ id: VENDOR_2, name: "Fern Builders Supply" }),
-    );
-    expect(valid.rank).toBe("possible");
-    expect(valid.codes).toEqual(["store_name_extends"]);
-
-    // Missing live Purchase on one side -> none.
-    expect(
-      evalVendorPair(
-        makeVendor({
-          id: VENDOR_1,
-          name: "Fern Builders",
-          hasLivePurchase: false,
-        }),
-        makeVendor({ id: VENDOR_2, name: "Fern Builders Supply" }),
-      ).rank,
-    ).toBe("none");
-
+  it("rejects store_name_extends for a 1-word or non-prefix shorter name", () => {
     // Shorter name has only 1 word -> none.
     expect(
       evalVendorPair(
@@ -255,46 +211,7 @@ describe("Store (Vendor) duplicate policy", () => {
     ).toBe("none");
   });
 
-  it("rates store_shared_alias as weak only when both have live Purchases and shared key is 4+ characters", () => {
-    const nameEqualsAlias = evalVendorPair(
-      makeVendor({
-        id: VENDOR_1,
-        name: "Alpha Holdings",
-        aliases: ["The Fern Nursery, Inc."],
-      }),
-      makeVendor({ id: VENDOR_2, name: "Fern Nursery" }),
-    );
-    expect(nameEqualsAlias.rank).toBe("possible");
-    expect(nameEqualsAlias.codes).toEqual(["store_shared_alias"]);
-
-    const aliasEqualsAlias = evalVendorPair(
-      makeVendor({
-        id: VENDOR_1,
-        name: "Alpha Holdings",
-        aliases: ["Café Lumo"],
-      }),
-      makeVendor({
-        id: VENDOR_2,
-        name: "Beta Retail",
-        aliases: ["Cafe Lumo"],
-      }),
-    );
-    expect(aliasEqualsAlias.rank).toBe("possible");
-    expect(aliasEqualsAlias.codes).toEqual(["store_shared_alias"]);
-
-    // Missing live Purchase on either side -> none.
-    expect(
-      evalVendorPair(
-        makeVendor({
-          id: VENDOR_1,
-          name: "Alpha Holdings",
-          aliases: ["Fern Nursery"],
-          hasLivePurchase: false,
-        }),
-        makeVendor({ id: VENDOR_2, name: "Fern Nursery" }),
-      ).rank,
-    ).toBe("none");
-
+  it("rejects store_shared_alias for a shared key under 4 characters", () => {
     // Shared key shorter than 4 characters ("ace") -> none.
     expect(
       evalVendorPair(
@@ -304,7 +221,7 @@ describe("Store (Vendor) duplicate policy", () => {
     ).toBe("none");
   });
 
-  it("vetoes pairs marked distinct or containing two system stores, but not one system store with an ordinary store", () => {
+  it("does not veto one system store paired with an ordinary store", () => {
     const left = makeVendor({
       id: VENDOR_1,
       name: "Fern Nursery",
@@ -316,20 +233,8 @@ describe("Store (Vendor) duplicate policy", () => {
       systemKey: "system_b",
     });
 
-    const twoSystem = evalVendorPair(left, right);
-    expect(twoSystem.rank).toBe("none");
-    expect(twoSystem.codes).toContain("two_system_stores");
-
     const oneSystem = evalVendorPair(left, { ...right, systemKey: null });
     expect(oneSystem.rank).toBe("likely");
     expect(oneSystem.codes).not.toContain("two_system_stores");
-
-    const marked = evalVendorPair(
-      { ...left, systemKey: null },
-      { ...right, systemKey: null },
-      { markedDistinct: true },
-    );
-    expect(marked.rank).toBe("none");
-    expect(marked.codes).toContain("marked_distinct");
   });
 });

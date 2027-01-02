@@ -1445,7 +1445,7 @@ describe("carrier volume report", () => {
     },
   );
 
-  it("clears a carrier highlight even after window changes remove that carrier row, surfaces volume query errors, suppresses mixed-cohort legacy counts, and recovers out-of-range pages", async () => {
+  it("clears a carrier highlight even after window changes remove that carrier row, surfaces volume query errors, and recovers out-of-range pages", async () => {
     const carrierA = testShortcode("vendor", "VND-HA");
     const carrierB = testShortcode("vendor", "VND-HB");
     let failVolume = false;
@@ -1538,13 +1538,6 @@ describe("carrier volume report", () => {
     await waitFor(() => {
       expect(searchUpdates.at(-1)?.page).toBeUndefined();
     });
-
-    // 07-432: Synthetic carrier scope suppresses scoped legacyTimeBasisCount in overall methodology.
-    fireEvent.click(screen.getByRole("button", { name: /How calculated/i }));
-    const coverageLabel = screen.getByText("Coverage");
-    expect(coverageLabel.parentElement?.textContent).not.toMatch(
-      /legacy date basis/i,
-    );
 
     // 07-417: Highlight Carrier A, then switch window so only Carrier B remains; Clear highlight still clears it.
     fireEvent.click(screen.getByText("Carrier A").closest("tr")!);

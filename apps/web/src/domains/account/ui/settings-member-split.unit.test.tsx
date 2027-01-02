@@ -21,7 +21,6 @@ import {
 import {
   SettingsAccessPage,
   SettingsAccountPage,
-  SettingsAppearancePage,
   SettingsPage,
 } from "./settings-page";
 import { ShopConnection } from "./shop-connection";
@@ -523,18 +522,5 @@ describe("Settings side-by-side household toggle and cross-member editing", () =
         input: { member: SAM_SHORTCODE },
       });
     });
-  });
-
-  it("does not show the member view toggle on browser-local Appearance settings", async () => {
-    const h = await setupHarness(async (operation) => {
-      if (operation === "ledgerParty.memberLogins")
-        return { ok: true, data: ROSTER };
-      throw new Error(`Unexpected operation: ${operation}`);
-    });
-
-    render(<SettingsAppearancePage />, { wrapper: h.wrapper });
-    expect(
-      screen.queryByRole("button", { name: "Both members" }),
-    ).not.toBeInTheDocument();
   });
 });

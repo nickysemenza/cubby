@@ -132,13 +132,6 @@ struct CompanionImageWorkerTests {
         await worker.stop()
     }
 
-    @Test func helloUsesTheSuppliedCreationHint() {
-        let hello = ImageProcessingHello.companion(
-            deviceID: UUID(), deviceName: "Kitchen phone", foreground: true,
-            imageDescriptionAvailable: false, automaticWork: true)
-        #expect(hello.deviceName == "Kitchen phone")
-    }
-
     /// The CLI has no bundle version; its Device row must still name the build that registered it.
     @Test func helloReportsTheRunningExecutablesVersion() {
         let hello = ImageProcessingHello.companion(

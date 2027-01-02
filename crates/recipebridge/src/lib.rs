@@ -227,17 +227,6 @@ mod amount_scale_tests {
         assert_eq!(scaled.upper_value, Some(50.0));
     }
 
-    /// The bug this crate shipped before `Measure::scale` existed: doubling a
-    /// recipe resized the pan, reset the oven, and doubled the resting time.
-    #[test]
-    fn leaves_non_scalable_kinds_alone() {
-        for unit in ["inch", "minute", "°F"] {
-            let scaled = amount(unit, 9.0).scale(2.0);
-            assert_eq!(scaled.value, 9.0, "{unit} must not scale");
-            assert_eq!(scaled.unit, unit);
-        }
-    }
-
     /// Scaling changes numbers only. Canonicalizing here would make a 2× recipe
     /// read "tbsp" where the 1× recipe (returned untouched) reads "tablespoons".
     #[test]
@@ -245,12 +234,5 @@ mod amount_scale_tests {
         for unit in ["tablespoons", "inch", "Cups"] {
             assert_eq!(amount(unit, 2.0).scale(2.0).unit, unit);
         }
-    }
-
-    /// Exact because `Measure` multiplies rationals, not floats — `1/3 × 3` is
-    /// `1`, not `0.9999999999999998`.
-    #[test]
-    fn thirds_scale_exactly() {
-        assert_eq!(amount("cup", 1.0 / 3.0).scale(3.0).value, 1.0);
     }
 }

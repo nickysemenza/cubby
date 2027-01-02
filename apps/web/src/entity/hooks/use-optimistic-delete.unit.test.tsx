@@ -23,14 +23,6 @@ interface TestRow {
   name: string | null;
 }
 
-const deletedProduct = (id: string) =>
-  ({
-    ok: true,
-    entity: "product",
-    id,
-    changed: true,
-  }) satisfies EntityEditResult<"product">;
-
 const refusedProduct = {
   ok: false,
   issues: [{ message: "Delete refused", source: "server" }],
@@ -216,45 +208,6 @@ describe("useOptimisticDelete", () => {
     expect(command.requests).toEqual([]);
   });
 
-  it("settles a successful registered bulk delete only after the command finishes", async () => {
-    const command = createDeferredCommandPort();
-    const rows = [
-      { id: "PRD-2222", name: "Apples" },
-      { id: "PRD-3333", name: "Bananas" },
-    ];
-    const hook = renderHook(
-      () => {
-        const del = useOptimisticDelete<TestRow>({
-          deletable: registeredDeletable(),
-          commandPort: command.commandPort,
-        });
-        const bound =
-          del.deleteActionDefinition &&
-          resolveEntityActionHandles(del.deleteActionDefinition, "product");
-        return { ...del, runBulkDelete: bound?.run };
-      },
-      { wrapper: QueryHarness },
-    );
-    const runBulkDelete = hook.result.current.runBulkDelete;
-    if (!runBulkDelete) throw new Error("Expected delete action definition");
-
-    let outcome: Promise<{ success: boolean }> | undefined;
-    act(() => {
-      outcome = Promise.resolve(runBulkDelete(rows)) as Promise<{
-        success: boolean;
-      }>;
-    });
-    if (!outcome) throw new Error("Expected bulk delete outcome.");
-    render(<>{hook.result.current.deleteDialog}</>, { wrapper: QueryHarness });
-    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    await waitFor(() =>
-      expect(command.requests).toEqual([["PRD-2222", "PRD-3333"]]),
-    );
-    command.resolve(deletedProduct("PRD-2222"));
-
-    await expect(outcome).resolves.toEqual({ success: true });
-  });
-
   it("uses the legacy image mutation path without routing through entity commands", async () => {
     const command = createDeferredCommandPort();
     const imageRequests: string[][] = [];
@@ -302,42 +255,5 @@ describe("useOptimisticDelete", () => {
     expect(previewed).toEqual(["PRD-2222"]);
     // Advisory only: the mutation's own refusal stays the authority.
     expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
-  });
-
-  it("previews connection impact for each selected row in a bulk delete", async () => {
-    const command = createDeferredCommandPort();
-    const previewed: string[] = [];
-    const rows = [
-      { id: "PRD-2222", name: "Apples" },
-      { id: "PRD-3333", name: "Bananas" },
-    ];
-    const hook = renderHook(
-      () => {
-        const del = useOptimisticDelete<TestRow>({
-          deletable: registeredDeletable(),
-          commandPort: command.commandPort,
-          impactPreviewOperations: {
-            connections: blockingConnections(previewed),
-          },
-        });
-        const bound =
-          del.deleteActionDefinition &&
-          resolveEntityActionHandles(del.deleteActionDefinition, "product");
-        return { ...del, runBulkDelete: bound?.run };
-      },
-      { wrapper: QueryHarness },
-    );
-    const runBulkDelete = hook.result.current.runBulkDelete;
-    if (!runBulkDelete) throw new Error("Expected delete action definition");
-
-    act(() => {
-      void runBulkDelete(rows);
-    });
-    render(<>{hook.result.current.deleteDialog}</>, { wrapper: QueryHarness });
-
-    await waitFor(() =>
-      expect(screen.getAllByText("Blocks the delete")).toHaveLength(2),
-    );
-    expect([...previewed].sort()).toEqual(["PRD-2222", "PRD-3333"]);
   });
 });

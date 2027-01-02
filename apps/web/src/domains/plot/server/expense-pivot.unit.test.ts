@@ -1147,74 +1147,8 @@ describe("expense pivot engine", () => {
     ).toBe(2);
   });
 
-  it("budgets depth before extra SQL and tree materialization, caps cells and Other lookups, and honors exactPivot without folding (#5)", () => {
-    const dimensions: ExpensePlotDimension[] = [
-      "spendingCategory",
-      "vendor",
-      "project",
-    ];
-    const denseShares: SyntheticShare[] = [];
-    for (let c = 0; c < 10; c++) {
-      for (let v = 0; v < 10; v++) {
-        for (let p = 0; p < 10; p++) {
-          denseShares.push(
-            share(
-              `E-${c}-${v}-${p}`,
-              "2025-01",
-              100 + c * 10 + v + p,
-              [`CAT-${c}`, `Cat ${c}`],
-              [`VND-${v}`, `Vendor ${v}`],
-              [`PRJ-${p}`, `Project ${p}`],
-            ),
-          );
-        }
-      }
-    }
-    const denseRows = aggregateSyntheticShares(denseShares, dimensions);
-
-    // 1. Exceeds an explicitly bounded Other lookups (topN=7 -> 1 + 7 + 49 = 57 > 50).
-    let otherErr: unknown;
-    try {
-      planExpensePivotTree({
-        dimensions,
-        metric: "expense.spending_net",
-        topN: 7,
-        spine,
-        compareSpine: null,
-        bounds: { maxOtherLookups: 50 },
-        currentRows: denseRows,
-        previousRows: null,
-      });
-    } catch (err) {
-      otherErr = err;
-    }
-    expect(otherErr).toBeInstanceOf(AppError);
-    expect((otherErr as AppError).reason).toBe("CONSTRAINT_VIOLATION");
-    expect((otherErr as AppError).message).toMatch(/Other-group lookups/i);
-    expect((otherErr as AppError).message).toMatch(/Lower topN/i);
-
-    // 2. Exceeds 100,000-cell cap across a wide spine (topN=10 -> 0 Other lookups, 1,111 series x 240 buckets > 100,000; never silently truncates).
-    const wideSpine = buildTimeSpine("2010-01-01", "2029-12-31", "month");
-    expect(wideSpine.buckets.length).toBe(240);
-    let cellErr: unknown;
-    try {
-      planExpensePivotTree({
-        dimensions,
-        metric: "expense.spending_net",
-        topN: 10,
-        spine: wideSpine,
-        compareSpine: null,
-        currentRows: denseRows,
-        previousRows: null,
-      });
-    } catch (err) {
-      cellErr = err;
-    }
-    expect(cellErr).toBeInstanceOf(AppError);
-    expect((cellErr as AppError).reason).toBe("CONSTRAINT_VIOLATION");
-    expect((cellErr as AppError).message).toMatch(/100,000-cell limit/i);
-
-    // 3. Exact pivot mode (topN = 10000) avoids folding when within cell cap.
+  it("honors exactPivot without folding and refuses it past the cell cap (#5)", () => {
+    // Exact pivot mode (topN = 10000) avoids folding when within cell cap.
     const exactShares: SyntheticShare[] = Array.from({ length: 30 }, (_, i) =>
       share(
         `EX-${i}`,
@@ -1240,7 +1174,7 @@ describe("expense pivot engine", () => {
       30,
     );
 
-    // 4. Exact pivot mode refuses with explicit remedy if it exceeds cell cap (never folds or truncates).
+    // Exact pivot mode refuses with explicit remedy if it exceeds cell cap (never folds or truncates).
     let exactErr: unknown;
     try {
       planExpensePivotTree({

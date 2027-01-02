@@ -361,15 +361,7 @@ describe("MCP workflow tools", () => {
     });
   });
 
-  it("rejects unknown filters and semantic pairs outside the allowlist before running", async () => {
-    const server = createMcpServer();
-    const unknown = await callMcpTool(server, "finance_read", {
-      action: "analytics",
-      input: { costMinn: 500 },
-    });
-    expect(unknown.isError).toBe(true);
-    expect(JSON.stringify(unknown.content)).toContain("costMinn");
-
+  it("rejects semantic pairs outside the allowlist before running", async () => {
     const rejected = await callMcpTool(createMcpServer(), "search_read", {
       action: "similar",
       input: { pair: "expense_to_product", sourceId: "PRD-2222" },

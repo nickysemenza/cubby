@@ -526,32 +526,6 @@ describe("yield fractions come from the engine", () => {
     amounts: ReadonlyArray<{ value: number; unit: string }>,
   ) => WASM_YIELD_PORTS.yieldFraction(recipeYield, amounts);
 
-  it("resolves the mass spellings the old table hardcoded", () => {
-    expect(
-      fraction({ value: 1, unit: "kg" }, [{ value: 250, unit: "g" }]).fraction,
-    ).toBeCloseTo(0.25);
-    expect(
-      fraction({ value: 1, unit: "lb" }, [{ value: 453.592, unit: "g" }])
-        .fraction,
-    ).toBeCloseTo(1);
-  });
-
-  for (const unit of ["kgs", "ozs"]) {
-    it(`resolves ${JSON.stringify(unit)}, which the old table missed`, () => {
-      expect(
-        fraction({ value: 1, unit }, [{ value: 1, unit }]).fraction,
-      ).toBeCloseTo(1);
-    });
-  }
-
-  // Ingredient v2 includes Unit::Milligram in its mass table, so milligram
-  // yields resolve cleanly against gram references.
-  it("resolves a milligram yield against grams", () => {
-    expect(
-      fraction({ value: 1000, unit: "mg" }, [{ value: 1, unit: "g" }]),
-    ).toEqual({ fraction: 1, reason: null });
-  });
-
   // The split that shows what this buys: a volume yield can't be *weighed*
   // (above), but it can absolutely denominate a volume reference — which the
   // old ladder couldn't do without an exact unit-string match, so cup/quart

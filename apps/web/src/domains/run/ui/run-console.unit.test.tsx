@@ -1143,7 +1143,7 @@ describe("Agent trace history loading and durable timeline", () => {
 });
 
 describe("RunTelemetryDeck", () => {
-  it("renders health annunciator, inspector, and folded machinery without duplicate commands", async () => {
+  it("folds machinery under Run setup, System log and Debug summaries", async () => {
     vi.spyOn(window, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -1156,36 +1156,14 @@ describe("RunTelemetryDeck", () => {
         { status: 200, headers: { "content-type": "application/json" } },
       ),
     );
-    const offeredCmd: RunCommand = {
-      id: "restart",
-      label: "Start new run",
-      description: "Starts a fresh run from the saved inputs.",
-      confirm: true,
-      tone: "outline",
-      revision: "rev-tel-1",
-    };
-    currentRun = makeRunDetail({
-      status: "completed",
-      endedAt: at(0),
-      availableCommands: [offeredCmd],
-    });
-    const record = makeRunRecord({
-      status: "completed",
-      availableCommands: [offeredCmd],
-    });
+    currentRun = makeRunDetail({ status: "completed", endedAt: at(0) });
+    const record = makeRunRecord({ status: "completed" });
 
     render(<RunTelemetryDeck record={record} place={sectionPlace()} />, {
       wrapper: harness.wrapper,
     });
 
     const deck = await screen.findByTestId("run-telemetry-deck");
-    expect(within(deck).getByTestId("run-annunciator-band")).toBeTruthy();
-    expect(within(deck).getByTestId("telemetry-inspector")).toBeTruthy();
-    // Telemetry does NOT duplicate run commands or Outcomes tab.
-    expect(within(deck).queryByTestId("run-commands")).toBeNull();
-    expect(within(deck).queryByRole("button", { name: "Outcomes" })).toBeNull();
-    expect(within(deck).queryByText("Summary")).toBeNull();
-    // Folded machinery sections exist with summaries.
     expect(within(deck).getByText("Run setup")).toBeTruthy();
     expect(within(deck).getByText("System log")).toBeTruthy();
     expect(within(deck).getByText("Debug")).toBeTruthy();

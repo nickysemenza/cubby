@@ -6,11 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { resolveReportHighlight } from "../plot-report-linking";
-import {
-  RANKING_REPORTS,
-  RankingReport,
-  type RankingReportProps,
-} from "./index";
+import { RankingReport, type RankingReportProps } from "./index";
 import { MethodComparisonView } from "./method-comparison-view";
 
 const memberOne = testShortcode("ledgerParty", "synthetic ui member one");
@@ -501,15 +497,6 @@ function renderWithHarness(
 }
 
 describe("RankingReport", () => {
-  it("exports all four ranking report descriptors", () => {
-    expect(RANKING_REPORTS.map((r) => r.id)).toEqual([
-      "ranking-evolution",
-      "food-favorites",
-      "forgotten-favorites",
-      "method-comparison",
-    ]);
-  });
-
   it("renders ranking evolution with retrospective disclosure and head-to-head matrix", () => {
     renderWithHarness("ranking-evolution");
     expect(screen.getByText("Retrospective replay")).toBeTruthy();

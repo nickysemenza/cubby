@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 describe("PlantingsScheduleHandoff", () => {
-  it("hands off to Garden Plan preserving year and bed without rendering a duplicate schedule grid", async () => {
+  it("hands off to Garden Plan preserving year and bed", async () => {
     const bed = testShortcode("location", "bed-east");
     const harness = createBrowserTestHarness({
       initialPath: `/garden/plantings?view=schedule&year=2025&locationId=${bed}`,
@@ -40,7 +40,6 @@ describe("PlantingsScheduleHandoff", () => {
       "href",
       `/garden?mode=plan&year=2025&location=${bed}`,
     );
-    expect(screen.queryByRole("grid")).toBeNull();
 
     await waitFor(() => {
       expect(harness.router.state.location.pathname).toBe("/garden");

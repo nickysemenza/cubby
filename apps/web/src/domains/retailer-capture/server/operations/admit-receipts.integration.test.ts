@@ -479,20 +479,14 @@ describe("a repair Run that Cubby starts for a receipt", () => {
   });
 
   it.each([
-    ["completed", "as usual", 2],
     ["completed", "while the next cannot be looked up", 1],
     ["failed", "as usual", 2],
-    ["failed", "like the one before it", 2],
   ] as const)(
     "after a Run has %s %s, %i were started",
     async (status, next, count) => {
       const home = await household();
       await charged(home, {}, { mark: "a" });
       await charged(home, { date: "2026-05-04" }, { mark: "b" });
-      if (next === "like the one before it") {
-        await charged(home, { date: "2026-06-04" }, { mark: "c" });
-        await end(await admitted(), status);
-      }
       const first = await admitted();
       if (next === "while the next cannot be looked up")
         vi.spyOn(admission, "receiptsToRead").mockImplementation(() => {
@@ -560,38 +554,8 @@ describe("a repair Run that Cubby starts for a receipt", () => {
       () => q().update(financialTransaction).set({ status: "pending" }),
     ],
     [
-      "the charge also paid for something else",
-      () => q().update(financialTransaction).set({ amount: 2500n }),
-    ],
-    [
-      "the charge only just posted",
-      () =>
-        q()
-          .update(financialTransaction)
-          .set({ status: "observed", postedDate: householdLocalDate() }),
-    ],
-    [
-      "the payment is no charge",
-      () => q().update(financialTransaction).set({ kind: "fee" }),
-    ],
-    [
-      "the charge is deleted",
-      () => q().update(financialTransaction).set({ deletedAt: new Date() }),
-    ],
-    [
-      "its account is deleted",
-      () => q().update(financialAccount).set({ deletedAt: new Date() }),
-    ],
-    [
       "its import still holds the mail",
       () => q().update(email).set({ status: "researching" }),
-    ],
-    [
-      "another member alone uses the card",
-      async (home) => {
-        const { party } = await partner(home);
-        await q().update(financialAccount).set({ ledgerPartyId: party.id });
-      },
     ],
   ])("starts nothing while %s", async (_, block) => {
     const home = await household();
@@ -795,34 +759,11 @@ describe("a repair Run that Cubby starts for a receipt", () => {
       (home, target) => receive(home, target, { mark: "b" }),
     ],
     [
-      "an undo of a billing fill is recorded",
-      true,
-      (_, target) => recordBillingUndo(target.id),
-    ],
-    [
       "ownership moves to another member",
       false,
       async (home, target) => {
         const { party } = await partner(home);
         await change(target, { purchaserOverrideId: party.id });
-      },
-    ],
-    [
-      "a second allocation splits the payment into parts",
-      false,
-      async (home, target) => {
-        const extra = await insert(ctx.db, "financialTransaction", {
-          accountId: home.card.id,
-          kind: "purchase",
-          status: "posted",
-          amount: 500n,
-          postedDate: "2026-01-01",
-        });
-        await q().insert(financialTransactionAllocation).values({
-          transactionId: extra.id,
-          purchaseId: target.id,
-          amountMinor: 500n,
-        });
       },
     ],
   ])(

@@ -12,7 +12,7 @@ import {
 import { formatCurrency } from "~/lib/number-format";
 
 export const SETTLEMENT_ADJUSTMENT_FIELD = "settlement-adjustment";
-export const PURCHASE_MERGE_ADJUSTMENT_TOLERANCE_MINOR = BigInt(
+const PURCHASE_MERGE_ADJUSTMENT_TOLERANCE_MINOR = BigInt(
   cents(RECONCILIATION_TOLERANCE),
 );
 
