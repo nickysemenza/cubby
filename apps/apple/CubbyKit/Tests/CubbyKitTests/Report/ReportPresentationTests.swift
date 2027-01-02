@@ -302,87 +302,42 @@ struct ReportPresentationTests {
     }
 
     @Test func tableRowsDecodeDateMutedAndSavedPricesAndReplaceMatchingCompactDate() throws {
-        let value: JSONValue = [
-            "blocks": [
-                [
-                    "kind": "table",
-                    "columns": ["Seller", "Date", "Type", "Price", "For", "Unit price"],
-                    "holdsRows": true,
-                    "footer": ["label": "Average of 2", "value": "$2.50/oz"],
-                    "rows": [
-                        [
-                            "id": "PRC-1111",
-                            "cells": [
-                                "No seller", "Jun 1, 2026", "Estimate", "$9.00", "1 each · 2 oz",
-                                "$4.50/oz · not averaged",
-                            ],
-                            "ref": ["entity": "price", "id": "PRC-1111"],
-                            "presentation": [
-                                "0": ["kind": "records", "records": []],
-                                "2": [
-                                    "kind": "records",
-                                    "records": [
-                                        ["label": "Estimate", "ref": ["entity": "price", "id": "PRC-1111"]]
-                                    ],
-                                ],
-                                "3": ["kind": "figure"],
-                                "5": ["kind": "figure"],
-                            ],
-                            "compact": [
-                                "value": "$4.50/oz",
-                                "detail": [
-                                    "Jun 1, 2026", "Estimate", "$9 for 1 each (2 oz)", "not averaged",
-                                ],
-                            ],
-                            "date": ["column": 1, "day": "2026-06-01"],
-                            "muted": true,
-                            "savedPrices": [
-                                ["id": "PRC-1111", "label": "Estimate · $9.00", "estimated": true]
-                            ],
-                        ],
-                        [
-                            "id": "EXP-2222",
-                            "cells": [
-                                "Spice Market", "Apr 10, 2026", "Paid, also seen", "$6.00", "⅛ lb", "$3/oz",
-                            ],
-                            "ref": ["entity": "expense", "id": "EXP-2222"],
-                            "presentation": [
-                                "0": [
-                                    "kind": "records",
-                                    "records": [
-                                        [
-                                            "label": "Spice Market",
-                                            "ref": ["entity": "vendor", "id": "VEN-2222"],
-                                        ]
-                                    ],
-                                ],
-                                "2": [
-                                    "kind": "records",
-                                    "records": [
-                                        ["label": "Paid", "ref": ["entity": "expense", "id": "EXP-2222"]],
-                                        ["label": "Seen", "ref": ["entity": "price", "id": "PRC-2222"]],
-                                        ["label": "Estimate", "ref": ["entity": "price", "id": "PRC-2223"]],
-                                    ],
-                                ],
-                            ],
-                            "date": ["column": 1, "day": "2026-04-10"],
-                            "muted": false,
-                            "savedPrices": [
-                                ["id": "PRC-2222", "label": "Seen · $6.00", "estimated": false],
-                                ["id": "PRC-2223", "label": "Estimate · $6.00", "estimated": true],
-                            ],
-                        ],
-                        [
-                            "id": "EXP-4444",
-                            "cells": ["Corner Shop", "May 1, 2025", "Paid", "$4.00", "1 each", "$4/each"],
-                            "ref": ["entity": "expense", "id": "EXP-4444"],
-                            "compact": ["value": "$4/each", "detail": ["May 1, 2025", "Paid"]],
-                            "date": ["column": 1, "day": "2025-05-01"],
+        let value = Self.productPricesTable(
+            footer: ["label": "Average of 2", "value": "$2.50/oz"],
+            rows: [
+                Self.priceTableRowPRC1111(
+                    ref: ["entity": "price", "id": "PRC-1111"],
+                    compact: [
+                        "value": "$4.50/oz",
+                        "detail": [
+                            "Jun 1, 2026", "Estimate", "$9 for 1 each (2 oz)", "not averaged",
                         ],
                     ],
-                ]
-            ]
-        ]
+                    savedPrices: [
+                        ["id": "PRC-1111", "label": "Estimate · $9.00", "estimated": true]
+                    ]),
+                Self.priceTableRowEXP2222(
+                    typeCell: "Paid, also seen",
+                    ref: ["entity": "expense", "id": "EXP-2222"],
+                    typeRecords: [
+                        ["label": "Paid", "ref": ["entity": "expense", "id": "EXP-2222"]],
+                        ["label": "Seen", "ref": ["entity": "price", "id": "PRC-2222"]],
+                        ["label": "Estimate", "ref": ["entity": "price", "id": "PRC-2223"]],
+                    ],
+                    includeFigurePresentation: false,
+                    muted: false,
+                    savedPrices: [
+                        ["id": "PRC-2222", "label": "Seen · $6.00", "estimated": false],
+                        ["id": "PRC-2223", "label": "Estimate · $6.00", "estimated": true],
+                    ]),
+                [
+                    "id": "EXP-4444",
+                    "cells": ["Corner Shop", "May 1, 2025", "Paid", "$4.00", "1 each", "$4/each"],
+                    "ref": ["entity": "expense", "id": "EXP-4444"],
+                    "compact": ["value": "$4/each", "detail": ["May 1, 2025", "Paid"]],
+                    "date": ["column": 1, "day": "2025-05-01"],
+                ],
+            ])
         let report = ReportPresentation(try value.decoded() as EntityReportOut)
         guard case .table(let table) = report.blocks.first else {
             Issue.record("Expected table")
@@ -546,67 +501,85 @@ struct ReportPresentationTests {
             ])
     }
 
-    @Test func wideRowAccessibilitySummaryIncludesSellerDatePriceAndNotAveraged() throws {
-        let value: JSONValue = [
-            "blocks": [
-                [
-                    "kind": "table",
-                    "columns": ["Seller", "Date", "Type", "Price", "For", "Unit price"],
-                    "holdsRows": true,
-                    "rows": [
-                        [
-                            "id": "PRC-1111",
-                            "cells": [
-                                "No seller", "Jun 1, 2026", "Estimate", "$9.00", "1 each · 2 oz",
-                                "$4.50/oz · not averaged",
-                            ],
-                            "presentation": [
-                                "0": ["kind": "records", "records": []],
-                                "2": [
-                                    "kind": "records",
-                                    "records": [
-                                        ["label": "Estimate", "ref": ["entity": "price", "id": "PRC-1111"]]
-                                    ],
-                                ],
-                                "3": ["kind": "figure"],
-                                "5": ["kind": "figure"],
-                            ],
-                            "date": ["column": 1, "day": "2026-06-01"],
-                            "muted": true,
-                        ],
-                        [
-                            "id": "EXP-2222",
-                            "cells": ["Spice Market", "Apr 10, 2026", "Paid", "$6.00", "⅛ lb", "$3/oz"],
-                            "presentation": [
-                                "0": [
-                                    "kind": "records",
-                                    "records": [
-                                        [
-                                            "label": "Spice Market",
-                                            "ref": ["entity": "vendor", "id": "VEN-2222"],
-                                        ]
-                                    ],
-                                ],
-                                "2": [
-                                    "kind": "records",
-                                    "records": [
-                                        ["label": "Paid", "ref": ["entity": "expense", "id": "EXP-2222"]]
-                                    ],
-                                ],
-                                "3": ["kind": "figure"],
-                                "5": ["kind": "figure"],
-                            ],
-                            "date": ["column": 1, "day": "2026-04-10"],
-                        ],
-                        [
-                            "id": "PRC-3333",
-                            "cells": ["Corner Shop", "Feb 2, 2026", "Seen", "$3.00", "1 bunch", "$3/bunch"],
-                            "muted": true,
-                        ],
-                    ],
-                ]
-            ]
+    private static func productPricesTable(
+        footer: JSONValue? = nil, rows: [JSONValue]
+    ) -> JSONValue {
+        var block: [String: JSONValue] = [
+            "kind": "table",
+            "columns": ["Seller", "Date", "Type", "Price", "For", "Unit price"],
+            "holdsRows": true,
+            "rows": .array(rows),
         ]
+        if let footer { block["footer"] = footer }
+        return ["blocks": [.object(block)]]
+    }
+
+    private static func priceTableRowPRC1111(
+        ref: JSONValue? = nil, compact: JSONValue? = nil, savedPrices: JSONValue? = nil
+    ) -> JSONValue {
+        var row: [String: JSONValue] = [
+            "id": "PRC-1111",
+            "cells": [
+                "No seller", "Jun 1, 2026", "Estimate", "$9.00", "1 each · 2 oz",
+                "$4.50/oz · not averaged",
+            ],
+            "presentation": [
+                "0": ["kind": "records", "records": []],
+                "2": [
+                    "kind": "records",
+                    "records": [["label": "Estimate", "ref": ["entity": "price", "id": "PRC-1111"]]],
+                ],
+                "3": ["kind": "figure"],
+                "5": ["kind": "figure"],
+            ],
+            "date": ["column": 1, "day": "2026-06-01"],
+            "muted": true,
+        ]
+        if let ref { row["ref"] = ref }
+        if let compact { row["compact"] = compact }
+        if let savedPrices { row["savedPrices"] = savedPrices }
+        return .object(row)
+    }
+
+    private static func priceTableRowEXP2222(
+        typeCell: String, ref: JSONValue? = nil, typeRecords: JSONValue,
+        includeFigurePresentation: Bool = true, muted: Bool? = nil, savedPrices: JSONValue? = nil
+    ) -> JSONValue {
+        var presentation: [String: JSONValue] = [
+            "0": [
+                "kind": "records",
+                "records": [["label": "Spice Market", "ref": ["entity": "vendor", "id": "VEN-2222"]]],
+            ],
+            "2": ["kind": "records", "records": typeRecords],
+        ]
+        if includeFigurePresentation {
+            presentation["3"] = ["kind": "figure"]
+            presentation["5"] = ["kind": "figure"]
+        }
+        var row: [String: JSONValue] = [
+            "id": "EXP-2222",
+            "cells": ["Spice Market", "Apr 10, 2026", .string(typeCell), "$6.00", "⅛ lb", "$3/oz"],
+            "presentation": .object(presentation),
+            "date": ["column": 1, "day": "2026-04-10"],
+        ]
+        if let ref { row["ref"] = ref }
+        if let muted { row["muted"] = .bool(muted) }
+        if let savedPrices { row["savedPrices"] = savedPrices }
+        return .object(row)
+    }
+
+    @Test func wideRowAccessibilitySummaryIncludesSellerDatePriceAndNotAveraged() throws {
+        let value = Self.productPricesTable(rows: [
+            Self.priceTableRowPRC1111(),
+            Self.priceTableRowEXP2222(
+                typeCell: "Paid",
+                typeRecords: [["label": "Paid", "ref": ["entity": "expense", "id": "EXP-2222"]]]),
+            [
+                "id": "PRC-3333",
+                "cells": ["Corner Shop", "Feb 2, 2026", "Seen", "$3.00", "1 bunch", "$3/bunch"],
+                "muted": true,
+            ],
+        ])
         guard
             case .table(let table) = ReportPresentation(try value.decoded() as EntityReportOut).blocks.first
         else {

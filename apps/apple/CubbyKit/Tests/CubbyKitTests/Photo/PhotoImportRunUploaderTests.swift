@@ -240,13 +240,9 @@ struct PhotoImportRunUploaderTests {
         for id: String, perceptualHash: PerceptualHash64? = nil, sourceFingerprint: SourceFingerprint? = nil,
         sha256: String? = nil
     ) -> PhotoLocalAnalysis {
-        PhotoLocalAnalysis(
-            id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: sha256 ?? "sha-\(id)",
-            perceptualHash: perceptualHash, sourceFingerprint: sourceFingerprint,
-            capturedAt: nil, contentType: "image/jpeg", width: 8, height: 8,
-            classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"))
+        PhotoLocalAnalysisFixture.make(
+            id: id, sha256: sha256, width: 8, height: 8,
+            perceptualHash: perceptualHash, sourceFingerprint: sourceFingerprint)
     }
 
     @Test func stagesCrossFormatHashesWithoutReusingDifferentBytes() async throws {
@@ -1036,5 +1032,26 @@ struct PhotoImportRunUploaderTests {
         await session.waitUntilIdle()
         #expect(session.phase == .cancelled)
         #expect(diagnostics.withLock { $0 } == diagnosticsAfterInitialFailure)
+    }
+}
+
+enum PhotoLocalAnalysisFixture {
+    static func make(
+        id: String,
+        sha256: String? = nil,
+        width: Int = 32,
+        height: Int = 24,
+        perceptualHash: PerceptualHash64? = nil,
+        sourceFingerprint: SourceFingerprint? = nil,
+        library: LibraryAssetMetadata? = nil
+    ) -> PhotoLocalAnalysis {
+        PhotoLocalAnalysis(
+            id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: sha256 ?? "sha-\(id)",
+            perceptualHash: perceptualHash, sourceFingerprint: sourceFingerprint,
+            capturedAt: nil, contentType: "image/jpeg", width: width, height: height,
+            classifications: [], recognizedText: [],
+            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
+            provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"),
+            library: library)
     }
 }

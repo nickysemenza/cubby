@@ -554,17 +554,22 @@ struct CompanionImageProcessorTests {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func encoded(_ image: CGImage, type: String, orientation: Int) throws -> Data {
+    static func encodeWithProperties(
+        _ image: CGImage, type: String, properties: [CFString: Any]
+    ) throws -> Data {
         let data = NSMutableData()
         let destination = try #require(
-            CGImageDestinationCreateWithData(
-                data, type as CFString, 1, nil))
-        CGImageDestinationAddImage(
-            destination, image, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+            CGImageDestinationCreateWithData(data, type as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             throw ImageEncoding.Failure.cannotEncode
         }
         return data as Data
+    }
+
+    private static func encoded(_ image: CGImage, type: String, orientation: Int) throws -> Data {
+        try encodeWithProperties(
+            image, type: type, properties: [kCGImagePropertyOrientation: orientation])
     }
 
     private static func containsTransparentPixel(_ image: CGImage) -> Bool {

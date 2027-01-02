@@ -286,11 +286,7 @@ struct PendingPhotoCommitQueueTests {
     // MARK: Regressions
 
     private func analysis(_ id: String) -> PhotoLocalAnalysis {
-        PhotoLocalAnalysis(
-            id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-\(id)", capturedAt: nil,
-            contentType: "image/jpeg", width: 32, height: 24, classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"))
+        PhotoLocalAnalysisFixture.make(id: id)
     }
 
     /// `count` photos that all create one Garden entry from a synthetic bed.

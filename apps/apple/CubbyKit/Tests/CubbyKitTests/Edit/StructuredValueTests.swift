@@ -23,12 +23,7 @@ struct StructuredValueTests {
     }
 
     private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: CredentialProvider(host: "localhost:3000", store: store),
-            session: StructuredStub.session())
+        try Fixtures.client(session: StructuredStub.session())
     }
 
     private static let mappingID = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"

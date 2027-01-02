@@ -13,10 +13,6 @@ import Testing
 // old operation id (the server rejects a replayed id carrying other input); a new Product beside an
 // exact-name candidate sent without its Distinct-from Sources, which the commit guard refuses.
 
-private func decode<T: Decodable>(_ json: String) throws -> T {
-    try JSONDecoder.cubby().decode(T.self, from: Data(json.utf8))
-}
-
 private func choiceJSON(_ id: String, title: String, distinctFrom: [String] = []) -> String {
     let records = distinctFrom.map {
         #"{"entity": "product", "id": "\#($0)", "name": "Same-named \#($0)"}"#
@@ -156,13 +152,13 @@ struct ReportChoiceAnswersTests {
         #expect(input.prepareOperationId == "prepare-1")
         #expect(input.defaultTrade?.rawValue == "plumbing")
         let sent = try JSONEncoder.cubby().encode(input.resolutions)
-        let lines = try JSONDecoder().decode([[String: AnyDecodable]].self, from: sent)
-        #expect(lines.map { $0["stableOrderId"]?.string } == ["o1", "o2"])
-        #expect(lines.map { $0["stableLineId"]?.string } == ["l1", "l1"])
-        let kinds = lines.map { $0["resolution"]?.object?["kind"]?.string }
+        let lines = try JSONDecoder().decode([[String: JSONValue]].self, from: sent)
+        #expect(lines.map { $0["stableOrderId"]?.stringValue } == ["o1", "o2"])
+        #expect(lines.map { $0["stableLineId"]?.stringValue } == ["l1", "l1"])
+        let kinds = lines.map { $0["resolution"]?.objectValue?["kind"]?.stringValue }
         #expect(kinds == ["existing", "unresolved"])
-        #expect(lines[0]["resolution"]?.object?["productId"]?.string == "PRD-4K7M")
-        #expect(lines[1]["resolution"]?.object?["reason"]?.string == "Cannot tell which")
+        #expect(lines[0]["resolution"]?.objectValue?["productId"]?.stringValue == "PRD-4K7M")
+        #expect(lines[1]["resolution"]?.objectValue?["reason"]?.stringValue == "Cannot tell which")
     }
 
     @Test("An expense-only decision is sent as its own kind, with no Product or reason")
@@ -175,9 +171,9 @@ struct ReportChoiceAnswersTests {
         answers.choose(form.choices[0], optionID: "plumbing")
         let input = try #require(answers.commitInput(for: form))
         let sent = try JSONEncoder.cubby().encode(input.resolutions)
-        let lines = try JSONDecoder().decode([[String: AnyDecodable]].self, from: sent)
-        #expect(lines[0]["resolution"]?.object?.keys.sorted() == ["kind"])
-        #expect(lines[0]["resolution"]?.object?["kind"]?.string == "expense_only")
+        let lines = try JSONDecoder().decode([[String: JSONValue]].self, from: sent)
+        #expect(lines[0]["resolution"]?.objectValue?.keys.sorted() == ["kind"])
+        #expect(lines[0]["resolution"]?.objectValue?["kind"]?.stringValue == "expense_only")
     }
 
     @Test("Creating a new Product beside an exact-name candidate needs a Source for each one")
@@ -205,16 +201,16 @@ struct ReportChoiceAnswersTests {
 
         let input = try #require(answers.commitInput(for: form))
         let sent = try JSONEncoder.cubby().encode(input.resolutions)
-        let lines = try JSONDecoder().decode([[String: AnyDecodable]].self, from: sent)
-        let resolution = try #require(lines[0]["resolution"]?.object)
-        #expect(resolution["kind"]?.string == "new")
-        let evidence = try #require(resolution["distinctFrom"]?.array)
-        #expect(evidence.map { $0.object?["productId"]?.string } == ["PRD-7Q2W", "PRD-9X3Z"])
+        let lines = try JSONDecoder().decode([[String: JSONValue]].self, from: sent)
+        let resolution = try #require(lines[0]["resolution"]?.objectValue)
+        #expect(resolution["kind"]?.stringValue == "new")
+        let evidence = try #require(resolution["distinctFrom"]?.arrayValue)
+        #expect(evidence.map { $0.objectValue?["productId"]?.stringValue } == ["PRD-7Q2W", "PRD-9X3Z"])
         #expect(
-            evidence.map { $0.object?["url"]?.string } == ["https://example.com/a", "https://example.com/b"])
-        #expect(evidence.map { $0.object?["quote"]?.string } == ["Family size", "Unscented"])
+            evidence.map { $0.objectValue?["url"]?.stringValue } == ["https://example.com/a", "https://example.com/b"])
+        #expect(evidence.map { $0.objectValue?["quote"]?.stringValue } == ["Family size", "Unscented"])
         // A line with no exact-name candidate still sends a bare new decision.
-        #expect(lines[1]["resolution"]?.object?.keys.sorted() == ["kind"])
+        #expect(lines[1]["resolution"]?.objectValue?.keys.sorted() == ["kind"])
 
         // Another option drops the Sources, as web does, so returning to "new" asks again.
         answers.choose(choice, optionID: "unresolved")
@@ -403,29 +399,4 @@ struct ApprovePreparedOrdersTests {
         #expect(model.actionError == "INVALID_RESOLUTION: Distinctive raw server refusal")
         #expect(model.actionNotice == nil)
     }
-}
-
-/// A JSON value for reading the encoded resolutions without naming the generated anonymous types.
-private enum AnyDecodable: Decodable {
-    case string(String)
-    case object([String: AnyDecodable])
-    case array([AnyDecodable])
-    case other
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([String: AnyDecodable].self) {
-            self = .object(value)
-        } else if let value = try? container.decode([AnyDecodable].self) {
-            self = .array(value)
-        } else {
-            self = .other
-        }
-    }
-
-    var string: String? { if case .string(let value) = self { value } else { nil } }
-    var object: [String: AnyDecodable]? { if case .object(let value) = self { value } else { nil } }
-    var array: [AnyDecodable]? { if case .array(let value) = self { value } else { nil } }
 }

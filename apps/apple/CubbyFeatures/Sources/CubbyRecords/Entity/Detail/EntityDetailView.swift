@@ -31,14 +31,12 @@ package struct EntityDetailView: View {
     @State private var editing: EditorRequest?
     @State private var actions: RecordActionPresenter?
     @State private var quickField: InlineEditSession?
-    @State private var showingRunEvidence = false
     /// Pull-to-refresh. Summary record cells and activity load on their own
     /// tasks, so a pull has to change something they watch.
     @State private var detailRefreshToken = 0
     /// When `detailRefreshToken` was bumped by an entity mutation, carries its revision so the
     /// shared report batch refreshes at most once across the page and all mounted report slots.
     @State private var detailRefreshMutationRevision: Int?
-    /// The record identity bound to this detail task.
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
     @State private var catchUpBaselineID: String?
@@ -114,7 +112,7 @@ package struct EntityDetailView: View {
                 await refresh()
             }
             .refreshControl {
-                await pullToRefresh()
+                await refresh()
             }
             .environment(\.detailRefreshToken, detailRefreshToken)
             .environment(\.detailRefreshMutationRevision, detailRefreshMutationRevision)
@@ -150,22 +148,12 @@ package struct EntityDetailView: View {
             .recordActionPresentation(
                 actions, onFinished: finishAction, onEditorSaved: { Task { await refresh() } }
             )
-            .sheet(isPresented: $showingRunEvidence) {
-                NavigationStack {
-                    RunEvidenceView(
-                        runID: model?.row?.id ?? id,
-                        context: model?.row?.title,
-                        section: RunEvidenceView.section(for: model?.row))
-                }
-            }
             #if os(iOS)
-                .fullScreenCover(isPresented: $showingConnections) {
-                    NavigationStack {
-                        HostedWorkspaceView(
-                            surface: .connections(entity: key.rawValue, id: model?.row?.id ?? id),
-                            title: "Connections", context: model?.row?.title)
-                    }
-                }
+                .connectionsPresentation(
+                    isPresented: $showingConnections,
+                    entity: key.rawValue,
+                    id: model?.row?.id ?? id,
+                    context: model?.row?.title)
             #endif
     }
 
@@ -292,16 +280,9 @@ package struct EntityDetailView: View {
         }
     }
 
-    /// Run evidence and Connections: beside Add photo in More. Record-page Add items live in
+    /// Connections: beside Add photo in More. Record-page Add items live in
     /// `RecordPageMenuItems`.
     @ViewBuilder private func createItems(row: EntityRow) -> some View {
-        if key == .run {
-            // The evidence sheet is presented from this view: a sheet owned by a menu item is
-            // torn down with the menu.
-            Button("Transcript, logs and AI usage", systemImage: CubbyIcon.evidence.systemName) {
-                showingRunEvidence = true
-            }
-        }
         #if os(iOS)
             // The record owns presentation; menu-item state disappears when the menu closes.
             Button("Open connections", systemImage: CubbyIcon.maximize.systemName) {
@@ -465,12 +446,6 @@ package struct EntityDetailView: View {
         if !Task.isCancelled, connectedRecords?.error == nil, quality?.error == nil {
             sidecarLoadState.markLoaded(rowID: row.id)
         }
-    }
-
-    /// Pull-to-refresh is a `@Sendable` closure, so the token bump stays on the
-    /// main actor beside the reload.
-    private func pullToRefresh() async {
-        await refresh()
     }
 
     private func refresh(mutationRevision: Int? = nil) async {
@@ -649,7 +624,7 @@ enum EntityDetailConcurrency {
     static func loadFullRecordSidecars(
         connectedRecords: ConnectedRecordsPreviewModel?,
         quality: DetailQualityModel?,
-        row: EntityRow,
+        row: EntityRow?,
         refreshing: Bool
     ) async {
         await withDiscardingTaskGroup { group in
@@ -662,7 +637,7 @@ enum EntityDetailConcurrency {
                     }
                 }
             }
-            if let quality {
+            if let quality, let row {
                 group.addTask {
                     await quality.load(row: row)
                 }
@@ -676,18 +651,11 @@ enum EntityDetailConcurrency {
         quality: DetailQualityModel?,
         row: EntityRow?
     ) async {
-        await withDiscardingTaskGroup { group in
-            if let connectedRecords {
-                group.addTask {
-                    await connectedRecords.refresh()
-                }
-            }
-            if let quality, let row {
-                group.addTask {
-                    await quality.load(row: row)
-                }
-            }
-        }
+        await loadFullRecordSidecars(
+            connectedRecords: connectedRecords,
+            quality: quality,
+            row: row,
+            refreshing: true)
     }
 }
 

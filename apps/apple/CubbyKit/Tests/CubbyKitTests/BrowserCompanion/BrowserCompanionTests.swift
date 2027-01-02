@@ -10,15 +10,6 @@ private typealias BrowserCompanionStub = StubURLProtocol<BrowserCompanionTests>
 
 @Suite("Browser Companion", .serialized)
 struct BrowserCompanionTests {
-    private func client() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("synthetic-token"), for: "localhost:3000")
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: CredentialProvider(host: "localhost:3000", store: store),
-            session: BrowserCompanionStub.session())
-    }
-
     /// Answers every request with `reply` and returns each operation id and input it saw.
     private func capture(
         reply: String, _ body: (CubbyClient) async throws -> Void
@@ -28,13 +19,13 @@ struct BrowserCompanionTests {
         BrowserCompanionStub.handler.withLock {
             $0 = { request in
                 #expect(request.url?.path.hasPrefix("/api/operations/") == true)
-                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
                 let operation = request.url?.lastPathComponent ?? ""
                 seen.withLock { $0.append((operation, StubNetworking.operationInput(of: request))) }
                 return (200, Data(reply.utf8))
             }
         }
-        try await body(try client())
+        try await body(try Fixtures.client(session: BrowserCompanionStub.session()))
         return seen.withLock { $0 }
     }
 

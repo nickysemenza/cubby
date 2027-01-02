@@ -292,7 +292,10 @@ struct NativeHTTPTransportTests {
             do {
                 _ = try await client.send(operationID: "entity.list")
                 Issue.record("Expected interrupted body")
-            } catch {}
+            } catch is URLError {
+            } catch {
+                Issue.record("Expected URLError for interrupted body, got \(error)")
+            }
             #expect(
                 observer.opener == "observer",
                 "Observer must receive headers before watchdog interruption for status \(status)")

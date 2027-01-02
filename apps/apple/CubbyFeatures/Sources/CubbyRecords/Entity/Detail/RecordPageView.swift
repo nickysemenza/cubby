@@ -353,18 +353,11 @@ struct RecordPageContent: View {
                 switch choice {
                 case .tab(let id):
                     inventoryHistoryExpanded = true
-                    if usesPurchaseStory {
-                        if let tab = RecordPageTabs.Purchase.destination(for: id, from: nil) {
-                            activeTab = tab.rawValue
-                            scrollTargetID = id
-                            scrollRevision += 1
-                        } else if let direct = RecordPageTabs.Purchase(rawValue: id) {
-                            activeTab = direct.rawValue
-                        } else {
-                            activeTab = RecordPageTabs.Purchase.overview.rawValue
-                        }
-                    } else {
-                        activeTab = id
+                    let resolved = resolveTab(for: id)
+                    activeTab = resolved.tab
+                    if resolved.scrollToSection {
+                        scrollTargetID = id
+                        scrollRevision += 1
                     }
                 case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
                 }
@@ -1172,17 +1165,7 @@ struct RecordPageContent: View {
             onAction: onAction,
             onAdd: { add($0, to: section.id, in: plan) },
             onOpenFullSection: { sectionID in
-                if usesPurchaseStory {
-                    if let tab = RecordPageTabs.Purchase.destination(for: sectionID, from: nil) {
-                        activeTab = tab.rawValue
-                    } else if let direct = RecordPageTabs.Purchase(rawValue: sectionID) {
-                        activeTab = direct.rawValue
-                    } else {
-                        activeTab = RecordPageTabs.Purchase.overview.rawValue
-                    }
-                } else {
-                    activeTab = sectionID
-                }
+                activeTab = resolveTab(for: sectionID).tab
                 scrollTargetID = sectionID
                 scrollRevision += 1
             },
@@ -1197,6 +1180,17 @@ struct RecordPageContent: View {
     }
 
     // MARK: Needs, Gaps & Machinery
+
+    private func resolveTab(for sectionID: String) -> (tab: String, scrollToSection: Bool) {
+        guard usesPurchaseStory else { return (sectionID, false) }
+        if let tab = RecordPageTabs.Purchase.destination(for: sectionID, from: nil) {
+            return (tab.rawValue, true)
+        }
+        if let direct = RecordPageTabs.Purchase(rawValue: sectionID) {
+            return (direct.rawValue, false)
+        }
+        return (RecordPageTabs.Purchase.overview.rawValue, false)
+    }
 
     private func missingChecks(for sectionID: String) -> [String: DetailQualityModel.Check] {
         guard let failing = quality?.failing, !failing.isEmpty else { return [:] }

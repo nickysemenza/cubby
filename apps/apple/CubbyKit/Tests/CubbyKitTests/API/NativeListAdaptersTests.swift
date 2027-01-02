@@ -27,38 +27,29 @@ struct NativeListAdaptersTests {
         #expect(unresolved["pagination"] == ordinary["pagination"])
     }
 
-    private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-            session: NativeListStub.session())
-    }
-
     /// Regression: native cookbooks sorted a client-side copy through a hand-kept field allow-list
     /// that threw `invalidValue` for the manifest's `createdAt` sort. Cookbook now reads through
     /// the shared entity list operation, so a declared sort reaches the server.
     @Test func cookbookListSendsDeclaredSortsToTheServer() async throws {
         defer { NativeListStub.handler.withLock { $0 = nil } }
-        let requests = Mutex<[(String, Data?)]>([])
+        let requests = Mutex<[(String, JSONValue?)]>([])
         NativeListStub.handler.withLock { handler in
             handler = { request in
                 requests.withLock {
-                    $0.append((request.url?.path ?? "", try? StubNetworking.requestBody(request)))
+                    $0.append((request.url?.path ?? "", StubNetworking.operationInput(of: request)))
                 }
                 return (200, Self.pagePayload(Self.cookbooks))
             }
         }
 
         let descriptor = EntityCatalog[.cookbook]
-        let page = try await makeClient().list(
+        let page = try await Fixtures.client(session: NativeListStub.session()).list(
             descriptor, page: 2, pageSize: 1, sort: "updatedAt,-createdAt")
 
         #expect(page.items.map(\.id) == ["CKB-1", "CKB-2"])
-        let (path, body) = try #require(requests.withLock { $0.first })
+        let (path, maybeInput) = try #require(requests.withLock { $0.first })
         #expect(path == "/api/operations/entity.list")
-        let input = try Self.operationInput(from: try #require(body))
+        let input = try #require(maybeInput)
         #expect(input["entity"] == "cookbook")
         #expect(input["pagination"] == ["pageIndex": 1, "pageSize": 1])
         #expect(
@@ -92,10 +83,10 @@ struct NativeListAdaptersTests {
 
     @Test func usdaListKeepsNumericIdentityAndTypedFilters() async throws {
         defer { NativeListStub.handler.withLock { $0 = nil } }
-        let body = Mutex<Data?>(nil)
+        let capturedInput = Mutex<JSONValue?>(nil)
         NativeListStub.handler.withLock { handler in
             handler = { request in
-                body.withLock { $0 = try? StubNetworking.requestBody(request) }
+                capturedInput.withLock { $0 = StubNetworking.operationInput(of: request) }
                 return (200, Self.usdaPage)
             }
         }
@@ -105,13 +96,12 @@ struct NativeListAdaptersTests {
         filters.set(["branded_food"], for: "dataTypeFilter")
         filters.set(["false"], for: "foodsOnly")
         filters.set(["true"], for: "linkedProductsOnly")
-        let page = try await makeClient().list(
+        let page = try await Fixtures.client(session: NativeListStub.session()).list(
             EntityCatalog[.usdaFood], page: 2, pageSize: 4, sort: "-fdc_id", filters: filters)
 
         #expect(page.items.map(\.id) == ["12345"])
         #expect(page.items.first?.title == "Numeric food")
-        let encoded = try #require(body.withLock { $0 })
-        let object = try #require(try Self.operationInput(from: encoded).objectValue)
+        let object = try #require(capturedInput.withLock { $0 }?.objectValue)
         let expectedFilters: JSONValue = [
             "nameFilter": "12345",
             "dataTypeFilter": ["branded_food"],
@@ -135,7 +125,7 @@ struct NativeListAdaptersTests {
         }
 
         do {
-            _ = try await makeClient().list(EntityCatalog[.usdaFood])
+            _ = try await Fixtures.client(session: NativeListStub.session()).list(EntityCatalog[.usdaFood])
             Issue.record("Expected the USDA list request to fail")
         } catch let error as CubbyAPIError {
             #expect(error.status == 503)
@@ -148,11 +138,11 @@ struct NativeListAdaptersTests {
 
     @Test func cookbookAndUsdaDetailsUseOperationPostBodies() async throws {
         defer { NativeListStub.handler.withLock { $0 = nil } }
-        let requests = Mutex<[(path: String, body: Data?)]>([])
+        let requests = Mutex<[(path: String, input: JSONValue?)]>([])
         NativeListStub.handler.withLock { handler in
             handler = { request in
                 requests.withLock {
-                    $0.append((request.url?.path ?? "", try? StubNetworking.requestBody(request)))
+                    $0.append((request.url?.path ?? "", StubNetworking.operationInput(of: request)))
                 }
                 switch request.url?.path {
                 case "/api/operations/entity.detail": return (200, Self.cookbookDetailPayload)
@@ -162,7 +152,7 @@ struct NativeListAdaptersTests {
             }
         }
 
-        let client = try makeClient()
+        let client = try Fixtures.client(session: NativeListStub.session())
         let cookbook = try #require(await client.row(EntityCatalog[.cookbook], id: "CKB-1"))
         #expect(cookbook.id == "CKB-1")
         #expect(cookbook.title == "Alpha Cookbook")
@@ -176,8 +166,8 @@ struct NativeListAdaptersTests {
         try #require(captured.count == 2)
         #expect(
             captured.map(\.path) == ["/api/operations/entity.detail", "/api/operations/usda-food.detail"])
-        #expect(try Self.operationInput(from: try #require(captured[0].body))["shortcode"] == "CKB-1")
-        #expect(try Self.operationInput(from: try #require(captured[1].body))["id"] == 12345)
+        #expect(captured[0].input?["shortcode"] == "CKB-1")
+        #expect(captured[1].input?["id"] == 12345)
     }
 
     nonisolated private static let usdaFood: JSONValue = [
@@ -211,16 +201,7 @@ struct NativeListAdaptersTests {
     }()
 
     nonisolated private static func pagePayload(_ items: [JSONValue]) -> Data {
-        let payload = JSONValue.object([
-            "meta": .object([
-                "pageIndex": .number(0),
-                "pageSize": .number(20),
-                "totalCount": .number(Double(items.count)),
-                "hasNextPage": .bool(false),
-            ]),
-            "items": .array(items),
-        ])
-        return try! JSONEncoder.cubby().encode(payload)
+        ListPageTestFixture.encode(items: items, pageIndex: 0, pageSize: 20, total: items.count, hasNextPage: false)
     }
 
     nonisolated private static func cookbook(_ id: String, _ name: String) -> [String: JSONValue] {
@@ -248,9 +229,22 @@ struct NativeListAdaptersTests {
         return try! JSONEncoder.cubby().encode(JSONValue.object(record))
     }()
 
-    nonisolated private static func operationInput(from data: Data) throws -> JSONValue {
-        let envelope = try JSONDecoder().decode(JSONValue.self, from: data)
-        return try #require(envelope["input"])
-    }
+}
 
+enum ListPageTestFixture {
+    static func encode(
+        items: [JSONValue], pageIndex: Int = 0, pageSize: Int = 50, total: Int? = nil,
+        hasNextPage: Bool = false
+    ) -> Data {
+        let payload = JSONValue.object([
+            "meta": .object([
+                "pageIndex": .number(Double(pageIndex)),
+                "pageSize": .number(Double(pageSize)),
+                "totalCount": .number(Double(total ?? items.count)),
+                "hasNextPage": .bool(hasNextPage),
+            ]),
+            "items": .array(items),
+        ])
+        return try! JSONEncoder.cubby().encode(payload)
+    }
 }

@@ -12,47 +12,19 @@ private typealias CollectionStub = StubURLProtocol<CollectionActionTests>
 /// runner executes them. Synthetic ids only.
 @Suite("Records verbs", .timeLimit(.minutes(1)), .serialized)
 struct CollectionActionTests {
-    private struct Seen: Sendable {
-        let method: String?
-        let path: String
-        let body: [String: JSONValue]
-        let query: String
-    }
-
-    private final class Recorder: Sendable {
-        let seen = Mutex<[Seen]>([])
-        var requests: [Seen] { seen.withLock { $0 } }
-    }
+    private typealias Seen = ActionRunnerTestHarness.Seen
+    private typealias Recorder = ActionRunnerTestHarness.Recorder
 
     private func makeRunner() throws -> HeroActionRunner {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return HeroActionRunner(
-            client: CubbyClient(
-                baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-                session: CollectionStub.session()))
+        try ActionRunnerTestHarness.makeRunner(session: CollectionStub.session())
     }
 
     private func capture(_ respond: @escaping @Sendable (URLRequest) -> (Int, Data)) -> Recorder {
-        let recorder = Recorder()
-        CollectionStub.handler.withLock { handler in
-            handler = { request in
-                let fields = StubNetworking.operationFields(of: request)
-                recorder.seen.withLock {
-                    $0.append(
-                        Seen(
-                            method: request.httpMethod, path: request.url?.path ?? "", body: fields,
-                            query: request.url?.query ?? ""))
-                }
-                return respond(request)
-            }
-        }
-        return recorder
+        ActionRunnerTestHarness.capture(on: CollectionStub.self, respond)
     }
 
     private static func row(_ id: String, raw: JSONValue = [:]) -> EntityRow {
-        EntityRow(id: id, title: "Sample", subtitle: nil, imageURL: nil, raw: raw)
+        ActionRunnerTestHarness.row(id, raw: raw)
     }
 
     private func plan(_ action: CollectionActionID, _ entity: EntityKey) throws -> HeroActionPlan {

@@ -19,15 +19,6 @@ struct EntityFilterTests {
     private static let emptyPage = Data(
         #"{"items":[],"meta":{"pageIndex":0,"pageSize":50,"totalCount":0,"hasNextPage":false}}"#.utf8)
 
-    private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-            session: FilterStub.session())
-    }
-
     /// The JSON body of the one request `body` sends, answered with `response`.
     private func requestBody(
         answering response: Data = emptyPage, path: String = "/api/operations/entity.list",
@@ -47,7 +38,7 @@ struct EntityFilterTests {
                 return (200, response)
             }
         }
-        try await body(try makeClient())
+        try await body(try Fixtures.client(session: FilterStub.session()))
         let requests = seen.withLock { $0 }
         #expect(requests.count == 1)
         let request = try #require(requests.first)
@@ -197,7 +188,8 @@ struct EntityFilterTests {
         }
         defer { FilterStub.handler.withLock { $0 = nil } }
         await #expect(throws: EntityFilterError.unknownParameter(.product, "ids")) {
-            _ = try await makeClient().list(EntityCatalog[.product], filters: filters)
+            _ = try await Fixtures.client(session: FilterStub.session()).list(
+                EntityCatalog[.product], filters: filters)
         }
     }
 
@@ -210,7 +202,7 @@ struct EntityFilterTests {
                 return (500, Data())
             }
         }
-        let client = try makeClient()
+        let client = try Fixtures.client(session: FilterStub.session())
         await #expect(throws: EntityFilterError.unknownParameter(.product, "nope")) {
             _ = try await client.list(
                 EntityCatalog[.product], filters: EntityFilterState(["nope": ["x"]]))

@@ -33,28 +33,17 @@ struct NativeCodecTests {
             result["freshness"] = "stale"
         }
         representation["result"] = .object(result)
-        var fields = Dictionary(
-            uniqueKeysWithValues: [
-                "representations", "url", "capturedByName", "sightings", "provenanceEvidenceLabel",
-                "dataQuality", "displayImages",
-            ].map { ($0, missing) })
-        fields["representations"] = .object(representation)
-        var row = Dictionary(
-            uniqueKeysWithValues: [
-                "width", "height", "detectedContentType", "sha256", "renderStatus", "storageStatus",
-                "sourcePageUrl", "sourceAssetUrl", "sourceName", "verifiedAt", "capturedAt",
-                "capturedAtOffsetMinutes", "captureLocation", "capturePlaceName", "captureDeviceLabel",
-                "capturedByPartyId", "provenanceEvidence", "sourceEvidence",
-            ].map { ($0, JSONValue.null) })
-        row.merge(
-            [
-                "id": "IMG-2345", "key": "synthetic-image", "filename": "synthetic.png", "size": 1,
-                "contentType": "image/png", "status": "UPLOADED", "source": "upload",
-                "useOriginal": false, "captureAttribution": "none", "associations": [], "attachments": [],
-                "createdAt": "2026-10-01T00:00:00Z",
-                "updatedAt": "2026-10-01T00:00:00Z",
-                "fields": .object(fields),
-            ], uniquingKeysWith: { _, next in next })
+        let fields = ImageRowFixture.baseFields(
+            extraKeys: ["dataQuality", "displayImages"],
+            overrides: ["representations": .object(representation)])
+        let row = ImageRowFixture.baseRow(overrides: [
+            "id": "IMG-2345", "key": "synthetic-image", "filename": "synthetic.png", "size": 1,
+            "contentType": "image/png", "status": "UPLOADED", "source": "upload",
+            "useOriginal": false, "captureAttribution": "none", "associations": [], "attachments": [],
+            "createdAt": "2026-10-01T00:00:00Z",
+            "updatedAt": "2026-10-01T00:00:00Z",
+            "fields": .object(fields),
+        ])
         let image: ImageDetailOut = try JSONValue.object(row).decoded()
         #expect(image.imageURL?.absoluteString == "https://example.com/transparent.png")
         #expect(image.originalImageURL?.absoluteString == "https://example.com/original.png")

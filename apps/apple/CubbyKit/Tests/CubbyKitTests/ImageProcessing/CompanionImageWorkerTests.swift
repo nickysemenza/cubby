@@ -132,13 +132,6 @@ struct CompanionImageWorkerTests {
         await worker.stop()
     }
 
-    @Test func helloUsesTheSuppliedCreationHint() {
-        let hello = ImageProcessingHello.companion(
-            deviceID: UUID(), deviceName: "Kitchen phone", foreground: true,
-            imageDescriptionAvailable: false, automaticWork: true)
-        #expect(hello.deviceName == "Kitchen phone")
-    }
-
     /// The CLI has no bundle version; its Device row must still name the build that registered it.
     @Test func helloReportsTheRunningExecutablesVersion() {
         let hello = ImageProcessingHello.companion(
@@ -483,12 +476,15 @@ struct CompanionImageWorkerTests {
     /// drains directly.
     private static let unreachable = URL(string: "http://127.0.0.1:9")!
 
-    private func outbox() throws -> CompanionResultOutbox<ImageProcessingResult> {
+    static func tempOutboxFile(prefix: String = "") throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            UUID().uuidString, isDirectory: true)
+            "\(prefix)\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return CompanionResultOutbox<ImageProcessingResult>(
-            fileURL: directory.appendingPathComponent("outbox.json"))
+        return directory.appendingPathComponent("outbox.json")
+    }
+
+    private func outbox() throws -> CompanionResultOutbox<ImageProcessingResult> {
+        CompanionResultOutbox<ImageProcessingResult>(fileURL: try Self.tempOutboxFile())
     }
 
     private func credentials(bearer: String?) throws -> CredentialProvider {
@@ -868,7 +864,7 @@ struct CompanionImageWorkerTests {
                     kind: .describeImage, retryable: true, reason: "Synthetic failure")))
     }
 
-    private func describeCommand(
+    static func describeCommand(
         job: String = "00000000-0000-4000-8000-000000000001",
         attempt: String = "00000000-0000-4000-8000-000000000002"
     ) throws -> ImageProcessingCommand {
@@ -981,7 +977,7 @@ private actor QueuedCompanionTransport: CompanionImageBackgroundTransport {
 }
 
 /// The latest activity a worker reported.
-private final class ActivityRecorder: Sendable {
+final class ActivityRecorder: Sendable {
     private let latest = Mutex<CompanionImageWorkerActivity?>(nil)
 
     var activity: CompanionImageWorkerActivity? { latest.withLock { $0 } }

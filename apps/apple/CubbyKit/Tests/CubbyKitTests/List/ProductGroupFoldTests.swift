@@ -26,11 +26,8 @@ struct ProductGroupFoldTests {
     private static func listResponse(
         items: [JSONValue], pageIndex: Int = 0, total: Int? = nil, hasNextPage: Bool = false
     ) throws -> Data {
-        let meta: JSONValue = [
-            "pageIndex": .number(Double(pageIndex)), "pageSize": 50,
-            "totalCount": .number(Double(total ?? items.count)), "hasNextPage": .bool(hasNextPage),
-        ]
-        return try JSONEncoder().encode(JSONValue.object(["items": .array(items), "meta": meta]))
+        ListPageTestFixture.encode(
+            items: items, pageIndex: pageIndex, pageSize: 50, total: total, hasNextPage: hasNextPage)
     }
 
     @Test func entityRowParsesGroupFoldAndGroupDiff() {

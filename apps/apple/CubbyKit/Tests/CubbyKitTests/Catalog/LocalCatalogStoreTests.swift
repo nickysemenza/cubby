@@ -780,16 +780,6 @@ struct LocalCatalogSyncCoordinatorTests {
         schemaVersion: 1
     )
 
-    private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: CredentialProvider(host: "localhost:3000", store: store),
-            session: CatalogSyncStub.session(parking: true)
-        )
-    }
-
     @Test func doorbellWakesCoalesceIntoOneTrailingCatchUpPass() async throws {
         defer { CatalogSyncStub.handler.withLock { $0 = nil } }
         let firstCallGate = Gate()
@@ -836,7 +826,8 @@ struct LocalCatalogSyncCoordinatorTests {
         }
 
         let store = try LocalCatalogStore.make(scope: scope, inMemory: true)
-        let coordinator = LocalCatalogSyncCoordinator(client: try makeClient(), store: store)
+        let coordinator = LocalCatalogSyncCoordinator(
+            client: try Fixtures.client(session: CatalogSyncStub.session(parking: true)), store: store)
 
         let syncTask = Task { await coordinator.syncNow() }
         await firstCallGate.arrivals(1)

@@ -27,15 +27,6 @@ struct EntityMutationWireTests {
         var data: JSONValue { body["data"] ?? .null }
     }
 
-    private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-            session: JSONNullStub.session())
-    }
-
     /// Captures every request; the stub rejects with a bare `ApiError` so the test stays about
     /// the outgoing body rather than response mapping.
     private func capture(_ body: (CubbyClient) async throws -> Void) async throws -> [Seen] {
@@ -75,7 +66,7 @@ struct EntityMutationWireTests {
                 return (400, Data(#"{"code":"VALIDATION","message":"rejected by stub"}"#.utf8))
             }
         }
-        try await body(try makeClient())
+        try await body(try Fixtures.client(session: JSONNullStub.session()))
         return seen.withLock { $0 }
     }
 

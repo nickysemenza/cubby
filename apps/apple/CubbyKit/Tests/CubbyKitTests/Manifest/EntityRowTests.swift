@@ -136,16 +136,6 @@ struct EntityRowTests {
         #expect(row?.imageURL == nil)
     }
 
-    @Test func imageURLNilWhenDisplayImagesEmptyAndNoCover() {
-        let object: JSONValue = [
-            "id": "PRD-2345",
-            "name": "Sample",
-            "displayImages": [],
-        ]
-        let row = product.row(from: object)
-        #expect(row?.imageURL == nil)
-    }
-
     /// A bare `images` array of `{status,url}` objects — the pre-`displayImages` shape some
     /// payloads still carry — is never read for `imageURL`.
     @Test func imageURLIsNilWithoutACoverRegardlessOfImages() {
@@ -156,16 +146,6 @@ struct EntityRowTests {
                 ["status": "PENDING", "url": "https://images.example/pending.jpg"],
                 ["status": "UPLOADED", "url": "https://images.example/ready.jpg"],
             ],
-        ]
-        let row = product.row(from: object)
-        #expect(row?.imageURL == nil)
-    }
-
-    @Test func imageURLNilWhenNoCoverAndNoReadyImage() {
-        let object: JSONValue = [
-            "id": "PRD-2345",
-            "name": "Sample",
-            "images": [["status": "PENDING", "url": "https://images.example/pending.jpg"]],
         ]
         let row = product.row(from: object)
         #expect(row?.imageURL == nil)
@@ -232,48 +212,31 @@ struct EntityRowTests {
             source: String, sourcePageUrl: JSONValue = .null, sourceAssetUrl: JSONValue = .null,
             sourceName: JSONValue = .null, purpose: String
         ) -> JSONValue {
-            [
-                "id": .string(id),
-                "fields": [
-                    "url": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.live(
-                            FieldEnvelopeFixture.decision(.string(url), provenance: ["kind": "computed"]))),
-                    "representations": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "capturedByName": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "sightings": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "provenanceEvidenceLabel": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.missing),
-                ],
-                "key": .string(key),
-                "filename": .string(filename),
-                "size": .number(size),
-                "contentType": "image/jpeg",
-                "status": "UPLOADED",
-                "source": .string(source),
-                "sourcePageUrl": sourcePageUrl,
-                "sourceAssetUrl": sourceAssetUrl,
-                "sourceName": sourceName,
-                "useOriginal": true,
-                "captureAttribution": "none",
-                "createdAt": "2026-01-01T00:00:00.000Z",
-                "updatedAt": "2026-01-01T00:00:00.000Z",
-                "width": .null,
-                "height": .null,
-                "detectedContentType": .null,
-                "sha256": .null,
-                "renderStatus": .null,
-                "storageStatus": .null,
-                "verifiedAt": .null,
-                "capturedAt": .null,
-                "capturedAtOffsetMinutes": .null,
-                "captureLocation": .null,
-                "capturePlaceName": .null,
-                "captureDeviceLabel": .null,
-                "capturedByPartyId": .null,
-                "provenanceEvidence": .null,
-                "sourceEvidence": .null,
-                "purpose": .string(purpose),
-            ]
+            .object(
+                ImageRowFixture.baseRow(overrides: [
+                    "id": .string(id),
+                    "fields": .object(
+                        ImageRowFixture.baseFields(overrides: [
+                            "url": FieldEnvelopeFixture.envelope(
+                                result: FieldEnvelopeFixture.live(
+                                    FieldEnvelopeFixture.decision(
+                                        .string(url), provenance: ["kind": "computed"])))
+                        ])),
+                    "key": .string(key),
+                    "filename": .string(filename),
+                    "size": .number(size),
+                    "contentType": "image/jpeg",
+                    "status": "UPLOADED",
+                    "source": .string(source),
+                    "sourcePageUrl": sourcePageUrl,
+                    "sourceAssetUrl": sourceAssetUrl,
+                    "sourceName": sourceName,
+                    "useOriginal": true,
+                    "captureAttribution": "none",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z",
+                    "purpose": .string(purpose),
+                ]))
         }
 
         var payload = try #require(

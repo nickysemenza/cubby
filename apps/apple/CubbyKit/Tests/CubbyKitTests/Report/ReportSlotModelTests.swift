@@ -169,7 +169,7 @@ private final class FakeReports: ReportServing {
     func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
 }
 
-private func decode<T: Decodable>(_ json: String) throws -> T {
+func decode<T: Decodable>(_ json: String) throws -> T {
     try JSONDecoder.cubby().decode(T.self, from: Data(json.utf8))
 }
 

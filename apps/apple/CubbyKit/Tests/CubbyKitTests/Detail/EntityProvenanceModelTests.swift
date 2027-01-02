@@ -114,9 +114,7 @@ struct EntityProvenanceModelTests {
 
     @Test func decodesGraphAndComputesRingsAndLayerPeel() throws {
         let data = Data(samplePageJSON().utf8)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let decoded = try decoder.decode(EntityProvenanceGraphOutput.self, from: data)
+        let decoded = try JSONDecoder.cubby().decode(EntityProvenanceGraphOutput.self, from: data)
 
         #expect(decoded.subject.id == "PRD-9J4K")
         #expect(decoded.roles.first?.role == .physicalOwner)
@@ -141,8 +139,7 @@ struct EntityProvenanceModelTests {
     }
 
     @Test @MainActor func lazyLoadPaginationAndTierFiltering() async throws {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = JSONDecoder.cubby()
         let page1 = try decoder.decode(
             EntityProvenanceGraphOutput.self, from: Data(samplePageJSON(nextCursor: "next-1").utf8))
         var mutablePage2 = try decoder.decode(

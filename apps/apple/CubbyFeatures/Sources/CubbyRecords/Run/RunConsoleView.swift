@@ -153,14 +153,11 @@ package struct RunConsoleView: View {
             }
         }
         #if os(iOS)
-            .fullScreenCover(isPresented: $showingConnections) {
-                NavigationStack {
-                    HostedWorkspaceView(
-                        surface: .connections(entity: EntityKey.run.rawValue, id: runID),
-                        title: "Connections",
-                        context: row?.title)
-                }
-            }
+            .connectionsPresentation(
+                isPresented: $showingConnections,
+                entity: EntityKey.run.rawValue,
+                id: runID,
+                context: row?.title)
         #endif
     }
 
@@ -387,3 +384,20 @@ package struct RunConsoleView: View {
         }
     }
 }
+
+#if os(iOS)
+    extension View {
+        func connectionsPresentation(
+            isPresented: Binding<Bool>, entity: String, id: String, context: String?
+        ) -> some View {
+            fullScreenCover(isPresented: isPresented) {
+                NavigationStack {
+                    HostedWorkspaceView(
+                        surface: .connections(entity: entity, id: id),
+                        title: "Connections",
+                        context: context)
+                }
+            }
+        }
+    }
+#endif

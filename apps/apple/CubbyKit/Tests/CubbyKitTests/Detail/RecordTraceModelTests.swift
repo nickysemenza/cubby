@@ -10,9 +10,7 @@ import Testing
 @Suite("Record trace presentation and model")
 struct RecordTraceModelTests {
     private static func decodeTrace(_ json: String) throws -> RecordTrace {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(RecordTrace.self, from: Data(json.utf8))
+        try JSONDecoder.cubby().decode(RecordTrace.self, from: Data(json.utf8))
     }
 
     private static let syntheticFiveHopJSON = """

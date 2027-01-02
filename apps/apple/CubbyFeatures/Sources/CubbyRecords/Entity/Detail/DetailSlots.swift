@@ -49,12 +49,8 @@ enum DetailSlotRegistry {
         case .productOwnership:
             guard let detail = try? row.decode(ProductDetail.self) else { return nil }
             return AnyView(ProductJourneySummaryView(product: detail))
-        case .productProductGroup:
-            return AnyView(ProductGroupDetailSlot(row: row))
         case .mealNutrition:
             return AnyView(MealNutritionSlot(mealID: row.id))
-        case .recipeWorkflow:
-            return AnyView(RecipeWorkflowDetailSlot(row: row))
         case .ingredientNutritionProduct:
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
@@ -65,11 +61,6 @@ enum DetailSlotRegistry {
                     IngredientNutritionProductSlot(row: row)
                     RelatedRecipes(row: row).id(row.id)
                 })
-        case .cookbookToc:
-            return AnyView(
-                CookbookContentsSlot(
-                    cookbookID: row.id,
-                    extraction: FieldEnvelope.of(row.raw, key: "needsReextract")))
         case .cookbookImportProgress:
             return AnyView(CookbookImportProgressSlot(row: row))
         case .shipmentTracking:
@@ -84,6 +75,7 @@ enum DetailSlotRegistry {
         // Cookbook TOC, Meal composition, and Purchase settlement/reconciliation render directly
         // inside `RecordPageSectionViews` through the shared planner-driven page shell.
         case .productCategoryCatalog, .productCategorySpendingClassification, .productPrices,
+            .productProductGroup, .recipeWorkflow, .cookbookToc,
             .runWork, .runTrace, .runChanges, .runTelemetry:
             return nil
         default:

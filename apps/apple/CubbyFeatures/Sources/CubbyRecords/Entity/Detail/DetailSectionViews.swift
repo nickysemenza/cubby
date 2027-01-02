@@ -500,9 +500,7 @@ enum DetailHeaderLine {
         let day: String
         if value.count == 10 {
             day = value
-        } else if let instant = (try? Date(value, strategy: .iso8601))
-            ?? (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
-        {
+        } else if let instant = RunFieldPresentation.parseISO8601(value) {
             day = HouseholdDay.string(for: instant)
         } else {
             return false
