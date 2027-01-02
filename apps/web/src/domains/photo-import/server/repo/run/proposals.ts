@@ -1,3 +1,21 @@
+/**
+ * Review queue in front of the photo-inventory writer: an agent proposes item
+ * groups for a run, a household member edits and approves them on the run
+ * page, and approval commits each group through `commitPhotoGroup` with the
+ * stored payload. See `packages/schemas/src/photo-import-run.ts` for the wire
+ * contract.
+ *
+ * Invariants:
+ *  - every image a `proposed` row mentions is a reviewable target of its run
+ *    when saved (`pending`, or `unresolved` after a stopped photo run), and
+ *    appears in exactly one `proposed` row (attached or
+ *    skipped); deleting an image later hard-deletes its target but leaves its
+ *    id in the row's JSON, so every reader drops ids with no run target
+ *    (`liveRoster`) instead of failing;
+ *  - `committed` and `discarded` rows are frozen: a save naming their
+ *    groupKey leaves them untouched and reports it as frozen;
+ *  - a discard commits the group's images as `skip` so the run can complete.
+ */
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { normalizeGtin } from "@cubby/schemas/external-id";
 import {
@@ -41,24 +59,6 @@ import {
 } from "@cubby/schemas/photo-import-run";
 import { runTargetState } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/purchase-import";
-/**
- * Review queue in front of the photo-inventory writer: an agent proposes item
- * groups for a run, a household member edits and approves them on the run
- * page, and approval commits each group through `commitPhotoGroup` with the
- * stored payload. See `packages/schemas/src/photo-import-run.ts` for the wire
- * contract.
- *
- * Invariants:
- *  - every image a `proposed` row mentions is a reviewable target of its run
- *    when saved (`pending`, or `unresolved` after a stopped photo run), and
- *    appears in exactly one `proposed` row (attached or
- *    skipped); deleting an image later hard-deletes its target but leaves its
- *    id in the row's JSON, so every reader drops ids with no run target
- *    (`liveRoster`) instead of failing;
- *  - `committed` and `discarded` rows are frozen: a save naming their
- *    groupKey leaves them untouched and reports it as frozen;
- *  - a discard commits the group's images as `skip` so the run can complete.
- */
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -905,6 +905,32 @@ function assertPhotoContextRun(run: LoadedRun) {
   return { ledgerPartyId: run.ledgerPartyId, notes: run.notes };
 }
 
+/** Hydrate rows in batches until `limit` live images are collected or `rows` is exhausted. */
+async function backfillContextImages(
+  db: Database,
+  rows: readonly RunImageRow[],
+  options: {
+    start: number;
+    limit: number;
+    withImageUrls: boolean;
+    initial?: PhotoRunContextImageRow[];
+  },
+): Promise<{ images: PhotoRunContextImageRow[]; dropped: number }> {
+  let scan = options.start;
+  let dropped = 0;
+  const images = options.initial ? [...options.initial] : [];
+  while (images.length < options.limit && scan < rows.length) {
+    const batch = rows.slice(scan, scan + (options.limit - images.length));
+    scan += batch.length;
+    const hydrated = await loadPhotoRunContextImages(db, batch, {
+      withImageUrls: options.withImageUrls,
+    });
+    dropped += batch.length - hydrated.length;
+    images.push(...hydrated);
+  }
+  return { images, dropped };
+}
+
 /** One bounded page of a photo-inventory run's photos, hydrated after slicing. */
 export async function listPhotoRunContextPage(
   db: Database,
@@ -915,18 +941,11 @@ export async function listPhotoRunContextPage(
   const owner = assertPhotoContextRun(run);
   const roster = await loadRunImages(db, run.id);
   const live = roster.ordered.filter((row) => row.imageDeletedAt === null);
-  let scan = options.cursor;
-  let dropped = 0;
-  const images: PhotoRunContextImageRow[] = [];
-  while (images.length < options.limit && scan < live.length) {
-    const batch = live.slice(scan, scan + (options.limit - images.length));
-    scan += batch.length;
-    const hydrated = await loadPhotoRunContextImages(db, batch, {
-      withImageUrls: options.withImageUrls,
-    });
-    dropped += batch.length - hydrated.length;
-    images.push(...hydrated);
-  }
+  const { images, dropped } = await backfillContextImages(db, live, {
+    start: options.cursor,
+    limit: options.limit,
+    withImageUrls: options.withImageUrls,
+  });
   return {
     ...owner,
     defaults: run.input?.defaults ?? null,
@@ -1032,27 +1051,18 @@ export async function readRemainingPhotoRunContextPage(
       );
       return entry ? [entry] : [];
     });
-    let scan = options.cursor + pageRows.length;
-    let dropped = pageRows.length - pageImages.length;
-    while (
-      options.withImageUrls &&
-      pageImages.length < options.limit &&
-      scan < pendingRows.length
-    ) {
-      const batch = pendingRows.slice(
-        scan,
-        scan + (options.limit - pageImages.length),
-      );
-      scan += batch.length;
-      const extra = await loadPhotoRunContextImages(txDb, batch, {
-        withImageUrls: true,
-      });
-      dropped += batch.length - extra.length;
-      pageImages.push(...extra);
-    }
+    const backfilled = options.withImageUrls
+      ? await backfillContextImages(txDb, pendingRows, {
+          start: options.cursor + pageRows.length,
+          limit: options.limit,
+          withImageUrls: true,
+          initial: pageImages,
+        })
+      : { images: pageImages, dropped: 0 };
+    const dropped = pageRows.length - pageImages.length + backfilled.dropped;
     return {
       ...owner,
-      images: pageImages,
+      images: backfilled.images,
       totalImages: roster.ordered.length,
       totalAvailable: Math.max(0, pendingRows.length - dropped),
       defaults: run.input?.defaults ?? null,

@@ -800,19 +800,21 @@ async function reconcileInstallActivity(
 
   const timestamp = Math.floor(now.getTime() / 1000);
 
+  const missingCredentials = async () => {
+    await recordError(
+      db,
+      reg,
+      "APNs credentials are not configured.",
+      null,
+      now,
+    );
+    return { sent: false as const, nextWakeAt: null };
+  };
+
   // Ending an existing Activity is allowed even during quiet hours.
   if (plan.kind === "endDelivered" || plan.kind === "endImmediate") {
     if (!reg.activityToken) return { sent: false, nextWakeAt: null };
-    if (!credentials) {
-      await recordError(
-        db,
-        reg,
-        "APNs credentials are not configured.",
-        null,
-        now,
-      );
-      return { sent: false, nextWakeAt: null };
-    }
+    if (!credentials) return missingCredentials();
     const finalState: DeliveryLiveActivityContentState =
       plan.kind === "endDelivered"
         ? plan.state
@@ -866,16 +868,7 @@ async function reconcileInstallActivity(
     if (reg.lastStateKey === plan.semanticKey) {
       return { sent: false, nextWakeAt: null };
     }
-    if (!credentials) {
-      await recordError(
-        db,
-        reg,
-        "APNs credentials are not configured.",
-        null,
-        now,
-      );
-      return { sent: false, nextWakeAt: null };
-    }
+    if (!credentials) return missingCredentials();
     const body = fitApnsPayload(
       (state) => ({
         aps: {
@@ -917,16 +910,7 @@ async function reconcileInstallActivity(
   ) {
     return { sent: false, nextWakeAt: null };
   }
-  if (!credentials) {
-    await recordError(
-      db,
-      reg,
-      "APNs credentials are not configured.",
-      null,
-      now,
-    );
-    return { sent: false, nextWakeAt: null };
-  }
+  if (!credentials) return missingCredentials();
 
   // Atomically claim a new start session before calling APNs so concurrent jobs cannot double-start.
   const claimedSessionId = crypto.randomUUID();

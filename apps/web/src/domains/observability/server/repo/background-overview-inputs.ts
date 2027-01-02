@@ -204,7 +204,7 @@ async function readSavedCount<T>(
   db: Database,
   options?: OverviewCacheOptions,
 ): Promise<SnapshotPortResult<T>> {
-  try {
+  return readOptionalPort(name, async () => {
     const snap = await readWithNightSnapshot(
       key,
       schema,
@@ -223,10 +223,7 @@ async function readSavedCount<T>(
       computedAt: snap.meta.computedAt,
       stale: Boolean("stale" in snap.meta && snap.meta.stale),
     };
-  } catch (error) {
-    log.warn("Overview input unavailable", { input: name, error });
-    return { data: null, computedAt: null, stale: false };
-  }
+  });
 }
 
 const n = z.number().int().nonnegative();

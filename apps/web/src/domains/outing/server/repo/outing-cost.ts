@@ -221,7 +221,9 @@ export function computeOutingTicketCosts(input: {
   const outingAllExplicit = new Map<OutingId, boolean>();
 
   for (const [outingId, rows] of expensesByOuting) {
-    const pricedRows = rows.filter((r) => r.costMinor !== null);
+    const pricedRows = rows.filter(
+      (r): r is typeof r & { costMinor: bigint } => r.costMinor !== null,
+    );
     // One incomplete line keeps the entire outing on the public historical fallback.
     outingAllExplicit.set(
       outingId,
@@ -249,7 +251,7 @@ export function computeOutingTicketCosts(input: {
       addCents(adjustments?.assigned ?? []);
       addCents(
         splitAcrossBeneficiaries(
-          (row.costMinor ?? 0n) + (adjustments?.sharedCents ?? 0n),
+          row.costMinor + (adjustments?.sharedCents ?? 0n),
           explicitByExpense[row.id] ?? contributionsByExpense[row.id] ?? [],
         ),
       );
@@ -267,7 +269,7 @@ export function computeOutingTicketCosts(input: {
     result.set(key, {
       effectiveTicketPriceCents,
       publicEffectiveTicketPriceCents,
-      hasLinkedExpenses: expensesByOuting.has(outingId),
+      hasLinkedExpenses: true,
     });
   }
   return result;

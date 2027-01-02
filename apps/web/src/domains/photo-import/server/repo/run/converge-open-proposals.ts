@@ -43,6 +43,7 @@ import { combineLegacySize } from "@cubby/schemas/size";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { verifiedGtinsOf } from "~/domains/photo-import/server/repo/photo-product-candidates";
 import {
   photoBrandCreateInputFingerprint,
   photoProductSuggestions,
@@ -360,19 +361,6 @@ export function observedIdentityFromCreate(
   return out;
 }
 
-/** Canonical GTIN-14s from verified `gtin_14` external ids. */
-function verifiedObservedGtins(
-  externalIds: PhotoObservedIdentity["externalIds"],
-): string[] {
-  return [
-    ...new Set(
-      (externalIds ?? []).flatMap((id) =>
-        id.kind === GTIN_KIND ? (normalizeGtin(id.externalId) ?? []) : [],
-      ),
-    ),
-  ];
-}
-
 export type LiveProductIdentity = {
   id: ProductId;
   shortcode: string;
@@ -429,7 +417,7 @@ export function missingOnlyProductChanges(
     const owned = new Set(
       target.gtins.flatMap((id) => normalizeGtin(id) ?? []),
     );
-    const added = verifiedObservedGtins(observed.externalIds).filter(
+    const added = verifiedGtinsOf(observed.externalIds).filter(
       (id) => !owned.has(id) && !options.foreignGtins?.has(id),
     );
     if (added.length)
@@ -459,7 +447,7 @@ export function provenFieldsForObserved(
     size: observed.size ?? null,
     sizeSystem: observed.sizeSystem ?? null,
     fit: observed.fit ?? null,
-    gtins: verifiedObservedGtins(observed.externalIds),
+    gtins: verifiedGtinsOf(observed.externalIds),
   };
 }
 

@@ -20,8 +20,6 @@ import { plantingGuides } from "~/lib/garden-guides";
 import { gardenPractice, gardenPracticeSources } from "~/lib/garden-practice";
 import { shiftPlainDate } from "~/lib/household-date";
 
-type GardenGuideKey = GardenCropKey;
-
 const gardenCropKeySet = new Set<string>(gardenCropKeys);
 
 /**
@@ -31,12 +29,12 @@ const gardenCropKeySet = new Set<string>(gardenCropKeys);
  */
 export function resolveGardenGuideKey(
   value: string | null | undefined,
-): GardenGuideKey | null {
+): GardenCropKey | null {
   // SAFETY: `gardenCropKeySet` is built from `gardenCropKeys`, the exact
-  // literal union `GardenGuideKey` is derived from, so membership in the set
+  // literal union `GardenCropKey` is derived from, so membership in the set
   // proves `value` is one of those literals.
   return value != null && gardenCropKeySet.has(value)
-    ? (value as GardenGuideKey)
+    ? (value as GardenCropKey)
     : null;
 }
 
@@ -102,7 +100,7 @@ const guidesByKey = new Map<string, (typeof plantingGuides.guides)[number]>(
  * months instead of re-parsing formatted text.
  */
 function guideMonthsFor(
-  key: GardenGuideKey | null,
+  key: GardenCropKey | null,
   methods: readonly GardenGuideMethod[],
 ): number[] | null {
   if (key === null) return null;
@@ -135,7 +133,7 @@ type GuideBandMonths = {
 };
 
 export const guideBandMonthsFor = (
-  key: GardenGuideKey | null,
+  key: GardenCropKey | null,
 ): GuideBandMonths => ({
   sow: guideMonthsFor(key, SOW_METHODS),
   transplant: guideMonthsFor(key, TRANSPLANT_METHODS),
@@ -178,7 +176,7 @@ type GuideWindows = {
  * guide, or no window of that method for the household's or the fallback
  * microclimate.
  */
-export function guideWindowsFor(key: GardenGuideKey | null): GuideWindows {
+export function guideWindowsFor(key: GardenCropKey | null): GuideWindows {
   const sowMonths = guideMonthsFor(key, SOW_METHODS);
   const transplantMonths = guideMonthsFor(key, TRANSPLANT_METHODS);
   return {
@@ -186,9 +184,6 @@ export function guideWindowsFor(key: GardenGuideKey | null): GuideWindows {
     transplant: transplantMonths ? formatMonths(transplantMonths) : null,
   };
 }
-
-const monthsText = (months: number[] | null): string | null =>
-  months ? formatMonths(months) : null;
 
 const START_LABELS = {
   direct: "Direct sow",
@@ -204,7 +199,7 @@ const START_LABELS = {
  * they plant out. `null` when the crop has no practice entry.
  */
 export function plantRoutesFor(
-  key: GardenGuideKey | null,
+  key: GardenCropKey | null,
   month: number,
 ): string | null {
   if (key === null) return null;
@@ -227,7 +222,7 @@ export function plantRoutesFor(
       if (start === "direct") return `${heading}: ${windowLabel(sow)}`;
       const sowing = clause("sow", sow);
       if (transplant === null) return `${heading}: ${sowing}`;
-      return `${heading}: ${sowing}, plant out ${monthsText(transplant)}`;
+      return `${heading}: ${sowing}, plant out ${formatMonths(transplant)}`;
     })
     .join(" · ");
 }
@@ -284,7 +279,7 @@ const shiftRange = ([min, max]: DayRange, by: number): DayRange => [
  * matching days.
  */
 export function expectedHarvestFor(args: {
-  key: GardenGuideKey | null;
+  key: GardenCropKey | null;
   plant: PlantMaturityDays | null;
   sowedOn: string | null;
   transplantedOn: string | null;

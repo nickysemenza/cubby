@@ -385,13 +385,12 @@ export async function reconcileOverdueSourceReminderInTx(
       );
 
   await advisoryXactLock(q, "source-reminder", source);
-  const { monarch, newestQualifying } =
-    def.rhythmDays !== null
-      ? await readTransactionImportFreshness(tx, true)
-      : { monarch: null, newestQualifying: null };
+  const { monarch, newestQualifying } = await readTransactionImportFreshness(
+    tx,
+    true,
+  );
 
   if (
-    !monarch ||
     !newestQualifying ||
     def.rhythmDays === null ||
     computeSourceStatus({ key: source, ...monarch }, now).state !== "overdue"

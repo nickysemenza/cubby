@@ -113,10 +113,6 @@ function describe(data: Pulse, quiet: boolean, now: number) {
         formatted: true,
       }),
     );
-  if (data.pausedWorkCount !== null && data.retryingCount)
-    phrases.push(
-      countLabel(data.retryingCount, "scheduled retry", { formatted: true }),
-    );
   const statusTone: Pulse["statusTone"] = quiet
     ? "quiet"
     : warning ||

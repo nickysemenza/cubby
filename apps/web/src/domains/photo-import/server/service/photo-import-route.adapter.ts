@@ -210,9 +210,11 @@ const materializePhotoImportCreateBody = (
 
 type Route = ImageIngressRoute;
 
-const routesByID = new Map<string, Route>(
-  Object.values(imageIngressRouteById).map((route) => [route.routeId, route]),
-);
+const routeEntry = (routeId: string): Route | undefined =>
+  Object.hasOwn(imageIngressRouteById, routeId)
+    ? imageIngressRouteById[routeId]
+    : undefined;
+
 const shortcodeEntity = z.enum(shortcodeEntities);
 const kernelEntity = z.enum(ENTITY_KERNEL_ENTITIES);
 
@@ -220,7 +222,7 @@ const targetEntityFor = (route: Route) =>
   shortcodeEntity.parse(route.targetEntity);
 
 const routeFor = (routeId: string): Route => {
-  const route = routesByID.get(routeId);
+  const route = routeEntry(routeId);
   if (!route) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -333,30 +335,44 @@ const readSourceRecord = async (
   return new Map(Object.entries(createBodySchema.parse(jsonWire(selected))));
 };
 
+const requireRuntimeCreateBinding = async (route: Route, detail: string) => {
+  const binding = await runtimeCreateBinding(route.targetEntity);
+  if (!binding.schemas.createInput || !binding.repository.create) {
+    throw createAppError("CONSTRAINT_VIOLATION", detail);
+  }
+  return binding;
+};
+
+const changeForEntity = (
+  target: ReturnType<typeof targetEntityFor>,
+  entityId: string,
+): PhotoImportChange => {
+  const ref = parseEntityRef(target, entityId);
+  return {
+    entity: ref,
+    locationImagesChanged: ref.entity === "location" || undefined,
+  };
+};
+
 const createDestination = async (
   context: EntityKernelContext,
   route: Route,
   body: CreateBody,
 ): Promise<{ id: string; event: PhotoImportChange }> => {
-  const binding = await runtimeCreateBinding(route.targetEntity);
-  if (!binding.schemas.createInput || !binding.repository.create) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `Route ${route.routeId} targets a destination that cannot be created`,
-    );
-  }
-  const result = await binding.repository.create(
+  const binding = await requireRuntimeCreateBinding(
+    route,
+    `Route ${route.routeId} targets a destination that cannot be created`,
+  );
+  const result = await binding.repository.create!(
     context,
     ["id"],
-    createBodySchema.parse(binding.schemas.createInput.parse(body)),
+    createBodySchema.parse(binding.schemas.createInput!.parse(body)),
   );
   const id = z.object({ id: z.string() }).parse(result.output).id;
-  const ref = parseEntityRef(targetEntityFor(route), result.entityId);
-  const event = {
-    entity: ref,
-    locationImagesChanged: ref.entity === "location" || undefined,
+  return {
+    id,
+    event: changeForEntity(targetEntityFor(route), result.entityId),
   };
-  return { id, event };
 };
 
 const bindingItemForDraft = (
@@ -532,14 +548,7 @@ const validatePlan = async (
       }
       usedDrafts.add(draft.draftId);
     } else {
-      // Cardinality was just checked above: every non-createSelf route requires a source.
-      const source = item.source;
-      if (source === undefined) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          `Route ${route.routeId} requires a source`,
-        );
-      }
+      const source = item.source!;
       assertPhotoImportSourceContext(route, source);
       const sourceId = await resolveOrThrow(
         context.db,
@@ -573,14 +582,11 @@ const validatePlan = async (
   for (const draft of input.creates) {
     const route = routeFor(draft.routeId);
     const item = bindingItemForDraft(input, draft.draftId);
-    const binding = await runtimeCreateBinding(route.targetEntity);
-    if (!binding.schemas.createInput || !binding.repository.create) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Route ${route.routeId} cannot create its destination`,
-      );
-    }
-    binding.schemas.createInput.parse(
+    const binding = await requireRuntimeCreateBinding(
+      route,
+      `Route ${route.routeId} cannot create its destination`,
+    );
+    binding.schemas.createInput!.parse(
       await materializedDraftBody(context, route, item, draft),
     );
   }
@@ -593,11 +599,7 @@ const sideEffectForExistingDestination = async (
 ): Promise<PhotoImportChange> => {
   const target = targetEntityFor(route);
   const id = await resolveOrThrow(context.db, target, code);
-  const ref = parseEntityRef(target, id);
-  return {
-    entity: ref,
-    locationImagesChanged: route.targetEntity === "location" || undefined,
-  };
+  return changeForEntity(target, id);
 };
 
 const applyPlan = async (
@@ -649,12 +651,12 @@ const applyPlan = async (
       routeId: draft.routeId,
       id: created.id,
     });
-    if (created.event) events.push(created.event);
+    events.push(created.event);
   }
 
   const galleryGroups = new Map<
     string,
-    { route: Route; destination: string; imageCodes: string[] }
+    { targetEntity: GalleryEntity; destination: string; imageCodes: string[] }
   >();
   const appliedAssociations = new Set<string>();
   for (const item of input.images) {
@@ -693,7 +695,7 @@ const applyPlan = async (
         group.imageCodes.push(item.imageId);
       } else
         galleryGroups.set(key, {
-          route,
+          targetEntity: route.targetEntity,
           destination,
           imageCodes: [item.imageId],
         });
@@ -713,21 +715,15 @@ const applyPlan = async (
       );
     }
     if (item.destination.kind === "existing") {
-      const event = await sideEffectForExistingDestination(
-        context,
-        route,
-        destination,
+      events.push(
+        await sideEffectForExistingDestination(context, route, destination),
       );
-      if (event) events.push(event);
     }
   }
   for (const group of galleryGroups.values()) {
-    if (!isGalleryEntity(group.route.targetEntity)) {
-      throw new Error("Validated gallery route changed during commit");
-    }
     await attachImportedGalleryImages(
       context.db,
-      group.route.targetEntity,
+      group.targetEntity,
       group.destination,
       group.imageCodes,
     );
@@ -746,7 +742,7 @@ const applyPlan = async (
 const preloadPlan = async (input: PhotoImportCommitInput): Promise<void> => {
   const entities: EntityKernelEntity[] = [];
   const collect = (routeId: string) => {
-    const route = routesByID.get(routeId);
+    const route = routeEntry(routeId);
     if (!route) return;
     if (isEntityKernelEntity(route.targetEntity))
       entities.push(route.targetEntity);
@@ -761,12 +757,7 @@ const preloadPlan = async (input: PhotoImportCommitInput): Promise<void> => {
 };
 
 export const manifestPhotoImportRouteAdapter: PhotoImportRouteAdapter = {
-  preload: (input) => preloadPlan(input),
-  validate: (
-    context,
-    input,
-    _imagesByCode: ReadonlyMap<string, ImportImageRow>,
-  ) => validatePlan(context, input),
-  apply: (context, input, imagesByCode: ReadonlyMap<string, ImportImageRow>) =>
-    applyPlan(context, input, imagesByCode),
+  preload: preloadPlan,
+  validate: validatePlan,
+  apply: applyPlan,
 };

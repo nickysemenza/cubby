@@ -944,9 +944,7 @@ export async function findPhotoProductCandidates(
           candidate.name,
           candidate.model,
           candidate.color ? `Color: ${candidate.color}` : null,
-          candidate.size
-            ? `Size: ${candidate.sizeSystem ? `${candidate.sizeSystem} ` : ""}${candidate.size}`
-            : null,
+          candidate.size ? `Size: ${candidate.size}` : null,
         ]
           .filter(Boolean)
           .join("\n"),

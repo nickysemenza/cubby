@@ -179,13 +179,7 @@ export async function assertValidPlaceParent(
 
   // Also check maximum descendant depth under nodeId so total depth stays bounded.
   if (nodeId !== null) {
-    const childrenByParent = new Map<PlaceId, PlaceId[]>();
-    for (const node of graph.values()) {
-      if (!node.parentPlaceId) continue;
-      const list = childrenByParent.get(node.parentPlaceId) ?? [];
-      list.push(node.id);
-      childrenByParent.set(node.parentPlaceId, list);
-    }
+    const childrenByParent = buildChildrenByParent(graph);
     const maxSubtreeDepth = (id: PlaceId, seen: Set<PlaceId>): number => {
       if (seen.has(id)) return 0;
       seen.add(id);
@@ -272,12 +266,9 @@ export function resolvePlaceInheritanceFromGraph(
   };
 }
 
-/** Return `[rootPlaceId, ...allLiveDescendantPlaceIds]` for ancestor roll-ups. */
-export async function loadPlaceSubtreeIds(
-  db: Database | DrizzleTransaction,
-  rootPlaceId: PlaceId,
-): Promise<PlaceId[]> {
-  const graph = await loadLivePlaceGraph(db);
+function buildChildrenByParent(
+  graph: Map<PlaceId, { id: PlaceId; parentPlaceId: PlaceId | null }>,
+): Map<PlaceId, PlaceId[]> {
   const childrenByParent = new Map<PlaceId, PlaceId[]>();
   for (const node of graph.values()) {
     if (!node.parentPlaceId) continue;
@@ -285,6 +276,16 @@ export async function loadPlaceSubtreeIds(
     list.push(node.id);
     childrenByParent.set(node.parentPlaceId, list);
   }
+  return childrenByParent;
+}
+
+/** Return `[rootPlaceId, ...allLiveDescendantPlaceIds]` for ancestor roll-ups. */
+export async function loadPlaceSubtreeIds(
+  db: Database | DrizzleTransaction,
+  rootPlaceId: PlaceId,
+): Promise<PlaceId[]> {
+  const graph = await loadLivePlaceGraph(db);
+  const childrenByParent = buildChildrenByParent(graph);
   const out: PlaceId[] = [];
   const seen = new Set<PlaceId>();
   const stack: PlaceId[] = [rootPlaceId];

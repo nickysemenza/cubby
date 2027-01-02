@@ -51,6 +51,21 @@ describe("food and recipe edit Undo vertical slice", () => {
     recipeCosting: new RecipeCostingService(ctx.db, noopUsdaClient),
   });
 
+  const makeFailingServices = (
+    realServices: ReturnType<typeof costingServices>,
+    message: string,
+  ) => ({
+    recipeCosting: {
+      recompute: async () => {
+        throw new Error(message);
+      },
+      computeTotalsWithDecisions:
+        realServices.recipeCosting.computeTotalsWithDecisions.bind(
+          realServices.recipeCosting,
+        ),
+    },
+  });
+
   it("proves 380 -> 370 -> 150 g (555) -> Undo -> 570 while preserving portion, manual food, stock, coaching, and merge-undo isolation", async () => {
     const eater = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic Eater",
@@ -877,17 +892,10 @@ describe("food and recipe edit Undo vertical slice", () => {
     if (receipt.status !== "undoable") throw new Error("expected undoable");
 
     // Simulate post-commit recalculation failure.
-    const failingServices = {
-      recipeCosting: {
-        recompute: async () => {
-          throw new Error("Synthetic recalculation outage");
-        },
-        computeTotalsWithDecisions:
-          realServices.recipeCosting.computeTotalsWithDecisions.bind(
-            realServices.recipeCosting,
-          ),
-      },
-    };
+    const failingServices = makeFailingServices(
+      realServices,
+      "Synthetic recalculation outage",
+    );
     const undone = await undoFoodEditReceipt(
       ctx.db,
       { subject, receiptId: receipt.receiptId },
@@ -1130,17 +1138,10 @@ describe("food and recipe edit Undo vertical slice", () => {
       .set({ decisions: null })
       .where(eq(mealRecipe.id, prepC.id));
 
-    const failingServices = {
-      recipeCosting: {
-        recompute: async () => {
-          throw new Error("Synthetic outage on relink undo");
-        },
-        computeTotalsWithDecisions:
-          realServices.recipeCosting.computeTotalsWithDecisions.bind(
-            realServices.recipeCosting,
-          ),
-      },
-    };
+    const failingServices = makeFailingServices(
+      realServices,
+      "Synthetic outage on relink undo",
+    );
     const undoneBC = await undoFoodEditReceipt(
       ctx.db,
       { subject, receiptId: relinkBC.receiptId },

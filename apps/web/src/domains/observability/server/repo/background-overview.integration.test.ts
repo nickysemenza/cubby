@@ -7,7 +7,6 @@ import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { CAPTURE_PRODUCT_KIND } from "@cubby/schemas/product-capture-research";
 import {
-  MAIL_IMPORT_SKILL_REVISION,
   runCause,
   runPurpose,
   runStatus,
@@ -1032,12 +1031,12 @@ describe("background overview and vendor account overview", () => {
         ?.sources.map((s) => s.id),
     ).toContain(`find-old-mail:${memberA.partyShortcode}:1`);
 
-    // Item 6: Push events are completely removed from recentEvents.
+    // Push events are completely removed from recentEvents.
     expect(dataA.recentEvents.every((e) => (e.kind as string) !== "push")).toBe(
       true,
     );
 
-    // Item 10: runsByHour uses true clock-hour buckets; accepted charge without purchase is NOT matched.
+    // runsByHour uses true clock-hour buckets; accepted charge without purchase is NOT matched.
     expect(dataA.runsByHour).toHaveLength(24);
     expect(
       dataA.runsByHour.every(
@@ -1053,7 +1052,7 @@ describe("background overview and vendor account overview", () => {
       total: 2,
     });
 
-    // Item 11: Only accountAlpha (being imported by mailRun) reads as running; sibling accountBeta reads as waiting.
+    // Only accountAlpha (being imported by mailRun) reads as running; sibling accountBeta reads as waiting.
     const importMail = dataA.goals.find((g) => g.id === "import_order_email")!;
     expect(importMail.progress).toMatchObject({ kind: "fraction", total: 3 });
     expect(importMail.overlapNote).toBeNull();
@@ -1109,7 +1108,7 @@ describe("background overview and vendor account overview", () => {
       .set({ runId: null })
       .where(eq(emailTable.id, emailA3.id));
 
-    // Item 12: Shared products across accountAlpha and accountBeta flag countsShared + structured overlap (overlapNote dropped),
+    // Shared products across accountAlpha and accountBeta flag countsShared + structured overlap (overlapNote dropped),
     // failure text appears ONCE on goal blocker (not repeated in reason or source blocker), and direct owner sees per-account Chrome failures.
     const researchGoal = dataA.goals.find((g) => g.id === "research_products")!;
     expect(researchGoal.overlapNote).toBeNull();
@@ -1233,19 +1232,19 @@ describe("background overview and vendor account overview", () => {
       DAYTIME_NOW,
     );
     expect(vacOwner.accessScope).toBe("owner");
-    // Item 11: Discovery targets exclude browserDomains and unverified senders (only alpha.example = 1 search).
+    // Discovery targets exclude browserDomains and unverified senders (only alpha.example = 1 search).
     expect(vacOwner.mail?.searches).toMatchObject({
       kind: "fraction",
       total: 1,
     });
-    // Item 11: Explicit vendorBeta attribution excluded; emailA1 (vendorAlpha) + emailA3 (unattributed shared) = 2.
+    // Explicit vendorBeta attribution excluded; emailA1 (vendorAlpha) + emailA3 (unattributed shared) = 2.
     expect(vacOwner.mail).toMatchObject({
       shared: true,
       sharedBrandCount: 2,
       undecidedCount: 1,
       unlinkedRelatedCount: 2,
     });
-    // Item 11: Frozen mail Run roster keeps mailRun even though Email.runId moved to newerMailRun!
+    // Frozen mail Run roster keeps mailRun even though Email.runId moved to newerMailRun!
     expect(vacOwner.runs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1260,10 +1259,10 @@ describe("background overview and vendor account overview", () => {
       redirectOrigin: "https://other-host.example",
       storeStopActive: false,
     });
-    // Item 12: Shared product flag set on VendorAccount overview.
+    // Shared product flag set on VendorAccount overview.
     expect(vacOwner.products.countsShared).toBe(true);
 
-    // Item 8 & 12: On accountBeta, unassessed product is never complete, AND product-only store stop
+    // On accountBeta, unassessed product is never complete, AND product-only store stop
     // pauses research_products without pausing itemize_purchases!
     const vacBetaOwner = await readVendorAccountOverview(
       ctx.db,
@@ -1286,7 +1285,7 @@ describe("background overview and vendor account overview", () => {
       vacBetaOwner.goals.find((g) => g.goalId === "itemize_purchases")?.state,
     ).toBe("waiting");
 
-    // Item 8, 9, 12: Account with unassessed purchase, partial/empty/waived product snapshot,
+    // Account with unassessed purchase, partial/empty/waived product snapshot,
     // and a product-targeted purchase_repair stop (must pause research_products, NOT itemize_purchases!).
     const vendorGamma = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Store Gamma",
@@ -2362,7 +2361,6 @@ describe("background overview and vendor account overview", () => {
     });
     expect(memberSortedSum).toBe(memberTotalSum);
     expect(sortGoal.state).toBe("done");
-    expect(MAIL_IMPORT_SKILL_REVISION).toBeTruthy();
   });
 
   it("reconciles 3-way shared senders/products and unassigned records via overlap, handles >100 merchants + unnamed merchant, and records daily progress idempotently", async () => {
@@ -2755,10 +2753,9 @@ describe("background overview and vendor account overview", () => {
       emailLinkState.enum.dismissed,
       emailLinkState.enum.distinct,
     ]);
-    const bucketPlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+    await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
       sql`EXPLAIN (FORMAT JSON) ${buildUnlinkedMailAccountsSql(10, bucketCtx)}`,
     );
-    expect(bucketPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
   });
 
   it("reconciles live itemize/research totals against stale quality, counts distinct latest-failed incomplete products, projects itemize repair row states, prefers consistent stored merchantVendorId with trimTextSql, preserves saved progress on malformed mailbox coverage, and runs daily_goal_progress idempotently", async () => {
@@ -3314,7 +3311,7 @@ describe("background overview and vendor account overview", () => {
     // Absent coverage (no cursor row for memberB) is NOT invalid.
     expect(mbB?.coverageInvalid).toBeUndefined();
 
-    // Fix 6 + Fix 7: execute daily_goal_progress twice (idempotent), preserving saved find_old_order_email (5/10).
+    // Execute daily_goal_progress twice (idempotent), preserving saved find_old_order_email (5/10).
     await executeBackgroundJobV4(ctx.db, {
       version: 4,
       kind: "daily_goal_progress",
@@ -3425,7 +3422,7 @@ describe("background overview and vendor account overview", () => {
     );
     const dataA = overviewA.data!;
 
-    // Fix 1: itemize_purchases matches live totals (1/6, 5 open) and reconciles exactly, ignoring stale 99/99 scorecard.
+    // itemize_purchases matches live totals (1/6, 5 open) and reconciles exactly, ignoring stale 99/99 scorecard.
     const itemizeGoal = dataA.goals.find((g) => g.id === "itemize_purchases")!;
     expect(itemizeGoal.progress).toMatchObject({
       kind: "fraction",
@@ -3447,7 +3444,7 @@ describe("background overview and vendor account overview", () => {
         (itemizeSrc.overlap?.inNoRow ?? 0),
     ).toBe(5);
 
-    // Fix 3: Itemize row statuses for Member A.
+    // Itemize row statuses for Member A.
     const itemizeAcctById = new Map(
       itemizeSrc.accounts.map((a) => [a.vendorAccountId, a]),
     );
@@ -3467,7 +3464,7 @@ describe("background overview and vendor account overview", () => {
       state: "waiting",
     });
 
-    // Fix 1 & 2: research_products matches live totals (1/5, 4 open), reconciles exactly, and failed === 2
+    // research_products matches live totals (1/5, 4 open), reconciles exactly, and failed === 2
     // (prodMultiFail + prodChallenge; prodCleared cleared, prodComplete excluded, prodUnbought excluded).
     const researchGoal = dataA.goals.find((g) => g.id === "research_products")!;
     expect(researchGoal.progress).toMatchObject({
@@ -3500,7 +3497,7 @@ describe("background overview and vendor account overview", () => {
       total: 4,
     });
 
-    // Fix 4 & 5: Merchant grouping uses trimTextSql and prefers consistent stored merchantVendorId.
+    // Merchant grouping uses trimTextSql and prefers consistent stored merchantVendorId.
     const paymentsSrc = dataA.goals.find((g) => g.id === "match_payments")!
       .sources[0]!;
     const storedVendorRow = paymentsSrc.accounts.find(
@@ -3543,7 +3540,7 @@ describe("background overview and vendor account overview", () => {
       merchant: null,
     });
 
-    // Fix 7: Malformed mailbox coverage renders find_old_order_email as unknown (unavailable), not zero.
+    // Malformed mailbox coverage renders find_old_order_email as unknown (unavailable), not zero.
     const oldMailGoal = dataA.goals.find(
       (g) => g.id === "find_old_order_email",
     )!;
@@ -3582,21 +3579,18 @@ describe("background overview and vendor account overview", () => {
     ).toBe(true);
 
     // Verify EXPLAIN plans for changed account queries compile cleanly and execute without error.
-    const itemizePlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+    await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
       sql`EXPLAIN (FORMAT JSON) ${buildItemizationAccountsSql(10)}`,
     );
-    expect(itemizePlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
-    const productPlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+    await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
       sql`EXPLAIN (FORMAT JSON) ${buildProductAccountsSql(10, {
         userId: memberA.userId,
         partyId: memberA.partyId,
       })}`,
     );
-    expect(productPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
-    const paymentsPlan = await q.execute<{
+    await q.execute<{
       "QUERY PLAN": { Plan: PlanNode }[];
     }>(sql`EXPLAIN (FORMAT JSON) ${buildPaymentMatchSummarySql(10)}`);
-    expect(paymentsPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
   });
 
   it("enforces one-population reconciliation, mailbox gate, recheck protections, purchase-evidence retries, oldestWaitingAt, member measures, and account side-panel buckets", async () => {
@@ -4329,7 +4323,7 @@ describe("background overview and vendor account overview", () => {
         ?.measures,
     ).toMatchObject({
       kind: "import_mail",
-      waiting: 1, // Fix 4: purchase-evidence retry!
+      waiting: 1, // purchase-evidence retry
       triedNoOrder: 0,
       failed: 0,
       notImportable: 1, // sharedDeleted
@@ -4393,10 +4387,10 @@ describe("background overview and vendor account overview", () => {
     );
     expect(totalFromMembers).toBe(12);
 
-    // Fix 5: oldestWaitingAt = retryReceivedAt (240m ago), NOT newer pending (30m), NOT protected/disabled older non-waiting emails!
+    // oldestWaitingAt = retryReceivedAt (240m ago), NOT newer pending (30m), NOT protected/disabled older non-waiting emails!
     expect(importGoal.oldestWaitingAt).toBe(retryReceivedAt.toISOString());
 
-    // Fix 1 daily progress recorder parity: recordDailyGoalProgress writes the exact same done/total!
+    // Daily progress recorder parity: recordDailyGoalProgress writes the exact same done/total.
     const recorded = await recordDailyGoalProgress(ctx.db, DAYTIME_NOW);
     const savedImport = recorded.find((r) => r.goalId === "import_order_email");
     expect(savedImport).toMatchObject({
@@ -4405,7 +4399,7 @@ describe("background overview and vendor account overview", () => {
       total: 14,
     });
 
-    // Fix 6: Account side panel (vendor-account-overview.ts) reuses bucket classification!
+    // Account side panel (vendor-account-overview.ts) reuses bucket classification.
     // 1. Disconnected account (only notImportable email) -> NOT "Queued"!
     const vacDisconnected = await readVendorAccountOverview(
       ctx.db,

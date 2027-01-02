@@ -695,8 +695,6 @@ export const outingRepository = defineRepository("outing", {
   update: asActor(updateOuting.read),
 });
 
-// ── Owned-child & relationship mutations ──────────────────────────────────
-
 export async function upsertOutingSet(
   db: Database,
   input: { outingId: OutingShortcode; set: OutingSetInput },

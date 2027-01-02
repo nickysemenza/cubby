@@ -405,7 +405,7 @@ async function checkLaterReceiptsAndAudits(
       AND a.action = ${auditActionSchema.enum.update}
       AND a."createdAt" > ${auditCutoffSql}
       ${loaded.auditLogId ? sql`AND a.id <> ${loaded.auditLogId}::uuid` : sql``}
-      AND (a.changes IS NULL OR NOT (a.changes ? ${FOOD_EDIT_UNDO_AUDIT_FIELD}))
+      AND NOT (a.changes ? ${FOOD_EDIT_UNDO_AUDIT_FIELD})
       AND ${overlapAuditSql}
       AND NOT EXISTS (
         SELECT 1 FROM "WriteReceipt" r
@@ -986,6 +986,22 @@ async function applyEntityRestoreInTx(
   await recordChange(tx, { kind: "source", categories: ["recipe"] });
 }
 
+function deletedTargetRefusal(resolved: ResolvedSubject) {
+  const detail = `This ${resolved.entityKind} was deleted.`;
+  return {
+    kind: "refused" as const,
+    reason: detail,
+    conflicts: [
+      {
+        kind: "missing_target" as const,
+        entity: resolved.entityKind,
+        id: resolved.shortcode,
+        detail,
+      },
+    ],
+  };
+}
+
 export async function undoFoodEditReceipt(
   db: Database,
   input: UndoFoodEditInput,
@@ -1004,18 +1020,7 @@ export async function undoFoodEditReceipt(
         { allowMissing: true },
       );
       if (!live) {
-        return {
-          kind: "refused" as const,
-          reason: "This product was deleted.",
-          conflicts: [
-            {
-              kind: "missing_target" as const,
-              entity: "product" as const,
-              id: resolved.shortcode,
-              detail: "This product was deleted.",
-            },
-          ],
-        };
+        return deletedTargetRefusal(resolved);
       }
     } else if (resolved.entityKind === "ingredient") {
       await acquireMoneyScope(tx, ["ingredient:derivation"]);
@@ -1030,18 +1035,7 @@ export async function undoFoodEditReceipt(
         )
         .for("update");
       if (!locked) {
-        return {
-          kind: "refused" as const,
-          reason: "This ingredient was deleted.",
-          conflicts: [
-            {
-              kind: "missing_target" as const,
-              entity: "ingredient" as const,
-              id: resolved.shortcode,
-              detail: "This ingredient was deleted.",
-            },
-          ],
-        };
+        return deletedTargetRefusal(resolved);
       }
     } else {
       await enterRemovalGate(tx);
@@ -1053,18 +1047,7 @@ export async function undoFoodEditReceipt(
         )
         .for("update");
       if (!locked) {
-        return {
-          kind: "refused" as const,
-          reason: "This recipe was deleted.",
-          conflicts: [
-            {
-              kind: "missing_target" as const,
-              entity: "recipe" as const,
-              id: resolved.shortcode,
-              detail: "This recipe was deleted.",
-            },
-          ],
-        };
+        return deletedTargetRefusal(resolved);
       }
     }
 

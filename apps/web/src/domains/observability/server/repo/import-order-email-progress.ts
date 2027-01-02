@@ -4,14 +4,11 @@ import { sql } from "drizzle-orm";
 import {
   IMPORT_ORDER_EMAIL_LINKED_SQL,
   IMPORT_ORDER_EMAIL_UNLINKED_SQL,
-  UNLINKED_EMAIL_STATES,
 } from "~/domains/email/server/repo/import-order-email-sql";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { email as emailTable } from "~/server/db/retained-tables";
-
-export { IMPORT_ORDER_EMAIL_UNLINKED_SQL, UNLINKED_EMAIL_STATES };
 
 /**
  * Household-wide `import_order_email` fraction (`done = linked`,

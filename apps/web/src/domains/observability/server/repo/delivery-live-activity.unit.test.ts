@@ -56,7 +56,7 @@ describe("delivery live activity projection", () => {
         "SHIP-0001",
         "https://media.example.invalid/logo.png",
       ),
-    ).toMatch(/^SHIP-0001#[0-9a-f]+$/);
+    ).toBe("SHIP-0001#f832fa570d1f0532");
     expect(deliveryThumbnailKey("SHIP-0001", null)).toBeNull();
     expect(normalizeCarrierCode("UPS")).toBe("ups");
     expect(normalizeCarrierCode("USPS")).toBe("usps");
@@ -112,41 +112,43 @@ describe("delivery live activity projection", () => {
 
   it("formats Crisp Ledger mixed states, delay dates, and anonymized household rows", () => {
     const now = new Date("2026-12-30T20:22:00Z");
+    const arriving = [
+      baseArrival({
+        shipmentShortcode: "SHIP-OUT",
+        vendorName: "Synthetic Shop",
+        itemSummary: null,
+        carrier: "USPS",
+        etaWindow: "by 7:50 PM",
+        etaWindowStart: null,
+        etaWindowEnd: null,
+      }),
+      baseArrival({
+        shipmentShortcode: "SHIP-DEL",
+        vendorName: "Synthetic Mart",
+        itemSummary: "Synthetic Granola",
+        carrier: "UPS",
+        status: "delayed",
+        outForDelivery: false,
+        delayed: true,
+        etaDate: "2027-01-04",
+        etaWindow: "12:00 PM",
+        etaWindowStart: null,
+        etaWindowEnd: null,
+        delayReason: "Weather delay",
+      }),
+    ];
+    const householdDeliveredToday = [
+      {
+        id: "household-1234",
+        recipientFirstName: "Alex",
+        carrier: "UPS",
+        deliveredAt: "2026-12-30T20:12:00.000Z",
+        statusDay: "2026-12-30",
+      },
+    ];
     const plan = buildDeliveryLiveActivityPlan(
-      [
-        baseArrival({
-          shipmentShortcode: "SHIP-OUT",
-          vendorName: "Synthetic Shop",
-          itemSummary: null,
-          carrier: "USPS",
-          etaWindow: "by 7:50 PM",
-          etaWindowStart: null,
-          etaWindowEnd: null,
-        }),
-        baseArrival({
-          shipmentShortcode: "SHIP-DEL",
-          vendorName: "Synthetic Mart",
-          itemSummary: "Synthetic Granola",
-          carrier: "UPS",
-          status: "delayed",
-          outForDelivery: false,
-          delayed: true,
-          etaDate: "2027-01-04",
-          etaWindow: "12:00 PM",
-          etaWindowStart: null,
-          etaWindowEnd: null,
-          delayReason: "Weather delay",
-        }),
-      ],
-      [
-        {
-          id: "household-1234",
-          recipientFirstName: "Alex",
-          carrier: "UPS",
-          deliveredAt: "2026-12-30T20:12:00.000Z",
-          statusDay: "2026-12-30",
-        },
-      ],
+      arriving,
+      householdDeliveredToday,
       true,
       now,
     );
@@ -178,40 +180,8 @@ describe("delivery live activity projection", () => {
 
     // Semantic deduplication excludes updatedAtEpoch.
     const laterPlan = buildDeliveryLiveActivityPlan(
-      [
-        baseArrival({
-          shipmentShortcode: "SHIP-OUT",
-          vendorName: "Synthetic Shop",
-          itemSummary: null,
-          carrier: "USPS",
-          etaWindow: "by 7:50 PM",
-          etaWindowStart: null,
-          etaWindowEnd: null,
-        }),
-        baseArrival({
-          shipmentShortcode: "SHIP-DEL",
-          vendorName: "Synthetic Mart",
-          itemSummary: "Synthetic Granola",
-          carrier: "UPS",
-          status: "delayed",
-          outForDelivery: false,
-          delayed: true,
-          etaDate: "2027-01-04",
-          etaWindow: "12:00 PM",
-          etaWindowStart: null,
-          etaWindowEnd: null,
-          delayReason: "Weather delay",
-        }),
-      ],
-      [
-        {
-          id: "household-1234",
-          recipientFirstName: "Alex",
-          carrier: "UPS",
-          deliveredAt: "2026-12-30T20:12:00.000Z",
-          statusDay: "2026-12-30",
-        },
-      ],
+      arriving,
+      householdDeliveredToday,
       true,
       new Date("2026-12-30T20:29:00Z"),
     );

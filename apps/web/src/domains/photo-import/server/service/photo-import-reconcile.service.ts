@@ -7,18 +7,6 @@ import { lockImportImageRows } from "~/domains/photo-import/server/repo/photo-im
 import { productionPhotoImportCommitPorts } from "~/domains/photo-import/server/repo/photo-import-commit";
 import type { Database } from "~/server/db";
 
-interface PhotoImportReconcilePorts {
-  lockImages: typeof lockImportImageRows;
-  getImages: typeof getImagesByShortcodes;
-  withTransaction: typeof productionPhotoImportCommitPorts.withTransaction;
-}
-
-const productionPorts: PhotoImportReconcilePorts = {
-  lockImages: lockImportImageRows,
-  getImages: getImagesByShortcodes,
-  withTransaction: productionPhotoImportCommitPorts.withTransaction,
-};
-
 /**
  * Reconcile after an ambiguous original commit response. Taking the same row
  * locks as commit prevents the association snapshot from straddling the
@@ -29,27 +17,29 @@ const productionPorts: PhotoImportReconcilePorts = {
 export async function reconcilePhotoImport(
   db: Database,
   input: PhotoImportReconcileInput,
-  ports: PhotoImportReconcilePorts = productionPorts,
 ): Promise<PhotoImportReconcileOutput> {
   const imageIds = [...new Set(input.imageIds)];
-  return ports.withTransaction(db, async (transactionDb) => {
-    await ports.lockImages(transactionDb, imageIds);
-    const images = await ports.getImages(transactionDb, imageIds);
-    const byId = new Map(images.map((entry) => [entry.id, entry] as const));
-    return {
-      items: imageIds.flatMap((imageId) => {
-        const entry = byId.get(imageId);
-        return entry
-          ? [
-              {
-                imageId: entry.id,
-                status: entry.status,
-                associations: entry.associations,
-              },
-            ]
-          : [];
-      }),
-      missing: imageIds.filter((imageId) => !byId.has(imageId)),
-    };
-  });
+  return productionPhotoImportCommitPorts.withTransaction(
+    db,
+    async (transactionDb) => {
+      await lockImportImageRows(transactionDb, imageIds);
+      const images = await getImagesByShortcodes(transactionDb, imageIds);
+      const byId = new Map(images.map((entry) => [entry.id, entry] as const));
+      return {
+        items: imageIds.flatMap((imageId) => {
+          const entry = byId.get(imageId);
+          return entry
+            ? [
+                {
+                  imageId: entry.id,
+                  status: entry.status,
+                  associations: entry.associations,
+                },
+              ]
+            : [];
+        }),
+        missing: imageIds.filter((imageId) => !byId.has(imageId)),
+      };
+    },
+  );
 }

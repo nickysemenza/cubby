@@ -1181,7 +1181,7 @@ function buildResearchProductsGoal(
       : incomplete
         ? "waiting"
         : "done";
-  // Failure text lives once on the goal blocker (spec 8), never repeated in
+  // Failure text lives once on the goal blocker, never repeated in
   // the goal reason or source blocker.
   const blocker = activeFailure
     ? makeBlocker(
