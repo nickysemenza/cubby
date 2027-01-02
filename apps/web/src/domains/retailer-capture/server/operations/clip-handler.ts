@@ -1445,6 +1445,22 @@ const clipStoreNote = (input: {
     ? "No store added: Cubby couldn’t tell which store this is"
     : null);
 
+function extractClipProductIdentifiers(
+  identifiers: readonly { kind: string; value: string }[],
+  storeCanonicalUrl: string | undefined,
+  pageUrl: string,
+) {
+  const asin =
+    identifiers.find((identifier) => identifier.kind === "asin")?.value ??
+    extractUrlAsin(storeCanonicalUrl) ??
+    extractUrlAsin(pageUrl);
+  const sku =
+    identifiers.find((identifier) =>
+      ["sku", "mpn", "variant_id"].includes(identifier.kind),
+    )?.value ?? null;
+  return { asin, sku };
+}
+
 async function clipProduct(
   ports: ClipPorts,
   input: BrowserClipInput,
@@ -1464,14 +1480,11 @@ async function clipProduct(
   const reader = isPublished ? null : await readPage();
   const extracted = isPublished ? tier1 : (reader ?? tier1);
   const identifiers = extracted?.identifiers ?? [];
-  const asin =
-    identifiers.find((identifier) => identifier.kind === "asin")?.value ??
-    extractUrlAsin(storeCanonicalUrl) ??
-    extractUrlAsin(input.pageUrl);
-  const sku =
-    identifiers.find((identifier) =>
-      ["sku", "mpn", "variant_id"].includes(identifier.kind),
-    )?.value ?? null;
+  const { asin, sku } = extractClipProductIdentifiers(
+    identifiers,
+    storeCanonicalUrl,
+    input.pageUrl,
+  );
   const name = extracted?.title ?? input.title;
   const knownPrice = resolveClipProductPrice(input, tier1, reader);
 

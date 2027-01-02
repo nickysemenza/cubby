@@ -506,16 +506,11 @@ function buildFunderPolicySources(
   return { soloPurchaserSource, notChargedSource };
 }
 
-export async function loadExpenseProvenance(
+async function loadExpenseProvenanceInputs(
   context: Pick<EntityKernelContext, "db" | "actorContext">,
-  internalId: string,
-  subject: EntityRef,
-  latestDecisionByField: ReadonlyMap<string, DecisionRow>,
-): Promise<EntityProvenanceContribution> {
-  const client = unwrapDb(context.db);
-  const expenseUuid = parseEntityId("expense", internalId);
-  const code = subject.entityId;
-
+  client: ReturnType<typeof unwrapDb>,
+  expenseUuid: ReturnType<typeof parseEntityId<"expense">>,
+) {
   const [expenseRow] = await client
     .select({
       id: expense.id,
@@ -618,6 +613,43 @@ export async function loadExpenseProvenance(
   const settlement = expenseRow?.purchaseId
     ? settlements.get(expenseRow.purchaseId)
     : undefined;
+
+  return {
+    expenseRow,
+    attributions,
+    effectiveAllocations,
+    purchasers,
+    settlement,
+    observations,
+    linkedCopies,
+    resolvedSpendingCategory,
+    effectiveParties,
+    ownershipTraces,
+  };
+}
+
+export async function loadExpenseProvenance(
+  context: Pick<EntityKernelContext, "db" | "actorContext">,
+  internalId: string,
+  subject: EntityRef,
+  latestDecisionByField: ReadonlyMap<string, DecisionRow>,
+): Promise<EntityProvenanceContribution> {
+  const client = unwrapDb(context.db);
+  const expenseUuid = parseEntityId("expense", internalId);
+  const code = subject.entityId;
+
+  const {
+    expenseRow,
+    attributions,
+    effectiveAllocations,
+    purchasers,
+    settlement,
+    observations,
+    linkedCopies,
+    resolvedSpendingCategory,
+    effectiveParties,
+    ownershipTraces,
+  } = await loadExpenseProvenanceInputs(context, client, expenseUuid);
   const purchaserInfo = expenseRow?.purchaseId
     ? purchasers.get(expenseRow.purchaseId)
     : undefined;

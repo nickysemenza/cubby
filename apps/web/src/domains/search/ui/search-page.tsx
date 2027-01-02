@@ -300,6 +300,17 @@ function useDirectPhotoResults({
   };
 }
 
+function searchLaneStatus(
+  draft: string,
+  shouldSearch: boolean,
+  inScope = true,
+): "active" | "skipped" | "idle" {
+  if (!inScope) return "skipped";
+  if (shouldSearch) return "active";
+  const trimmedLength = draft.trim().length;
+  return trimmedLength > 0 && trimmedLength < 3 ? "skipped" : "idle";
+}
+
 export function SearchPage({ query = "", type, selected }: SearchPageProps) {
   const navigate = useNavigate();
   const { onRowClick, onRowHover, onRowHoverEnd, PreviewSheet } =
@@ -359,12 +370,10 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
       staleTime: 60_000,
     },
   );
-  const fallbackGate =
-    draft.trim().length > 0 && draft.trim().length < 3 ? "skipped" : "idle";
   const { query: related, metrics: semanticMetrics } = useSearchLaneQuery(
     timeline,
     "semantic",
-    relatedShouldSearch ? "active" : fallbackGate,
+    searchLaneStatus(draft, relatedShouldSearch),
     {
       ...search.relatedGrouped.queryOptions(
         searchRequest(draft, relatedShouldSearch, entityKind, 24),
@@ -376,11 +385,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
   const mediaInScope = mediaSearchInScope(type, mode);
   const media = useMediaSearch(
     relatedDraft,
-    mediaInScope && relatedShouldSearch
-      ? "active"
-      : mediaInScope
-        ? fallbackGate
-        : "skipped",
+    searchLaneStatus(draft, relatedShouldSearch, mediaInScope),
     12,
     timeline,
   );

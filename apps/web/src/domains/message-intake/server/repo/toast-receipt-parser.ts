@@ -237,22 +237,10 @@ function diningOptionOf(lines: readonly string[]): ToastDiningOption {
   return diningOptions.size === 1 ? [...diningOptions][0]! : "unknown";
 }
 
-/**
- * Read a Toast receipt page (as Markdown) into restaurant, date, lines and
- * the printed totals. Returns null when the page has no grand total or no
- * priced item: such a page goes to the model reader instead.
- */
-export function parseToastReceiptMarkdown(
-  markdown: string,
-): ToastReceiptExtraction | null {
-  const lines = plainLines(markdown);
-  if (!lines.length) return null;
-  const restaurantName = restaurantNameOf(lines);
-  if (!restaurantName) return null;
-  const streetAddress = lines.find((line) => STREET.test(line)) ?? null;
-
-  let orderDate: string | null = null;
-  let orderTime: string | null = null;
+function parseToastOrderDateTime(lines: readonly string[]): {
+  orderDate: string | null;
+  orderTime: string | null;
+} {
   for (const line of lines) {
     for (const match of line.matchAll(DATE_TIME)) {
       const month = Number(match[1]);
@@ -270,12 +258,29 @@ export function parseToastReceiptMarkdown(
         if (!pm && hour === 12) hour = 0;
         parsedTime = `${pad(hour)}:${pad(minute)}`;
       }
-      orderDate = `${year}-${pad(month)}-${pad(day)}`;
-      orderTime = parsedTime;
-      break;
+      return {
+        orderDate: `${year}-${pad(month)}-${pad(day)}`,
+        orderTime: parsedTime,
+      };
     }
-    if (orderDate) break;
   }
+  return { orderDate: null, orderTime: null };
+}
+
+/**
+ * Read a Toast receipt page (as Markdown) into restaurant, date, lines and
+ * the printed totals. Returns null when the page has no grand total or no
+ * priced item: such a page goes to the model reader instead.
+ */
+export function parseToastReceiptMarkdown(
+  markdown: string,
+): ToastReceiptExtraction | null {
+  const lines = plainLines(markdown);
+  if (!lines.length) return null;
+  const restaurantName = restaurantNameOf(lines);
+  if (!restaurantName) return null;
+  const streetAddress = lines.find((line) => STREET.test(line)) ?? null;
+  const { orderDate, orderTime } = parseToastOrderDateTime(lines);
   const checkNumber =
     /\bcheck\s*#?\s*:?\s*(\d{1,8})\b/iu.exec(lines.join("\n"))?.[1] ?? null;
   const diningOption = diningOptionOf(lines);
