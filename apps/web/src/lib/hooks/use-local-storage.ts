@@ -80,12 +80,18 @@ export function useLocalStorage<Schema extends z.ZodType>(
           ? value(currentValue)
           : value;
 
-        window.localStorage.setItem(key, JSON.stringify(valueToStore));
+        const serializedNext = JSON.stringify(valueToStore);
+        const serializedPrev = JSON.stringify(currentValue);
+        if (serializedNext === undefined) {
+          window.localStorage.removeItem(key);
+        } else {
+          window.localStorage.setItem(key, serializedNext);
+        }
         window.dispatchEvent(
           new StorageEvent("storage", {
             key,
-            newValue: JSON.stringify(valueToStore),
-            oldValue: JSON.stringify(currentValue),
+            newValue: serializedNext ?? null,
+            oldValue: serializedPrev ?? null,
             storageArea: window.localStorage,
           }),
         );

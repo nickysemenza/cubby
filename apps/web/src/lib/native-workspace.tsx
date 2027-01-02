@@ -315,7 +315,8 @@ export function NativeWorkspaceBridge() {
         event.button !== 0
       )
         return;
-      const next = new URL(target.href);
+      const next = URL.parse(target.href);
+      if (!next) return;
       if (blockNavigation(next)) {
         // Native has no hosted page for another list or a tool yet; say so.
         const current = new URL(window.location.href);

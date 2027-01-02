@@ -753,12 +753,26 @@ export async function migrateDatabase(
     .filter((statement) =>
       statement.trimStart().startsWith("-- cubby:post-tx-index\n"),
     );
+  const quotePgIdent = (ident: string) => `"${ident.replaceAll('"', '""')}"`;
+  const postTxIndexPattern =
+    /CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(?:"((?:[^"]|"")+)"|([A-Za-z_][\w$]*))(?:\s*\.\s*(?:"((?:[^"]|"")+)"|([A-Za-z_][\w$]*)))?/i;
   for (const source of allPostTxIndexes) {
-    const match = source.match(
-      /CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(?:"([^"]+)"|([A-Za-z_][\w$]*))/i,
-    );
-    const indexName = match?.[1] ?? match?.[2];
-    if (!indexName) {
+    const match = source.match(postTxIndexPattern);
+    const first =
+      match?.[1] !== undefined
+        ? match[1].replaceAll('""', '"')
+        : match?.[2]?.toLowerCase();
+    const second =
+      match?.[3] !== undefined
+        ? match[3].replaceAll('""', '"')
+        : match?.[4]?.toLowerCase();
+    const quotedTarget =
+      first && second
+        ? `${quotePgIdent(first)}.${quotePgIdent(second)}`
+        : first
+          ? quotePgIdent(first)
+          : undefined;
+    if (!quotedTarget) {
       throw new Error(
         "Could not parse index name from -- cubby:post-tx-index statement.",
       );
@@ -769,14 +783,12 @@ export async function migrateDatabase(
       const status = await db.execute<{ valid: boolean }>(sql`
         SELECT i.indisvalid AS valid
         FROM pg_index i
-        WHERE i.indexrelid = to_regclass(${`"${indexName.replaceAll('"', '""')}"`})
+        WHERE i.indexrelid = to_regclass(${quotedTarget})
       `);
       if (status.rows[0]?.valid) return;
       if (status.rows.length > 0) {
         await db.execute(
-          sql.raw(
-            `DROP INDEX CONCURRENTLY IF EXISTS "${indexName.replaceAll('"', '""')}"`,
-          ),
+          sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS ${quotedTarget}`),
         );
       }
       await db.execute(sql.raw(source));

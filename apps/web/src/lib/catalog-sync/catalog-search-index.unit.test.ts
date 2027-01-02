@@ -205,4 +205,36 @@ describe("CatalogSearchIndex", () => {
     expect(index.size).toBe(1);
     expect(index.search("levain").groups).toHaveLength(0);
   });
+
+  it("matches legacy 1-letter P- and L- QR shortcodes at tier 0 both unscoped and scoped", () => {
+    const index = new CatalogSearchIndex();
+    const productCode = testShortcode("product", "PRD-4K7M");
+    const locationCode = testShortcode("location", "LOC-A3F2");
+    index.upsert(
+      makeRecord({
+        entityId: "p-legacy",
+        entityKind: "product",
+        id: productCode,
+        title: "Synthetic Pantry Jar",
+      }),
+    );
+    index.upsert(
+      makeRecord({
+        entityId: "l-legacy",
+        entityKind: "location",
+        id: locationCode,
+        title: "Synthetic Top Shelf",
+      }),
+    );
+
+    const byLegacyProduct = index.search("p-4k7m", { entityKind: "product" });
+    expect(byLegacyProduct.groups[0]?.primary.id).toBe(productCode);
+    expect(groupHit(byLegacyProduct.groups[0])?.matchField).toBe("shortcode");
+    expect(groupHit(byLegacyProduct.groups[0])?.scores?.tier).toBe(0);
+
+    const byLegacyLocation = index.search("L-A3F2");
+    expect(byLegacyLocation.groups[0]?.primary.id).toBe(locationCode);
+    expect(groupHit(byLegacyLocation.groups[0])?.matchField).toBe("shortcode");
+    expect(groupHit(byLegacyLocation.groups[0])?.scores?.tier).toBe(0);
+  });
 });

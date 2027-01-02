@@ -464,15 +464,17 @@ function NumberBound({
         value={text}
         onChange={(event) => onChange(event.target.value)}
       />
-      <p
-        id={hintId}
-        className={cn(
-          "px-1 text-xs",
-          invalid ? "text-destructive" : "text-muted-foreground",
-        )}
-      >
-        {hint}
-      </p>
+      {hint && (
+        <p
+          id={hintId}
+          className={cn(
+            "px-1 text-xs",
+            invalid ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {hint}
+        </p>
+      )}
     </div>
   );
 }
@@ -1154,7 +1156,13 @@ export function FiltersPanel({
       onChange,
       searchKey,
     });
-  const [openKey, setOpenKey] = useState(initialKey);
+  const [openEditor, setOpenEditor] = useState<{
+    key: string;
+    side: FilterSide;
+  } | null>(() =>
+    initialKey !== null ? { key: initialKey, side: initialSide } : null,
+  );
+  const openKey = openEditor?.key ?? null;
   const findFilterInputRef = useRef<HTMLInputElement | null>(null);
   const backButtonRef = useRef<HTMLButtonElement | null>(null);
   const editorSectionRef = useRef<HTMLElement | null>(null);
@@ -1201,7 +1209,7 @@ export function FiltersPanel({
       key={field.key}
       field={field}
       filter={filtersByField.get(field.key)}
-      side={field.key === initialKey ? initialSide : "is"}
+      side={field.key === openEditor?.key ? openEditor.side : "is"}
       setValues={(values) => setValues(field, values)}
       clear={() => clear(field)}
     />
@@ -1211,7 +1219,7 @@ export function FiltersPanel({
       key={field.key}
       field={field}
       filter={filtersByField.get(field.key)}
-      onToggle={() => setOpenKey(field.key)}
+      onToggle={() => setOpenEditor({ key: field.key, side: "is" })}
     >
       {isTriState(field) && editor(field)}
     </PanelRow>
@@ -1236,7 +1244,7 @@ export function FiltersPanel({
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setOpenKey(null);
+              setOpenEditor(null);
             }}
             placeholder="Find a filter"
             aria-label="Find a filter"
@@ -1268,7 +1276,7 @@ export function FiltersPanel({
               ref={backButtonRef}
               type="button"
               className="mb-2 inline-flex min-h-6 items-center gap-1 rounded-control px-1.5 text-xs text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
-              onClick={() => setOpenKey(null)}
+              onClick={() => setOpenEditor(null)}
             >
               <BackIcon aria-hidden className="size-3" />
               All filters
@@ -1937,6 +1945,11 @@ export function FilterBar({
   const [panel, setPanel] = useState<{ key?: string; revision: number } | null>(
     null,
   );
+  const panelRevisionRef = useRef(0);
+  const nextPanelRevision = () => {
+    panelRevisionRef.current += 1;
+    return panelRevisionRef.current;
+  };
   const [armedChipKey, setArmedChipKey] = useState<string | null>(null);
   const [localShelfPinned, setLocalShelfPinned] = useState(false);
 
@@ -1951,10 +1964,10 @@ export function FilterBar({
 
   useEffect(() => {
     if (editRequest)
-      setPanel((previous) => ({
+      setPanel({
         key: editRequest.key,
-        revision: (previous?.revision ?? 0) + 1,
-      }));
+        revision: nextPanelRevision(),
+      });
   }, [editRequest]);
 
   const {
@@ -2163,9 +2176,7 @@ export function FilterBar({
         return false;
       if (event.key === "f" && !event.shiftKey && panelFields.length > 0) {
         setPanel((previous) =>
-          previous
-            ? null
-            : { revision: (previous ?? { revision: 0 }).revision + 1 },
+          previous ? null : { revision: nextPanelRevision() },
         );
         return true;
       }
@@ -2195,7 +2206,9 @@ export function FilterBar({
     panelFields.length > 0 ? (
       <Popover
         open={panel !== null}
-        onOpenChange={(open) => setPanel(open ? { revision: 0 } : null)}
+        onOpenChange={(open) =>
+          setPanel(open ? { revision: nextPanelRevision() } : null)
+        }
       >
         <PopoverTrigger
           render={

@@ -320,14 +320,6 @@ export const plantingGuides = {
           notes: null,
         },
         {
-          sourceId: "sf-bay-gardening",
-          microclimate: "foggy",
-          method: "transplant",
-          months: [10],
-          monthPart: null,
-          notes: null,
-        },
-        {
           sourceId: "sloat",
           microclimate: "bay-area",
           method: "unspecified",

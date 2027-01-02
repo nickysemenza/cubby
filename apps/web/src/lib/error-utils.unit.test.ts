@@ -138,6 +138,13 @@ describe("error-utils uncertain-ack classification", () => {
     expect(isAbortError(directAbort)).toBe(true);
     expect(isAbortError(wrappedAbortViaCause)).toBe(true);
     expect(isAbortError(wrappedAbortViaDiagnostics)).toBe(true);
+    const wrappedAbortPlainObject = {
+      name: "Error",
+      message: "Aborted",
+      cause: directAbort,
+    };
+    expect(isAbortError(wrappedAbortPlainObject)).toBe(true);
+    expect(isUncertainOperationError(wrappedAbortPlainObject)).toBe(false);
     expect(isUncertainOperationError(directAbort)).toBe(false);
     expect(isUncertainOperationError(wrappedAbortViaCause)).toBe(false);
     expect(isUncertainOperationError(wrappedAbortViaDiagnostics)).toBe(false);

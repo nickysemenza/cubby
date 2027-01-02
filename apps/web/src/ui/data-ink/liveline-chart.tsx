@@ -633,7 +633,9 @@ export function LivelineCard({
       ? Math.min(Math.max(0, staticHoverIndex), maxIndex)
       : null;
   const staticActiveIndex =
-    clampedStaticLock ?? clampedStaticHover ?? focusedIndex;
+    clampedStaticLock ??
+    clampedStaticHover ??
+    (focusedIndex !== null && displayedData.length > 0 ? clampedFocus : null);
 
   const activePoint: { time: number; value: number } | null = shouldStream
     ? (liveHover ??

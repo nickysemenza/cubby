@@ -55,6 +55,7 @@ import {
   attachExistingImageToEntity,
   createUploadedImageRecord,
 } from "~/domains/image/server/repo/image";
+import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { attachProductComponents } from "~/domains/product/server/repo/product-components";
@@ -1907,6 +1908,10 @@ async function seedHouseholdPhotos(
             parseEntityId("image", shirt.image.id),
           ),
           eq(schema.imageProcessingJob.kind, "describe_image"),
+          eq(
+            schema.imageProcessingJob.processorRevision,
+            IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+          ),
         ),
       ),
   ]);

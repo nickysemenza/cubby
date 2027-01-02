@@ -282,7 +282,12 @@ function FactRow({ fact }: { fact: Fact }) {
         <FactLabelIcon icon={fact.icon} />
         {menu ? <FactLabelMenu fact={fact} /> : fact.label}
       </LedgerCell>
-      <LedgerCell as="dd" slot="secondary" data-slot="fact-value">
+      <LedgerCell
+        as="dd"
+        slot="secondary"
+        data-slot="fact-value"
+        title={fact.title}
+      >
         <CellSurfaceProvider value="ledger">
           <div
             className={cn(

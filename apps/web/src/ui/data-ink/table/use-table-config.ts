@@ -181,47 +181,84 @@ export function useTableConfig<TData extends RowData>({
   // Grouped columns a member asked to see anyway.
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const autoHiddenKey = autoHiddenColumns?.join("\0") ?? "";
+  const autoHiddenSet = useMemo(
+    () =>
+      new Set(autoHiddenKey ? autoHiddenKey.split("\0").filter(Boolean) : []),
+    [autoHiddenKey],
+  );
   const columnVisibility = useMemo(() => {
-    const hidden = autoHiddenKey
-      .split("\0")
-      .filter((id) => id && !revealed.has(id) && baseVisibility[id] !== false);
+    const hidden = [...autoHiddenSet].filter(
+      (id) => !revealed.has(id) && baseVisibility[id] !== false,
+    );
     return hidden.length === 0
       ? baseVisibility
       : {
           ...baseVisibility,
           ...Object.fromEntries(hidden.map((id) => [id, false])),
         };
-  }, [autoHiddenKey, baseVisibility, revealed]);
+  }, [autoHiddenSet, baseVisibility, revealed]);
+  const visibilityStateRef = useRef({
+    base: baseVisibility,
+    revealed,
+    autoHidden: autoHiddenSet,
+  });
+  useLayoutEffect(() => {
+    visibilityStateRef.current = {
+      base: baseVisibility,
+      revealed,
+      autoHidden: autoHiddenSet,
+    };
+  }, [autoHiddenSet, baseVisibility, revealed]);
   // Only what a change touched is the member's choice: writing the whole
   // painted state back would keep a grouped column hidden after ungrouping.
   const setColumnVisibility = useCallback<OnChangeFn<ColumnVisibilityState>>(
     (updater) => {
-      const next =
-        typeof updater === "function" ? updater(columnVisibility) : updater;
+      const current = visibilityStateRef.current;
+      const hidden = [...current.autoHidden].filter(
+        (id) => !current.revealed.has(id) && current.base[id] !== false,
+      );
+      const effective =
+        hidden.length === 0
+          ? current.base
+          : {
+              ...current.base,
+              ...Object.fromEntries(hidden.map((id) => [id, false])),
+            };
+      const next = typeof updater === "function" ? updater(effective) : updater;
       const changes = Object.fromEntries(
-        [...new Set([...Object.keys(next), ...Object.keys(columnVisibility)])]
-          .filter(
-            (id) => (next[id] !== false) !== (columnVisibility[id] !== false),
-          )
+        [...new Set([...Object.keys(next), ...Object.keys(effective)])]
+          .filter((id) => (next[id] !== false) !== (effective[id] !== false))
           .map((id) => [id, next[id] !== false]),
       );
-      setRevealed((previous) => {
-        const ids = new Set(previous);
-        for (const [id, visible] of Object.entries(changes)) {
-          if (visible) ids.add(id);
-          else ids.delete(id);
+      const nextRevealed = new Set(current.revealed);
+      for (const [id, visible] of Object.entries(changes)) {
+        if (visible) {
+          if (current.autoHidden.has(id)) nextRevealed.add(id);
+        } else {
+          nextRevealed.delete(id);
         }
-        return ids;
-      });
+      }
+      visibilityStateRef.current = {
+        base: { ...current.base, ...changes },
+        revealed: nextRevealed,
+        autoHidden: current.autoHidden,
+      };
+      setRevealed(nextRevealed);
       setBaseVisibility((previous) => ({ ...previous, ...changes }));
     },
-    [columnVisibility, setBaseVisibility],
+    [setBaseVisibility],
   );
   const memberVisibility = useMemo(
     () => ({
       current: baseVisibility,
       replace: (next: ColumnVisibilityState) => {
-        setRevealed(new Set());
+        const empty = new Set<string>();
+        visibilityStateRef.current = {
+          ...visibilityStateRef.current,
+          base: next,
+          revealed: empty,
+        };
+        setRevealed(empty);
         setBaseVisibility(next);
       },
     }),

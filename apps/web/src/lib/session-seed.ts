@@ -17,10 +17,14 @@ export function seedClientSession(value: SessionSeed | null): void {
   seed = { body: value, at: Date.now() };
 }
 
-const isFirstSessionRead = (input: RequestInfo | URL, init?: RequestInit) => {
+const requestMethod = (input: RequestInfo | URL, init?: RequestInit) => {
   const request = input instanceof Request ? input : null;
-  const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
-  if (method !== "GET") return false;
+  return (init?.method ?? request?.method ?? "GET").toUpperCase();
+};
+
+const isFirstSessionRead = (input: RequestInfo | URL, init?: RequestInit) => {
+  if (requestMethod(input, init) !== "GET") return false;
+  const request = input instanceof Request ? input : null;
   const url = new URL(request?.url ?? String(input), window.location.origin);
   return (
     url.pathname.endsWith("/get-session") &&
@@ -30,20 +34,21 @@ const isFirstSessionRead = (input: RequestInfo | URL, init?: RequestInit) => {
 
 /** `fetch` for the auth client: serves the seeded session once, then defers. */
 export const sessionSeededFetch: typeof fetch = (input, init) => {
-  if (
-    seed !== null &&
-    Date.now() - seed.at < SEED_LIFETIME_MS &&
-    isFirstSessionRead(input, init)
-  ) {
-    const { body } = seed;
-    seed = null;
-    return Promise.resolve(
-      new Response(body, {
-        headers: { "content-type": "application/json" },
-      }),
-    );
+  if (seed !== null) {
+    if (Date.now() - seed.at >= SEED_LIFETIME_MS) {
+      seed = null;
+    } else if (isFirstSessionRead(input, init)) {
+      const { body } = seed;
+      seed = null;
+      return Promise.resolve(
+        new Response(body, {
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    } else if (requestMethod(input, init) !== "GET") {
+      seed = null;
+    }
   }
-  seed = null;
   return fetch(input, init);
 };
 

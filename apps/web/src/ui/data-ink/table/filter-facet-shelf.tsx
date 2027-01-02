@@ -116,13 +116,11 @@ export function FilterToggleShelf({
   const visible = useMemo(() => {
     const raw = filter?.values ?? [];
     const { included, excluded } = splitExcluded(raw);
-    const knownIncluded = included.filter((value) => all.includes(value));
-    const knownExcluded = excluded.filter((value) => all.includes(value));
     return new Set(
       includeExcludeValues(
         all,
-        knownIncluded.length > 0 ? knownIncluded : undefined,
-        knownExcluded.length > 0 ? knownExcluded : undefined,
+        included.length > 0 ? included : undefined,
+        excluded.length > 0 ? excluded : undefined,
       ),
     );
   }, [all, filter?.values]);

@@ -140,7 +140,7 @@ export function isAbortError(error: UnparsedError): boolean {
     if (diagnostics?.causes.some((cause) => cause.name === "AbortError")) {
       return true;
     }
-    if (current instanceof Error && "cause" in current) {
+    if (typeof current === "object" && "cause" in current) {
       current = current.cause;
       continue;
     }

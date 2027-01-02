@@ -7,6 +7,7 @@ import type {
 } from "@cubby/schemas/search";
 import type { CatalogSyncEntity } from "@cubby/schemas/sync";
 import { SEARCH_STOPWORDS } from "@cubby/schemas/values/search-stopwords";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 
@@ -35,7 +36,7 @@ interface ParsedCatalogQuery {
   readonly terms: readonly string[];
   readonly words: readonly string[];
   readonly oneName: boolean;
-  readonly shortcodeCandidate: boolean;
+  readonly shortcodeKey: string | null;
 }
 
 function parseCatalogSearchQuery(
@@ -56,12 +57,18 @@ function parseCatalogSearchQuery(
   const bound = terms.slice(0, -1).some((term) => SEARCH_STOPWORDS.has(term));
   const oneName = content.length === 0 || (content.length === 1 && bound);
   const words = oneName ? terms : content;
+  const canonicalShortcode = parseShortcode(normalized);
+  const shortcodeKey = canonicalShortcode
+    ? normalizeSearchText(canonicalShortcode.shortcode)
+    : isShortcodeCandidate(normalized)
+      ? normalized
+      : null;
   return {
     normalized,
     terms,
     words,
     oneName,
-    shortcodeCandidate: isShortcodeCandidate(normalized),
+    shortcodeKey,
   };
 }
 
@@ -273,9 +280,9 @@ function scoreEntry(
   entry: IndexedCatalogEntry,
   parsed: ParsedCatalogQuery,
 ): ScoredMatch | null {
-  const { normalized, words, shortcodeCandidate } = parsed;
+  const { normalized, words, shortcodeKey } = parsed;
 
-  if (shortcodeCandidate && entry.idLower === normalized) {
+  if (shortcodeKey !== null && entry.idLower === shortcodeKey) {
     return {
       entry,
       tier: 0,
@@ -660,9 +667,10 @@ export class CatalogSearchIndex {
       postingLists.push(list);
     }
 
-    const shortcodeEntityId = parsed.shortcodeCandidate
-      ? this.byShortcodeLower.get(parsed.normalized)
-      : undefined;
+    const shortcodeEntityId =
+      parsed.shortcodeKey !== null
+        ? this.byShortcodeLower.get(parsed.shortcodeKey)
+        : undefined;
 
     if (!allWordsHavePostings) {
       if (!shortcodeEntityId) return [];

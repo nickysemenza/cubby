@@ -3,6 +3,7 @@ import type {
   ScriptValue,
 } from "#web/tooling/e2e/purchase-agent-script.ts";
 import { parseSignal } from "#web/src/domains/purchase-agent/server/service/signals.ts";
+import { MAIL_YIELD_CONTINUATION } from "#web/src/domains/purchase-agent/server/service/work-item-context.ts";
 
 type ResponsesFunctionCall = {
   type: "function_call";
@@ -381,8 +382,9 @@ async function holdAt(name: string) {
     await new Promise((resolve) => setTimeout(resolve, 25));
 }
 
-const isFinishNudge = (item: unknown) =>
-  JSON.stringify(item).includes('<signal type=\\"run_not_finished\\">');
+const isFinishNudge = (item: InputItem | undefined) =>
+  item !== undefined &&
+  itemTexts([item]).some((text) => text.startsWith(MAIL_YIELD_CONTINUATION));
 
 /**
  * Regression: the agent once nudged after a terminating tool (a pending
@@ -393,12 +395,12 @@ const isFinishNudge = (item: unknown) =>
  * response, so refusing the request would hide the misbehavior instead.
  */
 function finishNudgeViolation(
-  input: unknown[],
+  input: InputItem[],
   browserCalls: ReadonlySet<string>,
 ): string | undefined {
   const last = input.at(-1);
   if (!isFinishNudge(last)) return undefined;
-  const before = input.at(-2) as InputItem | undefined;
+  const before = input.at(-2);
   if (
     before?.type === "function_call_output" &&
     before.call_id &&
@@ -406,7 +408,7 @@ function finishNudgeViolation(
   )
     return "Finish nudge after a pending browser command";
   for (const item of input.slice(0, -1).reverse()) {
-    if ((item as InputItem).type === "function_call_output") return undefined;
+    if (item.type === "function_call_output") return undefined;
     if (isFinishNudge(item))
       return "Repeated finish nudge without a new tool call";
   }

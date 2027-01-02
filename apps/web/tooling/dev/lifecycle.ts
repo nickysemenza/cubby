@@ -1,6 +1,7 @@
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 
 function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -11,7 +12,7 @@ function processAlive(pid: number): boolean {
 
 function attachDevLifecycle(server: ViteDevServer | PreviewServer): void {
   const supervisorPid = Number(process.env.CUBBY_DEV_SUPERVISOR_PID);
-  if (!supervisorPid) return;
+  if (!Number.isSafeInteger(supervisorPid) || supervisorPid <= 0) return;
   // Agents use previews and forget them; a member's HMR session waits longer.
   const idleMinutes = Number(
     process.env.CUBBY_DEV_IDLE_MINUTES || ("watcher" in server ? 15 : 5),
