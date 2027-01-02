@@ -63,14 +63,27 @@ function purchaseSearchProviderFor() {
 
 installFeatures();
 
+// Base UI Dialog's FloatingFocusManager schedules initial focus via
+// queueMicrotask -> requestAnimationFrame on mount. Wait for it to land inside
+// the dialog before focusing a combobox so that deferred focus cannot fire
+// mid-interaction and dismiss the open popup via focusOut.
+async function waitForDialogFocus() {
+  const dialog = screen.getByRole("dialog");
+  await waitFor(() =>
+    expect(dialog.contains(document.activeElement)).toBe(true),
+  );
+}
+
 async function pickComboboxOption(picker: HTMLElement, optionLabel: string) {
   picker.focus();
   fireEvent.keyDown(picker, { key: "ArrowDown" });
   const option = await screen.findByRole("option", { name: optionLabel });
   // Choose-mode Base UI Select commits a click only on a highlighted row with
-  // pointerdown; search-mode Combobox handles pointerdown + click cleanly too.
-  if (picker.tagName !== "INPUT") fireEvent.mouseMove(option);
-  fireEvent.pointerDown(option);
+  // pointerdown; search-mode Combobox `<input>` commits directly on click.
+  if (picker.tagName !== "INPUT") {
+    fireEvent.mouseMove(option);
+    fireEvent.pointerDown(option);
+  }
   fireEvent.click(option);
 }
 
@@ -99,6 +112,7 @@ describe("BulkEditDialogBody", () => {
       />,
       { wrapper: harness.wrapper },
     );
+    await waitForDialogFocus();
     for (const operation of ["add", "remove"]) {
       const group = within(
         screen.getByRole("group", { name: `Allocations to ${operation}` }),
@@ -112,9 +126,10 @@ describe("BulkEditDialogBody", () => {
       purchase.focus();
       fireEvent.keyDown(purchase, { key: "ArrowDown" });
       fireEvent.change(purchase, { target: { value: "Synthetic" } });
-      await screen.findByRole("option", { name: "Synthetic purchase" });
-      fireEvent.keyDown(purchase, { key: "ArrowDown" });
-      fireEvent.keyDown(purchase, { key: "Enter" });
+      fireEvent.click(
+        await screen.findByRole("option", { name: "Synthetic purchase" }),
+      );
+      await waitFor(() => expect(purchase).toHaveValue("Synthetic purchase"));
       if (operation === "add")
         fireEvent.change(group.getByLabelText("Amount"), {
           target: { value: "6" },
@@ -190,6 +205,7 @@ describe("BulkEditDialogBody", () => {
       />,
       { wrapper: harness.wrapper },
     );
+    await waitForDialogFocus();
     const additions = screen.getByRole("group", { name: "Allocations to add" });
     fireEvent.click(
       within(additions).getByRole("button", { name: /Add allocation/ }),
@@ -200,11 +216,9 @@ describe("BulkEditDialogBody", () => {
     purchase.focus();
     fireEvent.keyDown(purchase, { key: "ArrowDown" });
     fireEvent.change(purchase, { target: { value: "Synthetic" } });
-    const option = await screen.findByRole("option", {
-      name: "Synthetic purchase",
-    });
-    fireEvent.pointerDown(option);
-    fireEvent.click(option);
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Synthetic purchase" }),
+    );
     await waitFor(() => expect(purchase).toHaveValue("Synthetic purchase"));
     fireEvent.change(within(additions).getByLabelText("Amount"), {
       target: { value: "6" },
@@ -406,6 +420,7 @@ describe("BulkEditDialogBody", () => {
         { wrapper: harness.wrapper },
       );
 
+      await waitForDialogFocus();
       const picker = screen.getByRole("combobox", { name: fieldLabel });
       await pickComboboxOption(picker, optionLabel);
 
@@ -477,6 +492,7 @@ describe("BulkEditDialogBody", () => {
       />,
       { wrapper: harness.wrapper },
     );
+    await waitForDialogFocus();
     const modes = within(screen.getByRole("group", { name: "Project change" }));
     fireEvent.click(modes.getByRole("button", { name: "Clear" }));
     fireEvent.click(modes.getByRole("button", { name: "Leave unchanged" }));
