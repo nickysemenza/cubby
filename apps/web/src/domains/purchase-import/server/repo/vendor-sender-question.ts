@@ -7,6 +7,10 @@ import {
 import type { MailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
+import {
+  browserHostMatchesDomain,
+  normalizeBrowserDomain,
+} from "@cubby/schemas/values/browser-domains";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import {
@@ -14,7 +18,6 @@ import {
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
 import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
-import { getDomain } from "tldts";
 import type { z } from "zod";
 
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
@@ -30,7 +33,10 @@ import {
 import {
   broadcastSender,
   distinctSenderDomain,
+  isSharedDeliveryOrRelaySender,
   senderAddress,
+  senderHost,
+  vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
@@ -111,16 +117,19 @@ function extractSenderDisplayName(sender: string | null): string | null {
  */
 function validateVendorSenderAddress(
   rawSender: string | null,
-): { address: string; domain: string } | null {
+): { address: string; domain: string; host: string } | null {
   const raw = senderAddress(rawSender);
   if (!raw) return null;
   const parsed = vendorEmailSender.safeParse(raw);
   if (!parsed.success) return null;
   const address = parsed.data;
-  if (broadcastSender(address)) return null;
+  if (broadcastSender(address) || isSharedDeliveryOrRelaySender(address))
+    return null;
   const domain = distinctSenderDomain(address);
   if (!domain) return null;
-  return { address, domain };
+  const host = senderHost(address);
+  if (!host) return null;
+  return { address, domain, host };
 }
 
 type CandidateVendorRow = {
@@ -160,11 +169,12 @@ function isCandidateVendorEligible(
 
 function browserDomainMatches(
   browserDomains: readonly string[],
-  domain: string,
+  host: string,
 ): boolean {
-  return browserDomains.some(
-    (entry) => getDomain(entry, { allowPrivateDomains: true }) === domain,
-  );
+  return browserDomains.some((entry) => {
+    const normalized = normalizeBrowserDomain(entry);
+    return normalized !== null && browserHostMatchesDomain(host, normalized);
+  });
 }
 
 const normalizeNameWords = (value: string): string =>
@@ -180,9 +190,21 @@ type ResolveCandidateInput = {
   subject: string | null;
   address: string;
   domain: string;
+  host: string;
   explicitVendorId?: string | null;
   waitingOnVendorId?: string | null;
   attributedVendorId?: string | null;
+};
+
+type CandidateMatchTier =
+  | "direct"
+  | "browser_domain"
+  | "display_name"
+  | "subject";
+
+type CandidateMatch = {
+  candidate: CandidateVendorRow;
+  tier: CandidateMatchTier;
 };
 
 /**
@@ -202,6 +224,7 @@ class VendorCatalog {
     string,
     CandidateVendorRow[]
   >();
+  private websiteDomains: Set<string> | null = null;
   private byBrandNameKey: Map<string, CandidateVendorRow[]> | null = null;
   private subjectByFirstWord: Map<
     string,
@@ -254,13 +277,13 @@ class VendorCatalog {
     return this.attributionVendorsByAddress.get(address) ?? [];
   }
 
-  private getByBrowserDomain(domain: string): readonly CandidateVendorRow[] {
-    let matches = this.byBrowserDomainCache.get(domain);
+  private getByBrowserDomain(host: string): readonly CandidateVendorRow[] {
+    let matches = this.byBrowserDomainCache.get(host);
     if (!matches) {
       matches = this.vendors.filter((row) =>
-        browserDomainMatches(row.browserDomains, domain),
+        browserDomainMatches(row.browserDomains, host),
       );
-      this.byBrowserDomainCache.set(domain, matches);
+      this.byBrowserDomainCache.set(host, matches);
     }
     return matches;
   }
@@ -345,59 +368,100 @@ class VendorCatalog {
     return resolved;
   }
 
-  /**
-   * Resolves a single unambiguous live Vendor candidate for an unmapped sender.
-   * Never guesses when zero or multiple Vendors match a signal tier.
-   */
-  resolveCandidate(input: ResolveCandidateInput): CandidateVendorRow | null {
+  private hasWebsiteOnDomain(domain: string): boolean {
+    if (!this.websiteDomains) {
+      const domains = new Set<string>();
+      for (const row of this.vendors) {
+        const siteDomain = vendorWebsiteDomain(row.website);
+        if (siteDomain) domains.add(siteDomain);
+      }
+      this.websiteDomains = domains;
+    }
+    return this.websiteDomains.has(domain);
+  }
+
+  private resolveDirectCandidate(
+    input: ResolveCandidateInput,
+  ): CandidateVendorRow | null {
     const directRef =
       input.explicitVendorId ??
       input.waitingOnVendorId ??
       input.attributedVendorId ??
       null;
-    if (directRef) {
-      const direct = directRef.startsWith("VEN-")
-        ? this.byShortcode.get(directRef)
-        : this.byId.get(parseEntityId("vendor", directRef));
-      return direct && isCandidateVendorEligible(direct, input.address)
-        ? direct
-        : null;
+    if (!directRef) return null;
+    const direct = directRef.startsWith("VEN-")
+      ? this.byShortcode.get(directRef)
+      : this.byId.get(parseEntityId("vendor", directRef));
+    return direct && isCandidateVendorEligible(direct, input.address)
+      ? direct
+      : null;
+  }
+
+  private resolveSubjectCandidate(
+    input: ResolveCandidateInput,
+  ): CandidateVendorRow | null {
+    const subject = input.subject?.trim() ?? "";
+    if (!subject) return null;
+    const matched = this.matchSingleVendorInSubject(subject);
+    if (!matched) return null;
+    // When `input.domain` is already the website domain of live Vendor(s)
+    // (e.g. `google.com`), never propose an unrelated brand named in the subject.
+    if (
+      this.hasWebsiteOnDomain(input.domain) &&
+      vendorWebsiteDomain(matched.website) !== input.domain &&
+      !browserDomainMatches(matched.browserDomains, input.host)
+    ) {
+      return null;
+    }
+    return isCandidateVendorEligible(matched, input.address) ? matched : null;
+  }
+
+  /**
+   * Resolves a single unambiguous live Vendor candidate for an unmapped sender
+   * along with the signal tier that produced the match.
+   * Never guesses when zero or multiple Vendors match a signal tier.
+   */
+  resolveCandidate(input: ResolveCandidateInput): CandidateMatch | null {
+    const hasDirectRef = Boolean(
+      input.explicitVendorId ??
+      input.waitingOnVendorId ??
+      input.attributedVendorId,
+    );
+    if (hasDirectRef) {
+      const direct = this.resolveDirectCandidate(input);
+      return direct ? { candidate: direct, tier: "direct" } : null;
     }
 
-    // Tier 1: exact registrable domain match against `Vendor.browserDomains`.
-    const byBrowserDomain = this.getByBrowserDomain(input.domain);
-    if (byBrowserDomain.length === 1) {
-      return isCandidateVendorEligible(byBrowserDomain[0]!, input.address)
-        ? byBrowserDomain[0]!
-        : null;
+    // Tier 1: host match against `Vendor.browserDomains` (respects subdomains
+    // such as `cloud.google.com` without swallowing the apex `google.com`).
+    const byBrowserDomain = this.getByBrowserDomain(input.host);
+    if (byBrowserDomain.length > 0) {
+      const candidate =
+        byBrowserDomain.length === 1 &&
+        isCandidateVendorEligible(byBrowserDomain[0]!, input.address)
+          ? byBrowserDomain[0]!
+          : null;
+      return candidate ? { candidate, tier: "browser_domain" } : null;
     }
-    if (byBrowserDomain.length > 1) return null;
 
     // Tier 2: exact normalized display-name match against Vendor name or aliases.
     const displayName = extractSenderDisplayName(input.sender);
     const displayKey = displayName ? brandNameKey(displayName) : "";
     if (displayKey.length >= MIN_DISPLAY_NAME_LENGTH) {
       const byDisplayName = this.getByBrandNameKey(displayKey);
-      if (byDisplayName.length === 1) {
-        return isCandidateVendorEligible(byDisplayName[0]!, input.address)
-          ? byDisplayName[0]!
-          : null;
+      if (byDisplayName.length > 0) {
+        const candidate =
+          byDisplayName.length === 1 &&
+          isCandidateVendorEligible(byDisplayName[0]!, input.address)
+            ? byDisplayName[0]!
+            : null;
+        return candidate ? { candidate, tier: "display_name" } : null;
       }
-      if (byDisplayName.length > 1) return null;
     }
 
     // Tier 3: whole-word Vendor name/alias match in Email subject.
-    const subject = input.subject?.trim() ?? "";
-    if (subject.length > 0) {
-      const matched = this.matchSingleVendorInSubject(subject);
-      if (matched) {
-        return isCandidateVendorEligible(matched, input.address)
-          ? matched
-          : null;
-      }
-    }
-
-    return null;
+    const matched = this.resolveSubjectCandidate(input);
+    return matched ? { candidate: matched, tier: "subject" } : null;
   }
 }
 
@@ -556,6 +620,7 @@ type VendorSenderEligibilityResult =
       address: string;
       domain: string;
       candidate: CandidateVendorRow;
+      tier: CandidateMatchTier;
     }
   | {
       eligible: false;
@@ -1030,7 +1095,7 @@ function evaluateEligibilityFromLoadedData(
   if (!validated) {
     return { eligible: false, reason: "invalid_sender_address" };
   }
-  const { address, domain } = validated;
+  const { address, domain, host } = validated;
   if (options?.expectedSender && address !== options.expectedSender) {
     return { eligible: false, reason: "sender_mismatch", address };
   }
@@ -1049,22 +1114,24 @@ function evaluateEligibilityFromLoadedData(
       ? context.judgment.waitingOn.vendorId
       : null;
 
-  const candidate = loaded.catalog.resolveCandidate({
+  const resolved = loaded.catalog.resolveCandidate({
     sender: row.sender,
     subject: row.subject,
     address,
     domain,
+    host,
     explicitVendorId: context.explicitVendorId,
     waitingOnVendorId,
     attributedVendorId: context.attributedVendorId,
   });
-  if (!candidate) {
+  if (!resolved) {
     return {
       eligible: false,
       reason: "candidate_mismatch_or_ambiguous",
       address,
     };
   }
+  const { candidate, tier } = resolved;
   if (options?.expectedVendorId && candidate.id !== options.expectedVendorId) {
     return {
       eligible: false,
@@ -1073,7 +1140,45 @@ function evaluateEligibilityFromLoadedData(
     };
   }
 
-  return { eligible: true, address, domain, candidate };
+  return { eligible: true, address, domain, candidate, tier };
+}
+
+function preFilterWaitingEmailsForSender(
+  batch: SenderCandidateBatch,
+  excludeEmailId: EmailId,
+  normalizedSender: string,
+): Array<{
+  row: typeof email.$inferSelect;
+  context: SyncVendorSenderContext;
+}> {
+  const preFiltered: Array<{
+    row: typeof email.$inferSelect;
+    context: SyncVendorSenderContext;
+  }> = [];
+  for (const candidateRow of batch.emails) {
+    if (candidateRow.id === excludeEmailId) continue;
+    const candidateContext = batch.contextByEmailId.get(candidateRow.id);
+    if (!candidateContext) continue;
+    if (!isMissingSenderHoldCandidate(candidateRow, candidateContext)) continue;
+    if (batch.purchaserHoldEmailIds.has(candidateRow.id)) continue;
+    if (batch.provenClaimEmailIds.has(candidateRow.id)) continue;
+    const validated = validateVendorSenderAddress(candidateRow.sender);
+    if (!validated || validated.address !== normalizedSender) continue;
+    preFiltered.push({ row: candidateRow, context: candidateContext });
+  }
+  return preFiltered;
+}
+
+async function loadLiveEmailById(
+  db: Database,
+  emailId: EmailId,
+): Promise<typeof email.$inferSelect | null> {
+  const [row] = await repositoryQueries(db)
+    .select()
+    .from(email)
+    .where(and(eq(email.id, emailId), notDeleted(email)))
+    .limit(1);
+  return row ?? null;
 }
 
 /**
@@ -1094,21 +1199,11 @@ async function findEligibleWaitingEmailsForVendorSender(
   const batch = await cache.getCandidateBatchForSender(db, input.senderAddress);
 
   // Filter cheaply on already-batched per-Email state before loading Vendors.
-  const preFiltered: Array<{
-    row: typeof email.$inferSelect;
-    context: SyncVendorSenderContext;
-  }> = [];
-  for (const candidateRow of batch.emails) {
-    if (candidateRow.id === input.excludeEmailId) continue;
-    const candidateContext = batch.contextByEmailId.get(candidateRow.id);
-    if (!candidateContext) continue;
-    if (!isMissingSenderHoldCandidate(candidateRow, candidateContext)) continue;
-    if (batch.purchaserHoldEmailIds.has(candidateRow.id)) continue;
-    if (batch.provenClaimEmailIds.has(candidateRow.id)) continue;
-    const validated = validateVendorSenderAddress(candidateRow.sender);
-    if (!validated || validated.address !== input.senderAddress) continue;
-    preFiltered.push({ row: candidateRow, context: candidateContext });
-  }
+  const preFiltered = preFilterWaitingEmailsForSender(
+    batch,
+    input.excludeEmailId,
+    input.senderAddress,
+  );
 
   if (preFiltered.length === 0) return [];
 
@@ -1325,16 +1420,10 @@ export async function validateVendorSenderQuestionForConfirmation(
     };
   }
 
-  const [emailRow] = await q
-    .select()
-    .from(email)
-    .where(
-      and(
-        eq(email.id, parseEntityId("email", row.primaryEntityId)),
-        notDeleted(email),
-      ),
-    )
-    .limit(1);
+  const emailRow = await loadLiveEmailById(
+    db,
+    parseEntityId("email", row.primaryEntityId),
+  );
   if (!emailRow) {
     return { eligible: false, reason: "email_missing", address: input.sender };
   }
@@ -1500,16 +1589,50 @@ async function syncVendorSenderWithLoadedContext(
     return null;
   }
 
-  const otherEligible = await findEligibleWaitingEmailsForVendorSender(
-    db,
-    {
-      excludeEmailId: row.id,
-      senderAddress: eligibility.address,
-      vendorId: eligibility.candidate.id,
-    },
-    cache,
-  );
-  const unblocksCount = 1 + otherEligible.length;
+  let otherSameVendorCount = 0;
+  let hasStrongerConflictingSibling = false;
+  for (const {
+    row: siblingRow,
+    context: siblingContext,
+  } of preFilterWaitingEmailsForSender(batch, row.id, eligibility.address)) {
+    const siblingResult = evaluateEligibilityFromLoadedData(
+      siblingRow,
+      siblingContext,
+      {
+        hasPurchaserHold: false,
+        hasProvenSenderClaim: false,
+        senderStatus,
+        catalog,
+      },
+      { expectedSender: eligibility.address },
+    );
+    if (!siblingResult.eligible) continue;
+    if (siblingResult.candidate.id === eligibility.candidate.id) {
+      otherSameVendorCount += 1;
+    } else if (!context.explicitVendorId) {
+      const relation = compareSiblingConflictTiers(
+        eligibility.tier,
+        siblingResult.tier,
+      );
+      if (relation === "equal") {
+        // Unsettled emails from this unmapped sender resolve to 2+ distinct
+        // Vendors at equal signal strength (e.g. an unlisted tracking service
+        // or multi-brand relay). Never assign it exclusively to one Vendor.
+        await dismissOpenVendorSenderQuestionsForSender(
+          db,
+          eligibility.address,
+        );
+        return null;
+      }
+      if (relation === "weaker") {
+        hasStrongerConflictingSibling = true;
+      }
+    }
+  }
+  if (hasStrongerConflictingSibling) {
+    return null;
+  }
+  const unblocksCount = 1 + otherSameVendorCount;
 
   return upsertVendorSenderNeedsYouQuestion(
     db,
@@ -1758,12 +1881,7 @@ export async function proposeVendorSenderQuestion(
   const runProposal = async (
     targetDb: Database,
   ): Promise<NeedsYouQuestionRow | null> => {
-    const q = repositoryQueries(targetDb);
-    const [row] = await q
-      .select()
-      .from(email)
-      .where(and(eq(email.id, id), notDeleted(email)))
-      .limit(1);
+    const row = await loadLiveEmailById(targetDb, id);
     if (!row) return null;
 
     const explicitMap =
@@ -1802,4 +1920,271 @@ export async function proposeVendorSenderQuestion(
     );
     return runProposal(txDb);
   });
+}
+
+const CANDIDATE_TIER_RANK: Record<CandidateMatchTier, number> = {
+  subject: 1,
+  display_name: 2,
+  browser_domain: 3,
+  direct: 4,
+};
+
+/**
+ * Compares the signal strength of the email being synced against a sibling
+ * email that resolved to a different Vendor:
+ * - `"equal"`: genuine multi-vendor conflict (dismiss sender's open questions).
+ * - `"weaker"`: do not open for this weaker email, and leave the stronger
+ *   sibling's question untouched.
+ * - `"stronger"`: ignore the weaker sibling coincidence.
+ */
+function compareSiblingConflictTiers(
+  primaryTier: CandidateMatchTier,
+  siblingTier: CandidateMatchTier,
+): "equal" | "weaker" | "stronger" {
+  const diff =
+    CANDIDATE_TIER_RANK[primaryTier] - CANDIDATE_TIER_RANK[siblingTier];
+  if (diff === 0) return "equal";
+  return diff < 0 ? "weaker" : "stronger";
+}
+
+function partitionOpenVendorSenderQuestions(
+  openRows: readonly NeedsYouQuestionRow[],
+): {
+  invalidSenders: string[];
+  toReconcile: Array<{ emailId: EmailId; sender: string | null }>;
+  remainingCandidateIds: string[];
+} {
+  const invalidSenders = new Set<string>();
+  const toReconcile: Array<{ emailId: EmailId; sender: string | null }> = [];
+  const seenEmailIds = new Set<string>();
+  const remainingCandidateIds: string[] = [];
+
+  for (const openRow of openRows) {
+    const rawSender =
+      typeof openRow.metadata?.senderAddress === "string"
+        ? openRow.metadata.senderAddress
+        : null;
+    if (rawSender && !validateVendorSenderAddress(rawSender)) {
+      const parsed = vendorEmailSender.safeParse(
+        senderAddress(rawSender) ?? rawSender,
+      );
+      if (parsed.success) {
+        invalidSenders.add(parsed.data);
+        continue;
+      }
+    }
+    remainingCandidateIds.push(openRow.id);
+    if (
+      openRow.primaryEntity === "email" &&
+      !seenEmailIds.has(openRow.primaryEntityId)
+    ) {
+      seenEmailIds.add(openRow.primaryEntityId);
+      toReconcile.push({
+        emailId: parseEntityId("email", openRow.primaryEntityId),
+        sender: rawSender,
+      });
+    }
+  }
+
+  return {
+    invalidSenders: [...invalidSenders].sort(),
+    toReconcile,
+    remainingCandidateIds,
+  };
+}
+
+async function dismissOpenVendorSenderQuestionById(
+  txDb: Database,
+  questionId: string,
+): Promise<boolean> {
+  const updated = await repositoryQueries(txDb)
+    .update(needsYouQuestion)
+    .set({
+      status: needsYouQuestionStatus.enum.dismissed,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(needsYouQuestion.id, questionId),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    )
+    .returning({ id: needsYouQuestion.id });
+  return updated.length > 0;
+}
+
+async function pruneStillOpenQuestionsForSender(
+  db: Database,
+  lockKey: string,
+  rowsForSender: readonly NeedsYouQuestionRow[],
+): Promise<number> {
+  const isMalformed = lockKey.startsWith("question:");
+  return repositoryTransactionDatabase(db, async (txDb) => {
+    await advisoryXactLock(
+      repositoryQueries(txDb),
+      "vendor-sender-question",
+      lockKey,
+    );
+    const locked = await lockOpenVendorSenderQuestionsForSender(txDb, {
+      senderAddress: isMalformed ? null : lockKey,
+      includeQuestionId: isMalformed ? rowsForSender[0]!.id : null,
+    });
+    const lockedById = new Map(locked.map((r) => [r.id, r]));
+    let closedInTx = 0;
+    for (const candidate of rowsForSender) {
+      const fresh = lockedById.get(candidate.id);
+      if (!fresh) continue;
+      const freshSender =
+        typeof fresh.metadata?.senderAddress === "string"
+          ? fresh.metadata.senderAddress
+          : null;
+      const vendorShortcode = fresh.secondaryShortcode;
+      const eligible =
+        freshSender && vendorShortcode
+          ? (
+              await validateVendorSenderQuestionForConfirmation(txDb, fresh, {
+                sender: freshSender,
+                vendorShortcode,
+                vendorEntityId: fresh.secondaryEntityId ?? undefined,
+              })
+            ).eligible
+          : false;
+      if (
+        !eligible &&
+        (await dismissOpenVendorSenderQuestionById(txDb, fresh.id))
+      ) {
+        closedInTx += 1;
+      }
+    }
+    return closedInTx;
+  });
+}
+
+function groupOpenQuestionsByLockKey(
+  rows: readonly NeedsYouQuestionRow[],
+): Array<[string, NeedsYouQuestionRow[]]> {
+  const bySender = new Map<string, NeedsYouQuestionRow[]>();
+  for (const row of rows) {
+    const rawSender =
+      typeof row.metadata?.senderAddress === "string"
+        ? row.metadata.senderAddress
+        : null;
+    const parsed = rawSender
+      ? vendorEmailSender.safeParse(senderAddress(rawSender) ?? rawSender)
+      : null;
+    const key = parsed?.success ? parsed.data : `question:${row.id}`;
+    const list = bySender.get(key);
+    if (list) list.push(row);
+    else bySender.set(key, [row]);
+  }
+  return [...bySender.entries()].sort(([a], [b]) => a.localeCompare(b));
+}
+
+/**
+ * Revalidates currently open `vendor_sender` Needs You questions against the
+ * live shared-platform, delivery/relay, browser-domain, and multi-vendor rules,
+ * dismissing stale questions that would no longer be proposed. Safe to run
+ * outside `cubby:money` (e.g. during nightly or manual maintenance).
+ */
+export async function pruneInvalidOpenVendorSenderQuestions(
+  db: Database,
+): Promise<number> {
+  const openRows = await repositoryQueries(db)
+    .select()
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.clusterKey, VENDOR_SENDER_CLUSTER_KEY),
+        eq(needsYouQuestion.kind, "vendor_sender"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    )
+    .orderBy(asc(needsYouQuestion.id));
+  if (openRows.length === 0) return 0;
+
+  const { invalidSenders, toReconcile, remainingCandidateIds } =
+    partitionOpenVendorSenderQuestions(openRows);
+
+  let dismissedCount = 0;
+  for (const invalidSender of invalidSenders) {
+    try {
+      dismissedCount += await repositoryTransactionDatabase(
+        db,
+        async (txDb) => {
+          await advisoryXactLock(
+            repositoryQueries(txDb),
+            "vendor-sender-question",
+            invalidSender,
+          );
+          return dismissOpenVendorSenderQuestionsForSender(txDb, invalidSender);
+        },
+      );
+    } catch (error) {
+      vendorSenderQuestionLog.warn("vendor_sender_prune_sender_failed", {
+        sender: invalidSender,
+        error: getErrorMessage(error),
+      });
+    }
+  }
+
+  const failedReconcileEmailIds = new Set<string>();
+  for (const target of toReconcile) {
+    try {
+      await syncVendorSenderNeedsYouForEmailPostCommit(db, target);
+    } catch (error) {
+      failedReconcileEmailIds.add(target.emailId);
+      vendorSenderQuestionLog.warn("vendor_sender_prune_email_failed", {
+        emailId: target.emailId,
+        sender: target.sender,
+        error: getErrorMessage(error),
+      });
+    }
+  }
+
+  if (remainingCandidateIds.length > 0) {
+    const stillOpen = await repositoryQueries(db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          inArray(needsYouQuestion.id, remainingCandidateIds),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      )
+      .orderBy(asc(needsYouQuestion.id));
+
+    dismissedCount += remainingCandidateIds.length - stillOpen.length;
+
+    const toValidate = stillOpen.filter(
+      (row) =>
+        !(
+          row.primaryEntity === "email" &&
+          failedReconcileEmailIds.has(row.primaryEntityId)
+        ),
+    );
+    for (const [lockKey, rowsForSender] of groupOpenQuestionsByLockKey(
+      toValidate,
+    )) {
+      try {
+        dismissedCount += await pruneStillOpenQuestionsForSender(
+          db,
+          lockKey,
+          rowsForSender,
+        );
+      } catch (error) {
+        vendorSenderQuestionLog.warn("vendor_sender_prune_validate_failed", {
+          lockKey,
+          error: getErrorMessage(error),
+        });
+      }
+    }
+  }
+
+  if (dismissedCount > 0) {
+    vendorSenderQuestionLog.info("vendor_sender_open_questions_pruned", {
+      dismissedCount,
+    });
+  }
+
+  return dismissedCount;
 }

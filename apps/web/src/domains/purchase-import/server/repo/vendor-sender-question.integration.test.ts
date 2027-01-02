@@ -31,6 +31,7 @@ import {
 } from "~/domains/purchase-import/server/repo/sender-attribution";
 import {
   proposeVendorSenderQuestion,
+  pruneInvalidOpenVendorSenderQuestions,
   reconcilePrimaryVendorSenderQuestion,
   syncVendorSenderNeedsYouForEmail,
   VENDOR_SENDER_CLUSTER_KEY,
@@ -38,6 +39,7 @@ import {
 } from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import * as vendorSenderQuestionModule from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { vendorHandlers } from "~/domains/vendor/server/operations.server";
 import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -163,6 +165,7 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     subject: string;
     checksum: string;
     claimSenderVendor?: { id: string; name: string } | null;
+    waitingOnVendorId?: string;
     /** The mailbox's member, when not the signed-in one. */
     userId?: UserId;
   }) {
@@ -220,7 +223,13 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
         kind: "unresolved",
         category: "identity_ambiguity",
         reason: "Missing sender attribution proof for candidate retailer.",
-        waitingOn: null,
+        waitingOn: input.waitingOnVendorId
+          ? {
+              kind: "order",
+              vendorId: input.waitingOnVendorId,
+              orderId: `ORD-${input.messageId}`,
+            }
+          : null,
       },
     });
     await getDb(ctx.db)
@@ -3361,5 +3370,490 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     expect(after?.metadata?.emailSubject).toBe(refreshed.emailRow.subject);
     // And `senderAttributionUndo` must be recorded on top of that fresh metadata.
     expect(after?.metadata?.senderAttributionUndo).toBeDefined();
+  });
+
+  it("rejects generic package-tracking services, shipping-label platforms, relay subdomains, and multi-vendor unmapped senders, and prunes stale open rows", async () => {
+    const { party, mailboxId } = await seedMemberAndMailbox(
+      "box-generic-trackers",
+    );
+    const orchard = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Orchard Devices",
+      website: "https://synth-orchard.example/store",
+    });
+    const botanical = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Botanical Seeds",
+      website: "https://synth-botanical.example",
+    });
+    const hardware = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Hardware Works",
+      website: "https://synth-hardware.example",
+    });
+    const parentCorp = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Parent Corp",
+      website: "https://www.synth-parent.example/",
+    });
+    const parentCloud = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Parent Cloud",
+      browserDomains: ["cloud.synth-parent.example"],
+    });
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ website: "https://cloud.synth-parent.example/" })
+      .where(eq(vendorTable.id, parentCloud.entityId));
+    const validBrand = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Denim Co",
+      website: "https://synth-denim.example",
+    });
+
+    // 1. Generic package-tracking, shipping-label, delivery logistics, and
+    //    multi-party relay senders must NEVER open vendor_sender questions.
+    const blockedCases = [
+      {
+        id: "packagetrackr-track",
+        sender: "Packagetrackr Track Service <track@packagetrackr.com>",
+        subject:
+          'RE: Your SynthStore.example order of "Synthetic Orchard Devices Keyboard..." has shipped!',
+        checksum: "11".repeat(32),
+        vendorId: orchard.entityId,
+      },
+      {
+        id: "packagetrackr-team",
+        sender: "Packagetrackr Team <team@packagetrackr.com>",
+        subject:
+          "Packagetrackr: Update [Out for Delivery] via Synthetic Hardware Works!",
+        checksum: "12".repeat(32),
+        vendorId: hardware.entityId,
+      },
+      {
+        id: "endicia",
+        sender: "Synthetic Botanical Seeds <no-reply@endicia.com>",
+        subject: "Your package is estimated to arrive Friday",
+        checksum: "13".repeat(32),
+        vendorId: botanical.entityId,
+      },
+      {
+        id: "grasshopper",
+        sender:
+          "Synthetic Freight <dispatch-100001@synth-carrier.grasshopperlabs.co>",
+        subject: "Your Synthetic Hardware Works Delivery is Scheduled!",
+        checksum: "14".repeat(32),
+        vendorId: hardware.entityId,
+      },
+      {
+        id: "ebay-members",
+        sender: '"eBay - synth_user" <member_synth@members.ebay.com>',
+        subject:
+          "synth_user sent a message about Synthetic Hardware Works module",
+        checksum: "15".repeat(32),
+        vendorId: hardware.entityId,
+      },
+      {
+        id: "google-voice-sms",
+        sender:
+          '"(555) 010-0100" <10000000001.10000000002.abc@txt.voice.google.com>',
+        subject: "New text message from (555) 010-0100",
+        checksum: "16".repeat(32),
+        vendorId: parentCloud.entityId,
+      },
+    ];
+
+    const blockedEmails = [];
+    for (const item of blockedCases) {
+      const settled = await settleUnresolvedIdentityEmail({
+        partyId: party.id,
+        mailboxId,
+        messageId: `msg-${item.id}`,
+        sender: item.sender,
+        subject: item.subject,
+        checksum: item.checksum,
+        claimSenderVendor: null,
+      });
+      blockedEmails.push({ ...item, emailRow: settled.emailRow });
+      expect(
+        await proposeVendorSenderQuestion(ctx.db, {
+          emailId: settled.emailRow.id,
+          candidateVendorId: item.vendorId,
+        }),
+        `Expected no proposal for ${item.id}`,
+      ).toBeNull();
+    }
+
+    // 2. Subdomain browserDomains (`cloud.synth-parent.example`) must NOT match
+    //    bare `@synth-parent.example` or sibling `@wallet.synth-parent.example`,
+    //    and Tier 3 subject matching must NOT propose an unrelated brand
+    //    (`Synthetic Botanical Seeds`) on a domain already owned by live Vendors.
+    const parentProtectionMail = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-parent-protection",
+      sender: "Synthetic Trusted Stores <ts-noreply@synth-parent.example>",
+      subject: "Your Synthetic Botanical Seeds Order is Protected",
+      checksum: "17".repeat(32),
+      claimSenderVendor: null,
+    });
+    const parentWalletMail = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-parent-wallet",
+      sender: "Synthetic Wallet <noreply@wallet.synth-parent.example>",
+      subject: "You ordered a Synthetic Parent Corp Card",
+      checksum: "18".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    // `ts-noreply@synth-parent.example` must open ZERO questions (neither Cloud nor Botanical).
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(needsYouQuestion)
+        .where(
+          and(
+            eq(needsYouQuestion.kind, "vendor_sender"),
+            eq(
+              needsYouQuestion.primaryEntityId,
+              parentProtectionMail.emailRow.id,
+            ),
+          ),
+        ),
+    ).toHaveLength(0);
+
+    // `noreply@wallet.synth-parent.example` must match `Synthetic Parent Corp`
+    // (which owns `synth-parent.example`), NOT `Synthetic Parent Cloud`.
+    const [walletQuestion] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.primaryEntityId, parentWalletMail.emailRow.id),
+        ),
+      );
+    expect(walletQuestion?.secondaryEntityId).toBe(parentCorp.entityId);
+
+    // 3. An unlisted unmapped sender whose unsettled emails match 2+ distinct
+    //    Vendors must auto-dismiss its previously opened question and open none.
+    const unknownTracker = "updates@unlisted-tracker.example";
+    const trackerMail1 = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-unlisted-1",
+      sender: `Unlisted Tracker <${unknownTracker}>`,
+      subject: "Shipment update for Synthetic Orchard Devices order",
+      checksum: "19".repeat(32),
+      claimSenderVendor: null,
+    });
+    const [openedBeforeSecondVendor] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.primaryEntityId, trackerMail1.emailRow.id),
+        ),
+      );
+    expect(openedBeforeSecondVendor?.status).toBe("open");
+
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-unlisted-2",
+      sender: `Unlisted Tracker <${unknownTracker}>`,
+      subject: "Shipment update for Synthetic Botanical Seeds order",
+      checksum: "1a".repeat(32),
+      claimSenderVendor: null,
+    });
+    const afterSecondVendor = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          sql`${needsYouQuestion.metadata}->>'senderAddress' = ${unknownTracker}`,
+        ),
+      );
+    expect(afterSecondVendor.every((row) => row.status === "dismissed")).toBe(
+      true,
+    );
+
+    // 4. Merchant-specific tracking subdomain (`no-reply@synth-denim.narvar.com`)
+    //    still opens normally and survives pruning.
+    const validNarvarMail = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-valid-narvar",
+      sender: "Synthetic Denim Co <no-reply@synth-denim.narvar.com>",
+      subject: "Your order has arrived!",
+      checksum: "1b".repeat(32),
+      claimSenderVendor: null,
+    });
+    const [validNarvarQuestion] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.primaryEntityId, validNarvarMail.emailRow.id),
+        ),
+      );
+    expect(validNarvarQuestion?.status).toBe("open");
+    expect(validNarvarQuestion?.secondaryEntityId).toBe(validBrand.entityId);
+
+    // 5. Seed pre-existing stale open rows (simulating rows opened before this
+    //    fix) and verify `pruneInvalidOpenVendorSenderQuestions` dismisses only
+    //    the stale ones while preserving the valid merchant-subdomain question.
+    const stalePackagetrackr = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: vendorSenderDedupeKey(
+        "track@packagetrackr.com",
+        orchard.entityId,
+      ),
+      kind: "vendor_sender",
+      urgency: "missing_fact",
+      clusterKey: VENDOR_SENDER_CLUSTER_KEY,
+      prompt:
+        "Confirm track@packagetrackr.com as a sender for Synthetic Orchard Devices?",
+      primaryEntity: "email",
+      primaryEntityId: blockedEmails[0]!.emailRow.id,
+      primaryShortcode: blockedEmails[0]!.emailRow.shortcode,
+      secondaryEntity: "vendor",
+      secondaryEntityId: orchard.entityId,
+      secondaryShortcode: orchard.output.id,
+      memberPartyId: null,
+      actions: [
+        {
+          id: `confirm_vendor_sender:${orchard.entityId}`,
+          label: "Confirm",
+          kind: "confirm_vendor_sender",
+          payload: {
+            sender: "track@packagetrackr.com",
+            vendorId: orchard.output.id,
+            vendorEntityId: orchard.entityId,
+          },
+        },
+      ],
+      metadata: {
+        senderAddress: "track@packagetrackr.com",
+        emailChecksum: blockedEmails[0]!.emailRow.checksum,
+      },
+    });
+    const staleCloud = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: vendorSenderDedupeKey(
+        "ts-noreply@synth-parent.example",
+        parentCloud.entityId,
+      ),
+      kind: "vendor_sender",
+      urgency: "missing_fact",
+      clusterKey: VENDOR_SENDER_CLUSTER_KEY,
+      prompt:
+        "Confirm ts-noreply@synth-parent.example as a sender for Synthetic Parent Cloud?",
+      primaryEntity: "email",
+      primaryEntityId: parentProtectionMail.emailRow.id,
+      primaryShortcode: parentProtectionMail.emailRow.shortcode,
+      secondaryEntity: "vendor",
+      secondaryEntityId: parentCloud.entityId,
+      secondaryShortcode: parentCloud.output.id,
+      memberPartyId: null,
+      actions: [
+        {
+          id: `confirm_vendor_sender:${parentCloud.entityId}`,
+          label: "Confirm",
+          kind: "confirm_vendor_sender",
+          payload: {
+            sender: "ts-noreply@synth-parent.example",
+            vendorId: parentCloud.output.id,
+            vendorEntityId: parentCloud.entityId,
+          },
+        },
+      ],
+      metadata: {
+        senderAddress: "ts-noreply@synth-parent.example",
+        emailChecksum: parentProtectionMail.emailRow.checksum,
+      },
+    });
+    const staleWalletCloud = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: vendorSenderDedupeKey(
+        "noreply@wallet.synth-parent.example",
+        parentCloud.entityId,
+      ),
+      kind: "vendor_sender",
+      urgency: "missing_fact",
+      clusterKey: VENDOR_SENDER_CLUSTER_KEY,
+      prompt:
+        "Confirm noreply@wallet.synth-parent.example as a sender for Synthetic Parent Cloud?",
+      primaryEntity: "email",
+      primaryEntityId: parentWalletMail.emailRow.id,
+      primaryShortcode: parentWalletMail.emailRow.shortcode,
+      secondaryEntity: "vendor",
+      secondaryEntityId: parentCloud.entityId,
+      secondaryShortcode: parentCloud.output.id,
+      memberPartyId: null,
+      actions: [
+        {
+          id: `confirm_vendor_sender:${parentCloud.entityId}`,
+          label: "Confirm",
+          kind: "confirm_vendor_sender",
+          payload: {
+            sender: "noreply@wallet.synth-parent.example",
+            vendorId: parentCloud.output.id,
+            vendorEntityId: parentCloud.entityId,
+          },
+        },
+      ],
+      metadata: {
+        senderAddress: "noreply@wallet.synth-parent.example",
+        emailChecksum: parentWalletMail.emailRow.checksum,
+      },
+    });
+
+    const pruned = await pruneInvalidOpenVendorSenderQuestions(ctx.db);
+    expect(pruned).toBe(3);
+
+    const remainingOpen = await getDb(ctx.db)
+      .select({
+        id: needsYouQuestion.id,
+        status: needsYouQuestion.status,
+      })
+      .from(needsYouQuestion)
+      .where(
+        inArray(needsYouQuestion.id, [
+          stalePackagetrackr!.id,
+          staleCloud!.id,
+          staleWalletCloud!.id,
+          validNarvarQuestion!.id,
+          walletQuestion!.id,
+        ]),
+      );
+    const statusById = new Map(remainingOpen.map((r) => [r.id, r.status]));
+    expect(statusById.get(stalePackagetrackr!.id)).toBe("dismissed");
+    expect(statusById.get(staleCloud!.id)).toBe("dismissed");
+    expect(statusById.get(staleWalletCloud!.id)).toBe("dismissed");
+    expect(statusById.get(validNarvarQuestion!.id)).toBe("open");
+    expect(statusById.get(walletQuestion!.id)).toBe("open");
+
+    // 6. A direct-to-consumer postage Vendor (`stamps.com`) still proves its
+    //    own receipts via website domain even though `stamps.com` is blocked
+    //    from generic `vendor_sender` proposals.
+    const postageVendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Postage Direct",
+      website: "https://www.stamps.com/",
+    });
+    const postageProofs = await senderProofVendors(ctx.db, [
+      "receipts@stamps.com",
+    ]);
+    expect(postageProofs.get("receipts@stamps.com")?.id).toBe(
+      postageVendor.entityId,
+    );
+
+    // 7. Symmetric tier comparison: a weaker Tier 3 subject match NEVER
+    //    dismisses or blocks a stronger Tier 2 display-name question (in either
+    //    arrival order), while equal-tier conflicting emails (e.g. two display
+    //    names or two direct matches) still dismiss.
+    const reseller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Reseller Co",
+    });
+    const resellerSenderA = "orders@mail.synth-reseller-a.example";
+    // Order A: strong display-name email arrives first, weak subject email second.
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-tier-a-strong",
+      sender: `Synthetic Reseller Co <${resellerSenderA}>`,
+      subject: "Your order #9001 shipped",
+      checksum: "1c".repeat(32),
+      claimSenderVendor: null,
+    });
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-tier-a-weak",
+      sender: `Orders <${resellerSenderA}>`,
+      subject: "Your order of Synthetic Botanical Seeds shipped",
+      checksum: "1d".repeat(32),
+      claimSenderVendor: null,
+    });
+    const resellerAQuestions = await getDb(ctx.db)
+      .select({
+        secondaryEntityId: needsYouQuestion.secondaryEntityId,
+        status: needsYouQuestion.status,
+      })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          sql`${needsYouQuestion.metadata}->>'senderAddress' = ${resellerSenderA}`,
+        ),
+      );
+    expect(resellerAQuestions).toEqual([
+      { secondaryEntityId: reseller.entityId, status: "open" },
+    ]);
+
+    // Order B: weak subject email arrives first, strong display-name email second.
+    const resellerSenderB = "orders@mail.synth-reseller-b.example";
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-tier-b-weak",
+      sender: `Orders <${resellerSenderB}>`,
+      subject: "Your order of Synthetic Botanical Seeds shipped",
+      checksum: "1e".repeat(32),
+      claimSenderVendor: null,
+    });
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-tier-b-strong",
+      sender: `Synthetic Reseller Co <${resellerSenderB}>`,
+      subject: "Your order #9002 shipped",
+      checksum: "1f".repeat(32),
+      claimSenderVendor: null,
+    });
+    const [resellerBStrongQuestion] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, reseller.entityId),
+          sql`${needsYouQuestion.metadata}->>'senderAddress' = ${resellerSenderB}`,
+        ),
+      );
+    expect(resellerBStrongQuestion?.status).toBe("open");
+
+    // Equal-tier conflict: two direct (`waitingOn.vendorId`) matches for
+    // different Vendors on the same unmapped sender dismiss all open questions.
+    const directMultiSender = "notify@unlisted-direct-tracker.example";
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-direct-multi-1",
+      sender: `Direct Tracker <${directMultiSender}>`,
+      subject: "Package update 1",
+      checksum: "20".repeat(32),
+      claimSenderVendor: null,
+      waitingOnVendorId: orchard.entityId,
+    });
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-direct-multi-2",
+      sender: `Direct Tracker <${directMultiSender}>`,
+      subject: "Package update 2",
+      checksum: "21".repeat(32),
+      claimSenderVendor: null,
+      waitingOnVendorId: botanical.entityId,
+    });
+
+    const directMultiQuestions = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          sql`${needsYouQuestion.metadata}->>'senderAddress' = ${directMultiSender}`,
+        ),
+      );
+    expect(directMultiQuestions.length).toBeGreaterThan(0);
+    expect(
+      directMultiQuestions.every((row) => row.status === "dismissed"),
+    ).toBe(true);
   });
 });

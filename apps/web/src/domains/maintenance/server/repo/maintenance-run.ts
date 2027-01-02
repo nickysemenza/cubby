@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm";
 
 import { emailLinkedPurchaseEvidenceSql } from "~/domains/email/server/repo/email-purchase-links";
+import { pruneInvalidOpenVendorSenderQuestions } from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -278,7 +279,7 @@ export async function admitMaintenancePass(
       error: getErrorMessage(error),
     });
   });
-  return withTransactionDatabase(db, async (tx) => {
+  const admitted = await withTransactionDatabase(db, async (tx) => {
     if (clientKey) {
       await getDb(tx).execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${clientKey}, 0))`,
@@ -293,7 +294,7 @@ export async function admitMaintenancePass(
     let active = await latestMaintenanceRun(tx, true);
     if (active && !manual && (await endBudgetPausedPass(tx, active.id)))
       active = await latestMaintenanceRun(tx, true);
-    if (active) return { active: true };
+    if (active) return { active: true as const };
     const id = await ensureRun(tx, actor, {
       purpose: "maintenance",
       trigger: manual ? "manual" : "scheduled",
@@ -303,4 +304,12 @@ export async function admitMaintenancePass(
     });
     return { id, status: null };
   });
+  if (!("active" in admitted) && admitted.status === null) {
+    await pruneInvalidOpenVendorSenderQuestions(db).catch((error) => {
+      log.warn("vendor_sender_prune_during_maintenance_failed", {
+        error: getErrorMessage(error),
+      });
+    });
+  }
+  return admitted;
 }
