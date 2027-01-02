@@ -1,5 +1,6 @@
 import { DATA_SOURCES } from "@cubby/schemas/data-sources";
 import type { SourcesOverview } from "@cubby/schemas/observability";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -17,20 +18,27 @@ import {
 import { MessageIntakePanel } from "~/domains/system/ui/sources/message-intake";
 import { ParcelSyncPanel } from "~/domains/system/ui/sources/parcel-sync";
 import {
+  canClearProviderBlock,
+  GATE_STATUS_LABEL,
+} from "~/domains/system/ui/sources/provider-gate-model";
+import {
   OrderRecoveryInbox,
   PurchaseConvergence,
 } from "~/domains/system/ui/sources/reconciliation";
 import { ShopSyncTimeline } from "~/domains/system/ui/sources/shop-sync";
 import { SourceTelemetry } from "~/domains/system/ui/sources/source-telemetry";
+import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
-import { formatInstant } from "~/lib/date-format";
+import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { formatCount } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
-import { buttonVariants } from "~/ui/primitives/button";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -191,6 +199,117 @@ function SourceStatusTable({
   );
 }
 
+function ProviderGatesSection({
+  providerGates,
+  quietHoursActive,
+  onClearedGate,
+}: {
+  providerGates: readonly ProviderGateState[];
+  quietHoursActive: boolean;
+  onClearedGate: () => void;
+}) {
+  const now = useDisplayNow();
+  const clearGate = useMutation(
+    maintenance.clearProviderGate.mutationOptions({
+      onSuccess: onClearedGate,
+      onError: (error: Error) =>
+        showErrorToast(error, "Couldn't clear expired block"),
+    }),
+  );
+
+  const blockedGates = providerGates.filter(
+    (gate) => gate.status !== "open" && gate.status !== "disconnected",
+  );
+  if (blockedGates.length === 0) return null;
+
+  return (
+    <Section
+      headingAs="h2"
+      title="Blocked providers"
+      count={formatCount(blockedGates.length)}
+    >
+      <div className="overflow-hidden rounded-sheet bg-sheet shadow-sheet">
+        <ul aria-label="Blocked providers" className="divide-y divide-border">
+          {blockedGates.map((gate) => {
+            const canClear =
+              !quietHoursActive &&
+              now !== undefined &&
+              canClearProviderBlock({
+                status: gate.status,
+                blockedUntil: gate.blockedUntil,
+                nowMs: now,
+              });
+
+            return (
+              <li
+                key={gate.gateKey}
+                className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 text-sm"
+              >
+                <div className="flex min-w-0 flex-auto flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StateBadge
+                      option={{
+                        label: GATE_STATUS_LABEL[gate.status],
+                        stage: "stuck",
+                      }}
+                      phase="needs"
+                    />
+                    <span className="font-medium text-foreground">
+                      {gate.label}
+                    </span>
+                    {gate.waitingRunCount > 0 ? (
+                      <span className="text-xs text-muted-foreground">
+                        {countLabel(gate.waitingRunCount, "waiting run")}
+                      </span>
+                    ) : null}
+                  </div>
+                  {gate.blockedUntil ? (
+                    <p className="text-xs text-foreground-secondary">
+                      Blocked until{" "}
+                      <span
+                        className="font-mono tabular-nums"
+                        title={formatInstant(
+                          gate.blockedUntil,
+                          "timestampExact",
+                        )}
+                      >
+                        {now === undefined
+                          ? formatInstant(gate.blockedUntil, "dateShortTime")
+                          : formatCompactRelative(gate.blockedUntil, now)}
+                      </span>
+                    </p>
+                  ) : null}
+                  {gate.lastErrorDetail ? (
+                    <p className="font-mono text-2xs break-words text-muted-foreground">
+                      {gate.lastErrorDetail}
+                    </p>
+                  ) : null}
+                </div>
+
+                {canClear ? (
+                  <div className="flex shrink-0 items-center">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={clearGate.isPending}
+                      onClick={() =>
+                        clearGate.mutate({ gateKey: gate.gateKey })
+                      }
+                    >
+                      Clear expired block
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </Section>
+  );
+}
+
 function useSourcesSnapshot() {
   const queryClient = useQueryClient();
   const read = useQuery(sourcesOverviewQueryOptions());
@@ -274,6 +393,20 @@ export function ProvidersDetailView({
 
       {overview ? (
         <SourceStatusTable statuses={overview.sourceStatuses} />
+      ) : null}
+
+      {overview && data ? (
+        <ProviderGatesSection
+          providerGates={data.providerGates}
+          quietHoursActive={
+            overview.meta.nightMode || overview.meta.quietHoursActive
+          }
+          onClearedGate={() => {
+            if (!overview.meta.nightMode && !overview.meta.quietHoursActive) {
+              refresh.mutate();
+            }
+          }}
+        />
       ) : null}
 
       <Picker

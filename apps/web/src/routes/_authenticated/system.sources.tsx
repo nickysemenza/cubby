@@ -20,10 +20,18 @@ const legacySourcesSearch = z.object({
 export const Route = createFileRoute("/_authenticated/system/sources")({
   validateSearch: legacySourcesSearch,
   beforeLoad: ({ search }) => {
+    const targetSearch = redirectSearchFromSources(search);
+    if (targetSearch) {
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
+      throw redirect({
+        to: "/system/background",
+        search: targetSearch,
+        replace: true,
+      });
+    }
     // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     throw redirect({
-      to: "/system/background",
-      search: redirectSearchFromSources(search),
+      to: "/work",
       replace: true,
     });
   },

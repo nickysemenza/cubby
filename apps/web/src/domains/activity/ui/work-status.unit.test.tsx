@@ -201,7 +201,7 @@ describe("Work health", () => {
   it("links Work to Background work without duplicating StuckWork or BackgroundStatus", async () => {
     const { operations } = renderWork({});
     const link = await screen.findByRole("link", { name: "Background work" });
-    expect(link).toHaveAttribute("href", "/system/background");
+    expect(link).toHaveAttribute("href", "/system/background?view=providers");
     expect(screen.queryByTestId("work-background-status")).toBeNull();
     expect(operations).not.toContain("machinery.needsYou");
   });

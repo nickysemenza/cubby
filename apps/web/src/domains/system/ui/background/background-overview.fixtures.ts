@@ -5,17 +5,16 @@ import {
   freshnessProgress,
   type BackgroundGoalAccount,
   type BackgroundOverview,
-  type VendorAccountOverview,
 } from "@cubby/schemas/background-overview";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 
 const PINNED_NOW_ISO = "2026-11-15T20:45:00.000Z";
-export const PINNED_NOW_MS = Date.parse(PINNED_NOW_ISO);
+const PINNED_NOW_MS = Date.parse(PINNED_NOW_ISO);
 
 export const SYNTH_PARTY_A = parseShortcodeFor("ledgerParty", "LPY-4K7M");
-export const SYNTH_PARTY_B = parseShortcodeFor("ledgerParty", "LPY-8N3P");
-export const SYNTH_VENDOR_A = parseShortcodeFor("vendor", "VEN-4K7M");
-export const SYNTH_VENDOR_B = parseShortcodeFor("vendor", "VEN-8N3P");
+const SYNTH_PARTY_B = parseShortcodeFor("ledgerParty", "LPY-8N3P");
+const SYNTH_VENDOR_A = parseShortcodeFor("vendor", "VEN-4K7M");
+const SYNTH_VENDOR_B = parseShortcodeFor("vendor", "VEN-8N3P");
 const SYNTH_VENDOR_C = parseShortcodeFor("vendor", "VEN-5R2T");
 const SYNTH_VENDOR_D = parseShortcodeFor("vendor", "VEN-6W9X");
 const SYNTH_VENDOR_E = parseShortcodeFor("vendor", "VEN-7Y4Z");
@@ -27,11 +26,8 @@ const SYNTH_VENDOR_M = parseShortcodeFor("vendor", "VEN-5M7N");
 const SYNTH_VENDOR_P = parseShortcodeFor("vendor", "VEN-6P9Q");
 const SYNTH_VENDOR_R = parseShortcodeFor("vendor", "VEN-7R3S");
 
-export const SYNTH_ACCOUNT_OWNER = parseShortcodeFor(
-  "vendorAccount",
-  "VACCT-4K7M",
-);
-export const SYNTH_ACCOUNT_RESTRICTED = parseShortcodeFor(
+const SYNTH_ACCOUNT_OWNER = parseShortcodeFor("vendorAccount", "VACCT-4K7M");
+const SYNTH_ACCOUNT_RESTRICTED = parseShortcodeFor(
   "vendorAccount",
   "VACCT-8N3P",
 );
@@ -46,11 +42,11 @@ const SYNTH_ACCOUNT_M = parseShortcodeFor("vendorAccount", "VACCT-5M7N");
 const SYNTH_ACCOUNT_P = parseShortcodeFor("vendorAccount", "VACCT-6P9Q");
 const SYNTH_ACCOUNT_R = parseShortcodeFor("vendorAccount", "VACCT-7R3S");
 
-export const SYNTH_RUN_MAIN = parseShortcodeFor("run", "RUN-4K7M");
-export const SYNTH_RUN_PREV = parseShortcodeFor("run", "RUN-4K7N");
-export const SYNTH_RUN_PARENT = parseShortcodeFor("run", "RUN-4K7P");
+const SYNTH_RUN_MAIN = parseShortcodeFor("run", "RUN-4K7M");
+const SYNTH_RUN_PREV = parseShortcodeFor("run", "RUN-4K7N");
+const SYNTH_RUN_PARENT = parseShortcodeFor("run", "RUN-4K7P");
 const SYNTH_RUN_STUCK = parseShortcodeFor("run", "RUN-4K7Q");
-export const SYNTH_RUN_STALLED = parseShortcodeFor("run", "RUN-4K7R");
+const SYNTH_RUN_STALLED = parseShortcodeFor("run", "RUN-4K7R");
 const SYNTH_RUN_EXTRA = parseShortcodeFor("run", "RUN-4K7S");
 
 const HOUR_MS = 3_600_000;
@@ -1073,194 +1069,5 @@ export function buildSyntheticBackgroundOverview(
       },
       runsByHour: syntheticRunsByHour(),
     },
-  };
-}
-
-export function buildSyntheticOwnerAccountOverview(): VendorAccountOverview {
-  return {
-    observedAt: PINNED_NOW_ISO,
-    accessScope: "owner",
-    account: {
-      id: SYNTH_ACCOUNT_OWNER,
-      label: "Example Grocer · Alex",
-      vendorId: SYNTH_VENDOR_A,
-      vendorName: "Example Grocer",
-      website: "https://grocer.example",
-      browserDomains: ["grocer.example"],
-      memberShortcode: SYNTH_PARTY_A,
-      memberName: "Alex Example",
-    },
-    sharedBrandNote:
-      "2 brands share order email senders with Example Grocer. Mail counts below include emails from those brands too.",
-    mail: {
-      searches: fractionProgress(4, 6, "searches", {
-        detail: "Historical search is off",
-      }),
-      undecidedCount: 3,
-      unlinkedRelatedCount: 24,
-      linkedOrderCount: 112,
-      shared: true,
-      sharedBrandCount: 2,
-      historicalSearchEnabled: false,
-    },
-    purchases: {
-      totalCount: 48,
-      checkedItemizationCount: 40,
-      needsItemizationCount: 6,
-      unassessedCount: 8,
-      missingAccountForVendorCount: 4,
-      progress: fractionProgress(34, 40, "purchases itemized", {
-        detail:
-          "8 unassessed · 4 Example Grocer purchases still have no confirmed account",
-      }),
-    },
-    payments: {
-      unmatchedChargeCount: 2,
-      unmatchedTotalCents: 6_450,
-      progress: countProgress(2, "unmatched charges", {
-        detail: "Bank charges without a linked order",
-      }),
-    },
-    products: {
-      totalCount: 30,
-      completeCount: 22,
-      researchGapCount: 5,
-      waitingEvidenceCount: 3,
-      unassessedCount: 0,
-      countsShared: true,
-      progress: fractionProgress(22, 30, "products complete", {
-        detail:
-          "5 research gaps · 3 waiting for evidence · shared across accounts",
-      }),
-    },
-    chromeStatus: {
-      redirectBackoffActive: true,
-      redirectBackoffUntil: "2026-11-16T02:32:00.000Z",
-      redirectOrigin: "https://login.other-site.example",
-      redirectRunId: SYNTH_RUN_MAIN,
-      storeStopActive: false,
-      storeStopKind: null,
-      storeStopAt: null,
-      storeStopRunId: null,
-    },
-    runs: [
-      {
-        runId: SYNTH_RUN_MAIN,
-        purpose: "product_enrichment",
-        goalId: "research_products",
-        goalLabel: "Research products",
-        subject: "Example Grocer · Sparkling Water 12-pack",
-        reason: "Retry of an earlier product lookup that timed out",
-        outcome: "Store redirected Chrome.",
-        status: "failed",
-        startedAt: "2026-11-15T20:31:55.000Z",
-        endedAt: "2026-11-15T20:32:00.000Z",
-        predecessorRunId: SYNTH_RUN_PREV,
-        matchedWithoutVendorAccountId: false,
-      },
-      {
-        runId: SYNTH_RUN_PREV,
-        purpose: "mail_import",
-        goalId: "import_order_email",
-        goalLabel: "Import order email",
-        subject: "Example Grocer · 4 order emails",
-        reason: "From saved mail waiting to be read",
-        outcome: "Linked 4 emails.",
-        status: "completed",
-        startedAt: "2026-11-15T19:10:00.000Z",
-        endedAt: "2026-11-15T19:11:12.000Z",
-        predecessorRunId: null,
-        matchedWithoutVendorAccountId: true,
-      },
-    ],
-    goals: [
-      {
-        goalId: "import_order_email",
-        goalLabel: "Import order email",
-        progress: countProgress(24, "unlinked order emails", {
-          shared: true,
-          detail: "112 linked orders · shared across sibling brands",
-        }),
-        state: "waiting",
-        stateLabel: "Queued",
-        reason: "24 related emails not yet linked to a purchase.",
-        nextItemRule:
-          "Newest pending mail, then recently confirmed senders, then backlog.",
-        blocker: null,
-        countsShared: true,
-      },
-      {
-        goalId: "research_products",
-        goalLabel: "Research products",
-        progress: fractionProgress(22, 30, "products complete"),
-        state: "paused",
-        stateLabel: "Backed off",
-        reason: "5 research gaps, 3 waiting for evidence.",
-        nextItemRule:
-          "When Chrome is idle, order repair and product research take turns.",
-        blocker:
-          "Unattended Chrome back-off after redirect to https://login.other-site.example",
-        countsShared: true,
-      },
-    ],
-  };
-}
-
-export function buildSyntheticRestrictedAccountOverview(): VendorAccountOverview {
-  return {
-    observedAt: PINNED_NOW_ISO,
-    accessScope: "restricted",
-    account: {
-      id: SYNTH_ACCOUNT_RESTRICTED,
-      label: "Sample Hardware · Sam",
-      vendorId: SYNTH_VENDOR_B,
-      vendorName: "Sample Hardware",
-      website: "https://hardware.example",
-      browserDomains: ["hardware.example"],
-      memberShortcode: SYNTH_PARTY_B,
-      memberName: "Sam Example",
-    },
-    sharedBrandNote: null,
-    mail: null,
-    purchases: {
-      totalCount: 14,
-      checkedItemizationCount: 12,
-      needsItemizationCount: 2,
-      unassessedCount: 0,
-      missingAccountForVendorCount: 0,
-      progress: fractionProgress(10, 12, "purchases itemized"),
-    },
-    payments: {
-      unmatchedChargeCount: 0,
-      unmatchedTotalCents: 0,
-      progress: countProgress(0, "unmatched charges", {
-        detail: "No unmatched charges",
-      }),
-    },
-    products: {
-      totalCount: 8,
-      completeCount: 8,
-      researchGapCount: 0,
-      waitingEvidenceCount: 0,
-      unassessedCount: 0,
-      countsShared: false,
-      progress: fractionProgress(8, 8, "products complete"),
-    },
-    chromeStatus: null,
-    runs: [],
-    goals: [
-      {
-        goalId: "itemize_purchases",
-        goalLabel: "Itemize purchases",
-        progress: fractionProgress(10, 12, "purchases itemized"),
-        state: "waiting",
-        stateLabel: "Needs items",
-        reason: "2 of 12 checked purchases still need line items.",
-        nextItemRule:
-          "When Chrome is idle, order repair and product research take turns.",
-        blocker: null,
-        countsShared: false,
-      },
-    ],
   };
 }

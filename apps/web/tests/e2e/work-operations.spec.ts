@@ -84,16 +84,11 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
   await gotoAuthenticatedPage(page, "/system/background");
-  const goalsList = page.getByRole("list", { name: "Background work goals" });
-  const quietHoursEmpty = page.getByText(/No quiet-hours copy was retained/i);
-  await expect(goalsList.or(quietHoursEmpty)).toBeVisible();
-  if (await goalsList.isVisible()) {
-    await expect(
-      page.getByRole("region", { name: "Shared limits" }),
-    ).toBeVisible();
-  } else {
-    await expect(page.getByRole("button", { name: /Refresh/i })).toHaveCount(0);
-  }
+  await expect(page).toHaveURL(/\/work(?:\?|$)/);
+  await gotoAuthenticatedPage(page, "/system/background?view=providers");
+  await expect(
+    page.getByRole("button", { name: "Sources", pressed: true }),
+  ).toBeVisible();
 
   await page.goto("/JOB-SYNTH12345");
   await expect(page).toHaveURL(/\/work\?from=jobs/);
@@ -131,31 +126,19 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(apply).toBeDisabled();
 });
 
-test("navigate Background work, accessible SystemMap list, Infra Database, and Quality Lineage across desktop and mobile", async ({
+test("redirect retired System consoles to Work and navigate kept System tools, Infra Database, and Quality Lineage across desktop and mobile", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await gotoAuthenticatedPage(page, "/system/background");
-  const goalsList = page.getByRole("list", { name: "Background work goals" });
-  const quietHoursEmpty = page.getByText(/No quiet-hours copy was retained/i);
-  await expect(goalsList.or(quietHoursEmpty)).toBeVisible();
-  if (await goalsList.isVisible()) {
-    await expect(
-      page.getByRole("heading", { name: "Stuck items", level: 2 }),
-    ).toBeVisible();
-  } else {
-    await expect(page.getByRole("button", { name: /Refresh/i })).toHaveCount(0);
-  }
+  await expect(page).toHaveURL(/\/work(?:\?|$)/);
 
   await gotoAuthenticatedPage(page, "/system/pipelines?view=map");
-  await expect(page).toHaveURL(/\/system\/background\?.*view=map/);
-  await page.getByRole("button", { name: "Component list" }).click();
-  await page.getByRole("button", { name: /Neon Postgres/i }).click();
+  await expect(page).toHaveURL(/\/work(?:\?|$)/);
+
+  await gotoAuthenticatedPage(page, "/system/background?view=providers");
   await expect(
-    page.getByRole("heading", { name: "Neon Postgres", level: 2 }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: /Connected edges/i, level: 3 }),
+    page.getByRole("button", { name: "Sources", pressed: true }),
   ).toBeVisible();
 
   await gotoAuthenticatedPage(page, "/system/infra?view=database");
@@ -174,8 +157,10 @@ test("navigate Background work, accessible SystemMap list, Infra Database, and Q
   ).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await gotoAuthenticatedPage(page, "/system/background");
-  await expect(goalsList.or(quietHoursEmpty)).toBeVisible();
+  await gotoAuthenticatedPage(page, "/system/background?view=providers");
+  await expect(
+    page.getByRole("button", { name: "Sources", pressed: true }),
+  ).toBeVisible();
   const mobilePageOverflow = await page.evaluate(
     () =>
       document.documentElement.scrollWidth >
@@ -183,11 +168,9 @@ test("navigate Background work, accessible SystemMap list, Infra Database, and Q
   );
   expect(mobilePageOverflow).toBe(false);
 
-  await gotoAuthenticatedPage(page, "/system/background?view=map");
-  await page.getByRole("button", { name: "Component list" }).click();
-  await page.getByRole("button", { name: /Neon Postgres/i }).click();
+  await gotoAuthenticatedPage(page, "/system/background?view=jobs");
   await expect(
-    page.getByRole("heading", { name: "Neon Postgres", level: 2 }),
+    page.getByRole("button", { name: "Scheduled jobs", pressed: true }),
   ).toBeVisible();
   const hasHorizontalOverflow = await page.evaluate(
     () =>

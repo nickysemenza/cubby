@@ -39,7 +39,7 @@ type IntegrityGroup = "invariant" | "hygiene" | "coverage";
 type ScorecardRouteTarget =
   | {
       kind: "route";
-      to: "/work" | "/finance/triage" | "/system/background" | "/cookbooks";
+      to: "/work" | "/finance/triage" | "/cookbooks";
       label: string;
     }
   | {
@@ -126,8 +126,8 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
         "Unreadable provider identity or reference payloads on accounts or transactions.",
       remediation: {
         kind: "route",
-        to: "/system/background",
-        label: "Background work",
+        to: "/work",
+        label: "Review in Work",
       },
     },
     incompleteTransactionImports: {
@@ -212,8 +212,8 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
         "Open delivered shipments, phantom untracked packages, duplicate tracking, or unlinked Shop orders.",
       remediation: {
         kind: "route",
-        to: "/system/background",
-        label: "Background work",
+        to: "/work",
+        label: "Review in Work",
       },
     },
     cookbookSourceCoverageGaps: {

@@ -1,16 +1,12 @@
-import { vendorAccountShortcode } from "@cubby/schemas/identifiers";
 import { mailCoverageView } from "@cubby/schemas/mail-coverage";
 import { z } from "zod";
 
 const backgroundViewSchema = z.enum([
-  "overview",
-  "queue",
   "mail",
   "reconciliation",
   "providers",
   "retailers",
   "jobs",
-  "map",
 ]);
 export type BackgroundView = z.infer<typeof backgroundViewSchema>;
 
@@ -32,8 +28,6 @@ export const backgroundSearchSchema = z.object({
   provider: providerDetailSchema.optional().catch(undefined),
   /** Sub-view for legacy retailer shortlist visits vs extraction review. */
   retailerLane: retailerLaneSchema.optional().catch(undefined),
-  /** Deep-link to open a VendorAccount inspector directly on Overview. */
-  accountId: vendorAccountShortcode.optional().catch(undefined),
   /** Mail coverage deep-link filters preserved from `/system/sources`. */
   vendor: z.string().optional(),
   mailbox: z.string().optional(),
@@ -42,16 +36,21 @@ export const backgroundSearchSchema = z.object({
 });
 type BackgroundSearch = z.output<typeof backgroundSearchSchema>;
 
+/**
+ * Resolve which System tool view a `/system/background` URL targets.
+ * Returns `null` for bare URLs or retired views (`overview`, `queue`, `map`),
+ * which redirect to `/work`.
+ */
 export function resolveBackgroundView(
   search: BackgroundSearch,
-): BackgroundView {
+): BackgroundView | null {
   if (search.view) return search.view;
   if (search.retailerLane) return "retailers";
   if (search.vendor || search.mailbox || search.account || search.mailView) {
     return "mail";
   }
   if (search.provider) return "providers";
-  return "overview";
+  return null;
 }
 
 const LEGACY_PROVIDER_ALIASES: Record<string, ProviderDetailId> = {
@@ -72,17 +71,24 @@ function normalizeProvider(raw: string | undefined): ProviderDetailId | null {
   return LEGACY_PROVIDER_ALIASES[trimmed] ?? null;
 }
 
-/** Map legacy `/system/pipelines` query params onto `/system/background`. */
+/**
+ * Map legacy `/system/pipelines` query params onto a kept `/system/background`
+ * view, or `null` to redirect to `/work`.
+ */
 export function redirectSearchFromPipelines(search: {
   view?: string;
-}): BackgroundSearch {
-  if (search.view === "map" || search.view === "queue") {
-    return { view: search.view };
+}): BackgroundSearch | null {
+  const parsed = backgroundViewSchema.safeParse(search.view);
+  if (parsed.success) {
+    return { view: parsed.data };
   }
-  return {};
+  return null;
 }
 
-/** Map legacy `/system/sources` query params onto `/system/background`, preserving meaningful deep-links. */
+/**
+ * Map legacy `/system/sources` query params onto `/system/background`,
+ * preserving meaningful deep-links, or `null` to redirect to `/work`.
+ */
 export function redirectSearchFromSources(search: {
   view?: string;
   source?: string;
@@ -91,7 +97,7 @@ export function redirectSearchFromSources(search: {
   account?: string;
   mailView?: z.output<typeof mailCoverageView>;
   historySource?: string;
-}): BackgroundSearch {
+}): BackgroundSearch | null {
   if (
     search.view === "mail" ||
     search.vendor ||
@@ -126,5 +132,5 @@ export function redirectSearchFromSources(search: {
       provider: provider ?? "shop",
     };
   }
-  return {};
+  return null;
 }

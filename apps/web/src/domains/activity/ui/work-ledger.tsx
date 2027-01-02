@@ -293,8 +293,12 @@ function LedgerDiagnostics() {
           No individual failures were reported.
         </p>
       )}
-      <Link to="/system/background" className="w-fit text-link hover:underline">
-        Background work &amp; recovery
+      <Link
+        to="/system/background"
+        search={{ view: "providers" }}
+        className="w-fit text-link hover:underline"
+      >
+        Sources &amp; provider recovery
       </Link>
     </div>
   );

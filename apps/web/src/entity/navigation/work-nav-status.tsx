@@ -206,7 +206,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
   if (variant === "rail") {
     return (
       <Link
-        to="/system/background"
+        to="/work"
         aria-label={`Background work: ${label}`}
         title={label}
         className="mx-auto flex size-7 items-center justify-center rounded-well hover:bg-sidebar-accent"
@@ -222,7 +222,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
   return (
     <div className="flex min-h-7 min-w-0 items-center px-2 text-xs text-muted-foreground">
       <Link
-        to="/system/background"
+        to="/work"
         aria-label={`Background work: ${label}`}
         className="flex min-w-0 items-center gap-1 rounded-well font-mono tabular-nums hover:text-foreground"
       >

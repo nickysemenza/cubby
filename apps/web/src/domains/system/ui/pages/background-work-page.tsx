@@ -1,6 +1,5 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
 
-import { BackgroundWorkPage } from "~/domains/activity/ui/background-work-page";
 import { OrderExportImport } from "~/domains/activity/ui/order-export-import";
 import { RetailerSessions } from "~/domains/activity/ui/retailer-sessions";
 import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
@@ -9,7 +8,6 @@ import {
   MemberViewToggle,
   useMemberScope,
 } from "~/domains/ledger-party/ui/member-scope";
-import { BackgroundOverviewView } from "~/domains/system/ui/background/background-overview-view";
 import {
   type BackgroundView,
   type RetailerLane,
@@ -22,26 +20,17 @@ import {
 import { ScheduledJobsSection } from "~/domains/system/ui/scheduled-jobs";
 import { Page } from "~/entity/page/page";
 import { Picker } from "~/ui/forms/picker";
-import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
-
-const SystemMap = browserOnlyLazy(
-  import.meta.env.SSR ? null : () => import("~/domains/system/ui/system-map"),
-  () => <output>Loading system map…</output>,
-);
 
 const route = getRouteApi("/_authenticated/system/background");
 
 const BACKGROUND_VIEWS = [
-  { value: "overview", label: "Overview" },
-  { value: "queue", label: "Queue" },
   { value: "mail", label: "Mail coverage" },
   { value: "reconciliation", label: "Reconciliation" },
   { value: "providers", label: "Sources" },
   { value: "retailers", label: "Retailers" },
   { value: "jobs", label: "Scheduled jobs" },
-  { value: "map", label: "Map" },
 ] as const satisfies readonly { value: BackgroundView; label: string }[];
 
 const RETAILER_LANES = [
@@ -60,7 +49,8 @@ const DRILL_DOWN_LINKS = [
 export function BackgroundWorkRoutePage() {
   const navigate = route.useNavigate();
   const search = route.useSearch();
-  const activeView = resolveBackgroundView(search);
+  const activeView: BackgroundView =
+    resolveBackgroundView(search) ?? "providers";
   const memberScope = useMemberScope();
   const showMemberToggle =
     memberScope.showToggle &&
@@ -71,7 +61,7 @@ export function BackgroundWorkRoutePage() {
   const setView = (next: BackgroundView) => {
     void navigate({
       search: (previous) => ({
-        view: next === "overview" ? undefined : next,
+        view: next,
         ...(next === "providers"
           ? { provider: previous.provider ?? "shop" }
           : {}),
@@ -138,23 +128,7 @@ export function BackgroundWorkRoutePage() {
           </div>
         </div>
 
-        {activeView === "overview" ? (
-          <BackgroundOverviewView
-            initialAccountId={search.accountId}
-            onSelectAccountUrl={(accountId) =>
-              void navigate({
-                replace: true,
-                search: (previous) => ({
-                  ...previous,
-                  accountId: accountId ?? undefined,
-                }),
-              })
-            }
-            onOpenProviders={() => setView("providers")}
-          />
-        ) : activeView === "queue" ? (
-          <BackgroundWorkPage />
-        ) : activeView === "mail" ? (
+        {activeView === "mail" ? (
           <MailCoveragePage
             vendorId={search.vendor}
             mailboxId={search.mailbox}
@@ -220,10 +194,8 @@ export function BackgroundWorkRoutePage() {
               <RetailerSessions lane="engineering" />
             )}
           </Stack>
-        ) : activeView === "jobs" ? (
-          <ScheduledJobsSection />
         ) : (
-          <SystemMap />
+          <ScheduledJobsSection />
         )}
       </Stack>
     </Page>

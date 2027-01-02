@@ -72,12 +72,15 @@ function entityList(
 
 function destinationTab(destination: CatalogueDestination): HubTab {
   const { label, route, search, entity, icon, aliases } = destination;
+  const resolvedSearch =
+    search ??
+    (route === "/system/background" ? { view: "providers" } : undefined);
   return {
     to: route,
     label,
     name: label,
     icon: entity ? entityIdentity[entity].icon : navIcons[icon],
-    ...(search ? { search } : {}),
+    ...(resolvedSearch ? { search: resolvedSearch } : {}),
     ...(entity ? { entity } : {}),
     ...(aliases ? { aliases } : {}),
   };
@@ -335,10 +338,11 @@ export const HUBS: readonly Hub[] = [
     tabs: [
       {
         to: "/system/background",
+        search: { view: "providers" },
         label: "Background work",
         name: "Background work",
         icon: PipelinesIcon,
-        aliases: ["Pipelines", "Sources", "Scheduled jobs", "Queue"],
+        aliases: ["Pipelines", "Sources", "Scheduled jobs", "System tools"],
       },
       entityList("run", "/system/runs", "Runs"),
       {

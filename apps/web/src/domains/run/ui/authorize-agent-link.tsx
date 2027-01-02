@@ -1,7 +1,7 @@
 import type { RunDetail } from "~/domains/run/run.contract";
 
 /** Starts the agent's permission flow; its callback resumes the member's paused Runs. */
-export function AuthorizeAgentLink() {
+function AuthorizeAgentLink() {
   return (
     <a
       href="/api/import/agent/oauth/start"

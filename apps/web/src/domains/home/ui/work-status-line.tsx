@@ -34,15 +34,15 @@ function phraseTarget(phrase: string, data: PulseData) {
       warn: true,
     } as const;
   if (/blocked providers?$|^Provider status unavailable$/u.test(phrase))
-    return { to: "/system/background", warn: true } as const;
-  if (/paused work items?$/u.test(phrase))
     return {
       to: "/system/background",
-      search: { view: "queue" },
-      warn: false,
+      search: { view: "providers" },
+      warn: true,
     } as const;
+  if (/paused work items?$/u.test(phrase))
+    return { to: "/work", warn: false } as const;
   if (/scheduled retr(?:y|ies)$/u.test(phrase))
-    return { to: "/system/background", warn: false } as const;
+    return { to: "/work", warn: false } as const;
   if (/open questions?$|^Question count unavailable$/iu.test(phrase))
     return { to: "/work", search: { tab: "decide" }, warn: false } as const;
   return null;
@@ -86,7 +86,7 @@ export function WorkStatusLine() {
           `Quiet hours · Cubby catches up at ${pulseWakeTime(pulse.data.meta)}`
         ) : pulse.isError ? (
           <>
-            <Link to="/system/background" className={phraseLink}>
+            <Link to="/work" className={phraseLink}>
               Household status unavailable
             </Link>
             <Button

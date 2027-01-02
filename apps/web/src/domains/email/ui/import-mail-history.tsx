@@ -18,7 +18,7 @@ type ImportMailHistoryScope = Pick<
 >;
 
 /** Controlled mail history import dialog (no trigger); confirmation stays identical to the account page. */
-export function ImportMailHistoryDialog({
+function ImportMailHistoryDialog({
   scope,
   open,
   onOpenChange,

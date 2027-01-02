@@ -946,12 +946,9 @@ const SPECIMEN_SPECS = {
     ],
     [
       "freshness-recovery",
-      "Snapshot freshness and goal progress",
+      "Snapshot freshness",
       {
-        sourceFiles: [
-          "domains/system/ui/freshness-strip.tsx",
-          "domains/system/ui/background/goal-progress.tsx",
-        ],
+        sourceFiles: ["domains/system/ui/freshness-strip.tsx"],
       },
     ],
     [
