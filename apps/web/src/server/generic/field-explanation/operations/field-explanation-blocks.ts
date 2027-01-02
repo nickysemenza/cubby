@@ -377,12 +377,10 @@ function qualityGateBanner(
     );
   }
   if (isHalved && counted.length > 0) {
+    const totalWeight = breakdown.totalWeight ?? 0;
+    const earnedWeight = breakdown.earnedWeight ?? 0;
     const rawPct =
-      breakdown.expectedWeight > 0
-        ? Math.round(
-            (breakdown.satisfiedWeight / breakdown.expectedWeight) * 100,
-          )
-        : null;
+      totalWeight > 0 ? Math.round((earnedWeight / totalWeight) * 100) : null;
     const eq =
       rawPct != null && breakdown.score != null
         ? `${rawPct} × ½ = ${breakdown.score}`
@@ -419,9 +417,11 @@ function buildQualityExplanationBlocks(
     (c) => c.state === "gap" && qualityCheckTierOf(c) === "essential",
   );
   const isHalved = isQualityScoreHalved(breakdown, openEssential.length);
+  const totalWeight = breakdown.totalWeight ?? 0;
+  const earnedWeight = breakdown.earnedWeight ?? 0;
   const mapItems = (items: readonly QualityCheck[]) =>
     items.map((c) =>
-      toChecklistItem(c, breakdown.expectedWeight, currentQualityValues, names),
+      toChecklistItem(c, totalWeight, currentQualityValues, names),
     );
   const statusTone = (fallback?: ReportFigure["tone"]): ReportFigure["tone"] =>
     breakdown.status === "defect"
@@ -461,13 +461,13 @@ function buildQualityExplanationBlocks(
           }),
         ]
       : []),
-    ...(breakdown.expectedWeight > 0
+    ...(totalWeight > 0
       ? [
           textFigure(
             "weight",
             "Weight",
-            `${formatCount(breakdown.satisfiedWeight)}/${formatCount(breakdown.expectedWeight)}`,
-            { value: breakdown.satisfiedWeight },
+            `${formatCount(earnedWeight)}/${formatCount(totalWeight)}`,
+            { value: earnedWeight },
           ),
         ]
       : []),

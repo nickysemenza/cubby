@@ -114,6 +114,19 @@ function CheckValueSummary({
   );
 }
 
+const breakdownWeights = (breakdown: Breakdown) => {
+  const counted = breakdown.passed + breakdown.missing;
+  const weighted = breakdown.totalWeight ?? 0;
+  return {
+    counted,
+    totalWeight: weighted > 0 ? weighted : counted,
+    earnedWeight:
+      weighted > 0
+        ? (breakdown.earnedWeight ?? breakdown.passed)
+        : breakdown.passed,
+  };
+};
+
 /**
  * How the score was reached: every check with the value it reads now, where
  * that value came from and the points it earns. Open gaps lead. The score can
@@ -155,18 +168,8 @@ export function QualityCalculation({
   const [filter, setFilter] = useState<"all" | ExplainedCheck["state"]>("all");
   const metadata = useEntityMetadata(entity);
   const plugin = useEntityWebPlugin(entity);
-  const {
-    score,
-    passed,
-    missing,
-    exempt,
-    checks,
-    expectedWeight,
-    satisfiedWeight,
-  } = breakdown;
-  const counted = passed + missing;
-  const totalWeight = expectedWeight > 0 ? expectedWeight : counted;
-  const earnedWeight = expectedWeight > 0 ? satisfiedWeight : passed;
+  const { score, passed, missing, exempt, checks } = breakdown;
+  const { counted, totalWeight, earnedWeight } = breakdownWeights(breakdown);
   const rawPct =
     totalWeight > 0 ? Math.round((100 * earnedWeight) / totalWeight) : null;
   const tierRank = (check: ExplainedCheck) =>

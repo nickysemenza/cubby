@@ -285,8 +285,8 @@ export function RecordChecklistTab({
         (a, b) => checkOrder(a) - checkOrder(b) || b.weight - a.weight,
       )
     : [];
-  const points = breakdown?.totalWeight ?? breakdown?.expectedWeight ?? 0;
-  const earned = breakdown?.earnedWeight ?? breakdown?.satisfiedWeight ?? 0;
+  const points = breakdown?.totalWeight ?? 0;
+  const earned = breakdown?.earnedWeight ?? 0;
   const effectiveQuality = breakdown ?? quality;
   const effectiveScore = breakdown ? breakdown.score : (quality?.score ?? null);
   const blankReasonText =

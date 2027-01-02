@@ -116,12 +116,12 @@ function contributionStateOf(check: ExplainedCheck): ContributionState {
 export function contributionOf(
   check: ExplainedCheck,
   breakdown: Pick<Breakdown, "passed" | "missing"> &
-    Partial<Pick<Breakdown, "expectedWeight">>,
+    Partial<Pick<Breakdown, "totalWeight">>,
 ) {
   const state = contributionStateOf(check);
   const totalWeight =
-    breakdown.expectedWeight && breakdown.expectedWeight > 0
-      ? breakdown.expectedWeight
+    breakdown.totalWeight && breakdown.totalWeight > 0
+      ? breakdown.totalWeight
       : breakdown.passed + breakdown.missing;
   return {
     state:

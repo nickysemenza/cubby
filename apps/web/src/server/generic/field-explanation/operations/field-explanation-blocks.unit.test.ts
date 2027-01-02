@@ -109,8 +109,6 @@ describe("field-explanation-blocks", () => {
       scoreHalved: true,
       weightedScore: null,
       scoreCap: null,
-      expectedWeight: 5,
-      satisfiedWeight: 2,
       summary: "1 unresolved: Brand.",
       checks: [
         {
@@ -120,7 +118,6 @@ describe("field-explanation-blocks", () => {
           kind: "missing",
           weight: 3,
           tier: "essential",
-          scoreCap: 100,
           state: "gap",
           stateLabel: "Missing data",
           weightLabel: "Essential",
@@ -137,7 +134,6 @@ describe("field-explanation-blocks", () => {
           kind: "missing",
           weight: 2,
           tier: "core",
-          scoreCap: 100,
           state: "satisfied",
           stateLabel: "Done",
           weightLabel: "Core",

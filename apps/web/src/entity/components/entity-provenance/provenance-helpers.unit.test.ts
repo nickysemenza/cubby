@@ -69,7 +69,6 @@ const check = (
   facet: "identity",
   kind: "missing",
   weight: 1,
-  scoreCap: 100,
   state,
   stateLabel: state,
   weightLabel: "Check",

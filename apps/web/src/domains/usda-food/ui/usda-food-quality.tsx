@@ -49,7 +49,6 @@ function fallbackChecksFromQuality(
       kind,
       weight: dataCheckWeight[check],
       tier,
-      scoreCap: 100,
       state,
       stateLabel: isGap ? "Missing data" : "Satisfied",
       weightLabel: weightLabelFor(tier, kind),

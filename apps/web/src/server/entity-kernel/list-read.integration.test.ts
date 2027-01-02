@@ -392,7 +392,7 @@ describe("complete list composition", () => {
     }
   }, 60_000);
 
-  it("skips totals on a second web HTTP page while preserving legacy Apple totals across pages", async () => {
+  it("runs totals only when HTTP entity.list sets includeTotals: true", async () => {
     const first = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic HTTP Vendor A",
     });
@@ -468,19 +468,19 @@ describe("complete list composition", () => {
     expect(webPage1.meta.sums).toBeUndefined();
     expect(webPage1.meta.totalLabels).toBeUndefined();
 
-    // Already-installed Apple app omits `fields` and `includeTotals`, and keeps totals on both page 0 and page 1.
-    for (const pageIndex of [0, 1]) {
-      executedSql.length = 0;
-      const legacy = await postList({
-        ...baseInput,
-        pagination: { pageIndex, pageSize: 1 },
-      });
-      expect(totalsQueries()).toHaveLength(1);
-      expect(legacy.meta.sums).toEqual({ spend: 0, purchaseCount: 0 });
-      expect(legacy.meta.totalLabels).toEqual({
-        spend: "$0",
-        purchaseCount: "0",
-      });
+    // Omitting `includeTotals` skips totals on both page 0 and page 1, whether or not `fields` is set.
+    for (const fields of [undefined, ["id", "name"]]) {
+      for (const pageIndex of [0, 1]) {
+        executedSql.length = 0;
+        const omitted = await postList({
+          ...baseInput,
+          ...(fields ? { fields } : {}),
+          pagination: { pageIndex, pageSize: 1 },
+        });
+        expect(totalsQueries()).toHaveLength(0);
+        expect(omitted.meta.sums).toBeUndefined();
+        expect(omitted.meta.totalLabels).toBeUndefined();
+      }
     }
   });
 });

@@ -270,8 +270,8 @@ describe("record completeness", () => {
       scoreHalved: true,
       passed: 8,
       missing: 1,
-      satisfiedWeight: 15,
-      expectedWeight: 18,
+      earnedWeight: 15,
+      totalWeight: 18,
     });
     // Non-terminally-exemptible checks omit scoreAfterExemption.
     expect(

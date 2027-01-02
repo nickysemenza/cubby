@@ -338,8 +338,6 @@ struct WhyThisValueOriginTests {
                 "scoreCap": null,
                 "earnedWeight": 2,
                 "totalWeight": 2,
-                "expectedWeight": 2,
-                "satisfiedWeight": 2,
                 "summary": "All checks passed.",
                 "checks": []
               },
