@@ -245,7 +245,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       // expire it, but cannot retroactively have taken it.
       await q()
         .update(browserAgentCommand)
-        .set({ expiresAt: new Date(Date.now() - 1_000) })
+        .set({
+          expiresAt: new Date(Date.now() - 1_000),
+          // Preserve `updatedAt = createdAt` so Drizzle's `$onUpdate` hook does
+          // not make this unclaimed command look claimed on slower clocks.
+          updatedAt: sql`${browserAgentCommand.createdAt}`,
+        })
         .where(eq(browserAgentCommand.id, late.commandId));
       expect((await claim()).command).toBeNull();
       expect((await expire(late.commandId)).errorCode).toBe("browser_away");

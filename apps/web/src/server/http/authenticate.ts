@@ -18,7 +18,6 @@ import {
 import {
   authenticateHttpSession,
   type HttpSessionReader,
-  sessionDataCookie,
 } from "~/server/http/http-session-cache";
 import {
   type AuthenticatedRequestContext,
@@ -27,6 +26,7 @@ import {
   type RequestActor,
   requireActor,
 } from "~/server/http/request-context";
+import { sessionDataCookie } from "~/server/http/session-cookie-patterns";
 import { memberSessionAgent } from "~/server/lib/member-actor";
 import type { McpActor } from "~/server/mcp/auth-verifier";
 import { withTrace } from "~/server/observability/tracing";

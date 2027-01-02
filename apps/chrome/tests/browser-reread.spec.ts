@@ -4496,15 +4496,20 @@ test("Product research reports only the HTTPS origin of an unfamiliar redirect a
       .toBe(false);
 
     // Failed background read is recorded in extension activity with store, subject, and plain token-free reason.
-    const activity = await harness.worker.evaluate(async () => {
-      const stored = await chrome.storage.local.get("activity");
-      return (stored["activity"] ?? []) as {
-        title: string;
-        outcome: string;
-        detail: string;
-        entityShortcode?: string | null;
-      }[];
-    });
+    const readActivity = () =>
+      harness.worker.evaluate(async () => {
+        const stored = await chrome.storage.local.get("activity");
+        return (stored["activity"] ?? []) as {
+          title: string;
+          outcome: string;
+          detail: string;
+          entityShortcode?: string | null;
+        }[];
+      });
+    await expect
+      .poll(async () => (await readActivity()).length)
+      .toBeGreaterThan(0);
+    const activity = await readActivity();
     expect(activity[0]).toMatchObject({
       title: "Example Supply · Synthetic Kettle",
       outcome: "failed",

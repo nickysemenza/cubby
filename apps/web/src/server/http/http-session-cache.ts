@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isAPIError } from "better-auth/api";
 
 import { memoizeInRequest } from "~/server/http/request-memo";
+import { sessionTokenCookie } from "~/server/http/session-cookie-patterns";
 
 /** Better Auth owns cookie signatures, expiry, and authoritative session lookup. */
 interface HttpSessionResult {
@@ -83,10 +84,6 @@ export const requestScopedSession =
       () => readSession(() => getSession(options)),
     );
 
-export const sessionDataCookie =
-  /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
-export const sessionTokenCookie =
-  /^(?:__Secure-)?better-auth\.session_token(?:\.\d+)?$/u;
 const sessionCookie =
   /^(?:__Secure-)?better-auth\.session_(?:token|data)(?:\.\d+)?$/u;
 

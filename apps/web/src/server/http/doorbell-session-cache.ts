@@ -9,7 +9,7 @@ import type {
 import {
   sessionDataCookie,
   sessionTokenCookie,
-} from "~/server/http/http-session-cache";
+} from "~/server/http/session-cookie-patterns";
 import { createLogger } from "~/server/observability/log";
 
 /**
