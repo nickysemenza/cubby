@@ -307,6 +307,7 @@ export function qualityWorkSources(
           ? "waiting:expense-product"
           : (tender ? "quality-settlement:" : "quality:") + entity,
         preserveReason: held,
+        ...(held || entity === "deviceInstall" ? { omitFromLedger: true } : {}),
         executor: planned
           ? "dynamic"
           : entity === "inventorySet"
@@ -384,6 +385,7 @@ export function qualityWorkSources(
         id: (tender ? "waiting:settlement:" : "waiting:") + entity,
         executor: "external",
         preserveReason: true,
+        omitFromLedger: true,
         inputLabel: label + " awaiting evidence",
         reasons: keys.map((check) => ({
           key: check,

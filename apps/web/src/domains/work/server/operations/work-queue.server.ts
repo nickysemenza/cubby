@@ -9,7 +9,9 @@ import {
   retryKernelWork,
 } from "~/domains/work/server/repo/kernel-diagnostics";
 import { readWorkAttempts } from "~/domains/work/server/repo/work-attempts";
+import { readMemberWorkChecklists } from "~/domains/work/server/repo/work-checklists";
 import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
+import { readMemberWorkReceipts } from "~/domains/work/server/repo/work-receipts";
 import { readMemberWorkLedger } from "~/domains/work/server/service/work-ledger";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import {
@@ -182,6 +184,39 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
         "Sign in as a household member to see the Work ledger.",
       );
     return readMemberWorkLedger(context.db, member.id, input);
+  },
+  checklists: async (context, input) => {
+    if (!isDirectMember(context.actorContext))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Work checklists require the household member’s own session.",
+      );
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Sign in as a household member to see Work checklists.",
+      );
+    return readMemberWorkChecklists(
+      context.db,
+      member.id,
+      context.usdaService,
+      input,
+    );
+  },
+  receipts: async (context, input) => {
+    if (!isDirectMember(context.actorContext))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Work receipts require the household member’s own session.",
+      );
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Sign in as a household member to see Work receipts.",
+      );
+    return readMemberWorkReceipts(context.db, member.id, input);
   },
   forRecord: async (context, input) => {
     const record = await resolveShortcode(context.db, input.id);

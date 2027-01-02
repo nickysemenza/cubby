@@ -355,7 +355,9 @@ describe("member Work ledger", () => {
             ...composition.sources
               .filter(
                 (source) =>
-                  source.entity === "product" && !source.onlyInProblems,
+                  source.entity === "product" &&
+                  !source.onlyInProblems &&
+                  !source.omitFromLedger,
               )
               .map(
                 (source) =>

@@ -9,7 +9,10 @@ import {
 } from "@cubby/schemas/data-quality";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
-import type { WorkLedgerRow } from "@cubby/schemas/work-ledger";
+import type {
+  WorkLedgerPlaceGroup,
+  WorkLedgerRow,
+} from "@cubby/schemas/work-ledger";
 import type {
   WorkOutcome,
   WorkPriorityOutput,
@@ -107,6 +110,32 @@ function CaseFact({ label, children }: { label: string; children: ReactNode }) {
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0 break-words">{children}</dd>
     </div>
+  );
+}
+
+function WorkPlaceGroupSection({ group }: { group: WorkLedgerPlaceGroup }) {
+  const remaining = Math.max(0, group.itemCount - group.items.length);
+  return (
+    <CaseSection
+      title={`Unverified stock in ${group.location.name} (${group.itemCount})`}
+    >
+      <p className="text-xs text-muted-foreground">
+        Grouped by place at low priority so initial stock checks do not crowd
+        out daily work.
+      </p>
+      <ul className="grid gap-1.5 text-sm">
+        {group.items.map((item) => (
+          <li key={item.id}>
+            <EntityRefLink entity="inventory" id={item.id} name={item.name} />
+          </li>
+        ))}
+      </ul>
+      {remaining > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          And {remaining} more unverified items in {group.location.name}.
+        </p>
+      ) : null}
+    </CaseSection>
   );
 }
 
@@ -563,6 +592,144 @@ function LiveWorkControls({ item }: { item: LiveWork }) {
   );
 }
 
+function ScheduleCaseSection({
+  schedule,
+  maintenance,
+}: {
+  schedule: Extract<WorkEntry, { kind: "schedule" }>["job"];
+  maintenance: Extract<WorkEntry, { kind: "schedule" }>["maintenance"];
+}) {
+  return (
+    <>
+      <CaseSection title="Schedule & history">
+        <dl className="grid gap-2 text-sm">
+          <CaseFact label="Schedule">{schedule.schedule}</CaseFact>
+          {schedule.progress?.phase && (
+            <CaseFact label="Observed phase">
+              {schedulePhaseLabel(schedule)}
+            </CaseFact>
+          )}
+          {schedule.lastStartedAt && (
+            <CaseFact label="Last start">{at(schedule.lastStartedAt)}</CaseFact>
+          )}
+          {schedule.lastDoneAt && (
+            <CaseFact
+              label={
+                schedule.history?.basis === "scheduler"
+                  ? "Last successful trigger"
+                  : "Last recorded success"
+              }
+            >
+              {at(schedule.lastDoneAt)}
+            </CaseFact>
+          )}
+          {schedule.attempts !== null && (
+            <CaseFact label="Attempts">{schedule.attempts}</CaseFact>
+          )}
+          {schedule.lastError && (
+            <CaseFact label="Error">
+              <ShortcodeProse>{schedule.lastError}</ShortcodeProse>
+            </CaseFact>
+          )}
+        </dl>
+        <WorkScheduleHistory job={schedule} latestRunId={maintenance?.runId} />
+        <Link
+          to="/system/background"
+          search={{ view: "jobs" }}
+          className="w-fit text-sm text-link hover:underline"
+        >
+          Scheduled job controls
+        </Link>
+      </CaseSection>
+      {schedule.key === "daily-maintenance" && (
+        <CaseSection title="Maintenance">
+          <WorkMaintenanceReceipt receipt={maintenance} />
+        </CaseSection>
+      )}
+      {schedule.key === "purchase-discovery" && (
+        <CaseSection title="Duplicate detection">
+          <WorkDuplicateScan />
+        </CaseSection>
+      )}
+    </>
+  );
+}
+
+function RecordOutcomeSections({
+  entry,
+  record,
+  live,
+  sourceObservation,
+  priorityUnavailable,
+  recordReason,
+  onRetain,
+  onPriorityChange,
+}: {
+  entry: Extract<WorkEntry, { kind: "record" }>;
+  record: WorkReference | undefined;
+  live: readonly LiveWork[];
+  sourceObservation?: BackgroundOverview;
+  priorityUnavailable?: boolean;
+  recordReason?: string;
+  onRetain: () => void;
+  onPriorityChange?: (outcome: WorkOutcome, result: WorkPriorityOutput) => void;
+}) {
+  const isChrome = entry.resource.toLowerCase().includes("chrome");
+  const canStartPriority =
+    Boolean(entry.row.id) &&
+    entry.row.entity !== null &&
+    entry.row.executor !== "human" &&
+    supportsWorkPriority(entry.row.entity, entry.row.check);
+  const hasPriorityControl =
+    !priorityUnavailable && (canStartPriority || entry.row.priority);
+  const canReconcile = Boolean(
+    record && ["purchase", "vendor", "vendorAccount"].includes(record.entity),
+  );
+  return (
+    <>
+      <CaseSection title="Open step">
+        {entry.row.entity === "product" &&
+          entry.row.id &&
+          entry.row.family === "research" && (
+            <WorkProductActions id={entry.row.id} />
+          )}
+        <WorkRecordNext
+          row={entry.row}
+          reason={recordReason ?? entry.row.reason}
+          live={live}
+          observation={sourceObservation}
+        />
+      </CaseSection>
+      {entry.row.placeGroup && (
+        <WorkPlaceGroupSection group={entry.row.placeGroup} />
+      )}
+      {(hasPriorityControl || canReconcile || isChrome) && (
+        <CaseSection title="Outcome controls">
+          {hasPriorityControl && (
+            <WorkPriorityControls
+              row={entry.row}
+              onRetain={onRetain}
+              onPriorityChange={onPriorityChange}
+              allowNew={canStartPriority}
+            />
+          )}
+          {canReconcile && record && <RecordReconciliation record={record} />}
+          {isChrome && (
+            <Link
+              to="/system/background"
+              search={{ view: "retailers" }}
+              className="w-fit text-sm text-link hover:underline"
+            >
+              Chrome controls
+            </Link>
+          )}
+        </CaseSection>
+      )}
+      <WorkQuality row={entry.row} />
+    </>
+  );
+}
+
 export function WorkCasebook({
   entry,
   rank,
@@ -607,23 +774,6 @@ export function WorkCasebook({
         )
         .slice(0, 4)
     : [];
-  const schedule = entry.kind === "schedule" ? entry.job : null;
-  const maintenance = entry.kind === "schedule" ? entry.maintenance : null;
-  const isChrome = entry.resource.toLowerCase().includes("chrome");
-  const canStartPriority =
-    entry.kind === "record" &&
-    Boolean(entry.row.id) &&
-    entry.row.entity !== null &&
-    entry.row.executor !== "human" &&
-    supportsWorkPriority(entry.row.entity, entry.row.check);
-  const hasPriorityControl =
-    entry.kind === "record" &&
-    !priorityUnavailable &&
-    (canStartPriority || entry.row.priority);
-  const canReconcile =
-    entry.kind === "record" &&
-    record &&
-    ["purchase", "vendor", "vendorAccount"].includes(record.entity);
   return (
     <article
       aria-labelledby="work-casebook-heading"
@@ -640,47 +790,20 @@ export function WorkCasebook({
         <LiveWorkControls item={entry.item} />
       )}
       {entry.kind === "record" && (
-        <CaseSection title="Open step">
-          {entry.row.entity === "product" &&
-            entry.row.id &&
-            entry.row.family === "research" && (
-              <WorkProductActions id={entry.row.id} />
-            )}
-          <WorkRecordNext
-            row={entry.row}
-            reason={recordReason ?? entry.row.reason}
-            live={live}
-            observation={sourceObservation}
-          />
-        </CaseSection>
+        <RecordOutcomeSections
+          entry={entry}
+          record={record}
+          live={live}
+          sourceObservation={sourceObservation}
+          priorityUnavailable={priorityUnavailable}
+          recordReason={recordReason}
+          onRetain={onRetain}
+          onPriorityChange={onPriorityChange}
+        />
       )}
       {entry.kind === "decision" && (
         <WorkInlineDecision item={entry.question} />
       )}
-      {entry.kind === "record" &&
-        (hasPriorityControl || canReconcile || isChrome) && (
-          <CaseSection title="Outcome controls">
-            {hasPriorityControl && (
-              <WorkPriorityControls
-                row={entry.row}
-                onRetain={onRetain}
-                onPriorityChange={onPriorityChange}
-                allowNew={canStartPriority}
-              />
-            )}
-            {canReconcile && <RecordReconciliation record={record} />}
-            {isChrome && (
-              <Link
-                to="/system/background"
-                search={{ view: "retailers" }}
-                className="w-fit text-sm text-link hover:underline"
-              >
-                Chrome controls
-              </Link>
-            )}
-          </CaseSection>
-        )}
-      {entry.kind === "record" && <WorkQuality row={entry.row} />}
       {entry.kind === "goal" && (
         <GoalCase
           goal={entry.goal}
@@ -689,62 +812,11 @@ export function WorkCasebook({
             .slice(0, 4)}
         />
       )}
-      {schedule && (
-        <CaseSection title="Schedule & history">
-          <dl className="grid gap-2 text-sm">
-            <CaseFact label="Schedule">{schedule.schedule}</CaseFact>
-            {schedule.progress?.phase && (
-              <CaseFact label="Observed phase">
-                {schedulePhaseLabel(schedule)}
-              </CaseFact>
-            )}
-            {schedule.lastStartedAt && (
-              <CaseFact label="Last start">
-                {at(schedule.lastStartedAt)}
-              </CaseFact>
-            )}
-            {schedule.lastDoneAt && (
-              <CaseFact
-                label={
-                  schedule.history?.basis === "scheduler"
-                    ? "Last successful trigger"
-                    : "Last recorded success"
-                }
-              >
-                {at(schedule.lastDoneAt)}
-              </CaseFact>
-            )}
-            {schedule.attempts !== null && (
-              <CaseFact label="Attempts">{schedule.attempts}</CaseFact>
-            )}
-            {schedule.lastError && (
-              <CaseFact label="Error">
-                <ShortcodeProse>{schedule.lastError}</ShortcodeProse>
-              </CaseFact>
-            )}
-          </dl>
-          <WorkScheduleHistory
-            job={schedule}
-            latestRunId={maintenance?.runId}
-          />
-          <Link
-            to="/system/background"
-            search={{ view: "jobs" }}
-            className="w-fit text-sm text-link hover:underline"
-          >
-            Scheduled job controls
-          </Link>
-        </CaseSection>
-      )}
-      {schedule?.key === "daily-maintenance" && (
-        <CaseSection title="Maintenance">
-          <WorkMaintenanceReceipt receipt={maintenance} />
-        </CaseSection>
-      )}
-      {schedule?.key === "purchase-discovery" && (
-        <CaseSection title="Duplicate detection">
-          <WorkDuplicateScan />
-        </CaseSection>
+      {entry.kind === "schedule" && (
+        <ScheduleCaseSection
+          schedule={entry.job}
+          maintenance={entry.maintenance}
+        />
       )}
       {related.length > 0 && (
         <CaseSection title="Related work">

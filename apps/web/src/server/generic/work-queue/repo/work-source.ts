@@ -33,6 +33,8 @@ export interface WorkScope {
   };
   readonly memberPartyId?: string | null;
   readonly memberOnly?: boolean;
+  /** True when reading the cross-entity Work queue ledger (not single-record or cause reads). */
+  readonly ledger?: boolean;
   /** The wide Research list starts from published gaps, then rechecks live gates. */
   readonly researchPublishedOnly?: boolean;
   readonly visiblePurchase?: PurchaseVisibility;
@@ -101,6 +103,8 @@ export interface WorkSource {
   readonly family: WorkFamily;
   /** Optional maintenance is admitted only in the Problems view. */
   readonly onlyInProblems?: boolean;
+  /** Gaps with no actionable next step stay on the record and in causes, not the Work queue ledger. */
+  readonly omitFromLedger?: boolean;
   /** Every reason key this source can emit, with its filter label. */
   readonly reasons: readonly WorkReason[];
   /** Static when every row has one; `dynamic` when the select decides. */

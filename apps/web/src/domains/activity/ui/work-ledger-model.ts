@@ -99,7 +99,11 @@ function recordEntry(row: WorkLedgerRow, rank?: number): WorkEntry {
     rank,
     key: `record:${row.key}:${row.check}`,
     title: row.name,
-    step: check ? dataCheckLabel[check] : row.reason,
+    step: row.placeGroup
+      ? row.reason
+      : check
+        ? dataCheckLabel[check]
+        : row.reason,
     resource: row.resource,
     state: waiting ? "waiting" : member ? "decision" : "open",
     stateLabel: waiting ? "Waiting" : member ? "Member review" : "Open",
@@ -309,7 +313,14 @@ export function groupWork(entries: readonly WorkEntry[]) {
 export function matchesWork(entry: WorkEntry, search: WorkLedgerSearch) {
   if (search.state && entry.state !== search.state) return false;
   if (search.resource && entry.resource !== search.resource) return false;
-  if (search.entity && entry.record?.entity !== search.entity) return false;
+  if (search.entity) {
+    const matchesPlaceAudit =
+      search.entity === "inventory" &&
+      entry.kind === "record" &&
+      entry.row.check === "inventory_verified";
+    if (!matchesPlaceAudit && entry.record?.entity !== search.entity)
+      return false;
+  }
   if (search.knownGain && workGain(entry) === null) return false;
   if (!search.query || entry.kind === "record") return true;
   const query = search.query.toLowerCase();

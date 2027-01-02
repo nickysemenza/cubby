@@ -23,6 +23,7 @@ import { sql } from "drizzle-orm";
 import { groupBy, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
+import { loadUnverifiedStockByLocationShortcodes } from "~/domains/inventory/server/repo/work-sources";
 import { productResearchAcquisition } from "~/domains/product/server/repo/research-acquisition";
 import { PRODUCT_RESEARCH_CHECKS } from "~/domains/product/server/repo/unattended-product-research";
 import { hasHistoricalRepairTurn } from "~/domains/retailer-capture/server/repo/repair-retry";
@@ -56,7 +57,7 @@ import { workQueueComposition } from "./work-queue-composition";
 
 const pageSize = 24;
 const ledgerPosition = z.object({
-  tier: z.int().min(0).max(2),
+  tier: z.int().min(0).max(3),
   score: z.number(),
   key: z.string(),
 });
@@ -79,7 +80,9 @@ const comparePosition = (
 
 function resourceFor(
   item: Pick<WorkLedgerRow, "entity" | "family" | "executor">,
+  check?: string,
 ) {
+  if (check === dataCheck.enum.inventory_verified) return "Stock audit";
   if (item.entity === "shipment") return "Parcel evidence";
   if (item.entity === "purchase" && item.family === "research")
     return "Order evidence";
@@ -154,14 +157,21 @@ function presentCandidate(
       : null,
   ].filter((factor) => factor !== null);
   let rankReason = factors.join(" · ") || "No age or value recorded";
-  if (urgent)
+  const isStockVerification =
+    candidate.check === dataCheck.enum.inventory_verified;
+  if (isStockVerification) {
+    rankReason = boosted
+      ? "Verify stock in person · Low priority, grouped by place · Moved up"
+      : "Verify stock in person · Low priority, grouped by place";
+  } else if (urgent) {
     rankReason = [`Due ${daysAgo(waitingDays)}`, boosted ? "Moved up" : null]
       .filter(Boolean)
       .join(" · ");
-  if (waiting && !productResearch && !historicalRepair)
+  } else if (waiting && !productResearch && !historicalRepair) {
     rankReason = boosted
       ? "Waiting for evidence · Moved up"
       : "Waiting for evidence";
+  }
   return {
     ...item,
     // No source-internal key or id is needed to identify the outcome.
@@ -169,7 +179,7 @@ function presentCandidate(
     check: candidate.check,
     priority,
     rankReason,
-    resource: resourceFor(item),
+    resource: resourceFor(item, candidate.check),
     waitingDays: createdDay === null ? undefined : waitingDays,
     rank: { tier: candidate.tier, score: candidate.score },
     scoreAfter: null,
@@ -240,6 +250,35 @@ async function attachVisibleQuality(
       ).score;
     }
   });
+}
+
+async function attachPlaceGroups(
+  db: Database,
+  items: readonly WorkLedgerRow[],
+  partial: string[],
+) {
+  const locationRows = items.filter(
+    (row) =>
+      row.check === dataCheck.enum.inventory_verified &&
+      row.entity === "location" &&
+      row.id !== null,
+  );
+  if (locationRows.length === 0) return;
+  const groups = await readEnrichment(
+    partial,
+    "Unverified stock items by place did not load in time.",
+    () =>
+      loadUnverifiedStockByLocationShortcodes(
+        db,
+        locationRows.flatMap((row) => (row.id ? [row.id] : [])),
+      ),
+  );
+  if (!groups) return;
+  for (const row of locationRows) {
+    if (!row.id) continue;
+    const placeGroup = groups.get(row.id);
+    if (placeGroup) row.placeGroup = placeGroup;
+  }
 }
 
 export async function readWorkLedgerWith(
@@ -331,7 +370,10 @@ export async function readWorkLedgerWith(
       historicalTurnAvailable,
     ),
   );
-  await attachVisibleQuality(db, items, partial);
+  await Promise.all([
+    attachVisibleQuality(db, items, partial),
+    attachPlaceGroups(db, items, partial),
+  ]);
   const last = page.at(-1);
   const boundary =
     last && unique.length > pageSize

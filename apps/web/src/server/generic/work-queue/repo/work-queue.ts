@@ -1570,9 +1570,11 @@ async function readLedgerBatch(
     ),
     components AS (
       SELECT facts.*,
-        CASE WHEN executor = ${workExecutor.enum.external} THEN 2
+        CASE WHEN outcome_check = ${dataCheck.enum.inventory_verified} THEN 3
+             WHEN executor = ${workExecutor.enum.external} THEN 2
              WHEN historical_repair THEN 1 ELSE 0 END AS tier,
-        CASE WHEN executor = ${workExecutor.enum.external} THEN 0
+        CASE WHEN executor = ${workExecutor.enum.external}
+               OR outcome_check = ${dataCheck.enum.inventory_verified} THEN 0
              ELSE coalesce((${ledgerCheckWeights}::jsonb ->> (entity || ':' || outcome_check))::int, 0)
         END AS fixable_weight
       FROM facts
@@ -1669,10 +1671,12 @@ export async function readLedgerCandidatesWith(
     record,
     memberOnly: true,
     memberPartyId: read.memberPartyId,
+    ledger: !record,
   };
   const sources = composition.sources.filter(
     (source) =>
       !source.onlyInProblems &&
+      !source.omitFromLedger &&
       (source.entity !== null || source.mixedRecordSource) &&
       admits(source, {}, scope),
   );
