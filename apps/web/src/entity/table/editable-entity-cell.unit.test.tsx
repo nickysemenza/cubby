@@ -4,31 +4,25 @@ import {
   render as renderUi,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
-import type { SearchProviderProps } from "../picker/with-search-hook";
 import { EditableEntityCell } from "./editable-entity-cell";
+import {
+  clickDropdownItem,
+  createStaticSearchProvider,
+  openCombobox,
+} from "./picker-cell.fixtures";
 
 const PANTRY: ComboboxItem<string> = { id: "loc-1", name: "Pantry" };
 const FRIDGE: ComboboxItem<string> = { id: "loc-2", name: "Fridge" };
 const GARAGE: ComboboxItem<string> = { id: "loc-3", name: "Garage" };
 const STATIC_ITEMS: ComboboxItem<string>[] = [PANTRY, FRIDGE, GARAGE];
 
-/** Stub SearchProvider — bypasses the real query hooks and hands back a
- * static item list synchronously, as real=false loading state. */
-function StubSearchProvider({ children }: SearchProviderProps<string>) {
-  return children({
-    items: STATIC_ITEMS,
-    onSearchChange: vi.fn(),
-    isLoading: false,
-    onOpenChange: vi.fn(),
-  });
-}
+const StubSearchProvider = createStaticSearchProvider(STATIC_ITEMS);
 
 const renderValue = (v: ComboboxItem<string> | null) => (
   <span data-testid="display">{v?.name ?? "None"}</span>
@@ -36,23 +30,6 @@ const renderValue = (v: ComboboxItem<string> | null) => (
 
 const enterEditMode = () => {
   fireEvent.click(screen.getByRole("button"));
-};
-
-const openCombobox = () => {
-  // The editor auto-opens the dropdown on mount (autoFocus). Only click to open
-  // when it isn't already open — a click while open would toggle it shut.
-  if (!document.querySelector("[data-combobox-popup]")) {
-    fireEvent.click(screen.getByRole("combobox"));
-  }
-};
-
-/** Click a row inside the portaled dropdown. Scoped to the popup because the
- * display trigger stays mounted during editing (overlay model) and can match
- * the same accessible name. */
-const clickDropdownItem = (name: string) => {
-  const popup = document.querySelector("[data-combobox-popup]");
-  if (!(popup instanceof HTMLElement)) throw new Error("dropdown not open");
-  fireEvent.click(within(popup).getByRole("option", { name }));
 };
 
 // Record pickers read stored codes' records through React Query.

@@ -421,31 +421,44 @@ function parseGraphSpotlightQuery(
   }
 
   // Extract natural-language spend predicates first ("over $50", "under $20", "at least $100")
+  const amountPattern = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`;
   const nlSpendPatterns: Array<{
     regex: RegExp;
     operator: GraphSpotlightSpendPredicate["operator"];
   }> = [
     {
-      regex:
-        /\b(?:at\s+least|min(?:imum)?)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+      regex: new RegExp(
+        String.raw`\b(?:at\s+least|min(?:imum)?)\s*\$?\s*${amountPattern}`,
+        "gi",
+      ),
       operator: ">=",
     },
     {
-      regex:
-        /\b(?:at\s+most|max(?:imum)?)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+      regex: new RegExp(
+        String.raw`\b(?:at\s+most|max(?:imum)?)\s*\$?\s*${amountPattern}`,
+        "gi",
+      ),
       operator: "<=",
     },
     {
-      regex:
-        /\b(?:over|above|more\s+than|greater\s+than)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+      regex: new RegExp(
+        String.raw`\b(?:over|above|more\s+than|greater\s+than)\s*\$?\s*${amountPattern}`,
+        "gi",
+      ),
       operator: ">",
     },
     {
-      regex:
-        /\b(?:under|below|less\s+than)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+      regex: new RegExp(
+        String.raw`\b(?:under|below|less\s+than)\s*\$?\s*${amountPattern}`,
+        "gi",
+      ),
       operator: "<",
     },
   ];
+  const symbolicSpendPattern = new RegExp(
+    String.raw`(>=|<=|>|<)\s*\$?\s*${amountPattern}`,
+    "g",
+  );
 
   const remainder = raw
     .split(/("[^"]+")/g)
@@ -464,7 +477,7 @@ function parseGraphSpotlightQuery(
 
       // Extract symbolic spend predicates (>$100, >= 50, <$20, <=100)
       remainder = remainder.replace(
-        /(>=|<=|>|<)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/g,
+        symbolicSpendPattern,
         (
           _match,
           operator: GraphSpotlightSpendPredicate["operator"],

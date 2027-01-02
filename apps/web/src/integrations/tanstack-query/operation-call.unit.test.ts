@@ -52,9 +52,14 @@ describe("operation call", () => {
       parse: (result) => z.object({ items: z.array(z.string()) }).parse(result),
     });
 
-    await expect(
-      operation.forEntity("product").call({ entity: "product" }),
-    ).resolves.toEqual({ items: ["one"] });
+    const bound = operation.forEntity("product");
+    await expect(bound.call({ entity: "product" })).resolves.toEqual({
+      items: ["one"],
+    });
+    expect(bound.meta).toMatchObject({
+      operation: "entity.list",
+      entity: "product",
+    });
     expect(dispatch).toHaveBeenCalledWith(
       "entity.list",
       { entity: "product" },
@@ -84,7 +89,9 @@ describe("operation call", () => {
     });
 
     // oxlint-disable-next-line eslint/no-useless-call -- `call` is the operation's own method, not Function#call
-    await expect(operation.call(null)).rejects.toMatchObject({
+    const rejection = operation.call(null);
+    await expect(rejection).rejects.toBeInstanceOf(DetailError);
+    await expect(rejection).rejects.toMatchObject({
       name: "OperationError",
       requestId: "ray-operation-test",
     });

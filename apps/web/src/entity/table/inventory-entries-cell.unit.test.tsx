@@ -11,7 +11,6 @@ import {
   render as renderWithTestingLibrary,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import type { ReactElement } from "react";
 import {
@@ -28,7 +27,6 @@ import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import type { InventoryEntryBase } from "~/ui/data-ink/table/inventory-column-helpers";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
-import type { SearchProviderProps } from "../picker/with-search-hook";
 import { InventoryEntriesCell } from "./inventory-entries-cell";
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
@@ -51,6 +49,12 @@ function render(element: ReactElement) {
   return renderWithTestingLibrary(element, { wrapper: harness.wrapper });
 }
 
+import {
+  clickDropdownItem,
+  createStaticSearchProvider,
+  openCombobox,
+} from "./picker-cell.fixtures";
+
 const PANTRY: ComboboxItem<LocationShortcode> = {
   id: testShortcode("location", "loc-1"),
   name: "Pantry (shelf)",
@@ -61,18 +65,7 @@ const FRIDGE: ComboboxItem<LocationShortcode> = {
 };
 const STATIC_ITEMS: ComboboxItem<LocationShortcode>[] = [PANTRY, FRIDGE];
 
-/** Stub SearchProvider — bypasses the real query hooks and hands back a
- * static item list synchronously, matching editable-entity-cell.unit.test.tsx. */
-function StubSearchProvider({
-  children,
-}: SearchProviderProps<LocationShortcode>) {
-  return children({
-    items: STATIC_ITEMS,
-    onSearchChange: vi.fn(),
-    isLoading: false,
-    onOpenChange: vi.fn(),
-  });
-}
+const StubSearchProvider = createStaticSearchProvider(STATIC_ITEMS);
 
 interface TestEntry extends InventoryEntryBase {
   id: InventoryShortcode;
@@ -93,23 +86,6 @@ const getRelatedEntity = (entry: TestEntry) => entry.location;
 
 const openEditor = () => {
   fireEvent.click(screen.getByRole("button", { name: "Edit location" }));
-};
-
-const openCombobox = () => {
-  // The editor auto-opens the dropdown on mount (autoFocus). Only click to open
-  // when it isn't already open — a click while open would toggle it shut.
-  if (!document.querySelector("[data-combobox-popup]")) {
-    fireEvent.click(screen.getByRole("combobox"));
-  }
-};
-
-/** Click a row inside the portaled dropdown, scoped to the popup because the
- * display trigger stays mounted during editing (overlay model). Mirrors
- * editable-entity-cell.unit.test.tsx's clickDropdownItem helper. */
-const clickDropdownItem = (name: string) => {
-  const popup = document.querySelector("[data-combobox-popup]");
-  if (!(popup instanceof HTMLElement)) throw new Error("dropdown not open");
-  fireEvent.click(within(popup).getByRole("option", { name }));
 };
 
 describe("InventoryEntriesCell", () => {

@@ -129,25 +129,50 @@ function InventoryEntriesCellBody<
     throw new Error(`Unexpected ${entity} inventory relation`);
   };
 
-  const renderEntry = (entry: TEntry) => {
-    const related = getRelatedEntity(entry);
-    if (!related) return null;
-    if (dense)
+  const renderEntryLayout = (
+    entry: TEntry,
+    locationNode: ReactNode,
+    opts?: { key?: string; includeHiddenDenseAmount?: boolean },
+  ) => {
+    if (dense) {
       return (
-        <span key={entry.id} className="flex min-w-0">
-          {renderRelatedEntity(related, amountLabel(entry))}
+        <span
+          key={opts?.key}
+          className={
+            opts?.includeHiddenDenseAmount
+              ? "inline-flex min-w-0 items-center gap-1"
+              : "flex min-w-0"
+          }
+        >
+          {locationNode}
+          {opts?.includeHiddenDenseAmount ? (
+            <FieldRecordValue record={entry} field="amount">
+              {null}
+            </FieldRecordValue>
+          ) : null}
         </span>
       );
+    }
     return (
-      <span key={entry.id} className="inline-flex items-center gap-1">
+      <span key={opts?.key} className="inline-flex items-center gap-1">
         <span className="text-muted-foreground">
           <FieldRecordValue record={entry} field="amount">
             {amountLabel(entry) || <NoneValue />}
           </FieldRecordValue>
         </span>
         <span className="text-muted-foreground/50">@</span>
-        {renderRelatedEntity(related)}
+        {locationNode}
       </span>
+    );
+  };
+
+  const renderEntry = (entry: TEntry) => {
+    const related = getRelatedEntity(entry);
+    if (!related) return null;
+    return renderEntryLayout(
+      entry,
+      renderRelatedEntity(related, dense ? amountLabel(entry) : undefined),
+      { key: entry.id },
     );
   };
 
@@ -208,52 +233,38 @@ function InventoryEntriesCellBody<
             // {id,name} known from a paste) renders as plain text until the
             // invalidated query restores the location summary.
             const linkData = related && v.id === related.id ? related : null;
-            if (dense && linkData)
-              return (
-                <span className="inline-flex min-w-0 items-center gap-1">
-                  <EntityRefLink
-                    displayImage={
-                      displayImages[
-                        entityDisplayImageKey({
-                          entityKind: "location",
-                          entityId: linkData.id,
-                        })
-                      ] ?? null
-                    }
-                    entity="location"
-                    data={linkData}
-                    context={amountLabel(entry) || undefined}
-                  />
-                  <FieldRecordValue record={entry} field="amount">
-                    {null}
-                  </FieldRecordValue>
-                </span>
+            const renderLocationLink = (
+              data: NonNullable<typeof related>,
+              context?: string,
+            ) => (
+              <EntityRefLink
+                displayImage={
+                  displayImages[
+                    entityDisplayImageKey({
+                      entityKind: "location",
+                      entityId: data.id,
+                    })
+                  ] ?? null
+                }
+                entity="location"
+                data={data}
+                context={context}
+              />
+            );
+            if (dense && linkData) {
+              return renderEntryLayout(
+                entry,
+                renderLocationLink(linkData, amountLabel(entry) || undefined),
+                { includeHiddenDenseAmount: true },
               );
-            return (
-              <span className="inline-flex items-center gap-1">
-                <span className="text-muted-foreground">
-                  <FieldRecordValue record={entry} field="amount">
-                    {amountLabel(entry) || <NoneValue />}
-                  </FieldRecordValue>
-                </span>
-                <span className="text-muted-foreground/50">@</span>
-                {linkData ? (
-                  <EntityRefLink
-                    displayImage={
-                      displayImages[
-                        entityDisplayImageKey({
-                          entityKind: "location",
-                          entityId: linkData.id,
-                        })
-                      ] ?? null
-                    }
-                    entity="location"
-                    data={linkData}
-                  />
-                ) : (
-                  <span className="truncate">{v.name}</span>
-                )}
-              </span>
+            }
+            return renderEntryLayout(
+              entry,
+              linkData ? (
+                renderLocationLink(linkData)
+              ) : (
+                <span className="truncate">{v.name}</span>
+              ),
             );
           }}
         />

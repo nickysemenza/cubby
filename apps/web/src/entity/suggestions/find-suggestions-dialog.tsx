@@ -49,14 +49,11 @@ const DECISION_ENTITY_OPTIONS = suggestionEntities.map((entity) => ({
   label: entityRoster[entity].singular,
 }));
 
-const FAMILY_ROWS = [
-  {
-    family: "field",
-    label: SWEEP_FAMILY_LABEL.field,
-    hint: "categories and other decision fields",
-  },
-] as const;
-type Family = (typeof FAMILY_ROWS)[number]["family"];
+const FIELD_FAMILY_ROW = {
+  family: "field",
+  label: SWEEP_FAMILY_LABEL.field,
+  hint: "categories and other decision fields",
+} as const;
 
 const FAMILY_NOUN = {
   field: "record",
@@ -170,21 +167,11 @@ export function FindSuggestionsDialog({
   onStarted: (runId: string) => void;
 }) {
   const queryClient = useQueryClient();
-  const [families, setFamilies] = useState<ReadonlySet<Family>>(
-    () => new Set(FAMILY_ROWS.map((row) => row.family)),
-  );
+  const [fieldEnabled, setFieldEnabled] = useState(true);
   const [fieldEntity, setFieldEntity] = useState<string | null>(
     preset?.field?.entity ?? null,
   );
   const [fields, setFields] = useState<string[]>([]);
-
-  const toggle = (family: Family, checked: boolean) =>
-    setFamilies((previous) => {
-      const next = new Set(previous);
-      if (checked) next.add(family);
-      else next.delete(family);
-      return next;
-    });
   const selectedEntity = z.enum(shortcodeEntities).safeParse(fieldEntity).data;
   const metadataQueries = useMemo(
     () => (selectedEntity ? [entityMetadataQueryOptions(selectedEntity)] : []),
@@ -210,37 +197,31 @@ export function FindSuggestionsDialog({
       ) ?? [],
     [metadataSlice],
   );
-  const fieldsReady =
-    !families.has("field") || !selectedEntity || metadata.isSuccess;
+  const fieldsReady = !fieldEnabled || !selectedEntity || metadata.isSuccess;
   const input: SweepStartInput | null =
-    families.size && fieldsReady
+    fieldEnabled && fieldsReady
       ? {
-          families: FAMILY_ROWS.flatMap(
-            ({ family }): SweepStartInput["families"] => {
-              if (!families.has(family)) return [];
-              return [
-                {
-                  family,
-                  ...(fieldEntity
-                    ? {
-                        targets: [
-                          {
-                            entity: fieldEntity,
-                            fields: fields.length
-                              ? fields
-                              : entityFields.map((field) => field.value),
-                            filters:
-                              fieldEntity === preset?.field?.entity
-                                ? (preset.field.filters ?? {})
-                                : {},
-                          },
-                        ],
-                      }
-                    : {}),
-                },
-              ];
+          families: [
+            {
+              family: "field",
+              ...(fieldEntity
+                ? {
+                    targets: [
+                      {
+                        entity: fieldEntity,
+                        fields: fields.length
+                          ? fields
+                          : entityFields.map((field) => field.value),
+                        filters:
+                          fieldEntity === preset?.field?.entity
+                            ? (preset.field.filters ?? {})
+                            : {},
+                      },
+                    ],
+                  }
+                : {}),
             },
-          ),
+          ],
         }
       : null;
   const estimateOptions =
@@ -287,9 +268,9 @@ export function FindSuggestionsDialog({
       >
         <div>
           <FamilyRow
-            {...FAMILY_ROWS[0]}
-            checked={families.has("field")}
-            onChecked={(checked) => toggle("field", checked)}
+            {...FIELD_FAMILY_ROW}
+            checked={fieldEnabled}
+            onChecked={setFieldEnabled}
           >
             <Picker
               mode="choose"
@@ -338,7 +319,7 @@ export function FindSuggestionsDialog({
           </p>
           {estimate.error ? (
             <InlineLoadFailure error={estimate.error} title="Sweep estimate" />
-          ) : families.size === 0 ? (
+          ) : !fieldEnabled ? (
             <p className="text-muted-foreground">Choose at least one family.</p>
           ) : !fieldsReady ? (
             <p className="text-muted-foreground">

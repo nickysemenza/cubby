@@ -1143,7 +1143,7 @@ export function useEntityList<
               if (values === null) return previous;
               return [
                 ...previous.filter(({ id }) => id !== field.spec.columnId),
-                ...(values?.length
+                ...(values.length
                   ? [{ id: field.spec.columnId, value: values }]
                   : []),
               ];
@@ -1551,7 +1551,7 @@ export function useEntityList<
     serverTotals,
     closedGroupUnselectedCount,
     filterFields,
-    grouping: tableGrouping || undefined,
+    grouping: tableGrouping,
     sortFields,
   });
 

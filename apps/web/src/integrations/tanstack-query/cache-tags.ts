@@ -277,7 +277,7 @@ export const ripple = {
    * Ingredient↔Product link where the product also names an explicit USDA
    * food (`fdc_id`) — the usda-food detail query embeds its own
    * `linkedProducts` roster, so it goes stale alongside the ingredient and
-   * product ends. Used by `operation-overrides.ts`'s dynamic product
+   * product ends. Used by `productWriteTags`'s dynamic product
    * widening, not by a static per-entity write.
    */
   ingredientProductUsdaFood: rippleTags(ingredientAll, productBase, [
@@ -398,9 +398,7 @@ export const ripple = {
   /**
    * A vendor MERGE re-parents purchases (and folds any sharing an order id
    * with the keeper), which re-parents their expenses in turn — so it ripples
-   * like a purchase write, not a vendor write. Both legacy call sites
-   * (`vendor-detail`, the Problems duplicate-vendor card) named
-   * `invalidatesFor("purchase")` for exactly that reason.
+   * like a purchase write, not a vendor write.
    */
   vendorMerge: purchaseRipple,
   /** Fetching a logo writes the vendor's image, which the search index and the

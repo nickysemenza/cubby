@@ -177,6 +177,29 @@ function minimapNodeColor(node: GraphCanvasFlowNode): string {
   return "var(--muted-foreground)";
 }
 
+export function useLayoutAnimationTimer() {
+  const [animating, setAnimating] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerAnimation = useCallback(() => {
+    setAnimating(true);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setAnimating(false);
+      timerRef.current = null;
+    }, 280);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  return { animating, triggerAnimation };
+}
+
 export function GraphMapCanvas({
   nodes,
   root,
@@ -279,7 +302,7 @@ export function GraphMapCanvas({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   );
-  const [animating, setAnimating] = useState(false);
+  const { animating, triggerAnimation } = useLayoutAnimationTimer();
   const [ready, setReady] = useState(
     () => Object.keys(camera.positions).length > 0,
   );
@@ -319,7 +342,6 @@ export function GraphMapCanvas({
   const needsInitialCenter = useRef(Object.keys(camera.positions).length === 0);
   const layoutDeferredForDrag = useRef(false);
   const dragStartSnapshotRef = useRef<PositionSnapshot | null>(null);
-  const animationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const pushHistory = useCallback((snapshot: PositionSnapshot) => {
     setHistoryState((old) => ({
@@ -327,24 +349,6 @@ export function GraphMapCanvas({
       future: [],
     }));
   }, []);
-
-  const triggerAnimation = useCallback(() => {
-    setAnimating(true);
-    if (animationTimerRef.current !== null)
-      clearTimeout(animationTimerRef.current);
-    animationTimerRef.current = setTimeout(() => {
-      setAnimating(false);
-      animationTimerRef.current = null;
-    }, 280);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (animationTimerRef.current !== null)
-        clearTimeout(animationTimerRef.current);
-    },
-    [],
-  );
 
   // Pre-load entity metadata ONCE per unique entityKind instead of Suspense per node.
   const uniqueEntityKinds = useMemo(

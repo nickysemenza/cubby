@@ -153,10 +153,7 @@ interface ImageRow {
  * manuals, which share the images relation.
  *
  * Name it explicitly at a `createImageColumn` call site; that mention is the
- * assertion that this row really has `images`. It used to be the factory's
- * default, reached through an `as unknown as ImageRow` cast, so an entity with
- * no images field (ingredient) compiled fine and rendered the placeholder icon
- * on every row forever with nothing to catch it.
+ * assertion that this row really has `images`.
  */
 export const rowImages = <T extends ImageRow>(row: T) =>
   row.images.filter(

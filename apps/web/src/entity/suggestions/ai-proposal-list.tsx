@@ -25,13 +25,6 @@ export interface AiProposalRow {
  * Many proposals at once: one row each, accept or reject per row, accept or
  * reject the lot.
  *
- * The flow this is for is a phone in a garage, a photo of a shelf, and eight
- * things the model saw. Before this, inventory detection offered only per-item
- * Approve — eight taps and eight round trips to say "yes, all of that" — and
- * the USDA tray offered only the opposite, a bulk create with no way to accept
- * one row. Each list also spelled its own reasoning differently; the tray put
- * it in a `title` tooltip, which is invisible on the device the flow is for.
- *
  * ## Optimistic removal
  *
  * A settled row leaves immediately and comes back if the write fails, because
@@ -220,19 +213,17 @@ export function AiProposalList({
               )}
             </Stack>
             <Row gap="sm" wrap className="shrink-0">
-              {onAccept && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 max-sm:min-h-12"
-                  disabled={pending}
-                  onClick={() => void settle(row.id, onAccept)}
-                >
-                  <CheckIcon className="size-4" />
-                  {acceptLabel}
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 max-sm:min-h-12"
+                disabled={pending}
+                onClick={() => void settle(row.id, onAccept)}
+              >
+                <CheckIcon className="size-4" />
+                {acceptLabel}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"

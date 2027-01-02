@@ -189,14 +189,12 @@ export function QualityCalculation({
             : 3);
   const ordered = checks.toSorted((a, b) => rank(a) - rank(b));
   const assessed = ordered.filter((check) => check.weight > 0);
-  const essentialGaps = assessed.filter(
-    (check) =>
-      check.state === "gap" &&
-      (check.tier === "essential" ||
-        check.weight === 3 ||
-        (dataCheck.safeParse(check.check).success &&
-          dataCheckEssential[dataCheck.parse(check.check)])),
-  );
+  const essentialGaps = assessed.filter((check) => {
+    if (check.state !== "gap") return false;
+    if (check.tier === "essential" || check.weight === 3) return true;
+    const parsedCheck = dataCheck.safeParse(check.check);
+    return parsedCheck.success && dataCheckEssential[parsedCheck.data];
+  });
   const defects = ordered.filter((check) => check.weight === 0);
   const openDefects = defects.filter((check) => check.state === "gap");
   const visible = assessed.filter(

@@ -321,8 +321,7 @@ export function useCellEditState<T>(baseline?: T, autoOpen = false) {
  * The one commit body shared by every inline editor (input / select / date /
  * amount / entity / tags). Owns the mid-save lifecycle: an `isPending` flag for
  * disabling the widget, a `pendingRef` re-entrancy guard so a fast second commit
- * can't fire a concurrent `onSave` (previously only the entity editor had this —
- * generalizing it closes the same double-fire hazard everywhere), the
+ * can't fire a concurrent `onSave`, the
  * unchanged→cancel short-circuit, and inline error feedback that leaves the
  * editor open for a retry.
  *

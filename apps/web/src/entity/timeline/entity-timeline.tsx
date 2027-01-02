@@ -264,6 +264,50 @@ function TimelineDateControls({
  * cohort line, in one 40px row under the 44px workbench band. It draws before
  * the first read resolves so the window can be set while loading.
  */
+function TimelineModePicker({
+  value,
+  onChange,
+}: {
+  value: EntityTimelineControls["mode"];
+  onChange: (patch: EntityTimelineControls) => void;
+}) {
+  return (
+    <Picker
+      mode="segmented"
+      label="Timeline mode"
+      options={MODE_OPTIONS}
+      value={value}
+      iconOnlyOnPhone
+      onValueChange={(next) => {
+        const choice = MODE_OPTIONS.find((option) => option.value === next);
+        if (choice) onChange({ mode: choice.value });
+      }}
+    />
+  );
+}
+
+function TimelineOrderPicker({
+  value,
+  onChange,
+}: {
+  value: EntityTimelineControls["order"];
+  onChange: (patch: EntityTimelineControls) => void;
+}) {
+  return (
+    <Picker
+      mode="segmented"
+      label="Timeline order"
+      options={ORDER_OPTIONS}
+      value={value}
+      iconOnlyOnPhone
+      onValueChange={(next) => {
+        const choice = ORDER_OPTIONS.find((option) => option.value === next);
+        if (choice) onChange({ order: choice.value });
+      }}
+    />
+  );
+}
+
 function ControlsBand({
   state,
   hasRows,
@@ -281,21 +325,7 @@ function ControlsBand({
       aria-label="Timeline controls"
       className="flex h-10 [scrollbar-width:none] items-center gap-3 overflow-x-auto border-b border-border bg-card px-3 md:px-4 [&::-webkit-scrollbar]:hidden"
     >
-      {hasRows && (
-        <Picker
-          mode="segmented"
-          label="Timeline mode"
-          options={MODE_OPTIONS}
-          value={state.mode}
-          iconOnlyOnPhone
-          onValueChange={(value) => {
-            const choice = MODE_OPTIONS.find(
-              (option) => option.value === value,
-            );
-            if (choice) onChange({ mode: choice.value });
-          }}
-        />
-      )}
+      {hasRows && <TimelineModePicker value={state.mode} onChange={onChange} />}
       <TimelineDateControls
         from={state.from}
         to={state.to}
@@ -303,17 +333,7 @@ function ControlsBand({
         labelClassName="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
         inputClassName="w-36"
       />
-      <Picker
-        mode="segmented"
-        label="Timeline order"
-        options={ORDER_OPTIONS}
-        value={state.order}
-        iconOnlyOnPhone
-        onValueChange={(value) => {
-          const choice = ORDER_OPTIONS.find((option) => option.value === value);
-          if (choice) onChange({ order: choice.value });
-        }}
-      />
+      <TimelineOrderPicker value={state.order} onChange={onChange} />
       {cohort && (
         <span className="ml-auto shrink-0 rounded-full bg-fill-2 px-2 py-0.5 font-mono text-2xs text-slate tabular-nums">
           {cohort}
@@ -357,34 +377,8 @@ function Controls({
           />
         </Row>
         <Row align="center" wrap gap="xs">
-          <Picker
-            mode="segmented"
-            label="Timeline order"
-            options={ORDER_OPTIONS}
-            value={order}
-            iconOnlyOnPhone
-            onValueChange={(value) => {
-              const choice = ORDER_OPTIONS.find(
-                (option) => option.value === value,
-              );
-              if (choice) onChange({ order: choice.value });
-            }}
-          />
-          {hasRows && (
-            <Picker
-              mode="segmented"
-              label="Timeline mode"
-              options={MODE_OPTIONS}
-              value={mode}
-              iconOnlyOnPhone
-              onValueChange={(value) => {
-                const choice = MODE_OPTIONS.find(
-                  (option) => option.value === value,
-                );
-                if (choice) onChange({ mode: choice.value });
-              }}
-            />
-          )}
+          <TimelineOrderPicker value={order} onChange={onChange} />
+          {hasRows && <TimelineModePicker value={mode} onChange={onChange} />}
         </Row>
       </Row>
     </Panel>

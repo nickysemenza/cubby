@@ -478,7 +478,7 @@ function stackLayeredColumns(
 
 /**
  * Sugiyama-style left-to-right layered hierarchical layout:
- * - Assigns ranks via BFS distance + DAG longest-path refinement.
+ * - Assigns ranks via BFS distance.
  * - Runs 3 forward/backward passes of barycenter crossing minimization.
  * - Stacks nodes vertically per column with variable sizes and generous gutters.
  * - Respects pinned positions and resolves collisions deterministically.

@@ -13,7 +13,6 @@ import {
 } from "~/lib/shell-badge-snapshot";
 
 import {
-  EMPTY_INVALIDATION_TAG_SET,
   combineRippleTags,
   entityRipple,
   type InvalidationTagSet,
@@ -25,16 +24,12 @@ import {
   reconcileLoadedWorkLedger,
 } from "./work-ledger-cache";
 
-const tagMatches = (
+export const tagMatches = (
   candidate: OperationCacheTag,
   invalidation: OperationCacheTag,
 ) =>
   invalidation.length <= candidate.length &&
   invalidation.every((part, index) => candidate[index] === part);
-
-export const resolveInvalidationTags = (
-  invalidates: InvalidationTagSet | undefined,
-): InvalidationTagSet => invalidates ?? EMPTY_INVALIDATION_TAG_SET;
 
 /**
  * The one predicate every tag-driven cache operation shares: a query matches

@@ -74,11 +74,9 @@ export function ExplanationEntityLink({
 
 export function ReadableExplanationValue({
   value,
-  depth = 0,
   property,
 }: {
   value: ExplanationValue;
-  depth?: number;
   property?: string;
 }) {
   if (value === null) return <NoneValue />;
@@ -150,14 +148,14 @@ export function ReadableExplanationValue({
           occurrences.set(contentKey, occurrence + 1);
           return (
             <li key={`${contentKey}:${occurrence}`} className="list-disc">
-              <ReadableExplanationValue value={item} depth={depth + 1} />
+              <ReadableExplanationValue value={item} />
             </li>
           );
         })}
       </ul>
     );
   }
-  return <ReadableExplanationRecord value={value} depth={depth} />;
+  return <ReadableExplanationRecord value={value} />;
 }
 
 export function humanizeExplanationToken(value: string): string {
@@ -255,13 +253,7 @@ const typedEntityRefRecordSchema = z.object({
   name: z.string().nullable().optional(),
 });
 
-function ReadableExplanationRecord({
-  value,
-  depth,
-}: {
-  value: ExplanationValue;
-  depth: number;
-}) {
+function ReadableExplanationRecord({ value }: { value: ExplanationValue }) {
   const record = explanationRecord.safeParse(value);
   if (!record.success) return <span>Unavailable</span>;
 
@@ -284,7 +276,7 @@ function ReadableExplanationRecord({
           name={typedRef.data.name ?? null}
         />
         {Object.keys(rest).length > 0 ? (
-          <ReadableExplanationValue value={rest} depth={depth + 1} />
+          <ReadableExplanationValue value={rest} />
         ) : null}
       </div>
     );
@@ -348,7 +340,7 @@ function ReadableExplanationRecord({
           name={recordName.success ? recordName.data : null}
         />
         {Object.keys(facts).length > 0 ? (
-          <ReadableExplanationValue value={facts} depth={depth} />
+          <ReadableExplanationValue value={facts} />
         ) : null}
       </div>
     );
@@ -374,11 +366,7 @@ function ReadableExplanationRecord({
                 {explanationFactLabel(key) ?? humanizeExplanationToken(key)}
               </dt>
               <dd className="min-w-0 [overflow-wrap:anywhere]">
-                <ReadableExplanationValue
-                  value={item}
-                  depth={depth + 1}
-                  property={key}
-                />
+                <ReadableExplanationValue value={item} property={key} />
               </dd>
             </div>
           );

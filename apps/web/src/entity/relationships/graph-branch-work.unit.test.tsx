@@ -1,6 +1,4 @@
-import type { EntityRef } from "@cubby/schemas/entity";
 import type { EntityGraphExploreOutput } from "@cubby/schemas/entity-graph";
-import { testShortcode } from "@cubby/schemas/testing";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 
@@ -8,52 +6,9 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { graphRefKey } from "./entity-graph-state";
+import { fixture, member, root } from "./graph-explorer.fixtures";
 import { useGraphExplorer } from "./use-graph-explorer";
 
-const root: EntityRef = { entityKind: "vendor", entityId: "VEN-2345" };
-const member = (index: number): EntityRef => ({
-  entityKind: "purchase",
-  entityId: testShortcode("purchase", `graph-member-${index}`),
-});
-function fixture(
-  start: EntityRef,
-  members: EntityRef[],
-  total = members.length,
-  nextOffset: number | null = null,
-): EntityGraphExploreOutput {
-  const edges = members.map((ref) => ({
-    id: `${graphRefKey(start)}>${graphRefKey(ref)}`,
-    source: start,
-    target: ref,
-    label: "Connected records",
-    relationshipKey: "members",
-    sourceKey: "fixture.members",
-    provenance: [],
-  }));
-  return {
-    nodes: [start, ...members].map((ref) => ({
-      ...ref,
-      label: `Fixture ${ref.entityId}`,
-      metadata: {},
-    })),
-    edges,
-    branches: [
-      {
-        root: start,
-        relationshipKey: "members",
-        label: "Connected records",
-        target: "purchase",
-        items: members,
-        totalCount: total,
-        nextOffset,
-        edgeIds: edges.map((edge) => edge.id),
-      },
-    ],
-    paths: [],
-    truncated: nextOffset !== null,
-    completion: { status: "depth-limit", requestedDepth: 1, reachedDepth: 1 },
-  };
-}
 let harness: ReturnType<typeof createBrowserTestHarness>;
 beforeEach(() => {
   harness = createBrowserTestHarness();

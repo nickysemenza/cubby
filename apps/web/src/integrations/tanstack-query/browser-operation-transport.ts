@@ -135,7 +135,7 @@ function protocolFailure<TCause>(
           statusText: response.statusText,
           contentType: response.headers.get("content-type") ?? undefined,
           url: response.url || browserOperationPath(operation),
-          body: body === undefined ? undefined : body,
+          body,
           elapsedMs: performance.now() - started,
         },
       } satisfies ErrorDiagnostics,

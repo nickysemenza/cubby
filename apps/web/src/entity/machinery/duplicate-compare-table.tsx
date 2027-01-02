@@ -339,7 +339,7 @@ function CompareGridBody({
         )}
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {showFilter && filterMode === "diff" ? (
-            <span className="min-w-0 truncate">
+            <span className="min-w-0 truncate md:hidden">
               Matching: {sameRows.map((row) => row.label).join(", ")}
             </span>
           ) : null}

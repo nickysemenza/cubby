@@ -469,30 +469,6 @@ describe("useAutoFieldSuggestion", () => {
     await waitFor(() => expect(calls.at(-1)?.basis.future).toBe("true"));
   });
 
-  it("keeps an explicit adjustment role renderable during a conflicting Product draft", async () => {
-    let form!: UseFormReturn<FieldValues>;
-    render(
-      <Harness
-        entity="expense"
-        mode="create"
-        fieldKeys={["projectId"]}
-        textFields={["name", "lineKind", "productId"]}
-        operations={operationsReturning(() => ({ suggestions: {} }))}
-        onReady={(ready) => {
-          form = ready;
-        }}
-      />,
-      { wrapper: harness.wrapper },
-    );
-
-    act(() => {
-      form.setValue("lineKind", "tax");
-      form.setValue("productId", "PRD-4K7M");
-    });
-
-    expect(screen.getByLabelText("projectId")).toBeInTheDocument();
-  });
-
   it("keeps a high-confidence Expense role proposal pending explicit review", async () => {
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning(() => ({

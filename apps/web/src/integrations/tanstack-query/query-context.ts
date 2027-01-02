@@ -19,7 +19,6 @@ import { claimLocalWrite } from "./mutation-origin";
 import {
   cancelQueriesByTags,
   invalidateOperationTags,
-  resolveInvalidationTags,
 } from "./operation-cache";
 import { installOperationRecorder } from "./operation-recorder";
 import {
@@ -55,34 +54,25 @@ interface RootMutationSuccessRuntime {
   }): void | Promise<void>;
 }
 
-let operationCatalogPromise: Promise<
-  typeof import("./operation-catalog")
-> | null = null;
-let receiptReconciliationPromise: Promise<
-  typeof import("./receipt-reconciliation")
-> | null = null;
-
-function loadOperationCatalog() {
-  if (!operationCatalogPromise) {
-    operationCatalogPromise = import("./operation-catalog").catch((error) => {
-      operationCatalogPromise = null;
-      throw error;
-    });
-  }
-  return operationCatalogPromise;
-}
-
-function loadReceiptReconciliation() {
-  if (!receiptReconciliationPromise) {
-    receiptReconciliationPromise = import("./receipt-reconciliation").catch(
-      (error) => {
-        receiptReconciliationPromise = null;
+function createRetryableLoader<T>(load: () => Promise<T>): () => Promise<T> {
+  let promise: Promise<T> | null = null;
+  return () => {
+    if (!promise) {
+      promise = load().catch((error) => {
+        promise = null;
         throw error;
-      },
-    );
-  }
-  return receiptReconciliationPromise;
+      });
+    }
+    return promise;
+  };
 }
+
+const loadOperationCatalog = createRetryableLoader(
+  () => import("./operation-catalog"),
+);
+const loadReceiptReconciliation = createRetryableLoader(
+  () => import("./receipt-reconciliation"),
+);
 
 /** The tags an operation declares when its mutation meta cannot name them. */
 export const registeredInvalidations: RootMutationSuccessRuntime["registeredInvalidations"] =
@@ -222,7 +212,8 @@ export function getContext(
         const finish = claimLocalWrite(data);
         let completedInvalidations: InvalidationTagSet | null = null;
         try {
-          const declared = resolveInvalidationTags(mutation.meta?.invalidates);
+          const declared =
+            mutation.meta?.invalidates ?? EMPTY_INVALIDATION_TAG_SET;
           const invalidations =
             declared.length > 0
               ? declared
