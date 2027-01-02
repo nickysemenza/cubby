@@ -148,15 +148,6 @@ export async function runQualityPeers(
       SELECT e.id FROM "Entity" e
       WHERE e."mergedIntoId" = ANY(${uuidArrayParam(prevLocatorVendorIds)})
     ),
-    written_locator_vendors AS MATERIALIZED (
-      SELECT wl."vendorId" AS id FROM written_locators wl
-      UNION
-      SELECT e."mergedIntoId" FROM "Entity" e
-      WHERE e.id IN (SELECT "vendorId" FROM written_locators) AND e."mergedIntoId" IS NOT NULL
-      UNION
-      SELECT e.id FROM "Entity" e
-      WHERE e."mergedIntoId" IN (SELECT "vendorId" FROM written_locators)
-    ),
     written_decisions AS MATERIALIZED (
       SELECT d.subject, d.slot, d.field, d.value
       FROM "Decision" d
@@ -427,7 +418,13 @@ export async function runQualityPeers(
               AND (rr."ledgerPartyId" IS NULL OR rr."ledgerPartyId" = wl."ledgerPartyId")
               AND (
                 dcs.value#>>'{undo,vendorId}' IS NULL
-                OR dcs.value#>>'{undo,vendorId}' IN (SELECT id::text FROM written_locator_vendors)
+                OR dcs.value#>>'{undo,vendorId}' = wl."vendorId"::text
+                OR EXISTS (
+                  SELECT 1
+                  FROM "Entity" ev
+                  WHERE (ev.id = wl."vendorId" AND ev."mergedIntoId"::text = dcs.value#>>'{undo,vendorId}')
+                     OR (ev."mergedIntoId" = wl."vendorId" AND ev.id::text = dcs.value#>>'{undo,vendorId}')
+                )
               )
           )
           OR (
