@@ -14,6 +14,7 @@ import {
 import { ListCreationContext } from "~/entity/entity-list/list-creation";
 import {
   ListDisplaySections,
+  ListGroupButton,
   ListViewSwitcher,
 } from "~/entity/entity-list/list-display-sections";
 import {
@@ -99,9 +100,12 @@ function ListWorkbenchMenus({ entity }: { entity: BrowserRoutedEntity }) {
       listGroupingFor(queryClient, entity, search),
     ) !== undefined;
   return (
-    <DisplayMenu customized={groupingCustomized}>
-      <ListDisplaySections entity={entity} />
-    </DisplayMenu>
+    <div className="flex items-center gap-1.5">
+      <ListGroupButton entity={entity} />
+      <DisplayMenu customized={groupingCustomized}>
+        <ListDisplaySections entity={entity} />
+      </DisplayMenu>
+    </div>
   );
 }
 

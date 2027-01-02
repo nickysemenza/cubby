@@ -3,7 +3,12 @@ import { imageOut } from "./entity-definitions/field-primitives";
 import { dataQuality } from "./data-quality-shape";
 import { locationValuation } from "./location-fields";
 import { recipeSource } from "./recipe-shared";
-import { merchantVendorInference } from "./financial-transaction-fields";
+import {
+  financialTransactionPurchaserBasis,
+  financialTransactionPurchaserCertainty,
+  merchantVendorInference,
+} from "./financial-transaction-fields";
+import { ledgerPartyShortcode } from "./identifier-fields";
 import { projectRollup } from "./project-output-fields";
 import { recipeTotals, rawRecipeTopLevelFields } from "./recipe-shared";
 import { listLabel } from "./entity-definitions/label-field";
@@ -201,6 +206,20 @@ export const nativeCoverage = {
       status: "generic",
       inputs: [{ path: "vendorInference", schema: merchantVendorInference }],
     },
+    "likely-purchaser": {
+      status: "generic",
+      inputs: [
+        { path: "likelyPurchaserId", schema: ledgerPartyShortcode.nullable() },
+        {
+          path: "likelyPurchaserCertainty",
+          schema: financialTransactionPurchaserCertainty.nullable(),
+        },
+        {
+          path: "likelyPurchaserBasis",
+          schema: financialTransactionPurchaserBasis,
+        },
+      ],
+    },
     "valuation-summary": {
       status: "generic",
       inputs: [{ path: "valuation", schema: locationValuation }],
@@ -327,6 +346,7 @@ export const nativeCoverage = {
       "shipment-order",
       "financial-account-identity",
       "financial-transaction-vendor-inference",
+      "likely-purchaser",
       "ledger-transfer-classification",
     ]),
     ...generic(SHARED_DETAIL_RENDERERS),

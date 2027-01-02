@@ -1025,6 +1025,21 @@ function compileRecordGlyph(
  * the target) are checked by `validateRelationSections` once every entity is
  * compiled.
  */
+const compileListTriageStrip = (
+  triageStrip: { field: string; secondaryField?: string } | null | undefined,
+): { field: string; secondaryField: string | null } | null =>
+  triageStrip === undefined || triageStrip === null
+    ? null
+    : {
+        field: triageStrip.field,
+        secondaryField: triageStrip.secondaryField ?? null,
+      };
+
+const compileListTree = <T extends object>(
+  tree: T | null,
+  parentField: string | null,
+) => (tree === null || parentField === null ? null : { parentField, ...tree });
+
 export const compilePresentation = (
   presentation: EntityPresentation,
   facts: PresentationFacts,
@@ -1253,13 +1268,14 @@ export const compilePresentation = (
       shelf: { subtitle: shelfSubtitle },
       titleSubtitle: list.titleSubtitle,
       defaultGroupBy: list.defaultGroupBy,
+      triageStrip: compileListTriageStrip(list.triageStrip),
       initialFilter: list.initialFilter,
       savedViews: list.savedViews,
       primarySearch: list.primarySearch,
-      tree:
-        list.tree === null || fieldModel.hierarchy === null
-          ? null
-          : { parentField: fieldModel.hierarchy.parentField, ...list.tree },
+      tree: compileListTree(
+        list.tree,
+        fieldModel.hierarchy?.parentField ?? null,
+      ),
       embeddedColumns: list.embeddedColumns,
       layoutRevision: list.layoutRevision,
       actions: [

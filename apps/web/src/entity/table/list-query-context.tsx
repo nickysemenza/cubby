@@ -26,8 +26,10 @@ export interface ListQueryState {
   statusTarget?: HTMLElement | null;
   /** The list prints its own totals in the footer. */
   declaresTotals?: boolean;
-  /** Layout and grouping controls for the Display popover. */
+  /** Layout controls for the Display popover. */
   displaySections?: ReactNode;
+  /** Top-level Group by menu rendered directly in the page table toolbar. */
+  groupControl?: ReactNode;
   /** List-level commands for the `Actions` menu (Find suggestions). */
   actionsMenuItems?: ReactNode;
 }
@@ -68,6 +70,8 @@ export function useFilterFacets(
       facetIds: ids.length > 0 ? ids : ["-"],
     }),
     enabled: query !== null && ids.length > 0,
+    placeholderData: (previous) =>
+      previous && previous.entity === query?.entity ? previous : undefined,
   });
   return useMemo(
     () =>

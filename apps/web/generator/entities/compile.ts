@@ -2133,6 +2133,172 @@ const validateRouteCreate = (
 
 type SavedView = CompiledEntity["inspector"]["list"]["savedViews"][number];
 
+const TRIAGE_STRIP_SYSTEM_FILTER_IDS = new Set([
+  "dataStatus",
+  "dataGaps",
+  "dataScoreBand",
+  "dataScore",
+  "hasDataExceptions",
+  "dataQuality",
+  "phase",
+  "machineryStage",
+  "foodsOnly",
+  "dateKind",
+]);
+
+const isDiscreteTriageDescriptor = (descriptor: FilterDescriptor): boolean =>
+  descriptor.aliasOf === null &&
+  !descriptor.columnId.startsWith("related:") &&
+  !descriptor.columnId.startsWith("inheritance:") &&
+  !descriptor.columnId.endsWith("Mode") &&
+  !TRIAGE_STRIP_SYSTEM_FILTER_IDS.has(descriptor.columnId) &&
+  (descriptor.kind === "idMulti" ||
+    descriptor.kind === "multiselect" ||
+    descriptor.kind === "boolean");
+
+const MEMBER_TRIAGE_PREFERENCE = [
+  "likelyPurchaserId",
+  "purchaserId",
+  "ownerLedgerPartyId",
+  "ledgerPartyId",
+  "assigneeId",
+  "capturedByPartyId",
+];
+
+const PREFERRED_ENUM_TRIAGE_FIELDS = [
+  "verdict",
+  "status",
+  "state",
+  "matchState",
+  "role",
+  "classification",
+  "type",
+  "kind",
+  "feature",
+  "sourceType",
+  "source",
+  "placement",
+];
+
+const optionCountFor = (
+  descriptor: FilterDescriptor,
+  fieldModel: EntityFieldModel,
+): number | null => {
+  if (descriptor.options !== null) return descriptor.options.length;
+  const field = fieldModel.fields.find((f) => f.key === descriptor.columnId);
+  if (field?.control?.options) return field.control.options.length;
+  if (field?.display.valueOptions) return field.display.valueOptions.length;
+  if (descriptor.kind === "boolean") return 2;
+  return null;
+};
+
+const isBoundedEnumDescriptor = (
+  descriptor: FilterDescriptor,
+  fieldModel: EntityFieldModel,
+  maxOptions = 10,
+): boolean => {
+  if (descriptor.kind !== "multiselect") return false;
+  const count = optionCountFor(descriptor, fieldModel);
+  return count !== null && count >= 2 && count <= maxOptions;
+};
+
+const validateDeclaredTriageStrip = (
+  declared: { field: string; secondaryField?: string },
+  byColumn: ReadonlyMap<string, FilterDescriptor>,
+  context: string,
+): { field: string; secondaryField: string | null } => {
+  const primary = byColumn.get(declared.field);
+  if (!primary || !isDiscreteTriageDescriptor(primary)) {
+    throw new EntityDeclarationError(
+      `${context}.triageStrip.field "${declared.field}" must name a discrete filter descriptor.`,
+    );
+  }
+  if (declared.secondaryField !== undefined) {
+    const secondary = byColumn.get(declared.secondaryField);
+    if (!secondary || !isDiscreteTriageDescriptor(secondary)) {
+      throw new EntityDeclarationError(
+        `${context}.triageStrip.secondaryField "${declared.secondaryField}" must name a discrete filter descriptor.`,
+      );
+    }
+    if (declared.secondaryField === declared.field) {
+      throw new EntityDeclarationError(
+        `${context}.triageStrip.secondaryField must differ from field.`,
+      );
+    }
+  }
+  return {
+    field: declared.field,
+    secondaryField: declared.secondaryField ?? null,
+  };
+};
+
+const findPreferredMemberTriage = (
+  eligible: readonly FilterDescriptor[],
+): FilterDescriptor | null => {
+  for (const preferred of MEMBER_TRIAGE_PREFERENCE) {
+    const match = eligible.find(
+      (d) =>
+        d.columnId === preferred &&
+        d.kind === "idMulti" &&
+        d.brandRef?.entity === "ledgerParty",
+    );
+    if (match) return match;
+  }
+  return null;
+};
+
+const findPreferredEnumTriage = (
+  eligible: readonly FilterDescriptor[],
+  fieldModel: EntityFieldModel,
+): FilterDescriptor | null => {
+  for (const preferred of PREFERRED_ENUM_TRIAGE_FIELDS) {
+    const match = eligible.find(
+      (d) =>
+        d.columnId === preferred && isBoundedEnumDescriptor(d, fieldModel, 14),
+    );
+    if (match) return match;
+  }
+  return eligible.find((d) => isBoundedEnumDescriptor(d, fieldModel)) ?? null;
+};
+
+const resolveTriageStrip = (
+  declared: { field: string; secondaryField?: string } | null | undefined,
+  stateField: string | null,
+  descriptors: readonly FilterDescriptor[],
+  fieldModel: EntityFieldModel,
+  context: string,
+): { field: string; secondaryField: string | null } | null => {
+  if (declared === null) return null;
+  if (declared !== undefined) {
+    const byColumn = new Map(descriptors.map((d) => [d.columnId, d]));
+    return validateDeclaredTriageStrip(declared, byColumn, context);
+  }
+
+  const eligible = descriptors.filter(isDiscreteTriageDescriptor);
+  const memberMatch = findPreferredMemberTriage(eligible);
+  const stateMatch =
+    stateField !== null
+      ? (eligible.find(
+          (d) =>
+            d.columnId === stateField && isBoundedEnumDescriptor(d, fieldModel),
+        ) ?? null)
+      : null;
+
+  if (stateMatch && stateMatch.columnId !== "reconciliation") {
+    return {
+      field: stateMatch.columnId,
+      secondaryField:
+        memberMatch && memberMatch.columnId !== stateMatch.columnId
+          ? memberMatch.columnId
+          : null,
+    };
+  }
+  if (memberMatch) return { field: memberMatch.columnId, secondaryField: null };
+
+  const enumMatch = findPreferredEnumTriage(eligible, fieldModel);
+  return enumMatch ? { field: enumMatch.columnId, secondaryField: null } : null;
+};
+
 /**
  * Pinned column filters (a saved view's, the opening `initialFilter`): each
  * names one of the entity's descriptors with a value its control can hold.
@@ -2273,10 +2439,9 @@ const compiledInspector = (
   ports: EntityPorts,
   context: string,
   readSchemas: RawReadSchemas,
-): CompiledEntity["inspector"] => ({
-  singular: declaration.names.singular,
-  plural: declaration.names.plural,
-  ...compilePresentation(
+  filterDescriptors: readonly FilterDescriptor[],
+): CompiledEntity["inspector"] => {
+  const presentation = compilePresentation(
     declaration.presentation,
     {
       entityKey: declaration.key,
@@ -2288,8 +2453,20 @@ const compiledInspector = (
       readSchemas,
     },
     `${context}.presentation`,
-  ),
-});
+  );
+  presentation.list.triageStrip = resolveTriageStrip(
+    declaration.presentation.list.triageStrip,
+    declaration.presentation.state?.field ?? null,
+    filterDescriptors,
+    fieldModel,
+    `${context}.presentation.list`,
+  );
+  return {
+    singular: declaration.names.singular,
+    plural: declaration.names.plural,
+    ...presentation,
+  };
+};
 
 // The override-comparison audit recompiles the whole catalog once per
 // override with one declaration changed; the others are the same objects, so
@@ -2789,6 +2966,7 @@ const compileParsedEntity = (
     ports,
     context,
     readSchemas,
+    filterDescriptorsWithAudit,
   );
   validateSavedViews(
     inspector.list.savedViews,

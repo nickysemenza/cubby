@@ -32,6 +32,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
   list: {
     embeddedColumns: [
       "transactionDate",
+      "likelyPurchaserId",
       "amount",
       "accountId",
       "kind",
@@ -41,6 +42,10 @@ export const financialTransactionPresentation = defineEntityPresentation({
     rail: [{ field: "amount", sub: "transactionDate" }],
     // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
     initialFilter: [{ id: "cardholderId", value: MINE_FILTER }],
+    triageStrip: {
+      field: "likelyPurchaserId",
+      secondaryField: "likelyPurchaserCertainty",
+    },
     savedViews: [
       {
         id: "outstanding",
@@ -142,6 +147,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
       title: "Transaction",
       fields: [
         "accountId",
+        "likelyPurchaserId",
         "merchant",
         "merchantVendorId",
         "vendorInference",

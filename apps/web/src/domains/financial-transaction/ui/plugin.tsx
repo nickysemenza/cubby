@@ -65,6 +65,9 @@ export const plugin = defineEntityWebPlugin("financialTransaction")({
         "financial-transaction-vendor-inference"
       ],
     ),
+    "likely-purchaser": implemented(
+      financialTransactionDetailFields["likely-purchaser"],
+    ),
     "financial-transaction-allocations": implemented(
       financialTransactionDetailFields["financial-transaction-allocations"],
     ),
@@ -72,6 +75,9 @@ export const plugin = defineEntityWebPlugin("financialTransaction")({
   listRenderers: {
     "possible-vendor": implemented(
       financialTransactionListRenderers["possible-vendor"],
+    ),
+    "likely-purchaser": implemented(
+      financialTransactionListRenderers["likely-purchaser"],
     ),
     "spending-category-summary": implemented<
       ListRenderer<"financialTransaction">
