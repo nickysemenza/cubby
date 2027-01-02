@@ -9,6 +9,7 @@ import {
   browserEntityDefinition,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Facts as SharedFacts } from "~/ui/domain/facts";
@@ -30,7 +31,7 @@ import {
 } from "./entity-schema-model";
 import { schemaEntityQueryOptions } from "./schema-presentation";
 
-const dash = <span className="text-muted-foreground/40">—</span>;
+const dash = <span className="text-muted-foreground">—</span>;
 const cell = "border-b border-border/60 px-2 py-1 align-top";
 const head =
   "h-7 border-b border-border bg-muted px-2 text-left text-sm font-medium text-muted-foreground";
@@ -108,12 +109,15 @@ function SchemaFacts({
     ["Storage table", row.table ?? dash],
     ["Domain", row.domain ? domainWayfinding(row.domain).label : "Shared"],
     ["Routes", route ? `${route.list} · ${route.detail}` : "workflow owned"],
-    ["Detail", `${presentation.detail.sections.length} sections`],
+    ["Detail", `${formatCount(presentation.detail.sections.length)} sections`],
     [
       "Relation tables",
-      `${row.tables.declared} declared · ${row.tables.derived} derived · ${row.tables.omitted} omitted`,
+      `${formatCount(row.tables.declared)} declared · ${formatCount(row.tables.derived)} derived · ${formatCount(row.tables.omitted)} omitted`,
     ],
-    ["Filters", `${row.filters} total · ${row.idFilters} ID`],
+    [
+      "Filters",
+      `${formatCount(row.filters)} total · ${formatCount(row.idFilters)} ID`,
+    ],
     [
       "Search",
       row.search === "semantic"
@@ -149,7 +153,7 @@ function SchemaFacts({
       facts={facts.map(([label, value]) => ({
         label,
         value,
-        className: "min-w-0 break-words font-mono text-sm",
+        className: "min-w-0 break-words font-mono text-sm tabular-nums",
       }))}
       className={cn(
         "grid grid-cols-1 gap-x-6 border-y border-border/60 py-1",
@@ -278,85 +282,97 @@ function Relations({
       </p>
     );
   return (
-    <StaticTable
-      className="w-full table-auto border-collapse text-sm"
-      containerClassName="max-h-[65dvh] overflow-auto [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-20"
-      rows={relationships}
-      rowKey={(relation) => relation.key}
-      columns={(col) => [
-        col.text("Key", (relation) => relation.key, {
-          rowHeader: true,
-          headClassName: cn(head, "sticky left-0 z-10 bg-card"),
-          cellClassName: cn(
-            cell,
-            "sticky left-0 z-10 max-w-[min(40vw,15rem)] border-r border-border bg-card font-mono [overflow-wrap:anywhere] whitespace-normal",
+    <section
+      aria-label="Entity relations"
+      className="max-h-[65dvh] overflow-auto overscroll-contain rounded-chip"
+    >
+      <StaticTable
+        className="w-full table-auto border-collapse text-sm"
+        containerClassName="overflow-visible [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-20"
+        rows={relationships}
+        rowKey={(relation) => relation.key}
+        columns={(col) => [
+          col.text("Key", (relation) => relation.key, {
+            rowHeader: true,
+            headClassName: cn(head, "sticky left-0 z-10 bg-card"),
+            cellClassName: cn(
+              cell,
+              "sticky left-0 z-10 max-w-[min(40dvw,15rem)] bg-card font-mono [overflow-wrap:anywhere] whitespace-normal",
+            ),
+          }),
+          {
+            id: "column-1",
+            header: "Target",
+            headClassName: head,
+            cellClassName: cell,
+            cell: (relation) => (
+              <span className="inline-flex items-center gap-1.5">
+                <EntityIcon
+                  entity={relation.target}
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                />
+                {target(relation.target)}
+              </span>
+            ),
+          },
+          col.text("Card.", (relation) => relation.cardinality, {
+            headProps: { className: head, title: "Cardinality" },
+            cellClassName: cell,
+          }),
+          col.text(
+            "Origin",
+            (relation) => (relation.derived ? "derived" : "declared"),
+            { hidden: !full, headClassName: head, cellClassName: cell },
           ),
-        }),
-        {
-          id: "column-1",
-          header: "Target",
-          headClassName: head,
-          cellClassName: cell,
-          cell: (relation) => (
-            <span className="inline-flex items-center gap-1.5">
-              <EntityIcon
-                entity={relation.target}
-                aria-hidden="true"
-                className="size-3.5 shrink-0"
-              />
-              {target(relation.target)}
-            </span>
-          ),
-        },
-        col.text("Card.", (relation) => relation.cardinality, {
-          headProps: { className: head, title: "Cardinality" },
-          cellClassName: cell,
-        }),
-        col.text(
-          "Origin",
-          (relation) => (relation.derived ? "derived" : "declared"),
-          { hidden: !full, headClassName: head, cellClassName: cell },
-        ),
-        {
-          id: "column-4",
-          header: "Detail table",
-          headClassName: head,
-          cellProps: (relation) => {
-            const detail = relation.detail;
-            return {
-              title: detail.reason,
-              className: cn(cell, relationStatusClass(detail.status)),
-            };
+          {
+            id: "column-4",
+            header: "Detail table",
+            headClassName: head,
+            cellProps: (relation) => {
+              const detail = relation.detail;
+              return {
+                title: detail.reason,
+                className: cn(cell, relationStatusClass(detail.status)),
+              };
+            },
+            cell: (relation) => {
+              const detail = relation.detail;
+              return (
+                <>
+                  {DETAIL_STATUS_LABEL[detail.status]}
+                  {detail.reason ? (
+                    <span className="sr-only"> — {detail.reason}</span>
+                  ) : null}
+                </>
+              );
+            },
           },
-          cell: (relation) => {
-            const detail = relation.detail;
-            return DETAIL_STATUS_LABEL[detail.status];
+          {
+            id: "column-5",
+            header: "Filter",
+            hidden: !full,
+            headClassName: head,
+            cellClassName: cn(cell, "font-mono"),
+            cell: (relation) => {
+              const detail = relation.detail;
+              return detail.descriptor ?? dash;
+            },
           },
-        },
-        {
-          id: "column-5",
-          header: "Filter",
-          hidden: !full,
-          headClassName: head,
-          cellClassName: cn(cell, "font-mono"),
-          cell: (relation) => {
-            const detail = relation.detail;
-            return detail.descriptor ?? dash;
+          {
+            id: "column-6",
+            header: "Notes",
+            hidden: !full,
+            headClassName: head,
+            cellClassName: cn(cell, "text-muted-foreground"),
+            cell: (relation) => {
+              const detail = relation.detail;
+              return detail.reason ?? relation.label;
+            },
           },
-        },
-        {
-          id: "column-6",
-          header: "Notes",
-          hidden: !full,
-          headClassName: head,
-          cellClassName: cn(cell, "text-muted-foreground"),
-          cell: (relation) => {
-            const detail = relation.detail;
-            return detail.reason ?? relation.label;
-          },
-        },
-      ]}
-    />
+        ]}
+      />
+    </section>
   );
 }
 
@@ -435,8 +451,10 @@ function Identity({ presentation }: { presentation: SchemaEntity }) {
       <EntityIcon entity={entity} className="mt-1 size-5 shrink-0" />
       <div className="min-w-0">
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <span className="font-serif text-lg leading-tight">{entity}</span>
-          <span className="font-mono text-2xs text-muted-foreground">
+          <span className="font-mono text-lg leading-tight font-semibold">
+            {entity}
+          </span>
+          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
             {presentation.row.code}
           </span>
         </div>

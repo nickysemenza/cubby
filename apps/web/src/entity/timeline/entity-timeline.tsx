@@ -9,6 +9,7 @@ import {
   type EntityTimelineOut,
   type EntityTimelineRow,
 } from "@cubby/schemas/entity-timeline";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useId, useMemo, useState } from "react";
@@ -36,6 +37,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { DateRangeShortcuts } from "~/ui/data-ink/date-span-input";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { Image } from "~/ui/domain/image";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import {
   RecordDot,
@@ -422,6 +424,7 @@ function EventLine({
         <>
           <TimelineLink
             link={event.link}
+            title={event.label}
             className="min-w-0 truncate font-medium"
           >
             {event.label}
@@ -572,12 +575,15 @@ function LifecyclesView({
   return (
     <Stack gap="sm">
       <Panel tone="default" flush className="overflow-x-auto">
-        <div className="min-w-[48rem]">
+        <div className="min-w-3xl">
           <div className="grid grid-cols-[14rem_1fr] border-b border-border bg-muted/40">
             <div className="sticky left-0 z-10 border-r border-border bg-muted p-2 font-mono text-xs">
               Record
             </div>
-            <Row justify="between" className="p-2 font-mono text-xs">
+            <Row
+              justify="between"
+              className="p-2 font-mono text-xs tabular-nums"
+            >
               <span>{formatCalendarDay(extent.from, "dateShort")}</span>
               <span>{formatCalendarDay(extent.to, "dateShort")}</span>
             </Row>
@@ -593,10 +599,13 @@ function LifecyclesView({
                 className="sticky left-0 z-10 min-w-0 border-r border-border bg-card p-2"
               >
                 {row.imageUrl && (
-                  <img
+                  <Image
+                    preview={false}
                     src={row.imageUrl}
                     alt=""
-                    className="size-6 shrink-0 rounded-[5px] border border-border object-cover"
+                    displayWidth={48}
+                    fit="cover"
+                    className="thumbnail-ring size-6 shrink-0 rounded-chip object-cover"
                   />
                 )}
                 <TimelineLink
@@ -624,48 +633,51 @@ function LifecyclesView({
                       ? `${formatCalendarDay(interval.start, "dateShort")} – open`
                       : `Uncertain after ${formatCalendarDay(interval.start, "dateShort")}`;
                   return (
-                    <div
+                    <LazyTooltip
                       key={`${interval.start}:${interval.end ?? "open"}`}
-                      title={span}
-                      className={cn(
-                        "absolute top-5 h-2 rounded-full",
-                        interval.confident
-                          ? "bg-positive/30"
-                          : "border border-dashed border-muted-foreground bg-transparent",
-                      )}
-                      style={{
-                        left: `${left}%`,
-                        width: `${Math.max(right - left, 0.5)}%`,
-                      }}
+                      content={span}
                     >
-                      <span className="sr-only">{span}</span>
-                    </div>
+                      <button
+                        type="button"
+                        aria-label={span}
+                        className={cn(
+                          "absolute top-5 h-2 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+                          interval.confident
+                            ? "border border-positive/60 bg-positive/30"
+                            : "border border-dashed border-muted-foreground bg-transparent",
+                        )}
+                        style={{
+                          left: `${left}%`,
+                          width: `${Math.max(right - left, 0.5)}%`,
+                        }}
+                      />
+                    </LazyTooltip>
                   );
                 })}
-                {row.markers.map((marker) => (
-                  <LazyTooltip
-                    key={`${marker.date}:${marker.kind}:${marker.link?.entity ?? ""}:${marker.link?.id ?? ""}`}
-                    content={() => (
-                      <>
-                        <DateDisplay start={marker.date} /> ·{" "}
-                        {kindLabel(marker.kind)}
-                      </>
-                    )}
-                  >
-                    <span
-                      className="absolute top-3.5 size-3 -translate-x-1/2 rounded-full border-2 border-card shadow-xs"
-                      style={{
-                        left: `${position(marker.date)}%`,
-                        backgroundColor: kindColor(marker.kind),
-                      }}
+                {row.markers.map((marker) => {
+                  const markerLabel = `${formatCalendarDay(marker.date, "dateShort")} · ${kindLabel(marker.kind)}`;
+                  return (
+                    <LazyTooltip
+                      key={`${marker.date}:${marker.kind}:${marker.link?.entity ?? ""}:${marker.link?.id ?? ""}`}
+                      content={() => (
+                        <>
+                          <DateDisplay start={marker.date} /> ·{" "}
+                          {kindLabel(marker.kind)}
+                        </>
+                      )}
                     >
-                      <span className="sr-only">
-                        {formatCalendarDay(marker.date, "dateShort")} ·{" "}
-                        {kindLabel(marker.kind)}
-                      </span>
-                    </span>
-                  </LazyTooltip>
-                ))}
+                      <button
+                        type="button"
+                        aria-label={markerLabel}
+                        className="absolute top-3.5 size-3 -translate-x-1/2 rounded-full border-2 border-card shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                        style={{
+                          left: `${position(marker.date)}%`,
+                          backgroundColor: kindColor(marker.kind),
+                        }}
+                      />
+                    </LazyTooltip>
+                  );
+                })}
               </div>
             </div>
           ))}
@@ -678,7 +690,10 @@ function LifecyclesView({
           </EnumPill>
         ))}
         <span className="inline-flex items-center gap-2">
-          <span aria-hidden className="h-2 w-6 rounded-full bg-positive/30" />
+          <span
+            aria-hidden
+            className="h-2 w-6 rounded-full border border-positive/60 bg-positive/30"
+          />
           Confirmed span
         </span>
         <span className="inline-flex items-center gap-2">
@@ -753,7 +768,8 @@ function TimelinePager({
       className="font-mono text-2xs text-muted-foreground tabular-nums"
     >
       <span className="mr-2">
-        Page {meta.pageIndex + 1} of {pageCount} ({meta.totalCount} records)
+        Page {formatCount(meta.pageIndex + 1)} of {formatCount(pageCount)} (
+        {countLabel(meta.totalCount, "record")})
       </span>
       <PrevNextButtons
         previous={{
@@ -861,10 +877,7 @@ export function EntityTimeline<E extends TimelineEntity>({
         <ControlsBand
           state={state}
           hasRows={hasRows}
-          cohort={
-            data?.meta &&
-            `${formatCount(data.meta.totalCount)} ${data.meta.totalCount === 1 ? "record" : "records"}`
-          }
+          cohort={data?.meta && countLabel(data.meta.totalCount, "record")}
           onChange={onChange}
         />
       ) : (

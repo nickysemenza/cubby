@@ -47,6 +47,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Separator } from "~/ui/primitives/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
@@ -239,7 +240,6 @@ function InspectorHeader({
             <Button
               variant="ghost"
               size="icon-sm"
-              mobileSize="compact"
               aria-label="Close inspector"
               onClick={onClose}
             >
@@ -271,14 +271,17 @@ function ConnectionEvidenceCard({
   return (
     <section
       aria-label="Connection evidence"
-      className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+      className="space-y-2 rounded-well bg-well p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <span className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+          <span className="text-xs font-medium text-muted-foreground">
             Connection evidence
           </span>
-          <h3 className="truncate text-sm font-medium text-foreground">
+          <h3
+            className="truncate text-sm font-medium text-foreground"
+            title={edge.label}
+          >
             {edge.label}
           </h3>
         </div>
@@ -286,7 +289,6 @@ function ConnectionEvidenceCard({
           <Button
             variant="ghost"
             size="icon-xs"
-            mobileSize="compact"
             aria-label="Clear selected connection"
             onClick={onClear}
           >
@@ -329,6 +331,7 @@ function ConnectionEvidenceCard({
               key={source}
               variant="outline"
               size="sm"
+              title={source}
               className="max-w-full truncate"
             >
               {source}
@@ -357,7 +360,7 @@ function MultiSelectionSummaryCard({
   return (
     <section
       aria-label="Multi-selection summary"
-      className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3"
+      className="space-y-2.5 rounded-well border border-border bg-well p-3"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-foreground tabular-nums">
@@ -389,23 +392,13 @@ function MultiSelectionSummaryCard({
 
       <Row gap="xs" wrap>
         {onIsolateSelection ? (
-          <Button
-            variant="outline"
-            size="xs"
-            mobileSize="compact"
-            onClick={onIsolateSelection}
-          >
+          <Button variant="outline" size="xs" onClick={onIsolateSelection}>
             <FilterIcon className="size-3" aria-hidden />
             <span>Isolate selection</span>
           </Button>
         ) : null}
         {onClearSelection ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            mobileSize="compact"
-            onClick={onClearSelection}
-          >
+          <Button variant="ghost" size="xs" onClick={onClearSelection}>
             Clear selection
           </Button>
         ) : null}
@@ -530,7 +523,7 @@ function OverviewTab({
             <div>
               <Link
                 to={recordHref}
-                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-medium text-link hover:underline"
               >
                 <span>Open record</span>
                 <ExternalLinkIcon className="size-3" aria-hidden />
@@ -602,10 +595,13 @@ function ConnectionsTab({
             <Stack
               key={item.key}
               gap="sm"
-              className="rounded-lg border border-border bg-muted/20 p-2.5"
+              className="rounded-well bg-well p-2.5"
             >
               <Row align="center" gap="sm">
-                <h4 className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                <h4
+                  className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+                  title={item.branch.label}
+                >
                   {item.branch.label}
                 </h4>
                 <Badge
@@ -622,7 +618,6 @@ function ConnectionsTab({
                   <Button
                     variant="outline"
                     size="xs"
-                    mobileSize="compact"
                     disabled={
                       item.isBusy ||
                       (atCapacity &&
@@ -641,7 +636,6 @@ function ConnectionsTab({
                   <Button
                     variant="ghost"
                     size="xs"
-                    mobileSize="compact"
                     disabled={item.isBusy}
                     onClick={() => onCollapseBranch(item.branch)}
                   >
@@ -709,15 +703,8 @@ function PathsTab({
       />
 
       {destination ? (
-        <Stack
-          gap="sm"
-          className="rounded-lg border border-border bg-muted/20 p-2.5"
-        >
-          {isFetching ? (
-            <output className="text-xs text-muted-foreground">
-              Searching for paths…
-            </output>
-          ) : null}
+        <Stack gap="sm" className="rounded-well bg-well p-2.5">
+          {isFetching ? <LoadingLine label="Searching for paths…" /> : null}
 
           {error ? (
             <InlineLoadFailure
@@ -793,7 +780,7 @@ function AskTab({
       <section aria-label="Ask this map" className="space-y-2.5">
         <div className="space-y-1">
           <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <AiIcon className="size-3.5 text-primary" aria-hidden />
+            <AiIcon className="size-3.5 text-plum" aria-hidden />
             <span>Ask this map</span>
           </h3>
           <Description size="xs">
@@ -814,12 +801,11 @@ function AskTab({
             onChange={(event) => setPrompt(event.target.value)}
             placeholder="Ask about spend, hubs, or warnings…"
             aria-label="Ask this map"
-            className="h-8 flex-1 text-xs"
+            className="h-8 flex-1 text-xs max-sm:text-base"
           />
           <Button
             type="submit"
             size="icon-sm"
-            mobileSize="compact"
             aria-label="Submit map question"
             disabled={prompt.trim().length === 0}
           >
@@ -834,7 +820,6 @@ function AskTab({
               type="button"
               variant="outline"
               size="xs"
-              mobileSize="compact"
               onClick={() => submitQuestion(chip)}
               className="rounded-full text-2xs"
             >
@@ -846,7 +831,7 @@ function AskTab({
         {result ? (
           <output
             aria-label="Map intelligence answer"
-            className="block space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3"
+            className="block space-y-2 rounded-well border border-proposal-border bg-proposal-surface p-3"
           >
             <div className="flex items-start justify-between gap-2">
               <p className="min-w-0 text-xs font-semibold text-foreground">
@@ -855,7 +840,6 @@ function AskTab({
               <Button
                 variant="ghost"
                 size="icon-xs"
-                mobileSize="compact"
                 aria-label="Clear map answer"
                 onClick={onClearAskSpotlight}
               >
@@ -869,7 +853,7 @@ function AskTab({
                   <li key={bullet} className="flex items-start gap-1.5">
                     <span
                       aria-hidden
-                      className="mt-1.5 size-1 shrink-0 rounded-full bg-primary/60"
+                      className="mt-1.5 size-1 shrink-0 rounded-full bg-plum"
                     />
                     <span className="min-w-0 break-words">{bullet}</span>
                   </li>
@@ -878,7 +862,7 @@ function AskTab({
             ) : null}
 
             {result.matchingNodeKeys.length > 0 ? (
-              <p className="text-2xs text-primary tabular-nums">
+              <p className="text-2xs text-plum tabular-nums">
                 Spotlighting{" "}
                 {countLabel(result.matchingNodeKeys.length, "record")} on canvas
               </p>
@@ -950,7 +934,7 @@ export function GraphInspectorDock({
         onValueChange={handleTabChange}
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <div className="shrink-0 border-b border-border px-3 py-2">
+        <div className="shrink-0 overflow-x-auto border-b border-border px-3 py-2">
           <TabsList className="grid w-full auto-cols-[minmax(max-content,1fr)] grid-flow-col">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="connections">Links</TabsTrigger>
@@ -959,7 +943,7 @@ export function GraphInspectorDock({
           </TabsList>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3">
           <TabsContent value="overview">
             <OverviewTab
               root={root}
@@ -1028,7 +1012,7 @@ export function GraphInspectorDock({
       aria-hidden={!open}
       inert={!open ? true : undefined}
       className={cn(
-        "flex h-full shrink-0 flex-col overflow-hidden bg-card/95 backdrop-blur-sm transition-[width] duration-200 ease-linear motion-reduce:transition-none",
+        "flex h-full shrink-0 flex-col overflow-hidden bg-sheet",
         open ? "w-80 border-l border-border" : "w-0",
         className,
       )}

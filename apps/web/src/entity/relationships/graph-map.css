@@ -21,8 +21,8 @@
   background: var(--primary);
   opacity: 0;
   transition:
-    opacity 150ms ease,
-    transform 150ms ease;
+    opacity var(--brand-motion-fast) var(--brand-ease-cozy),
+    transform var(--brand-motion-fast) var(--brand-ease-cozy);
 }
 
 .graph-map .react-flow__node.selected .react-flow__handle,

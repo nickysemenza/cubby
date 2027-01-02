@@ -59,9 +59,20 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
         />
       ) : null}
       {status === "unavailable" ? (
-        <Description size="xs">
-          Similarity is unavailable until embeddings are configured.
-        </Description>
+        <div className="flex flex-wrap items-center gap-2">
+          <Description size="xs">
+            Similarity is unavailable until embeddings are configured in
+            workspace settings.
+          </Description>
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            onClick={() => void query.refetch()}
+          >
+            Check again
+          </Button>
+        </div>
       ) : null}
       {status === "stale" || status === "uncomputed" ? (
         <>

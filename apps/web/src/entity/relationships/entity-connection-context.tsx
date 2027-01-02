@@ -5,7 +5,9 @@ import { Link } from "@tanstack/react-router";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
+import { formatCount } from "~/lib/number-format";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 
 import { ambiguousConnectionLabels, connectionRefs } from "./connection-paths";
@@ -32,11 +34,7 @@ function ResolvedContext({ entity, id }: { entity: Entity; id: string }) {
     }),
   );
   if (query.isPending)
-    return (
-      <output className="text-xs text-muted-foreground">
-        Loading connection context…
-      </output>
-    );
+    return <LoadingLine label="Loading connection context…" />;
   if (query.isError)
     return <QueryError query={query} title="connection context" />;
   const views = query.data.views
@@ -59,8 +57,8 @@ function ResolvedContext({ entity, id }: { entity: Entity; id: string }) {
             );
             return (
               <div key={view.viewKey} className="min-w-0 text-xs">
-                <div className="mb-1 text-muted-foreground">
-                  {view.title} · {view.totalCount}
+                <div className="mb-1 text-muted-foreground tabular-nums">
+                  {view.title} · {formatCount(view.totalCount)}
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {view.items.map((item) => (

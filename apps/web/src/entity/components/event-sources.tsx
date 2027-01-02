@@ -52,9 +52,15 @@ function SourceMark({ source }: { source: EventSource }) {
   );
   const className = "inline-flex min-w-0 items-center gap-1";
   return source.url ? (
-    <a href={source.url} target="_blank" rel="noreferrer" className={className}>
+    <a
+      href={source.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={className}
+    >
       {content}
-      <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
+      <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0" />
+      <span className="sr-only"> (opens in new tab)</span>
     </a>
   ) : (
     <span className={className}>{content}</span>

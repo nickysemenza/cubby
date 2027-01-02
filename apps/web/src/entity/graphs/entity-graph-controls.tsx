@@ -139,11 +139,14 @@ export function EntityGraphControls({
         )}
         {!recipes && (
           <Row align="center" gap="xs" className="max-w-full min-w-0">
-            <span className="text-muted-foreground">Location</span>
+            <label htmlFor={`${id}-location`} className="text-muted-foreground">
+              Location
+            </label>
             <Picker
               mode={
                 locationOptions.length > CHOOSE_MODE_MAX ? "search" : "choose"
               }
+              inputId={`${id}-location`}
               compact
               label="Location"
               className="w-44 max-w-full min-w-0"
@@ -168,9 +171,12 @@ export function EntityGraphControls({
         )}
         {!recipes && (
           <Row align="center" gap="xs" className="max-w-full min-w-0">
-            <span className="text-muted-foreground">Group by</span>
+            <label htmlFor={`${id}-group-by`} className="text-muted-foreground">
+              Group by
+            </label>
             <Picker
               mode="choose"
+              inputId={`${id}-group-by`}
               compact
               label="Group by"
               className="w-44 max-w-full min-w-0"

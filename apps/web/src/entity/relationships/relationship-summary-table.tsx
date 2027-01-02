@@ -1,4 +1,5 @@
 import type { RelatedSummaryOutput } from "@cubby/schemas/related-view";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import type { CellData, OnChangeFn, SortingState } from "@tanstack/react-table";
 import { type FC, useCallback, useMemo, useRef, useState } from "react";
@@ -7,7 +8,7 @@ import { z } from "zod";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ImageThumbnail } from "~/entity/table/image-thumbnail";
 import { relatedData } from "~/integrations/tanstack-query/generated/domains/relatedData.gen";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
@@ -17,6 +18,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { ImageIcon } from "~/ui/icons/image.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -215,7 +217,13 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
               meta: { className: "w-24" },
               cell: (info) =>
                 info.getValue() ? (
-                  <span className="text-warning">Incomplete</span>
+                  <span className="inline-flex items-center gap-1 text-warning-ink">
+                    <WarningIcon
+                      aria-hidden="true"
+                      className="size-3 shrink-0"
+                    />
+                    Incomplete
+                  </span>
                 ) : (
                   <span className="text-muted-foreground">Complete</span>
                 ),
@@ -253,7 +261,7 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
             return (
               <a
                 href={expenseHrefRef.current(target)}
-                className="text-primary hover:underline"
+                className="text-link hover:underline"
                 aria-label={`View ${target?.label ?? nullLabel} expenses`}
               >
                 Ledger
@@ -350,8 +358,8 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
         />
       </div>
       {summary && (
-        <span className="min-w-0 truncate text-right font-mono text-2xs text-muted-foreground tabular-nums">
-          {summary.count} {summary.count === 1 ? "group" : "groups"}
+        <span className="min-w-0 text-right font-mono text-2xs wrap-anywhere text-muted-foreground tabular-nums">
+          {countLabel(summary.count, "group", { formatted: true })}
           {" · "}
           {columns.includes("items") ? (
             <>
@@ -364,7 +372,7 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
             <>{formatCurrency(summary.totals.netSpend)} net</>
           )}
           {summary.totals.unpricedExpenseCount > 0 &&
-            ` · ${summary.totals.unpricedExpenseCount} unpriced`}
+            ` · ${formatCount(summary.totals.unpricedExpenseCount)} unpriced`}
         </span>
       )}
     </>

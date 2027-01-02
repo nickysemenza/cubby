@@ -100,7 +100,7 @@ export function VerbMenuItem({
         // viewport edge rather than read.
         <span className="flex flex-col items-start">
           <span>{label}</span>
-          <span>{disabledReason}</span>
+          <span className="text-xs font-normal">{disabledReason}</span>
         </span>
       )}
     </DropdownMenuItem>
@@ -174,6 +174,7 @@ export function VerbButton({
   pending,
   phoneIconOnly,
   className,
+  "aria-describedby": ariaDescribedBy,
 }: {
   verb: ActionVerbId;
   /**
@@ -190,6 +191,7 @@ export function VerbButton({
   /** Below `sm`, render the icon alone — the label stays in the accessible name. */
   phoneIconOnly?: boolean;
   className?: string;
+  "aria-describedby"?: string;
 }) {
   const { label, icon: Icon, tone } = verbDef(verb);
   const text = object ? `${label} ${object}` : label;
@@ -207,6 +209,7 @@ export function VerbButton({
       disabled={isDisabled}
       title={disabledReason}
       aria-label={accessibleName}
+      aria-describedby={ariaDescribedBy}
       aria-busy={pending ? true : undefined}
       className={className}
       onClick={onClick}

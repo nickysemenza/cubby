@@ -317,7 +317,7 @@ function PreviewRelatedRecords({
                   </div>
                 ))}
                 {remaining > 0 && (
-                  <span className="py-1 font-mono text-2xs text-muted-foreground">
+                  <span className="py-1 font-mono text-2xs text-muted-foreground tabular-nums">
                     +{remaining} more
                   </span>
                 )}
@@ -345,7 +345,7 @@ function previewSource(entity: ManifestPreviewEntity, data: object) {
         source={source}
         className="[&>span]:[overflow-wrap:anywhere] [&>span]:whitespace-normal"
       />
-      {page && <span className="shrink-0">p. {page}</span>}
+      {page && <span className="shrink-0 tabular-nums">p. {page}</span>}
     </div>
   );
 }

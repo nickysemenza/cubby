@@ -50,7 +50,7 @@ export const productDetailFields = {
     value: <ProductCostValue envelope={product.fields.cost} />,
   }),
   "product-id": (product) => ({
-    value: <span className="font-mono text-xs">{product.id}</span>,
+    value: <span className="font-mono text-xs tabular-nums">{product.id}</span>,
   }),
   // The full path ("Apparel / Clothes / Pants"), as the list column and the
   // picker show it — the reference link's bare leaf name loses the hierarchy

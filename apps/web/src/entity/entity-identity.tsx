@@ -67,8 +67,8 @@ export const entityIdentity = {
     ...defaultDefinitions.ingredient,
     color: {
       accent: ENTITY_INK.slate.accent,
-      bg: "bg-warning/20",
-      text: "text-accent-foreground",
+      bg: "bg-warning-surface",
+      text: "text-warning-ink",
       border: "border-l-warning",
     },
   },

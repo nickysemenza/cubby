@@ -10,6 +10,7 @@ import {
   type ImageDisplaySourceClass,
   type ImageRepresentations,
 } from "@cubby/schemas/image-summary";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import { useState, type ReactNode } from "react";
 
@@ -36,8 +37,8 @@ const SOURCE_CLASS_BADGE: Record<ImageDisplaySourceClass, string> = {
   "brand-mark": "Brand",
 };
 
-/** Subtle frosted top-left pill naming cover status or borrowed class. */
-function PhotoCornerPill({
+/** Subtle opaque top-left pill naming cover status or borrowed class. */
+export function PhotoCornerPill({
   isCover,
   pinned,
   sourceClass,
@@ -55,9 +56,13 @@ function PhotoCornerPill({
         : null;
   if (!label) return null;
   return (
-    <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-background/80 px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs backdrop-blur-sm">
+    <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full border border-border/60 bg-sheet/95 px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs">
       {isCover || pinned ? (
-        <PrimaryIcon weight="fill" className="size-2.5 text-warning" />
+        <PrimaryIcon
+          aria-hidden="true"
+          weight="fill"
+          className="size-2.5 text-warning-ink"
+        />
       ) : null}
       {label}
     </span>
@@ -123,7 +128,7 @@ export function PhotoGalleryPreview({
             )}
             <button
               type="button"
-              className="absolute inset-0 z-10 cursor-zoom-in rounded-md outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-inset"
+              className="absolute inset-0 z-10 cursor-zoom-in rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
               aria-label={
                 hasPair
                   ? `View ${derived ? "derived cutout" : "original"} of ${title}`
@@ -137,7 +142,7 @@ export function PhotoGalleryPreview({
               alt={derived ? `Derived cutout of ${title}` : title}
               displayWidth={displayWidth}
               fit={derived ? "contain" : fit}
-              className="h-full w-full transition-transform duration-150 group-hover:scale-[1.02]"
+              className="h-full w-full transition-transform duration-(--brand-motion-fast) ease-cozy group-hover:scale-[1.02]"
             />
             {!derived && actions}
           </div>
@@ -162,14 +167,22 @@ export function PhotoMetadataFooter({
   hasCutout?: boolean;
   showsVersions?: boolean;
 }) {
+  const primaryLabel = kindLabel || "Direct photo";
+  const secondaryLabel = hasCutout ? "Original · Cutout available" : "Original";
   return (
     <div className="mt-1.5 space-y-0.5 px-0.5 text-2xs leading-snug">
-      <div className="truncate font-medium text-foreground/90">
-        {kindLabel || "Direct photo"}
+      <div
+        className="truncate font-medium text-foreground/90"
+        title={primaryLabel}
+      >
+        {primaryLabel}
       </div>
       {!showsVersions && (
-        <div className="truncate text-2xs text-muted-foreground">
-          {hasCutout ? "Original · Cutout available" : "Original"}
+        <div
+          className="truncate text-2xs text-muted-foreground"
+          title={secondaryLabel}
+        >
+          {secondaryLabel}
         </div>
       )}
     </div>
@@ -428,7 +441,9 @@ export function BorrowedMediaGallery({
                     />
                   </RecordPillHost>
                 ) : (
-                  <span className="truncate">{group.ownerLabel}</span>
+                  <span className="truncate" title={group.ownerLabel}>
+                    {group.ownerLabel}
+                  </span>
                 )}
                 <span className="shrink-0 text-2xs font-normal text-muted-foreground">
                   · {formatCount(group.items.length)} ·{" "}
@@ -510,20 +525,23 @@ export function BorrowedMediaGallery({
             type="button"
             aria-expanded={showFallbacks}
             onClick={() => setShowFallbacks((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground hover:text-foreground"
+            className="flex min-h-11 w-full items-center justify-between gap-2 rounded-chip text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0"
           >
             <span className="inline-flex items-center gap-1.5">
               {showFallbacks ? (
-                <ChevronDownIcon className="size-3.5" />
+                <ChevronDownIcon aria-hidden="true" className="size-3.5" />
               ) : (
-                <ChevronRightIcon className="size-3.5" />
+                <ChevronRightIcon aria-hidden="true" className="size-3.5" />
               )}
               <span>
-                Fallback cover context ({extraFallbacks.length}{" "}
-                {extraFallbacks.length === 1 ? "source" : "sources"})
+                Fallback cover context (
+                {countLabel(extraFallbacks.length, "source")})
               </span>
             </span>
-            <span className="truncate text-2xs">
+            <span
+              className="truncate text-2xs"
+              title={extraFallbacks[0]?.ownerLabel ?? undefined}
+            >
               {extraFallbacks[0]?.ownerLabel ?? ""}
             </span>
           </button>

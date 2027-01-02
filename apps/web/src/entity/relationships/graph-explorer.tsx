@@ -27,6 +27,7 @@ import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   Sheet,
   SheetContent,
@@ -36,6 +37,7 @@ import {
 import { Panel } from "~/ui/surfaces/panel";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 
+import { EntityGraphPicker } from "./entity-graph-picker";
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
 import type {
   GraphLensMode,
@@ -72,9 +74,7 @@ import {
 } from "./use-graph-explorer";
 
 const GraphLoading = () => (
-  <output className="flex h-full items-center justify-center text-sm text-muted-foreground">
-    Loading graph…
-  </output>
+  <LoadingLine align="center" label="Loading graph…" className="h-full" />
 );
 
 const GraphMapCanvas = browserOnlyLazy<
@@ -496,15 +496,31 @@ export function GraphExplorer({
     ? model.data.nodes.find((n) => graphRefKey(n) === pathPickStartKey)
     : undefined;
 
-  if (model.loading) return <output>Loading relationships…</output>;
+  if (model.loading) return <LoadingLine label="Loading relationships…" />;
   if (model.initial.isError && !model.data.nodes.length)
     return <QueryError query={model.initial} title="relationships" />;
   if (!model.data.nodes.length)
     return (
-      <p role="alert">
-        This record is unavailable or has been deleted. Choose another starting
-        record.
-      </p>
+      <div role="alert" className="space-y-3 p-4">
+        <p className="text-sm text-foreground">
+          This record is unavailable or has been deleted. Choose another
+          starting record.
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="w-64 max-w-full">
+            <EntityGraphPicker
+              label="Starting record"
+              placeholder="Choose another record…"
+              onSelect={(value) =>
+                onRootChange({ entityKind: value.entity, entityId: value.id })
+              }
+            />
+          </div>
+          <Link to="/graph" className="text-sm text-link hover:underline">
+            Open graph explorer
+          </Link>
+        </div>
+      </div>
     );
 
   const inspectorProps = {
@@ -584,14 +600,20 @@ export function GraphExplorer({
     <div
       className={cn(
         "relative flex min-w-0 overflow-hidden bg-background",
-        !fill && "rounded-xl border border-border",
+        !fill && "rounded-sheet border border-border",
         frameClass,
       )}
     >
       {!isMobile && (
         <GraphLeftRail
           open={railOpen}
-          onToggleOpen={() => setRailOpen((value) => !value)}
+          onToggleOpen={() =>
+            setRailOpen((value) => {
+              const next = !value;
+              if (next && isNarrowGraphDesktop()) setShowInspector(false);
+              return next;
+            })
+          }
           searchQuery={searchQuery}
           onSearchQueryChange={(value) => {
             setSearchQuery(value);
@@ -661,109 +683,42 @@ export function GraphExplorer({
 
       {/* Main full-bleed canvas stage */}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Top-left floating compact studio bar */}
-        <div className="pointer-events-none absolute top-3 right-3 left-3 z-20 flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex items-center gap-1 rounded-xl bg-card/95 p-1 shadow-sm ring-1 ring-border backdrop-blur-sm">
-            <PrevNextButtons
-              previous={{
-                label: "Previous record",
-                disabled: !model.canGoBack,
-                onClick: () => {
-                  model.back(-1);
-                  setReveal((old) => old + 1);
-                },
-              }}
-              next={{
-                label: "Next record",
-                disabled: !model.canGoForward,
-                onClick: () => {
-                  model.back(1);
-                  setReveal((old) => old + 1);
-                },
-              }}
-            />
-            {embedded ? (
-              <Link
-                to="/graph"
-                search={{
-                  source: root.entityKind,
-                  id: root.entityId,
-                  selected: model.selected,
-                }}
-                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted"
-              >
-                <ExternalLinkIcon className="size-3.5" aria-hidden />
-                Open studio
-              </Link>
-            ) : null}
-          </div>
+        <GraphExplorerTopBar
+          canGoBack={model.canGoBack}
+          canGoForward={model.canGoForward}
+          onBack={(delta) => {
+            model.back(delta);
+            setReveal((old) => old + 1);
+          }}
+          embedded={embedded}
+          root={root}
+          selected={model.selected}
+          pathPickStartKey={pathPickStartKey}
+          pathPickStartLabel={pathPickStartNode?.label}
+          onCancelPathPick={() => setPathPickStartKey(undefined)}
+          askHeadline={
+            askResult && askResult.matchingNodeKeys.length > 0
+              ? askResult.headline
+              : undefined
+          }
+          onClearAsk={() => setAskResult(null)}
+          inspectorOpen={inspectorOpen}
+          isMobile={isMobile}
+          onToggleInspector={() => {
+            if (isMobile) setInspectingMobile((value) => !value);
+            else
+              setShowInspector((value) => {
+                const next = !value;
+                if (next && isNarrowGraphDesktop()) setRailOpen(false);
+                return next;
+              });
+          }}
+        />
 
-          {/* Center path-picking banner */}
-          {pathPickStartKey && (
-            <div className="pointer-events-auto flex items-center gap-2 rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-sm">
-              <PathIcon className="size-3.5" aria-hidden />
-              <span>
-                Click any record to find shortest path from{" "}
-                <strong>{pathPickStartNode?.label ?? pathPickStartKey}</strong>
-              </span>
-              <button
-                type="button"
-                aria-label="Cancel path selection"
-                onClick={() => setPathPickStartKey(undefined)}
-                className="rounded p-0.5 hover:bg-primary-foreground/15"
-              >
-                <CloseIcon className="size-3.5" aria-hidden />
-              </button>
-            </div>
-          )}
-
-          {/* Top-right inspector toggle & alerts */}
-          <div className="pointer-events-auto flex items-center gap-1.5">
-            {askResult && askResult.matchingNodeKeys.length > 0 && (
-              <div className="flex items-center gap-1.5 rounded-xl bg-card/95 px-2.5 py-1 text-xs shadow-sm ring-1 ring-primary/40 backdrop-blur-sm">
-                <span className="max-w-48 truncate font-medium">
-                  {askResult.headline}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Clear map spotlight"
-                  onClick={() => setAskResult(null)}
-                  className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <CloseIcon className="size-3" aria-hidden />
-                </button>
-              </div>
-            )}
-            <Button
-              variant={inspectorOpen ? "secondary" : "outline"}
-              size="sm"
-              className="rounded-xl bg-card/95 shadow-sm backdrop-blur-sm"
-              aria-pressed={inspectorOpen}
-              onClick={() => {
-                if (isMobile) setInspectingMobile((value) => !value);
-                else setShowInspector((value) => !value);
-              }}
-            >
-              <SidebarIcon className="size-3.5" aria-hidden />
-              {isMobile ? "Inspect" : "Inspector"}
-            </Button>
-          </div>
-        </div>
-
-        {/* Non-blocking error / capacity banners */}
-        {(model.errors.size > 0 || model.atCapacity) && (
-          <div className="pointer-events-auto absolute top-14 right-3 left-3 z-20 flex flex-col gap-1.5">
-            {model.errors.size > 0 ? (
-              <InlineLoadFailure error={model.errors.values().next().value} />
-            ) : null}
-            {model.atCapacity ? (
-              <output className="rounded-lg border border-border bg-card/95 px-3 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur-sm">
-                Map capacity reached: 500 records or 1,000 connections. Start a
-                new map from a selected record to continue.
-              </output>
-            ) : null}
-          </div>
-        )}
+        <GraphExplorerStatusBanners
+          error={model.errors.values().next().value}
+          atCapacity={model.atCapacity}
+        />
 
         {/* Canvas or Paths List */}
         <div className="relative min-h-0 flex-1">
@@ -880,6 +835,149 @@ export function GraphExplorer({
           </SheetContent>
         </Sheet>
       )}
+    </div>
+  );
+}
+
+function isNarrowGraphDesktop() {
+  return (
+    typeof window !== "undefined" &&
+    !window.matchMedia("(min-width: 64rem)").matches
+  );
+}
+
+function GraphExplorerTopBar({
+  canGoBack,
+  canGoForward,
+  onBack,
+  embedded,
+  root,
+  selected,
+  pathPickStartKey,
+  pathPickStartLabel,
+  onCancelPathPick,
+  askHeadline,
+  onClearAsk,
+  inspectorOpen,
+  isMobile,
+  onToggleInspector,
+}: {
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onBack: (delta: -1 | 1) => void;
+  embedded?: boolean;
+  root: EntityRef;
+  selected: string | undefined;
+  pathPickStartKey: string | undefined;
+  pathPickStartLabel: string | undefined;
+  onCancelPathPick: () => void;
+  askHeadline: string | undefined;
+  onClearAsk: () => void;
+  inspectorOpen: boolean;
+  isMobile: boolean;
+  onToggleInspector: () => void;
+}) {
+  return (
+    <div
+      role="toolbar"
+      aria-label="Graph navigation"
+      className="pointer-events-none absolute top-3 right-3 left-3 z-20 flex flex-wrap items-center justify-between gap-2"
+    >
+      <div className="pointer-events-auto flex items-center gap-1 rounded-sheet bg-sheet p-1 shadow-overlay ring-1 ring-border">
+        <PrevNextButtons
+          previous={{
+            label: "Previous record",
+            disabled: !canGoBack,
+            onClick: () => onBack(-1),
+          }}
+          next={{
+            label: "Next record",
+            disabled: !canGoForward,
+            onClick: () => onBack(1),
+          }}
+        />
+        {embedded ? (
+          <Link
+            to="/graph"
+            search={{
+              source: root.entityKind,
+              id: root.entityId,
+              selected,
+            }}
+            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-link hover:bg-muted"
+          >
+            <ExternalLinkIcon className="size-3.5" aria-hidden />
+            Open studio
+          </Link>
+        ) : null}
+      </div>
+
+      {pathPickStartKey && (
+        <div className="pointer-events-auto flex items-center gap-2 rounded-sheet bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-overlay">
+          <PathIcon className="size-3.5" aria-hidden />
+          <span>
+            Click any record to find shortest path from{" "}
+            <strong>{pathPickStartLabel ?? pathPickStartKey}</strong>
+          </span>
+          <button
+            type="button"
+            aria-label="Cancel path selection"
+            onClick={onCancelPathPick}
+            className="rounded p-0.5 hover:bg-primary-foreground/15"
+          >
+            <CloseIcon className="size-3.5" aria-hidden />
+          </button>
+        </div>
+      )}
+
+      <div className="pointer-events-auto flex items-center gap-1.5">
+        {askHeadline ? (
+          <div className="flex items-center gap-1.5 rounded-sheet bg-sheet px-2.5 py-1 text-xs shadow-overlay ring-1 ring-border">
+            <span className="max-w-48 truncate font-medium" title={askHeadline}>
+              {askHeadline}
+            </span>
+            <button
+              type="button"
+              aria-label="Clear map spotlight"
+              onClick={onClearAsk}
+              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <CloseIcon className="size-3" aria-hidden />
+            </button>
+          </div>
+        ) : null}
+        <Button
+          variant={inspectorOpen ? "secondary" : "outline"}
+          size="sm"
+          className="rounded-sheet bg-sheet shadow-overlay"
+          aria-pressed={inspectorOpen}
+          onClick={onToggleInspector}
+        >
+          <SidebarIcon className="size-3.5" aria-hidden />
+          {isMobile ? "Inspect" : "Inspector"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function GraphExplorerStatusBanners({
+  error,
+  atCapacity,
+}: {
+  error: unknown;
+  atCapacity: boolean;
+}) {
+  if (!error && !atCapacity) return null;
+  return (
+    <div className="pointer-events-auto absolute top-14 right-3 left-3 z-20 flex flex-col gap-1.5">
+      {error ? <InlineLoadFailure error={error} /> : null}
+      {atCapacity ? (
+        <output className="rounded-sheet border border-border bg-sheet px-3 py-1.5 text-xs text-muted-foreground shadow-overlay">
+          Map capacity reached: 500 records or 1,000 connections. Start a new
+          map from a selected record to continue.
+        </output>
+      ) : null}
     </div>
   );
 }

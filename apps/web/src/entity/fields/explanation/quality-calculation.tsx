@@ -32,6 +32,7 @@ import {
   SegmentedScoreBar,
 } from "~/ui/machinery/score-contribution";
 import { Button } from "~/ui/primitives/button";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -324,7 +325,8 @@ export function QualityCalculation({
             : null}
           {anchor ? (
             <a
-              className="px-2 text-link hover:underline"
+              className="rounded-chip px-2 text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label={`Fix ${check.label}`}
               href={`#${anchor}`}
               onClick={onClose}
             >
@@ -345,7 +347,7 @@ export function QualityCalculation({
         </div>
         {Review && (
           <Disclosure keepFolded summary={"Edit " + read?.label.toLowerCase()}>
-            <Suspense fallback="Loading editor…">
+            <Suspense fallback={<LoadingLine label="Loading editor…" />}>
               <Review key={entityId} id={entityId} />
             </Suspense>
           </Disclosure>

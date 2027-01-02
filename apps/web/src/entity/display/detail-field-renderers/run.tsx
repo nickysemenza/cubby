@@ -9,6 +9,7 @@ import { formatDuration } from "~/lib/format-duration";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatAiCost } from "~/lib/number-format";
 import { NoneValue } from "~/ui/primitives/none-value";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import type { EntityDetailFieldRenderers } from "./index";
 
@@ -103,12 +104,15 @@ export const runDetailFields = {
     return {
       value: (
         <div className="w-full min-w-0 text-sm">
-          <p
-            data-testid="run-failure-preview"
-            className="line-clamp-2 break-words"
-          >
-            {summary}
-          </p>
+          <LazyTooltip content={summary}>
+            <button
+              type="button"
+              data-testid="run-failure-preview"
+              className="line-clamp-2 rounded-chip text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {summary}
+            </button>
+          </LazyTooltip>
           <DetailAction>
             <RunSentryAction error={error} />
           </DetailAction>

@@ -125,7 +125,7 @@ export function FieldProvenance({
         title={phrase}
         data-field-provenance
         className={[
-          "inline-flex shrink-0 items-center gap-0.5 rounded-sm text-muted-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "inline-flex shrink-0 items-center gap-0.5 rounded-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
           className,
         ]
           .filter(Boolean)

@@ -17,6 +17,7 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMedia } from "~/integrations/tanstack-query/generated/domains/entityMedia.gen";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Image } from "~/ui/domain/image";
+import { Picker } from "~/ui/forms/picker";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
@@ -73,6 +74,11 @@ const SOURCE_CLASS_LABELS: Record<ImageDisplaySourceClass, string> = {
   context: "Context fallback",
   "brand-mark": "Brand mark",
 };
+
+const REPRESENTATION_ITEMS = [
+  { id: "original" as const, name: "Original" },
+  { id: "cutout" as const, name: "Cutout" },
+];
 
 /**
  * Unified MediaViewer lightbox: arrow keys, filmstrip, click zoom, Original | Cutout
@@ -244,7 +250,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
               aria-label={zoomed ? "Reset zoom" : "Zoom image"}
               onClick={() => setZoomed((prev) => !prev)}
               className={cn(
-                "flex items-center justify-center outline-none",
+                "flex items-center justify-center outline-none focus-visible:rounded-control focus-visible:ring-2 focus-visible:ring-ring",
                 zoomed ? "cursor-zoom-out" : "cursor-zoom-in",
               )}
             >
@@ -256,7 +262,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
                 displayWidth={1600}
                 fit="contain"
                 className={cn(
-                  "object-contain transition-transform duration-150",
+                  "object-contain transition-transform duration-(--brand-motion-fast) ease-cozy",
                   zoomed
                     ? "max-h-none w-auto scale-150"
                     : "max-h-[calc(100dvh-16rem)] w-full",
@@ -266,25 +272,25 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
             {hasPrevious ? (
               <Button
                 type="button"
-                variant="secondary"
+                variant="outline"
                 size="icon"
-                className="absolute top-1/2 left-4 -translate-y-1/2 shadow-sm"
+                className="absolute top-1/2 left-4 -translate-y-1/2 border-border bg-sheet/90 text-foreground shadow-overlay hover:bg-sheet"
                 aria-label="Previous image"
                 onClick={() => onIndexChange(currentIndex - 1)}
               >
-                <ChevronLeftIcon className="size-4" />
+                <ChevronLeftIcon aria-hidden="true" className="size-4" />
               </Button>
             ) : null}
             {hasNext ? (
               <Button
                 type="button"
-                variant="secondary"
+                variant="outline"
                 size="icon"
-                className="absolute top-1/2 right-4 -translate-y-1/2 shadow-sm"
+                className="absolute top-1/2 right-4 -translate-y-1/2 border-border bg-sheet/90 text-foreground shadow-overlay hover:bg-sheet"
                 aria-label="Next image"
                 onClick={() => onIndexChange(currentIndex + 1)}
               >
-                <ChevronRightIcon className="size-4" />
+                <ChevronRightIcon aria-hidden="true" className="size-4" />
               </Button>
             ) : null}
           </div>
@@ -380,10 +386,12 @@ function PhotoViewerHeader({
   onToggleInfo: () => void;
 }) {
   return (
-    <DialogHeader className="flex flex-row items-center justify-between gap-3 border-b px-5 py-3.5">
-      <div className="min-w-0">
+    <DialogHeader className="flex flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-5 py-3.5 pr-12">
+      <div className="min-w-0 flex-1 basis-40">
         <DialogTitle className="flex items-center gap-2 truncate text-sm font-semibold">
-          <span className="truncate">{titleText}</span>
+          <span className="truncate" title={titleText}>
+            {titleText}
+          </span>
           {isCover ? (
             <Badge variant="secondary" className="shrink-0 text-2xs">
               {isPinned ? "Pinned cover" : "Cover"}
@@ -395,45 +403,25 @@ function PhotoViewerHeader({
             </Badge>
           ) : null}
         </DialogTitle>
-        <DialogDescription className="text-xs">
+        <DialogDescription className="text-xs tabular-nums">
           Photo {currentIndex + 1} of {totalCount}
           {observedAt ? ` · ${observedAt}` : ""}
           {captureDeviceLabel ? ` · ${captureDeviceLabel}` : ""}
         </DialogDescription>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5 pr-6">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         {hasCutout ? (
-          <fieldset
-            className="inline-flex rounded-md border bg-muted/40 p-0.5 text-xs"
-            aria-label="Image representation"
-          >
-            <button
-              type="button"
-              aria-pressed={!showCutout}
-              onClick={() => onShowCutoutChange(false)}
-              className={cn(
-                "rounded px-2 py-0.5 transition-colors",
-                !showCutout
-                  ? "bg-background font-medium text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Original
-            </button>
-            <button
-              type="button"
-              aria-pressed={showCutout}
-              onClick={() => onShowCutoutChange(true)}
-              className={cn(
-                "rounded px-2 py-0.5 transition-colors",
-                showCutout
-                  ? "bg-background font-medium text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Cutout
-            </button>
-          </fieldset>
+          <Picker<"original" | "cutout">
+            mode="segmented"
+            label="Image representation"
+            items={REPRESENTATION_ITEMS}
+            value={
+              showCutout ? REPRESENTATION_ITEMS[1]! : REPRESENTATION_ITEMS[0]!
+            }
+            setValue={(next) => {
+              if (next) onShowCutoutChange(next.id === "cutout");
+            }}
+          />
         ) : null}
         <Button
           type="button"
@@ -445,9 +433,9 @@ function PhotoViewerHeader({
           onClick={onToggleZoom}
         >
           {zoomed ? (
-            <ZoomOutIcon className="size-4" />
+            <ZoomOutIcon aria-hidden="true" className="size-4" />
           ) : (
-            <ZoomInIcon className="size-4" />
+            <ZoomInIcon aria-hidden="true" className="size-4" />
           )}
         </Button>
         <Button
@@ -459,7 +447,7 @@ function PhotoViewerHeader({
           title="Toggle info panel (I)"
           onClick={onToggleInfo}
         >
-          <InfoIcon className="size-4" />
+          <InfoIcon aria-hidden="true" className="size-4" />
           Info
         </Button>
       </div>
@@ -602,20 +590,22 @@ function PhotoViewerFilmstrip<TImage extends PhotoGridImage>({
 }) {
   if (images.length <= 1) return <div />;
   return (
-    <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-0.5">
+    <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-1 py-1">
       {images.map((item, idx) => {
         const thumbSrc =
           metadata?.(item)?.representations?.original ?? imageUrl(item);
+        const label = metadata?.(item)?.ownerLabel || item.filename;
         return (
           <button
             key={item.id}
             type="button"
-            aria-label={`View photo ${idx + 1}`}
+            aria-label={`View photo ${idx + 1}: ${label}`}
+            aria-current={idx === currentIndex ? "true" : undefined}
             onClick={() => onIndexChange(idx)}
             className={cn(
-              "size-10 shrink-0 overflow-hidden rounded border transition-[opacity,border-color]",
+              "size-10 shrink-0 overflow-hidden rounded-chip border transition-opacity duration-(--brand-motion-fast) ease-cozy outline-none focus-visible:ring-2 focus-visible:ring-ring",
               idx === currentIndex
-                ? "border-primary ring-2 ring-primary/40"
+                ? "border-primary ring-2 ring-primary/40 ring-inset"
                 : "border-transparent opacity-65 hover:opacity-100",
             )}
           >

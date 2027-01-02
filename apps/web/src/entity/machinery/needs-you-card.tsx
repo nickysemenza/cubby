@@ -77,7 +77,7 @@ export function NeedsYouCard({
       <Panel
         tone="default"
         flush
-        className="flex flex-wrap items-center justify-between gap-2 border border-transparent px-3.5 py-3 transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong hover:shadow-xs"
+        className="flex flex-wrap items-center justify-between gap-2 border border-transparent px-3.5 py-3 transition-colors duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong"
       >
         <div className="min-w-0 flex-1 basis-48">
           <strong className="block text-sm font-semibold text-foreground-strong">
@@ -90,7 +90,6 @@ export function NeedsYouCard({
         <Button
           size="sm"
           variant={primary ? "default" : "outline"}
-          className="rounded-full px-3"
           nativeButton={false}
           render={
             <Link
@@ -112,7 +111,7 @@ export function NeedsYouCard({
     <Panel
       tone="default"
       flush
-      className="flex flex-col gap-2.5 border border-transparent px-3.5 py-3 transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong hover:shadow-xs"
+      className="flex flex-col gap-2.5 border border-transparent px-3.5 py-3 transition-colors duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-1 basis-64 items-start gap-2.5">
@@ -194,7 +193,6 @@ export function NeedsYouCard({
                 variant={emphasized(action, index) ? "default" : "outline"}
                 disabled={pending}
                 data-suggested={action.id === suggestedId ? "true" : undefined}
-                className="rounded-full px-3"
                 onClick={() => onAnswer(action)}
               >
                 {labelFor(action)}
@@ -212,7 +210,6 @@ export function NeedsYouCard({
             <Button
               size="sm"
               variant={shown.length ? "ghost" : "outline"}
-              className="rounded-full px-3"
               nativeButton={false}
               render={
                 <Link

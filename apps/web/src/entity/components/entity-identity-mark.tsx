@@ -59,7 +59,7 @@ function EntityCornerBadge({
       aria-hidden="true"
       data-entity-badge={entity}
       className={cn(
-        "pointer-events-none absolute flex items-center justify-center rounded-full border border-hairline-soft bg-sheet ring-1 ring-sheet",
+        "pointer-events-none absolute flex items-center justify-center rounded-full border border-sheet bg-sheet",
         badgeOffsetClass,
       )}
       style={{ width: badgePixels, height: badgePixels }}
@@ -227,7 +227,7 @@ export function EntityIdentityMark({
       <span
         aria-hidden
         className={cn(
-          "flex shrink-0 items-center justify-center",
+          "inline-flex shrink-0 items-center justify-center",
           showEntityBadge && "relative",
           fluid && "size-(--record-pill-mark)",
           className,
@@ -263,11 +263,8 @@ export function EntityIdentityMark({
           {resolvedFallback.node}
         </span>
       }
-      // A hairline ring inside the chip radius: a 0px-contrast border vanished
-      // against light photos.
       className={cn(
         pixels < 32 ? "rounded-chip" : "rounded-well",
-        "bg-sheet outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)",
         fluid && "size-(--record-pill-mark)",
         className,
       )}

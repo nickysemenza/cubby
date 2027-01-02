@@ -1066,6 +1066,10 @@ export function GraphMapCanvas({
   }, [edges, groups, positions, selectedEdge, pathEdgeSteps, flowNodes]);
 
   // Camera navigation helpers.
+  const reducedMotion = () =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   const centerSelection = useCallback(() => {
     const rect = positionsRef.current[selected];
     if (rect) {
@@ -1074,7 +1078,7 @@ export function GraphMapCanvas({
         rect.y + rect.height / 2,
         {
           zoom: Math.max(0.95, flowRef.current.getZoom()),
-          duration: 240,
+          duration: reducedMotion() ? 0 : 240,
         },
       );
     }
@@ -1085,7 +1089,7 @@ export function GraphMapCanvas({
       padding: "6.14%",
       minZoom: MIN_FOCUS_ZOOM,
       maxZoom: 1.05,
-      duration: 240,
+      duration: reducedMotion() ? 0 : 240,
       nodes: flowNodes.filter(
         (node) =>
           node.id === rootKey ||
@@ -1102,12 +1106,12 @@ export function GraphMapCanvas({
       padding: "5.36%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.1,
-      duration: 260,
+      duration: reducedMotion() ? 0 : 260,
     });
   }, []);
 
   const zoomTo = useCallback((zoom: number) => {
-    void flowRef.current?.zoomTo(zoom, { duration: 180 });
+    void flowRef.current?.zoomTo(zoom, { duration: reducedMotion() ? 0 : 180 });
   }, []);
 
   const centerRef = useRef(centerSelection);
@@ -1315,8 +1319,10 @@ export function GraphMapCanvas({
   );
 
   // Studio keys (V, H, Space, F, Esc) plus graph keys: C center, E expand, L cycle layout, Cmd/Ctrl+Z undo/redo.
-  const zoomIn = () => void flowRef.current?.zoomIn({ duration: 160 });
-  const zoomOut = () => void flowRef.current?.zoomOut({ duration: 160 });
+  const zoomIn = () =>
+    void flowRef.current?.zoomIn({ duration: reducedMotion() ? 0 : 160 });
+  const zoomOut = () =>
+    void flowRef.current?.zoomOut({ duration: reducedMotion() ? 0 : 160 });
   const { setToolMode, panMode } = useFlowStudioKeyboard({
     containerRef,
     onFitView: fitFocus,

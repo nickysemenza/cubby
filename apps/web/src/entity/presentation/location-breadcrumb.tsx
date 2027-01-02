@@ -4,6 +4,10 @@ import { cn } from "cn";
 import * as React from "react";
 
 import {
+  OVERFLOW_FADE_X,
+  useOverflowFade,
+} from "~/lib/hooks/use-overflow-fade";
+import {
   Breadcrumb,
   BreadcrumbItem,
   BreadcrumbList,
@@ -71,13 +75,19 @@ export function LocationBreadcrumb({
   activeHighlight = false,
   className,
 }: LocationBreadcrumbProps) {
+  const scrollerRef = React.useRef<HTMLElement>(null);
+  useOverflowFade(scrollerRef);
+
   // Derive segments from location if not provided directly
   const segments =
     segmentsProp ?? (location ? locationToSegments(location) : []);
   if (segments.length === 0) return null;
 
   return (
-    <Breadcrumb className={cn("overflow-x-auto", className)}>
+    <Breadcrumb
+      ref={scrollerRef}
+      className={cn("overflow-x-auto", OVERFLOW_FADE_X, className)}
+    >
       <BreadcrumbList className="flex-nowrap">
         {segments.map((segment, index) => {
           const isLast = index === segments.length - 1;
@@ -96,7 +106,10 @@ export function LocationBreadcrumb({
                 size={12}
                 colored
               />
-              <span className={cn("min-w-0", compact && "max-w-32 truncate")}>
+              <span
+                className={cn("min-w-0", compact && "max-w-32 truncate")}
+                title={compact ? segment.name : undefined}
+              >
                 {segment.name}
               </span>
             </span>
@@ -110,7 +123,7 @@ export function LocationBreadcrumb({
                   <button
                     type="button"
                     onClick={() => onSegmentClick(segment.id!)}
-                    className="inline-flex min-h-11 items-center transition-opacity hover:opacity-80"
+                    className="inline-flex min-h-11 items-center transition-opacity duration-(--brand-motion-fast) ease-cozy hover:opacity-80"
                   >
                     {content}
                   </button>

@@ -4,6 +4,7 @@ import type {
   FieldExplanationOutput,
   ProvenanceFactRow,
 } from "@cubby/schemas/field-explanation";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
@@ -19,6 +20,8 @@ import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
 import { peekEntityMetadata } from "~/entity/metadata";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { AllocationBar } from "~/ui/data-ink/allocation-bar";
+import { ChartSwatch } from "~/ui/data-ink/chart-card";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import {
   PRECEDENCE_LAYERS,
@@ -492,7 +495,10 @@ function RolesSummary({ model }: { model: CompositionModel }) {
                 })}
               />
               {role.sourceLabel ? (
-                <span className="truncate text-2xs text-muted-foreground">
+                <span
+                  className="truncate text-2xs text-muted-foreground"
+                  title={role.sourceLabel}
+                >
                   <SourceName
                     label={role.sourceLabel}
                     entityRef={role.sourceRef}
@@ -500,31 +506,41 @@ function RolesSummary({ model }: { model: CompositionModel }) {
                 </span>
               ) : null}
               {role.shares.length > 0 ? (
-                <span
-                  aria-hidden
+                <div
                   data-role-shares={role.role}
-                  className="flex h-1.5 w-full overflow-hidden rounded-full bg-secondary"
+                  className="w-full space-y-1 pt-0.5"
                 >
-                  {role.shares.map((share, index) => (
-                    <span
-                      key={share.partyRef?.entityId ?? share.partyName}
-                      title={`${share.sharePercent}% ${share.partyName}`}
-                      style={{
-                        width: `${Math.max(4, share.sharePercent)}%`,
-                        backgroundColor:
-                          SHARE_COLORS[index % SHARE_COLORS.length],
-                      }}
-                    />
-                  ))}
-                </span>
-              ) : null}
-              {role.shares.length > 0 ? (
-                <span className="sr-only">
-                  {role.label} share breakdown:{" "}
-                  {role.shares
-                    .map((share) => `${share.sharePercent}% ${share.partyName}`)
-                    .join(", ")}
-                </span>
+                  <AllocationBar
+                    className="h-1.5"
+                    scale={Math.max(
+                      100,
+                      role.shares.reduce(
+                        (sum, share) => sum + Math.max(0, share.sharePercent),
+                        0,
+                      ),
+                    )}
+                    segments={role.shares.map((share, index) => ({
+                      id: share.partyRef?.entityId ?? share.partyName,
+                      value: share.sharePercent,
+                      color: SHARE_COLORS[index % SHARE_COLORS.length]!,
+                    }))}
+                  />
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-2xs text-muted-foreground tabular-nums">
+                    {role.shares.map((share, index) => (
+                      <span
+                        key={share.partyRef?.entityId ?? share.partyName}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <ChartSwatch
+                          color={SHARE_COLORS[index % SHARE_COLORS.length]!}
+                        />
+                        <span>
+                          {share.partyName} {share.sharePercent}%
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
               ) : null}
             </dd>
           </div>
@@ -566,7 +582,7 @@ export function OverviewLens({ model }: { model: CompositionModel }) {
             <>
               <span className="inline-flex items-center gap-1.5">
                 <span className="tabular-nums">
-                  {loose.length} {loose.length === 1 ? "check" : "checks"}
+                  {countLabel(loose.length, "check")}
                 </span>
                 <span aria-hidden>·</span>
                 <LayerTag layer="derived" />
@@ -721,7 +737,7 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
               key={source.id}
               data-source-card={source.id}
               className={cn(
-                "grid gap-1 rounded-sm border border-border bg-card px-2.5 py-2 text-xs",
+                "grid gap-1 rounded-well border border-border bg-sheet px-2.5 py-2 text-xs",
                 isActive && "bg-row-current",
               )}
             >
@@ -733,7 +749,10 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
                 <SourceName label={source.label} entityRef={source.entityRef} />
               </span>
               {source.detail ? (
-                <span className="truncate text-2xs text-muted-foreground">
+                <span
+                  className="truncate text-2xs text-muted-foreground"
+                  title={source.detail}
+                >
                   <ShortcodeProse>{source.detail}</ShortcodeProse>
                 </span>
               ) : null}

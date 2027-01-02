@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 
 import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
@@ -19,6 +19,7 @@ import { DependencyGraphViewer } from "~/ui/data-ink/dependency-graph-viewer";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -40,6 +41,7 @@ export function WorkDependencyGraph({
   onSearch: (value: string) => void;
 }) {
   const router = useRouter();
+  const projectPickerId = useId();
   const { data, isLoading, isError, error, refetch } = useQuery(
     project.getDependencyGraph.queryOptions({ projectId }),
   );
@@ -106,9 +108,10 @@ export function WorkDependencyGraph({
     <Stack gap="md">
       {dialog}
       <Row align="center" gap="sm">
-        <span>Project</span>
+        <label htmlFor={projectPickerId}>Project</label>
         <Picker
           {...projectSearch}
+          inputId={projectPickerId}
           compact
           label="Project"
           className="w-64 max-w-full min-w-0"
@@ -120,7 +123,7 @@ export function WorkDependencyGraph({
         />
       </Row>
       {isLoading ? (
-        <output>Loading work graph…</output>
+        <LoadingLine label="Loading work graph…" />
       ) : isError ? (
         <InlineLoadFailure
           error={error}

@@ -14,7 +14,10 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { z } from "zod";
 
-import { ValueSource } from "~/entity/fields/explanation/value-source";
+import {
+  ValueSource,
+  valueSourceText,
+} from "~/entity/fields/explanation/value-source";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { compactFieldText } from "~/entity/fields/field-text";
 import { peekEntityMetadata } from "~/entity/metadata";
@@ -190,7 +193,9 @@ export function QualityGlance({
               key={check}
               className="col-span-2 grid grid-cols-subgrid gap-x-3 py-1"
             >
-              <dt className="truncate text-foreground">{label}</dt>
+              <dt className="truncate text-foreground" title={label}>
+                {label}
+              </dt>
               <dd className="min-w-0">
                 <CheckOutcome
                   state={state === "Exempt" ? "excepted" : "gap"}
@@ -217,22 +222,44 @@ export function QualityGlance({
         </p>
       ) : null}
       {others.length > 0 && shown.length < MAX_ROWS ? (
-        <div className="grid gap-1">
-          <p className="text-muted-foreground">On this row</p>
-          <dl className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_minmax(0,0.9fr)] gap-x-3 gap-y-0.5">
-            {others.slice(0, MAX_ROWS - shown.length).map((fact) => (
-              <div key={fact.check} className="contents">
-                <dt className="truncate text-muted-foreground">{fact.label}</dt>
-                <dd className="truncate text-foreground">{fact.text}</dd>
-                <dd className="truncate text-muted-foreground">
-                  <ValueSource envelope={fact.envelope} plain />
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </div>
+        <QualityRowFactsList facts={others.slice(0, MAX_ROWS - shown.length)} />
       ) : null}
       {hint ? <p className="text-muted-foreground">{hint}</p> : null}
+    </div>
+  );
+}
+
+function QualityRowFactsList({
+  facts,
+}: {
+  facts: readonly {
+    check: DataCheck;
+    label: string;
+    text: string;
+    envelope: Parameters<typeof valueSourceText>[0];
+  }[];
+}) {
+  return (
+    <div className="grid gap-1">
+      <p className="text-muted-foreground">On this row</p>
+      <dl className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_minmax(0,0.9fr)] gap-x-3 gap-y-0.5">
+        {facts.map((fact) => (
+          <div key={fact.check} className="contents">
+            <dt className="truncate text-muted-foreground" title={fact.label}>
+              {fact.label}
+            </dt>
+            <dd className="truncate text-foreground" title={fact.text}>
+              {fact.text}
+            </dd>
+            <dd
+              className="truncate text-muted-foreground"
+              title={valueSourceText(fact.envelope) ?? undefined}
+            >
+              <ValueSource envelope={fact.envelope} plain />
+            </dd>
+          </div>
+        ))}
+      </dl>
     </div>
   );
 }

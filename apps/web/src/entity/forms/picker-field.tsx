@@ -335,36 +335,41 @@ function RecordPickerField<TFieldValues extends FieldValues>({
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <Picker
-            inputId={controlId}
-            inputRef={field.ref}
-            aria-describedby={description ? descriptionId : undefined}
-            entity={entity}
-            // The field label is the picker's accessible name ("Parent
-            // location", not "location") and names its clear button.
-            label={label}
-            placeholder={placeholder}
-            items={items}
-            value={selected ?? null}
-            setValue={(item) => {
-              if (item) setLastSelected(item);
-              field.onBlur();
-              field.onChange(adapter.write(item));
-              onSelect?.(item);
-            }}
-            {...searchLifecycleProps(search, field.onBlur)}
-            onCreateNew={search.onCreateNew}
-            clearable={clearable}
-            disabled={disabled}
-          />
-          {suggestField && (
-            <AutoSuggestControls
-              form={form}
-              field={suggestField}
-              result={suggestion}
-              currentLabel={selected?.pending ? undefined : selected?.name}
-              disabled={disabled}
-            />
+          {({ controlId: groupControlId, describedBy, invalid }) => (
+            <>
+              <Picker
+                inputId={groupControlId}
+                inputRef={field.ref}
+                aria-invalid={invalid}
+                aria-describedby={describedBy}
+                entity={entity}
+                // The field label is the picker's accessible name ("Parent
+                // location", not "location") and names its clear button.
+                label={label}
+                placeholder={placeholder}
+                items={items}
+                value={selected ?? null}
+                setValue={(item) => {
+                  if (item) setLastSelected(item);
+                  field.onBlur();
+                  field.onChange(adapter.write(item));
+                  onSelect?.(item);
+                }}
+                {...searchLifecycleProps(search, field.onBlur)}
+                onCreateNew={search.onCreateNew}
+                clearable={clearable}
+                disabled={disabled}
+              />
+              {suggestField && (
+                <AutoSuggestControls
+                  form={form}
+                  field={suggestField}
+                  result={suggestion}
+                  currentLabel={selected?.pending ? undefined : selected?.name}
+                  disabled={disabled}
+                />
+              )}
+            </>
           )}
         </FormFieldGroup>
       )}
@@ -417,11 +422,12 @@ function VendorNamePickerField<TFieldValues extends FieldValues>({
             invalid={fieldState.invalid}
             error={fieldState.error}
           >
-            {({ describedBy }) => (
+            {({ describedBy, invalid }) => (
               <>
                 <Picker<VendorName>
                   inputId={controlId}
                   inputRef={field.ref}
+                  aria-invalid={invalid}
                   aria-describedby={describedBy}
                   entity="vendor"
                   label={label}
@@ -510,7 +516,6 @@ function MultiPickerField<TFieldValues extends FieldValues>({
 
   return (
     <FormFieldGroup
-      htmlFor={String(name)}
       label={label}
       hideLabel={hideLabel}
       description={description}
@@ -552,6 +557,12 @@ function MultiPickerField<TFieldValues extends FieldValues>({
                       ) : (
                         <span className="text-sm text-muted-foreground">
                           {member?.pending ? "Loading…" : `Unknown ${noun}`}
+                        </span>
+                      )}
+                      {removed && (
+                        <span className="sr-only">
+                          {" "}
+                          (removed, pending save)
                         </span>
                       )}
                       {context && (

@@ -169,10 +169,20 @@
   .entity-editor [data-slot="editor-field"] {
     > button,
     > [data-slot="field"] > button:nth-child(n + 3) {
-      height: 2rem;
-      margin-block: -0.5rem -0.25rem;
+      min-height: 2rem;
+      height: auto;
+      white-space: normal;
       margin-inline-start: 0.5rem;
       padding-top: 0.25rem;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .entity-editor [data-slot="editor-field"] {
+      > button,
+      > [data-slot="field"] > button:nth-child(n + 3) {
+        min-height: 2.75rem;
+      }
     }
   }
 
@@ -201,7 +211,7 @@
   }
 
   .entity-editor [data-slot="editor-field"] {
-    --tracks: var(--ledger-label-width) minmax(0, 1fr) 6.5rem;
+    --tracks: var(--ledger-label-width) minmax(0, 1fr) minmax(6.5rem, auto);
     --body: 2 / -1;
     --control: 2;
     --control-row: 1;

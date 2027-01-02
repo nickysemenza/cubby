@@ -20,6 +20,7 @@ import { formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { DialogTrigger } from "~/ui/primitives/dialog";
 import { ActionFailureNotice } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 const SEPARATE = "Separate purchases";
@@ -40,7 +41,7 @@ function SpendingPreview({
   const after = BigInt(afterMinor);
   const change = after - before;
   return (
-    <div className="rounded-lg border border-border p-3">
+    <div className="rounded-well bg-well p-3">
       <div className="mb-2 text-xs font-medium text-muted-foreground">
         Affected spending
       </div>
@@ -222,7 +223,7 @@ export function PurchaseSeparation({
         pendingLabel: "Separating…",
       }}
     >
-      {preview.isPending ? <output>Checking spending…</output> : null}
+      {preview.isPending ? <LoadingLine label="Checking spending…" /> : null}
       {shownPreview ? <SpendingPreview {...shownPreview} /> : null}
       {preview.isError ? (
         <SeparationError

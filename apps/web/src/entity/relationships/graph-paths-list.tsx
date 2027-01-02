@@ -111,7 +111,9 @@ function GraphPathSteps({
           >
             {edge ? (
               <span className="text-2xs text-muted-foreground">
-                {graphRefKey(edge.target) === graphRefKey(ref) ? "→" : "←"}{" "}
+                <span aria-hidden="true">
+                  {graphRefKey(edge.target) === graphRefKey(ref) ? "→" : "←"}
+                </span>{" "}
                 {edge.label}
               </span>
             ) : null}

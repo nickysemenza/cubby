@@ -4,6 +4,7 @@ import type {
   FieldSuggestionOutcome,
 } from "@cubby/schemas/ai";
 import { HIGH_CONFIDENCE_PROBABILITY } from "@cubby/schemas/ai-evaluation";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   createContext,
   useContext,
@@ -15,8 +16,10 @@ import {
 import type { z } from "zod";
 
 import { CategoryLabelById } from "~/entity/presentation/category-label";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 
 import { formatProbability } from "./field-suggestion";
 import { SuggestionBody } from "./suggestion-body";
@@ -118,10 +121,19 @@ function FinanceEvidence({ suggestion }: { suggestion: FieldSuggestion }) {
   if (!evidence) return null;
   return (
     <div className="space-y-1 text-xs">
-      <p>
-        {evidence.principalLineCount} principal lines across{" "}
-        {evidence.distinctPurchaseCount} purchases;{" "}
-        {evidence.unknownCategoryLineCount} lines without a product category.
+      <p className="tabular-nums">
+        {countLabel(evidence.principalLineCount, "principal line", {
+          formatted: true,
+        })}{" "}
+        across{" "}
+        {countLabel(evidence.distinctPurchaseCount, "purchase", {
+          formatted: true,
+        })}
+        ;{" "}
+        {countLabel(evidence.unknownCategoryLineCount, "line", {
+          formatted: true,
+        })}{" "}
+        without a product category.
       </p>
       {evidence.categories.length > 0 ? (
         <div className="flex flex-wrap gap-1">
@@ -218,9 +230,25 @@ export function SuggestionReview({
     return (
       <>
         {children}
-        <Description size="xs" className="text-destructive">
-          No suggestion: the model chose an option that was not offered.
-        </Description>
+        <div className="flex flex-wrap items-center gap-2">
+          <ActionFailureNotice
+            title="No suggestion available"
+            messages={[
+              "The model chose an option that was not offered. Choose a value manually or rerun suggestions later.",
+            ]}
+          />
+          {onUseDifferent ? (
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              disabled={pending}
+              onClick={onUseDifferent}
+            >
+              Choose a value
+            </Button>
+          ) : null}
+        </div>
       </>
     );
   if (

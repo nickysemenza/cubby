@@ -50,18 +50,24 @@ function LoadedRowFacts({
 
   return (
     <div className="flex shrink-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-0.5 text-xs tabular-nums">
-      {facts.map((fact) => (
-        <span
-          key={fact.key}
-          className="inline-flex max-w-44 items-baseline gap-1 truncate"
-          title={fact.label}
-        >
-          {fact.showLabel ? (
-            <span className="text-muted-foreground">{fact.label}:</span>
-          ) : null}
-          <span className="truncate text-foreground">{fact.value}</span>
-        </span>
-      ))}
+      {facts.map((fact) => {
+        const valueTitle =
+          typeof fact.value === "string" || typeof fact.value === "number"
+            ? `${fact.label}: ${fact.value}`
+            : fact.label;
+        return (
+          <span
+            key={fact.key}
+            className="inline-flex max-w-44 items-baseline gap-1 truncate"
+            title={valueTitle}
+          >
+            {fact.showLabel ? (
+              <span className="text-muted-foreground">{fact.label}:</span>
+            ) : null}
+            <span className="truncate text-foreground">{fact.value}</span>
+          </span>
+        );
+      })}
     </div>
   );
 }

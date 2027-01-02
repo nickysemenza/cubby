@@ -17,8 +17,8 @@ import { Image } from "~/ui/domain/image";
 import { SourceStack } from "~/ui/machinery/source-stack";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
 
 import { ExplanationEntityLink } from "./explanation-primitives";
@@ -212,9 +212,13 @@ export function ImageChain({
                           </span>
                         )}
                         {image.hidden && entity && id && (
-                          <button
+                          <Button
                             type="button"
-                            className="text-left text-link hover:underline"
+                            variant="link"
+                            size="xs"
+                            className="h-auto justify-start p-0 text-2xs"
+                            disabled={unhideImage.isPending}
+                            aria-label={`Restore photo from ${level.label}`}
                             onClick={() =>
                               unhideImage.mutate({
                                 entity: { entityKind: entity, entityId: id },
@@ -224,7 +228,7 @@ export function ImageChain({
                             }
                           >
                             Restore
-                          </button>
+                          </Button>
                         )}
                       </figcaption>
                     </figure>
@@ -257,8 +261,7 @@ export function RecordImageChain({
     return (
       <InlineLoadFailure error={result.error} title="display image chain" />
     );
-  if (result.isPending)
-    return <Description size="xs">Loading image sources…</Description>;
+  if (result.isPending) return <LoadingLine label="Loading image sources…" />;
   return <ImageChain chain={result.data} entity={entity} id={id} />;
 }
 
@@ -276,11 +279,11 @@ export function ImageChainPopover({
   return (
     <LazyPopover
       stopPropagation
-      contentClassName="max-h-[85dvh] w-[min(28rem,calc(100vw-1rem))] overflow-y-auto"
+      contentClassName="max-h-[85dvh] w-[min(28rem,calc(100dvw-1rem))] overflow-y-auto"
       trigger={
         <button
           type="button"
-          className="inline-flex h-auto cursor-pointer items-center justify-center rounded-sm p-0"
+          className="inline-flex h-auto cursor-pointer items-center justify-center rounded-sm p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Why this cover"
         >
           {children}

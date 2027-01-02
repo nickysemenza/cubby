@@ -1,7 +1,15 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import type { ReactNode } from "react";
-import { Fragment, Suspense, useContext, useState } from "react";
+import {
+  cloneElement,
+  Fragment,
+  isValidElement,
+  Suspense,
+  useContext,
+  useId,
+  useState,
+} from "react";
 
 import {
   ensureEntityWebPlugin,
@@ -15,6 +23,7 @@ import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
@@ -327,23 +336,30 @@ function InlineActionButtons({
   visible: readonly VisibleAction[];
   record: EntityActionRow;
 }) {
-  return visible.map(({ action, availability }) => (
-    <div key={action.id} className="flex flex-col items-start gap-1">
-      <VerbButton
-        verb={action.verb}
-        disabled={availability.status === "disabled"}
-        disabledReason={
-          availability.status === "disabled" ? availability.reason : undefined
-        }
-        onClick={() => action.run(record)}
-      />
-      {availability.status === "disabled" && (
-        <p className="text-xs text-muted-foreground">
-          {availability.reason} {availability.recovery}
-        </p>
-      )}
-    </div>
-  ));
+  const baseId = useId();
+  return visible.map(({ action, availability }) => {
+    const reasonId = `${baseId}-${action.id}`;
+    return (
+      <div key={action.id} className="flex flex-col items-start gap-1">
+        <VerbButton
+          verb={action.verb}
+          disabled={availability.status === "disabled"}
+          disabledReason={
+            availability.status === "disabled" ? availability.reason : undefined
+          }
+          aria-describedby={
+            availability.status === "disabled" ? reasonId : undefined
+          }
+          onClick={() => action.run(record)}
+        />
+        {availability.status === "disabled" && (
+          <p id={reasonId} className="text-xs text-muted-foreground">
+            {availability.reason} {availability.recovery}
+          </p>
+        )}
+      </div>
+    );
+  });
 }
 
 function splitRecordActions(visible: readonly VisibleAction[]) {
@@ -369,6 +385,7 @@ function PanelActionButtons({
   additionalActions?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const baseId = useId();
   const menuOverflow = visible;
   return (
     <>
@@ -389,41 +406,52 @@ function PanelActionButtons({
           <PopoverContent
             keepMounted
             align="end"
-            className="max-h-[70dvh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2"
+            className="max-h-[70dvh] w-80 max-w-[calc(100dvw-2rem)] overflow-y-auto p-2"
           >
             <PopoverTitle className="sr-only">More actions</PopoverTitle>
             <div className="space-y-1">
-              {menuOverflow.map(({ action, availability }, index) => (
-                <div
-                  key={action.id}
-                  className={
-                    action.group === "destructive" &&
-                    menuOverflow[index - 1]?.action.group !== "destructive"
-                      ? "mt-2 border-t border-border pt-2"
-                      : undefined
-                  }
-                >
-                  <VerbButton
-                    verb={action.verb}
-                    variant="ghost"
-                    className="w-full justify-start"
-                    disabledReason={
-                      availability.status === "disabled"
-                        ? availability.reason
+              {menuOverflow.map(({ action, availability }, index) => {
+                const reasonId = `${baseId}-${action.id}`;
+                return (
+                  <div
+                    key={action.id}
+                    className={
+                      action.group === "destructive" &&
+                      menuOverflow[index - 1]?.action.group !== "destructive"
+                        ? "mt-2 border-t border-border pt-2"
                         : undefined
                     }
-                    onClick={() => {
-                      setOpen(false);
-                      action.run(record);
-                    }}
-                  />
-                  {availability.status === "disabled" && (
-                    <p className="px-2 text-xs text-muted-foreground">
-                      {availability.reason} {availability.recovery}
-                    </p>
-                  )}
-                </div>
-              ))}
+                  >
+                    <VerbButton
+                      verb={action.verb}
+                      variant="ghost"
+                      className="w-full justify-start"
+                      disabledReason={
+                        availability.status === "disabled"
+                          ? availability.reason
+                          : undefined
+                      }
+                      aria-describedby={
+                        availability.status === "disabled"
+                          ? reasonId
+                          : undefined
+                      }
+                      onClick={() => {
+                        setOpen(false);
+                        action.run(record);
+                      }}
+                    />
+                    {availability.status === "disabled" && (
+                      <p
+                        id={reasonId}
+                        className="px-2 text-xs text-muted-foreground"
+                      >
+                        {availability.reason} {availability.recovery}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             {additionalActions && (
               <div className="hidden border-t border-border pt-2 has-[>:not(:empty)]:block [&_a]:w-full [&_a]:justify-start [&_button]:w-full [&_button]:justify-start [&_fieldset]:flex-col [&_fieldset]:items-stretch [&_fieldset>div]:flex-col">
@@ -480,11 +508,22 @@ function MenuActionButtons({
                   onSelect={() => action.run(record)}
                 />
                 {availability.status === "disabled" &&
-                  availability.recovery && (
-                    <div className="px-2 py-1 text-xs">
+                  availability.recovery &&
+                  (isValidElement<{ children?: ReactNode }>(
+                    availability.recovery,
+                  ) ? (
+                    <DropdownMenuItem
+                      render={cloneElement(availability.recovery, {
+                        children: undefined,
+                      })}
+                    >
+                      {availability.recovery.props.children}
+                    </DropdownMenuItem>
+                  ) : (
+                    <div className="px-2 py-1 text-xs text-muted-foreground">
                       {availability.recovery}
                     </div>
-                  )}
+                  ))}
               </Fragment>
             ))}
           </DropdownMenuContent>

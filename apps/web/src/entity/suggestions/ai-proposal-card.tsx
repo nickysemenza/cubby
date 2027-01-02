@@ -123,6 +123,7 @@ export function AiProposalCard({
   dismissLabel = "Reject",
   pending,
   probability = null,
+  focusActionOnMount = false,
 }: {
   label?: string;
   /** The target field's muted attribute icon beside the label. */
@@ -142,20 +143,16 @@ export function AiProposalCard({
   acceptLabel?: string;
   dismissLabel?: string;
   pending?: boolean;
+  focusActionOnMount?: boolean;
 }) {
   const acceptRef = useRef<HTMLButtonElement>(null);
   const dismissRef = useRef<HTMLButtonElement>(null);
   const interactive = onAccept != null || onDismiss != null;
 
-  // Focus the primary action, not the card: a proposal appears in response to
-  // a click whose button is disabled by the time it lands, so focus is left
-  // nowhere useful. Landing on Accept is also what makes `↵` work natively —
-  // an earlier version put a key handler on the card wrapper, which is an
-  // affordance a keyboard user has no way to reach and a screen reader has no
-  // way to name.
   useEffect(() => {
+    if (!focusActionOnMount) return;
     (acceptRef.current ?? dismissRef.current)?.focus();
-  }, []);
+  }, [focusActionOnMount]);
 
   // Escape lives on the buttons rather than the card for the same reason. A
   // picker or price input inside the proposal keeps its own Escape.
@@ -194,7 +191,6 @@ export function AiProposalCard({
                 ref={acceptRef}
                 type="button"
                 size="sm"
-                className="min-h-11 max-sm:min-h-12"
                 disabled={pending}
                 onClick={onAccept}
                 onKeyDown={onKeyDown}
@@ -208,7 +204,6 @@ export function AiProposalCard({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-11 max-sm:min-h-12"
                 disabled={pending}
                 onClick={onDismiss}
                 onKeyDown={onKeyDown}

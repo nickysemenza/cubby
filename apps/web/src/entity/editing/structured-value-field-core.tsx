@@ -11,7 +11,6 @@ import {
   lazy,
   Suspense,
   useContext,
-  useId,
 } from "react";
 import {
   Controller,
@@ -311,29 +310,30 @@ function TextEditor({
 }
 
 function BooleanEditor({ form, path, label }: NodeProps) {
-  const controlId = useId();
   return (
     <Controller
       control={form.control}
       name={asPath(path)}
       render={({ field, fieldState }) => (
         <FormFieldGroup
-          htmlFor={controlId}
           label={label}
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <Row gap="sm" align="start">
-            <Checkbox
-              id={controlId}
-              checked={field.value === true}
-              name={field.name}
-              onBlur={field.onBlur}
-              ref={field.ref}
-              onCheckedChange={field.onChange}
-              aria-invalid={fieldState.invalid}
-            />
-          </Row>
+          {({ controlId, describedBy, invalid }) => (
+            <Row gap="sm" align="start">
+              <Checkbox
+                id={controlId}
+                checked={field.value === true}
+                name={field.name}
+                onBlur={field.onBlur}
+                ref={field.ref}
+                onCheckedChange={field.onChange}
+                aria-invalid={invalid}
+                aria-describedby={describedBy}
+              />
+            </Row>
+          )}
         </FormFieldGroup>
       )}
     />
@@ -635,9 +635,9 @@ function MapEditor({
   return (
     <div className="space-y-2">
       {label ? (
-        <h3 className="my-0 text-xs font-medium text-muted-foreground">
+        <h4 className="my-0 text-xs font-medium text-muted-foreground">
           {label}
-        </h3>
+        </h4>
       ) : null}
       {keys
         .filter((key) => present.includes(key.value))
@@ -692,7 +692,6 @@ function VariantEditor({
     fields: readonly StructuredField[];
   }[];
 }) {
-  const controlId = useId();
   const creating = useContext(CreatingContext);
   const value = useWatch({ control: form.control, name: path });
   const tag = z.object({ [discriminator]: z.string() }).safeParse(value);
@@ -714,31 +713,32 @@ function VariantEditor({
   const title = label || discriminator;
   return (
     <div className="space-y-3">
-      <FormFieldGroup
-        htmlFor={controlId}
-        label={title}
-        invalid={error !== undefined}
-        error={error}
-      >
-        <Picker
-          mode="choose"
-          inputId={controlId}
-          options={cases}
-          disabled={schema.createOnly === true && !creating}
-          value={selected?.value ?? null}
-          label={title}
-          placeholder={`Choose ${title.toLowerCase()}`}
-          onValueChange={(chosen) => {
-            const next = cases.find((candidate) => candidate.value === chosen);
-            if (next === undefined || next === selected) return;
-            form.setValue(path, blankCase(discriminator, next), {
-              shouldDirty: true,
-              shouldTouch: true,
-            });
-            // A refusal of the unchosen (or previous) case no longer applies to this one.
-            form.clearErrors(path);
-          }}
-        />
+      <FormFieldGroup label={title} invalid={error !== undefined} error={error}>
+        {({ controlId: groupControlId, describedBy, invalid }) => (
+          <Picker
+            mode="choose"
+            inputId={groupControlId}
+            aria-invalid={invalid}
+            aria-describedby={describedBy}
+            options={cases}
+            disabled={schema.createOnly === true && !creating}
+            value={selected?.value ?? null}
+            label={title}
+            placeholder={`Choose ${title.toLowerCase()}`}
+            onValueChange={(chosen) => {
+              const next = cases.find(
+                (candidate) => candidate.value === chosen,
+              );
+              if (next === undefined || next === selected) return;
+              form.setValue(path, blankCase(discriminator, next), {
+                shouldDirty: true,
+                shouldTouch: true,
+              });
+              // A refusal of the unchosen (or previous) case no longer applies to this one.
+              form.clearErrors(path);
+            }}
+          />
+        )}
       </FormFieldGroup>
       {selected ? (
         <FieldRows form={form} path={path} fields={selected.fields} />

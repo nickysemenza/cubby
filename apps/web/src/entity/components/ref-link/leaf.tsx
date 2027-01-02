@@ -420,6 +420,21 @@ type ChipRefLinkProps = {
  * share it so a record reads the same wherever it is named. Outside a
  * provider, the entity icon holds the mark's box.
  */
+function chipAccessibleLabel(
+  shortLabel: string | undefined,
+  label: string,
+  identity: boolean,
+  parent: string | null | undefined,
+  qualifier: string | null | undefined,
+) {
+  if (shortLabel) return `${shortLabel}: ${label}`;
+  return !identity && (parent || qualifier) ? label : undefined;
+}
+
+function staticChipTitle(entity: Entity, label: string, deleted?: boolean) {
+  return deleted ? `Deleted ${entityLabel(entity).toLowerCase()}` : label;
+}
+
 export function ChipRefLink({
   entity,
   id,
@@ -447,17 +462,21 @@ export function ChipRefLink({
         inspectorClick(event, { entity, id, name: leaf })
     : undefined;
   const label = parent ? `${parent} / ${leaf}` : leaf;
-  const accessibleLabel = shortLabel
-    ? `${shortLabel}: ${label}`
-    : !identity && (parent || qualifier)
-      ? label
-      : undefined;
+  const accessibleLabel = chipAccessibleLabel(
+    shortLabel,
+    label,
+    identity,
+    parent,
+    qualifier,
+  );
   // The page's own record is named, not linked: the hop would lead nowhere.
   const current =
     useParams({ strict: false, select: (params) => params.shortcode }) === id;
   const state = deleted ? "deleted" : current ? "current" : undefined;
   const content = identity ? (
-    <span className="min-w-0 truncate">{shortLabel ?? label}</span>
+    <span className="min-w-0 truncate" title={shortLabel ?? label}>
+      {shortLabel ?? label}
+    </span>
   ) : (
     <EntityPill
       entity={entity}
@@ -480,7 +499,7 @@ export function ChipRefLink({
     return (
       <span
         className={cn("inline-flex max-w-full min-w-0 align-middle", className)}
-        title={deleted ? `Deleted ${entityLabel(entity).toLowerCase()}` : label}
+        title={staticChipTitle(entity, label, deleted)}
         aria-current={current && !deleted ? "page" : undefined}
       >
         {content}
@@ -569,13 +588,14 @@ export function AuditRefLink({
               displayImage={displayImage}
             />
           </RecordPillHost>
-          <span className="shrink-0 font-mono text-xs font-medium text-slate">
+          <span className="shrink-0 font-mono text-xs font-medium text-slate tabular-nums">
             {entityId}
           </span>
         </>
       ) : (
         <span className={cn(compact && "truncate")}>
-          {label} <span className="font-mono text-xs">{entityId}</span>
+          {label}{" "}
+          <span className="font-mono text-xs tabular-nums">{entityId}</span>
         </span>
       )}
     </>

@@ -101,7 +101,7 @@ function formatChangeValue(value: AuditJsonValue | undefined): string {
     isAuditObject(value) || Array.isArray(value)
       ? JSON.stringify(value)
       : String(value);
-  return str.length > 500 ? `${str.slice(0, 500)}...` : str;
+  return str.length > 500 ? `${str.slice(0, 500)}…` : str;
 }
 
 /**
@@ -231,7 +231,7 @@ const LEDGER_VALUE_CHARS = 22;
 const LEDGER_MAX_FIELDS = 2;
 
 /** `mono` carries the Three Voices Rule: measures and codes get the mono face. */
-type LedgerValue = { text: string; mono: boolean };
+type LedgerValue = { text: string; fullText?: string; mono: boolean };
 
 /**
  * One side of a diff, compressed to something that fits on a ledger line.
@@ -251,11 +251,10 @@ function formatLedgerValue(
   if (typeof value === "string") {
     const date = dateChangeLabel(value, true);
     if (date !== null) return { text: date, mono: false };
+    const truncated = value.length > LEDGER_VALUE_CHARS;
     return {
-      text:
-        value.length > LEDGER_VALUE_CHARS
-          ? `${value.slice(0, LEDGER_VALUE_CHARS)}\u2026`
-          : value,
+      text: truncated ? `${value.slice(0, LEDGER_VALUE_CHARS)}\u2026` : value,
+      fullText: truncated ? value : undefined,
       mono: parseShortcode(value) !== null,
     };
   }
@@ -346,7 +345,10 @@ function LedgerValueText({
     );
   }
   return (
-    <span className={cn("truncate", value.mono && "font-mono", className)}>
+    <span
+      className={cn("truncate", value.mono && "font-mono", className)}
+      title={value.fullText ?? value.text}
+    >
       {value.text}
     </span>
   );
@@ -402,7 +404,9 @@ function LedgerChangeSummary({
             />
           )}
           <span className="ledger-change-target">
-            <span className="shrink-0 text-slate">&rarr;</span>
+            <span aria-hidden="true" className="shrink-0 text-slate">
+              →
+            </span>
             {to ? (
               <LedgerValueText value={to} references={references} />
             ) : (
@@ -460,7 +464,9 @@ function ChangesList({
           ) : (
             <>
               <span className="text-foreground">{formatChangeValue(from)}</span>
-              <span className="text-muted-foreground">&rarr;</span>
+              <span aria-hidden="true" className="text-muted-foreground">
+                →
+              </span>
               <span className="text-foreground">{formatChangeValue(to)}</span>
             </>
           )}
@@ -481,7 +487,7 @@ function AuditActor({ entry }: { entry: AuditLogEntry }) {
   if (!entry.user || entry.channel === "system") {
     return (
       <Avatar className="size-4 shrink-0" title={`by ${name}`}>
-        <AvatarFallback className="bg-muted text-2xs text-muted-foreground">
+        <AvatarFallback className="bg-well text-2xs text-muted-foreground">
           <AgentIcon className="size-2.5" />
         </AvatarFallback>
         <span className="sr-only">by {name}</span>
@@ -507,7 +513,7 @@ function AuditActor({ entry }: { entry: AuditLogEntry }) {
 /** Who wrote a change, through which client, device or channel, and its Run as an icon link. */
 export function AuditOrigin({ entry }: { entry: AuditLogEntry }) {
   return (
-    <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:shrink">
+    <span className="flex min-w-0 shrink-0 items-center gap-1 text-xs text-muted-foreground sm:shrink">
       <AuditActor entry={entry} />
       <EventSources sources={[entry.source]} />
       {entry.runId ? (
@@ -618,7 +624,11 @@ export function AuditRecordRow({
             name={entry.entityName}
             displayImage={entry.displayImage}
             compact
-            className={entry.action === "delete" ? "opacity-60" : undefined}
+            className={
+              entry.action === "delete"
+                ? "text-muted-foreground line-through"
+                : undefined
+            }
           />
         ) : (
           <span className="shrink-0 font-medium">{actionLabel}</span>
@@ -651,7 +661,7 @@ export function AuditRecordRow({
       }
       actions={
         mergeTarget || entry.provenance || changedCount > 0 ? (
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1">
             {mergeTarget ? (
               <MergeUndoControl
                 target={mergeTarget}
@@ -681,28 +691,58 @@ export function AuditRecordRow({
       }
       detail={
         hasUndoNotice || moreChanges || open ? (
-          <Panel tone="muted">
-            <AuditUndoNotice state={undoState} />
-            {moreChanges ? (
-              <ChangesList changes={moreChanges} fields={labelFields} />
-            ) : null}
-            {open && changedCount > 0 ? (
-              <p className="text-xs text-muted-foreground">
-                Stored fields{" "}
-                <code className="break-all">
-                  {Object.keys(visibleChanges ?? {}).join(", ")}
-                </code>
-              </p>
-            ) : null}
-            {open && entry.provenance ? (
-              <pre className="min-w-0 text-xs break-all whitespace-pre-wrap">
-                {JSON.stringify(entry.provenance, null, 2)}
-              </pre>
-            ) : null}
-          </Panel>
+          <AuditRecordDetail
+            undoState={undoState}
+            visibleChanges={visibleChanges}
+            moreChanges={Boolean(moreChanges)}
+            changedCount={changedCount}
+            open={open}
+            provenance={entry.provenance}
+            fields={labelFields}
+          />
         ) : null
       }
     />
+  );
+}
+
+function AuditRecordDetail({
+  undoState,
+  visibleChanges,
+  moreChanges,
+  changedCount,
+  open,
+  provenance,
+  fields,
+}: {
+  undoState: ReturnType<typeof resolveAuditUndoState>;
+  visibleChanges: AuditChanges | null;
+  moreChanges: boolean;
+  changedCount: number;
+  open: boolean;
+  provenance: AuditLogEntry["provenance"];
+  fields?: ReturnType<typeof useAuditFieldLabels>;
+}) {
+  return (
+    <Panel tone="muted">
+      <AuditUndoNotice state={undoState} />
+      {visibleChanges && (moreChanges || (open && changedCount > 0)) ? (
+        <ChangesList changes={visibleChanges} fields={fields} />
+      ) : null}
+      {open && changedCount > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          Stored fields{" "}
+          <code className="break-all">
+            {Object.keys(visibleChanges ?? {}).join(", ")}
+          </code>
+        </p>
+      ) : null}
+      {open && provenance ? (
+        <pre className="min-w-0 text-xs break-all whitespace-pre-wrap">
+          {JSON.stringify(provenance, null, 2)}
+        </pre>
+      ) : null}
+    </Panel>
   );
 }
 

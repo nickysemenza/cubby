@@ -236,6 +236,12 @@ describe("IntegrityScorecard", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Repair current backlog" }),
     );
+    const confirmDialog = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", {
+        name: "Repair 2 violations",
+      }),
+    );
     expect(await screen.findByText("Repaired 3")).toBeVisible();
     expect(repairCalls).toEqual([{ dryRun: true }, { dryRun: false }]);
     expect(onRepaired).toHaveBeenCalled();

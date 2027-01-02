@@ -18,9 +18,11 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 
@@ -279,7 +281,22 @@ function CompareGridBody({
               : "bg-card text-muted-foreground",
         ),
       }),
-      cell: (row) => row.label,
+      cell: (row) => (
+        <span className="inline-flex flex-wrap items-center gap-1">
+          {row.conflict ? (
+            <WarningIcon
+              aria-hidden="true"
+              className="size-3 shrink-0 text-warning-ink"
+            />
+          ) : null}
+          <span>{row.label}</span>
+          {row.conflict ? (
+            <Badge variant="warning" size="xs">
+              Conflict
+            </Badge>
+          ) : null}
+        </span>
+      ),
     },
     ...refs.map((ref, colIndex): StaticTableColumn<CompareRow> => ({
       id: `${ref.entity}:${ref.id}:${colIndex}`,
@@ -339,7 +356,10 @@ function CompareGridBody({
         )}
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {showFilter && filterMode === "diff" ? (
-            <span className="min-w-0 truncate md:hidden">
+            <span
+              className="min-w-0 truncate md:hidden"
+              title={`Matching: ${sameRows.map((row) => row.label).join(", ")}`}
+            >
               Matching: {sameRows.map((row) => row.label).join(", ")}
             </span>
           ) : null}
@@ -353,7 +373,7 @@ function CompareGridBody({
               Show expenses &amp; bank txns
             </Button>
           ) : entity === "purchase" && linked.isPending ? (
-            <span>Loading linked lines…</span>
+            <LoadingLine label="Loading linked lines…" />
           ) : null}
         </div>
       </div>
@@ -383,7 +403,7 @@ function CompareGridBody({
           >
             <div
               className={cn(
-                "font-medium",
+                "flex flex-wrap items-center gap-1 font-medium",
                 row.conflict
                   ? "text-warning-ink"
                   : row.differs
@@ -391,7 +411,18 @@ function CompareGridBody({
                     : "text-muted-foreground",
               )}
             >
-              {row.label}
+              {row.conflict ? (
+                <WarningIcon
+                  aria-hidden="true"
+                  className="size-3 shrink-0 text-warning-ink"
+                />
+              ) : null}
+              <span>{row.label}</span>
+              {row.conflict ? (
+                <Badge variant="warning" size="xs">
+                  Conflict
+                </Badge>
+              ) : null}
             </div>
             <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 gap-y-1">
               {refs.map((ref, colIndex) => (
@@ -415,7 +446,7 @@ function CompareGridBody({
       <Panel tone="default" flush className="hidden overflow-x-auto md:block">
         <StaticTable
           headClassName="bg-canvas text-xs font-medium text-muted-foreground"
-          className="w-full min-w-[32rem] border-collapse text-left text-xs"
+          className="w-full min-w-lg border-collapse text-left text-xs"
           rows={visibleRows}
           rowKey={(row) => row.id}
           rowClassName={rowToneClass}

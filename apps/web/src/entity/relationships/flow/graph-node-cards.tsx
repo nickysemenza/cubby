@@ -20,7 +20,7 @@ import {
 } from "~/entity/entities";
 import type { EntityColor } from "~/entity/types";
 import { formatCompactRelative } from "~/lib/date-format";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { HANDLE_POSITIONS } from "~/ui/data-ink/graph-flow-primitives";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { Image } from "~/ui/domain/image";
@@ -130,7 +130,7 @@ function GraphNodeHandles({
               : undefined
           }
           className={cn(
-            "!size-2 !rounded-full !border-[1.5px] !transition-[opacity,transform,border-color,background-color] !duration-150",
+            "!size-2 !rounded-full !border-[1.5px] !transition-[opacity,transform,border-color,background-color] !duration-(--brand-motion-fast) !ease-cozy",
             connectable ? "!cursor-crosshair" : "!pointer-events-none",
             active
               ? "!scale-110 !opacity-100"
@@ -166,7 +166,7 @@ function RecordToolbar({
       isVisible={selected}
       position={Position.Top}
       offset={8}
-      className="nodrag nopan flex items-center gap-0.5 rounded-lg border border-border bg-popover/95 p-1 shadow-md backdrop-blur-sm"
+      className="nodrag nopan flex items-center gap-0.5 rounded-sheet border border-border bg-sheet p-1 shadow-overlay"
     >
       {canExpand ? (
         <button
@@ -189,7 +189,7 @@ function RecordToolbar({
           ) : (
             <MaximizeIcon className="size-3.5 shrink-0" aria-hidden />
           )}
-          <span>
+          <span className="tabular-nums">
             {data.hiddenConnections > 0
               ? `Expand +${data.hiddenConnections}`
               : "Expand"}
@@ -302,31 +302,29 @@ function RecordLensOverlay({
   if (interaction.lens === "spend" && data.spendAmount !== undefined) {
     const ratio =
       interaction.maxSpend > 0 && data.spendAmount > 0
-        ? Math.min(
-            100,
-            Math.max(0, (data.spendAmount / interaction.maxSpend) * 100),
-          )
+        ? Math.min(1, Math.max(0, data.spendAmount / interaction.maxSpend))
         : 0;
+    const ratioPct = ratio * 100;
     return (
       <div className={cn("space-y-1", compact ? "mt-1.5" : "mt-2")}>
         <div className="flex items-center justify-between gap-2">
           <Badge
             variant="secondary"
-            className="bg-primary/12 px-1.5 py-0.5 text-2xs font-semibold text-primary tabular-nums"
+            className="bg-domain-finance-surface px-1.5 py-0.5 text-2xs font-semibold text-domain-finance tabular-nums"
           >
             {formatCurrency(data.spendAmount)}
           </Badge>
           {!compact && interaction.maxSpend > 0 && data.spendAmount > 0 ? (
             <span className="text-2xs text-muted-foreground tabular-nums">
-              {Math.round(ratio)}% of peak
+              {formatPercent(ratio, { maximumFractionDigits: 0 })} of peak
             </span>
           ) : null}
         </div>
         <MeterBar
-          value={ratio > 0 ? Math.max(4, ratio) : 0}
+          value={ratioPct > 0 ? Math.max(4, ratioPct) : 0}
           max={100}
           size="xs"
-          fillClassName="bg-primary transition-[width] duration-200"
+          fillClassName="bg-domain-finance"
         />
       </div>
     );
@@ -386,10 +384,16 @@ function RecordFactsGrid({
     <dl className="nodrag nopan mt-2 grid grid-cols-2 gap-x-2.5 gap-y-1.5 border-t border-border/60 pt-2">
       {visibleFacts.map((fact) => (
         <div key={fact.label} className="min-w-0">
-          <dt className="truncate text-2xs text-muted-foreground">
+          <dt
+            className="truncate text-2xs text-muted-foreground"
+            title={fact.label}
+          >
             {fact.label}
           </dt>
-          <dd className="mt-0.5 truncate text-xs font-medium text-foreground tabular-nums">
+          <dd
+            className="mt-0.5 truncate text-xs font-medium text-foreground tabular-nums"
+            title={String(fact.value)}
+          >
             {fact.value}
           </dd>
         </div>
@@ -426,7 +430,7 @@ function RecordExpandFooter({
           event.stopPropagation();
           actions.onExpandNode(data.record);
         }}
-        className="nodrag nopan inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-muted/70 px-2 py-0.5 text-2xs font-medium text-foreground tabular-nums transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-primary disabled:pointer-events-none disabled:opacity-50"
+        className="nodrag nopan relative inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border border-border bg-well px-2 py-0.5 text-2xs font-medium text-foreground tabular-nums transition-colors outline-none hover:border-primary/50 hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:size-11 [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
       >
         {data.isBusy ? (
           <Spinner size="sm" />
@@ -442,9 +446,11 @@ function RecordExpandFooter({
 function MacroRecordCard({
   data,
   color,
+  showHealth,
 }: {
   data: FlowData<GraphNodeViewModel>;
   color: EntityColor;
+  showHealth: boolean;
 }) {
   const { record } = data;
   const degreeText =
@@ -453,6 +459,8 @@ function MacroRecordCard({
       : data.totalConnections > 0
         ? String(data.totalConnections)
         : null;
+  const isCritical = showHealth && data.healthStatus === "critical";
+  const isWarning = showHealth && data.healthStatus === "warning";
 
   return (
     <div
@@ -475,10 +483,30 @@ function MacroRecordCard({
       >
         {record.label}
       </span>
+      {isCritical || isWarning ? (
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center gap-0.5 rounded-chip px-1.5 py-0.5 text-2xs font-medium",
+            isCritical
+              ? "bg-destructive-surface text-destructive"
+              : "bg-warning-surface text-warning-ink",
+          )}
+          title={data.healthLabel ?? (isCritical ? "Critical" : "Warning")}
+        >
+          {isCritical ? (
+            <ErrorIcon className="size-3 shrink-0" aria-hidden="true" />
+          ) : (
+            <WarningIcon className="size-3 shrink-0" aria-hidden="true" />
+          )}
+          <span className="sr-only">
+            {data.healthLabel ?? (isCritical ? "Critical" : "Warning")}
+          </span>
+        </span>
+      ) : null}
       {degreeText ? (
         <Badge
           variant="outline"
-          className="shrink-0 bg-card px-2 py-0.5 text-2xs font-semibold text-muted-foreground tabular-nums"
+          className="shrink-0 bg-sheet px-2 py-0.5 text-2xs font-semibold text-muted-foreground tabular-nums"
         >
           {degreeText}
         </Badge>
@@ -536,8 +564,8 @@ const GraphRecordNode = memo(function GraphRecordNode({
   return (
     <div
       className={cn(
-        "relative flex h-full w-full flex-col overflow-hidden rounded-xl border bg-card text-foreground shadow-xs transition-[opacity,box-shadow,border-color] duration-150",
-        selected && "border-primary shadow-sm ring-2 ring-primary/35",
+        "relative flex h-full w-full flex-col overflow-hidden rounded-sheet border bg-sheet text-foreground transition-opacity duration-(--brand-motion-fast) ease-cozy",
+        selected && "border-primary ring-2 ring-primary/35",
         !selected && isPathOrigin && "border-primary ring-2 ring-primary/45",
         !selected &&
           !isPathOrigin &&
@@ -547,12 +575,12 @@ const GraphRecordNode = memo(function GraphRecordNode({
           !isPathOrigin &&
           !isHealthCritical &&
           isHealthWarning &&
-          "border-warning ring-2 ring-warning/40",
+          "border-warning-ink ring-2 ring-warning-ink/40",
         !selected &&
           !isPathOrigin &&
           !isHealthCritical &&
           !isHealthWarning &&
-          (isHovered ? "border-primary/60 shadow-sm" : "border-border"),
+          (isHovered ? "border-primary/60" : "border-border"),
         isPathTargetCandidate &&
           "cursor-crosshair hover:border-primary hover:ring-2 hover:ring-primary/35",
         isDimmed && "opacity-25",
@@ -583,93 +611,126 @@ const GraphRecordNode = memo(function GraphRecordNode({
       />
 
       {zoomTier === "macro" ? (
-        <MacroRecordCard data={data} color={color} />
+        <MacroRecordCard
+          data={data}
+          color={color}
+          showHealth={interaction.lens === "health"}
+        />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col px-3 py-2.5">
-          <div className="flex items-center gap-2">
-            <span
-              className={cn(
-                "flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/50",
-                color.bg,
-              )}
-            >
-              <EntityIcon entity={record.entityKind} className="size-4" />
-            </span>
-            <span className="min-w-0 flex-1 truncate text-2xs font-medium text-muted-foreground">
-              {entityLabel(record.entityKind)}
-            </span>
-            <div className="flex shrink-0 items-center gap-1">
-              {data.isPinned ? (
-                <span
-                  className="inline-flex size-5 items-center justify-center rounded-md bg-muted text-muted-foreground"
-                  title="Pinned"
-                  aria-label="Pinned"
-                >
-                  <PinIcon className="size-3" weight="fill" aria-hidden />
-                </span>
-              ) : null}
-              <Badge
-                variant="secondary"
-                className={cn(
-                  "px-1.5 py-0.5 text-2xs font-medium tabular-nums",
-                  data.isRoot
-                    ? cn(color.bg, color.text)
-                    : "text-muted-foreground",
-                )}
-              >
-                {depthPillText}
-              </Badge>
-            </div>
-          </div>
-
-          <div className="mt-2 flex items-start gap-2.5">
-            {record.image ? (
-              <Image
-                src={preferredImageUrl(record.image)}
-                alt=""
-                displayWidth={40}
-                preview={false}
-                className="size-10 shrink-0 rounded-md border border-border/60 bg-muted/30 object-contain"
-              />
-            ) : null}
-            <div className="min-w-0 flex-1">
-              <div
-                className="line-clamp-2 text-sm leading-snug font-semibold text-foreground"
-                title={record.label}
-              >
-                {record.label}
-              </div>
-              <div className="mt-0.5 truncate text-2xs text-muted-foreground">
-                {data.chip ?? (
-                  <span className="nodrag">
-                    <EntityRefLink
-                      entity={record.entityKind}
-                      id={record.entityId}
-                      name={record.label}
-                    />
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <RecordLensOverlay
-            data={data}
-            interaction={interaction}
-            compact={zoomTier === "standard"}
-          />
-
-          <RecordFactsGrid
-            facts={data.facts}
-            limit={zoomTier === "detail" ? 6 : 2}
-          />
-
-          <RecordExpandFooter data={data} actions={actions} />
-        </div>
+        <RecordNodeBody
+          data={data}
+          color={color}
+          depthPillText={depthPillText}
+          zoomTier={zoomTier}
+          interaction={interaction}
+          actions={actions}
+        />
       )}
     </div>
   );
 });
+
+function RecordNodeBody({
+  data,
+  color,
+  depthPillText,
+  zoomTier,
+  interaction,
+  actions,
+}: {
+  data: GraphRecordFlowNode["data"];
+  color: ReturnType<typeof entityColorFor>;
+  depthPillText: string;
+  zoomTier: ReturnType<typeof useFlowZoomTier>;
+  interaction: ReturnType<typeof useGraphCanvasInteraction>;
+  actions: ReturnType<typeof useGraphCanvasActions>;
+}) {
+  const { record } = data;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-3 py-2.5">
+      <div className="flex items-center gap-2">
+        <span
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/50",
+            color.bg,
+          )}
+        >
+          <EntityIcon entity={record.entityKind} className="size-4" />
+        </span>
+        <span
+          className="min-w-0 flex-1 truncate text-2xs font-medium text-muted-foreground"
+          title={entityLabel(record.entityKind)}
+        >
+          {entityLabel(record.entityKind)}
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          {data.isPinned ? (
+            <span
+              className="inline-flex size-5 items-center justify-center rounded-md bg-well text-muted-foreground"
+              title="Pinned"
+              aria-label="Pinned"
+            >
+              <PinIcon className="size-3" weight="fill" aria-hidden />
+            </span>
+          ) : null}
+          <Badge
+            variant="secondary"
+            className={cn(
+              "px-1.5 py-0.5 text-2xs font-medium tabular-nums",
+              data.isRoot ? cn(color.bg, color.text) : "text-muted-foreground",
+            )}
+          >
+            {depthPillText}
+          </Badge>
+        </div>
+      </div>
+
+      <div className="mt-2 flex items-start gap-2.5">
+        {record.image ? (
+          <Image
+            src={preferredImageUrl(record.image)}
+            alt=""
+            displayWidth={40}
+            preview={false}
+            className="thumbnail-ring size-10 shrink-0 rounded-chip bg-well object-contain"
+          />
+        ) : null}
+        <div className="min-w-0 flex-1">
+          <div
+            className="line-clamp-2 text-sm leading-snug font-semibold text-foreground"
+            title={record.label}
+          >
+            {record.label}
+          </div>
+          <div className="mt-0.5 truncate text-2xs text-muted-foreground">
+            {data.chip ?? (
+              <span className="nodrag">
+                <EntityRefLink
+                  entity={record.entityKind}
+                  id={record.entityId}
+                  name={record.label}
+                />
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <RecordLensOverlay
+        data={data}
+        interaction={interaction}
+        compact={zoomTier === "standard"}
+      />
+
+      <RecordFactsGrid
+        facts={data.facts}
+        limit={zoomTier === "detail" ? 6 : 2}
+      />
+
+      <RecordExpandFooter data={data} actions={actions} />
+    </div>
+  );
+}
 
 const GraphBranchNode = memo(function GraphBranchNode({
   data,
@@ -695,8 +756,7 @@ const GraphBranchNode = memo(function GraphBranchNode({
   return (
     <div
       className={cn(
-        "relative flex h-full w-full items-stretch rounded-xl border bg-card text-foreground transition-[opacity,border-color,box-shadow] duration-150",
-        "shadow-[0_3px_0_-1px_var(--card),0_3px_0_0_var(--border),0_6px_0_-2px_var(--card),0_6px_0_0_var(--border)]",
+        "relative flex h-full w-full items-stretch rounded-sheet border bg-sheet text-foreground transition-opacity duration-(--brand-motion-fast) ease-cozy",
         selected
           ? "border-primary ring-2 ring-primary/35"
           : isHovered
@@ -738,7 +798,10 @@ const GraphBranchNode = memo(function GraphBranchNode({
           <EntityIcon entity={branch.target} className="size-4" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-semibold text-foreground">
+          <div
+            className="truncate text-xs font-semibold text-foreground"
+            title={branch.label}
+          >
             {branch.label}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
@@ -790,7 +853,7 @@ const GraphGroupNode = memo(function GraphGroupNode({
   return (
     <div
       className={cn(
-        "flex h-full w-full flex-col overflow-hidden rounded-2xl border border-dashed transition-colors duration-150",
+        "flex h-full w-full flex-col overflow-hidden rounded-sheet border border-dashed transition-colors duration-(--brand-motion-fast) ease-cozy",
         "border-border/90",
       )}
       style={{
@@ -813,7 +876,7 @@ const GraphGroupNode = memo(function GraphGroupNode({
               event.stopPropagation();
               actions.onToggleGroupCollapse(data.id);
             }}
-            className="nodrag nopan inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="nodrag nopan relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:size-11 [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
           >
             {data.collapsed ? (
               <ChevronRightIcon className="size-3.5" aria-hidden />
@@ -829,7 +892,10 @@ const GraphGroupNode = memo(function GraphGroupNode({
             />
           ) : null}
 
-          <span className="truncate text-xs font-semibold text-foreground">
+          <span
+            className="truncate text-xs font-semibold text-foreground"
+            title={data.label}
+          >
             {data.label}
           </span>
         </div>
@@ -837,14 +903,14 @@ const GraphGroupNode = memo(function GraphGroupNode({
         <div className="flex shrink-0 items-center gap-1.5">
           <Badge
             variant="outline"
-            className="bg-card/90 px-2 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums"
+            className="bg-sheet px-2 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums"
           >
             {countLabel(data.memberCount, "record")}
           </Badge>
           {data.spendTotal !== undefined ? (
             <Badge
               variant="secondary"
-              className="bg-primary/12 px-2 py-0.5 text-2xs font-semibold text-primary tabular-nums"
+              className="bg-domain-finance-surface px-2 py-0.5 text-2xs font-semibold text-domain-finance tabular-nums"
             >
               {formatCurrency(data.spendTotal)}
             </Badge>

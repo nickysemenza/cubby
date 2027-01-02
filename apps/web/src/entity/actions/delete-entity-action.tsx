@@ -76,13 +76,13 @@ export function DeleteEntityDialog({
       action="Delete"
       outcome="remove"
       variant="destructive"
-      pendingLabel="Deleting..."
+      pendingLabel="Deleting…"
       description={description ?? deleteDescription(label, items.length)}
       renderItem={renderItem}
       error={
         failures.length > 0 ? (
           <ul className="space-y-1">
-            {failures.map((failure) => (
+            {Array.from(new Set(failures)).map((failure) => (
               <li key={failure}>{failure}</li>
             ))}
           </ul>

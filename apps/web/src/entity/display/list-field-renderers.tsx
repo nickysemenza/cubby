@@ -138,7 +138,7 @@ function QualityCell({
       hideArrow
       side="bottom"
       openDelay={250}
-      className="w-96 max-w-[calc(100vw-2rem)] border border-border bg-sheet p-3 text-foreground"
+      className="w-96 max-w-[calc(100dvw-2rem)] border border-border bg-sheet p-3 text-foreground"
       content={() => (
         <QualityGlance
           entity={entity}

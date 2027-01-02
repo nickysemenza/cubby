@@ -2,12 +2,12 @@ import { formatConfidence, type Confidence } from "@cubby/schemas/ai";
 import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { getAppErrorDetails } from "~/lib/error-utils";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { DecisionLevels } from "~/ui/machinery/decision-levels";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import {
   Popover,
   PopoverContent,
@@ -231,7 +231,7 @@ export function SuggestionBody({
           <PopoverTrigger render={<Button variant="link" size="xs" />}>
             Review
           </PopoverTrigger>
-          <PopoverContent className="max-h-[85dvh] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto">
+          <PopoverContent className="max-h-[85dvh] w-[min(25rem,calc(100dvw-1rem))] overflow-y-auto">
             <h3 className="mb-2 text-sm font-semibold">Why this value</h3>
             {chain}
           </PopoverContent>
@@ -240,9 +240,12 @@ export function SuggestionBody({
         <div className="pt-2">{chain}</div>
       )}
       {failure !== null ? (
-        <Description size="xs" role="alert">
-          Could not save: {getAppErrorDetails(failure).message}
-        </Description>
+        <ActionFailureNotice
+          title="Couldn’t save suggestion"
+          error={failure}
+          onRetry={onAccept}
+          className="mt-2"
+        />
       ) : null}
     </div>
   );

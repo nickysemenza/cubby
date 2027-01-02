@@ -37,6 +37,7 @@ function CubbyFieldActionRow({
             key={action}
             size="xs"
             variant="ghost"
+            aria-label={action === "keep" ? `Keep ${label}` : `Undo ${label}`}
             disabled={write.isPending || write.isSuccess}
             onClick={() =>
               write.mutate({

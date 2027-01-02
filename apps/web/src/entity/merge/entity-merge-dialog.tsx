@@ -1,7 +1,8 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { productMergePreview } from "@cubby/schemas/recommendations";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { cn } from "cn";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import type { z } from "zod";
 
 import {
@@ -19,14 +20,13 @@ import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { Alert } from "~/ui/primitives/alert";
 import { ActionChip, Badge } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
-import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { mergeConfigFor } from "./entity-merge-config";
@@ -132,11 +132,15 @@ export function EntityMergeDialog<T extends MergeRow>({
 
 function ProductMergeDecisions({
   data,
-  error,
+  query,
   isPending,
 }: {
   data?: z.output<typeof productMergePreview>;
-  error: Error | null;
+  query: {
+    error: unknown;
+    isFetching: boolean;
+    refetch: () => Promise<unknown>;
+  };
   isPending: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -163,9 +167,9 @@ function ProductMergeDecisions({
         What the merged product will keep
       </h3>
       {isPending ? (
-        <Description size="xs">Calculating field decisions…</Description>
-      ) : error ? (
-        <Description size="xs">{String(error)}</Description>
+        <LoadingLine label="Calculating field decisions…" />
+      ) : query.error ? (
+        <QueryError query={query} title="product merge preview" />
       ) : (
         <>
           {data?.blockers.map((blocker) => (
@@ -298,6 +302,7 @@ function RankedMergeDialog<T extends MergeRow>({
   isPending: boolean;
   impactPreviewOperations?: ImpactPreviewOperations;
 }) {
+  const radioGroupName = useId();
   const [selectedKeepId, setSelectedKeepId] = useState<string | null>(null);
   const effectiveKeepId = rows.some((row) => row.id === selectedKeepId)
     ? selectedKeepId
@@ -342,46 +347,49 @@ function RankedMergeDialog<T extends MergeRow>({
       className={productPreviewEnabled ? "sm:max-w-5xl" : undefined}
     >
       <Stack>
-        <div>
-          <div className="mb-1 text-sm font-medium text-muted-foreground">
+        <fieldset>
+          <legend className="mb-1 text-sm font-medium text-muted-foreground">
             Keep (target):
-          </div>
+          </legend>
           <div className="flex flex-col gap-1">
             {rows.map((row) => {
               const selected = row.id === effectiveKeepId;
               return (
-                <Button
+                <label
                   key={row.id}
-                  type="button"
-                  variant={selected ? "default" : "outline"}
-                  size="sm"
-                  className="h-auto justify-start py-1"
-                  onClick={() => setSelectedKeepId(row.id)}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2 rounded-control border px-2.5 py-1.5 text-left text-sm transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring",
+                    selected
+                      ? "border-ring bg-well text-foreground"
+                      : "border-border bg-sheet text-foreground hover:bg-muted/50",
+                  )}
                 >
+                  <input
+                    type="radio"
+                    name={radioGroupName}
+                    checked={selected}
+                    onChange={() => setSelectedKeepId(row.id)}
+                    className="sr-only"
+                  />
                   <CheckIcon
+                    aria-hidden="true"
                     className={`size-4 shrink-0 ${selected ? "opacity-100" : "opacity-0"}`}
                   />
                   <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
-                    <span className="flex items-center gap-1 truncate">
+                    <span className="flex min-w-0 items-center gap-1 wrap-anywhere">
                       {config.rowLabel(row)}
                     </span>
                     {config.rowStat && (
-                      <span
-                        className={`flex flex-wrap gap-x-2 text-xs ${
-                          selected
-                            ? "text-primary-foreground/80"
-                            : "text-muted-foreground"
-                        }`}
-                      >
+                      <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
                         {config.rowStat(row)}
                       </span>
                     )}
                   </span>
-                </Button>
+                </label>
               );
             })}
           </div>
-        </div>
+        </fieldset>
         {config.copy.caution && (
           <Description size="xs">{config.copy.caution}</Description>
         )}
@@ -389,7 +397,7 @@ function RankedMergeDialog<T extends MergeRow>({
       {productPreviewEnabled && (
         <ProductMergeDecisions
           data={productPreview.data}
-          error={productPreview.error}
+          query={productPreview}
           isPending={productPreview.isPending}
         />
       )}
@@ -473,7 +481,7 @@ function FixedMergeDialog<T extends MergeRow>({
       }}
     >
       {candidatePlan && candidatesQuery.isPending ? (
-        <output className="block">Loading merge candidates…</output>
+        <LoadingLine label="Loading merge candidates…" />
       ) : candidatePlan && candidatesQuery.isError && !candidatesQuery.data ? (
         <QueryError query={candidatesQuery} title="Merge candidates" />
       ) : candidates.length === 0 ? (
@@ -488,17 +496,15 @@ function FixedMergeDialog<T extends MergeRow>({
       ) : (
         <Stack gap="xs" className="max-h-64 overflow-y-auto">
           {candidates.map((candidate) => (
-            <Row
+            <label
               key={candidate.id}
-              align="center"
-              gap="sm"
-              className="min-w-0 border border-[var(--border)] px-2 py-1"
+              className="flex min-w-0 cursor-pointer items-center gap-2 rounded-well border border-border px-2 py-1.5"
             >
               <Checkbox
                 checked={selected.includes(candidate.id)}
                 onCheckedChange={() => toggle(candidate.id)}
               />
-              <span className="min-w-0 flex-1 truncate text-sm">
+              <span className="min-w-0 flex-1 text-sm wrap-anywhere">
                 {config.rowLabel(candidate)}
               </span>
               {config.rowStat && (
@@ -506,7 +512,7 @@ function FixedMergeDialog<T extends MergeRow>({
                   {config.rowStat(candidate)}
                 </span>
               )}
-            </Row>
+            </label>
           ))}
         </Stack>
       )}
