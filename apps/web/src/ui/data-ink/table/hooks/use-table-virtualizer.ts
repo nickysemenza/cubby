@@ -235,7 +235,6 @@ export function useTableVirtualizer({
 }: UseTableVirtualizerArgs) {
   const hydrated = useHydrated();
 
-  // Always virtualize for consistent rendering
   const baseCount = groupedItems ? groupedItems.length : rowCount;
   const virtualizerCount = baseCount + (trailingSentinel ? 1 : 0);
   const getItemKey = useCallback(

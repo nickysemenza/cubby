@@ -88,7 +88,12 @@ import {
   withMode,
   withSideValues,
 } from "./filter-bar-core";
-import { FilterFacetShelf, FilterToggleShelf } from "./filter-facet-shelf";
+import {
+  clearFilterSideValues,
+  filterFieldLabel as labelOf,
+  FilterFacetShelf,
+  FilterToggleShelf,
+} from "./filter-facet-shelf";
 
 export const FILTER_POPOVER_CLASS =
   "max-h-(--available-height) w-[28rem] max-w-[calc(100vw-1rem)] p-0";
@@ -100,7 +105,6 @@ const INVALID_FILTER_OPTION: NonNullable<FilterBarField["options"]>[number] = {
   meta: true,
 };
 
-/** A declared field is "active" (shows a chip, counts toward Clear) once its filter has a real value. */
 function isFieldActive(filter: Filter | undefined): boolean {
   return filter !== undefined && hasFilterValue(filter);
 }
@@ -113,7 +117,8 @@ function visibleOptions(field: FilterBarField, filter: Filter | undefined) {
     : options;
 }
 
-const labelOf = (field: FilterBarField) => field.label ?? field.key;
+const CHIP_REMOVE_BUTTON_CLASS =
+  "flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-9";
 
 /**
  * An active filter's value text; empty while inactive, so a row or chip
@@ -1081,6 +1086,19 @@ function PanelRow({
         <p className="text-xs">{field.unsupportedReason}</p>
       </div>
     );
+  const typeLabel = filterTypeLabel(field);
+  const labelContent = (
+    <>
+      <span className={cn("min-w-0 truncate", summary && "font-medium")}>
+        {label}
+      </span>
+      {!summary && typeLabel !== "choice" && (
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {typeLabel}
+        </span>
+      )}
+    </>
+  );
   return (
     <div className="flex min-h-6.5 items-center gap-2 rounded-control px-2 hover:bg-muted max-sm:min-h-11">
       <span className="flex size-4.5 shrink-0 items-center justify-center rounded-chip bg-muted text-muted-foreground [&_svg]:size-3">
@@ -1088,14 +1106,7 @@ function PanelRow({
       </span>
       {triState ? (
         <span className="flex min-h-6.5 min-w-0 flex-1 items-center gap-2 text-left text-sm max-sm:min-h-11">
-          <span className={cn("min-w-0 truncate", summary && "font-medium")}>
-            {label}
-          </span>
-          {!summary && filterTypeLabel(field) !== "choice" && (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {filterTypeLabel(field)}
-            </span>
-          )}
+          {labelContent}
         </span>
       ) : (
         <button
@@ -1105,14 +1116,7 @@ function PanelRow({
           className="flex min-h-6.5 min-w-0 flex-1 items-center gap-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
           onClick={onToggle}
         >
-          <span className={cn("min-w-0 truncate", summary && "font-medium")}>
-            {label}
-          </span>
-          {!summary && filterTypeLabel(field) !== "choice" && (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {filterTypeLabel(field)}
-            </span>
-          )}
+          {labelContent}
           {summary && (
             <span className="ml-auto flex min-w-0 items-center gap-1 font-medium">
               <FilterMark field={field} filter={filter} />
@@ -1402,9 +1406,8 @@ function FilterChip({
       ));
   const name = summary ? `${label}: ${summary}` : label;
   const clearSide = () => {
-    const rest = withSideValues(filter?.values ?? [], side, []);
-    if (field.type === "multiselect" && activeSides(rest).length)
-      setValues(rest);
+    const rest = clearFilterSideValues(filter, side);
+    if (field.type === "multiselect" && rest !== null) setValues(rest);
     else clear();
   };
   return (
@@ -1489,7 +1492,7 @@ function FilterChip({
         type="button"
         mobileSize="compact"
         aria-label={`Clear ${label} filter`}
-        className="flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-9"
+        className={CHIP_REMOVE_BUTTON_CLASS}
         onClick={clearSide}
       />
     </span>
@@ -1724,7 +1727,7 @@ function OmnibarScopeToken({
           type="button"
           mobileSize="compact"
           aria-label={`Clear ${scopeLabel} filter`}
-          className="flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-9"
+          className={CHIP_REMOVE_BUTTON_CLASS}
           onClick={onClear}
         />
       ) : null}
@@ -2068,9 +2071,8 @@ export function FilterBar({
 
   const clearIncludedSide = useCallback(
     (field: FilterBarField) => {
-      const filter = filtersByField.get(field.key);
-      const rest = withSideValues(filter?.values ?? [], "is", []);
-      if (activeSides(rest).length > 0) setValues(field, rest);
+      const rest = clearFilterSideValues(filtersByField.get(field.key), "is");
+      if (rest !== null) setValues(field, rest);
       else clear(field);
     },
     [clear, filtersByField, setValues],
@@ -2099,8 +2101,8 @@ export function FilterBar({
         entries.push({
           key: `${field.key}:${side}`,
           clear: () => {
-            const rest = withSideValues(filter?.values ?? [], side, []);
-            if (field.type === "multiselect" && activeSides(rest).length)
+            const rest = clearFilterSideValues(filter, side);
+            if (field.type === "multiselect" && rest !== null)
               setValues(field, rest);
             else clear(field);
           },

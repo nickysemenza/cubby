@@ -27,7 +27,9 @@ import {
 
 // Keep react-day-picker out of the critical chunk — it's only needed once the
 // popover actually opens.
-const Calendar = browserOnlyLazy<ComponentProps<typeof CalendarComponent>>(
+export const LazyCalendar = browserOnlyLazy<
+  ComponentProps<typeof CalendarComponent>
+>(
   import.meta.env.SSR
     ? null
     : () =>
@@ -35,6 +37,7 @@ const Calendar = browserOnlyLazy<ComponentProps<typeof CalendarComponent>>(
           default: mod.Calendar,
         })),
 );
+const Calendar = LazyCalendar;
 
 interface DatePickerInputProps {
   /** A "YYYY-MM-DD" plain-date string, or `null` when unset. */

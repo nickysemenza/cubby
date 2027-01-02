@@ -29,6 +29,7 @@ import {
   activeSides,
   type Filter,
   type FilterBarField,
+  type FilterSide,
   sideValues,
   withSideValues,
 } from "./filter-bar-core";
@@ -45,7 +46,17 @@ const LONG_PRESS_MS = 500;
 const HOLD_MOVE_TOLERANCE_PX = 10;
 const EMPTY_OPTIONS: readonly PickerOption[] = [];
 
-const labelOf = (field: FilterBarField) => field.label ?? field.key;
+export const filterFieldLabel = (field: FilterBarField) =>
+  field.label ?? field.key;
+const labelOf = filterFieldLabel;
+
+export function clearFilterSideValues(
+  filter: Filter | undefined,
+  side: FilterSide,
+): string[] | null {
+  const rest = withSideValues(filter?.values ?? [], side, []);
+  return activeSides(rest).length === 0 ? null : rest;
+}
 
 function useShelfSelection(field: FilterBarField, filter: Filter | undefined) {
   const options = field.options ?? EMPTY_OPTIONS;
@@ -78,8 +89,7 @@ function nextShelfIncludedValues(
 }
 
 function clearShelfIncludedValues(filter: Filter | undefined): string[] | null {
-  const rest = withSideValues(filter?.values ?? [], "is", []);
-  return activeSides(rest).length === 0 ? null : rest;
+  return clearFilterSideValues(filter, "is");
 }
 
 function toggleValuesForVisible(

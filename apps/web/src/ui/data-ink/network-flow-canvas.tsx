@@ -2,11 +2,9 @@ import {
   Background,
   BackgroundVariant,
   type Edge,
-  Handle,
   type Node,
   type NodeProps,
   Panel,
-  Position,
   ReactFlow,
   type ReactFlowInstance,
 } from "@xyflow/react";
@@ -27,7 +25,13 @@ import { MaximizeIcon } from "~/ui/icons/maximize.gen";
 import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
 import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
 
-import { GraphDockButton, GraphZoomReadout } from "./graph-flow-primitives";
+import {
+  edgeHandlesBetween,
+  GraphDockButton,
+  GraphZoomReadout,
+  HiddenNodeHandles,
+} from "./graph-flow-primitives";
+import { buildUndirectedAdjacency } from "./graph-layout-geometry";
 import type { NetworkChartLink, NetworkChartNode } from "./network-chart";
 
 import "@xyflow/react/dist/style.css";
@@ -54,13 +58,6 @@ const NetworkHoverContext = createContext<HoverContextValue>({
   dimOthers: false,
 });
 
-const HANDLE_POSITIONS: readonly Position[] = [
-  Position.Top,
-  Position.Right,
-  Position.Bottom,
-  Position.Left,
-];
-
 const NetworkFlowNodeCard = memo(function NetworkFlowNodeCard({
   id,
   data,
@@ -77,26 +74,7 @@ const NetworkFlowNodeCard = memo(function NetworkFlowNodeCard({
         data.interactive && "cursor-pointer",
       )}
     >
-      {HANDLE_POSITIONS.map((pos) => (
-        <Handle
-          key={`t-${pos}`}
-          id={`t-${pos}`}
-          type="target"
-          position={pos}
-          isConnectable={false}
-          className="!pointer-events-none !size-1 !border-0 !bg-transparent !opacity-0"
-        />
-      ))}
-      {HANDLE_POSITIONS.map((pos) => (
-        <Handle
-          key={`s-${pos}`}
-          id={`s-${pos}`}
-          type="source"
-          position={pos}
-          isConnectable={false}
-          className="!pointer-events-none !size-1 !border-0 !bg-transparent !opacity-0"
-        />
-      ))}
+      <HiddenNodeHandles />
       <div
         className={cn(
           "rounded-full border-2 shadow-xs transition-transform duration-150 hover:scale-110",
@@ -201,32 +179,8 @@ function layoutNetwork(
   return positions;
 }
 
-function chooseHandles(
-  a?: { x: number; y: number },
-  b?: { x: number; y: number },
-) {
-  const dx = (b?.x ?? 0) - (a?.x ?? 0);
-  const dy = (b?.y ?? 0) - (a?.y ?? 0);
-  if (Math.abs(dx) >= Math.abs(dy)) {
-    return dx >= 0
-      ? {
-          sourceHandle: `s-${Position.Right}`,
-          targetHandle: `t-${Position.Left}`,
-        }
-      : {
-          sourceHandle: `s-${Position.Left}`,
-          targetHandle: `t-${Position.Right}`,
-        };
-  }
-  return dy >= 0
-    ? {
-        sourceHandle: `s-${Position.Bottom}`,
-        targetHandle: `t-${Position.Top}`,
-      }
-    : {
-        sourceHandle: `s-${Position.Top}`,
-        targetHandle: `t-${Position.Bottom}`,
-      };
+function pointRect(point: { x: number; y: number } | undefined) {
+  return point ? { x: point.x, y: point.y, width: 0, height: 0 } : undefined;
 }
 
 /** Build a human-readable edge label from node labels, never exposing raw IDs. */
@@ -276,24 +230,14 @@ export function NetworkFlowCanvas({
     [data.nodes, data.links],
   );
 
-  const adjacency = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const link of data.links) {
-      let s = map.get(link.source);
-      if (!s) {
-        s = new Set();
-        map.set(link.source, s);
-      }
-      s.add(link.target);
-      let t = map.get(link.target);
-      if (!t) {
-        t = new Set();
-        map.set(link.target, t);
-      }
-      t.add(link.source);
-    }
-    return map;
-  }, [data.links]);
+  const adjacency = useMemo(
+    () =>
+      buildUndirectedAdjacency(
+        data.nodes.map((node) => node.id),
+        data.links.map((link) => [link.source, link.target] as const),
+      ),
+    [data.nodes, data.links],
+  );
 
   const hoverContext = useMemo<HoverContextValue>(() => {
     const activeIds = new Set<string>();
@@ -342,9 +286,11 @@ export function NetworkFlowCanvas({
   const flowEdges = useMemo<Edge[]>(
     () =>
       data.links.map((link, index) => {
-        const handles = chooseHandles(
-          positions.get(link.source),
-          positions.get(link.target),
+        const handles = edgeHandlesBetween(
+          pointRect(positions.get(link.source)),
+          pointRect(positions.get(link.target)),
+          1,
+          1,
         );
         const isActive =
           hoveredId !== undefined &&

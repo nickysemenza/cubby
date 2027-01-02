@@ -3,11 +3,11 @@ import pluralize from "pluralize";
 import { type ReactNode, useEffect, useRef } from "react";
 import { type Control, type FieldValues, useFieldArray } from "react-hook-form";
 
+import { FOCUSABLE_SELECTOR } from "~/ui/forms/form-utils";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 
-/** Generic array field manager for react-hook-form. */
 interface ArrayFieldManagerProps<
   T,
   TFieldValues extends FieldValues = FieldValues,
@@ -76,12 +76,11 @@ export const ArrayFieldManager = <
       ":scope > [data-array-row]",
     );
     const count = rowElements?.length ?? 0;
-    const focusable =
-      'input:not([type="hidden"]), textarea, select, button, [role="combobox"], [tabindex]:not([tabindex="-1"])';
     if (pending.kind === "added") {
       const candidates =
-        rowElements?.[count - 1]?.querySelectorAll<HTMLElement>(focusable) ??
-        [];
+        rowElements?.[count - 1]?.querySelectorAll<HTMLElement>(
+          FOCUSABLE_SELECTOR,
+        ) ?? [];
       const target = Array.from(candidates).find(
         (control) =>
           !control.matches(':disabled, [aria-disabled="true"]') &&

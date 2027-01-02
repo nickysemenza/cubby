@@ -94,13 +94,6 @@ export function buildGroupAssignments(
   return { groupByNodeId, groups };
 }
 
-function adjacencyOf(graph: PreparedGraph): Map<string, Set<string>> {
-  return buildUndirectedAdjacency(
-    graph.nodes.map((node) => node.id),
-    graph.edges.map((edge) => [edge.source, edge.target] as const),
-  );
-}
-
 interface PlacedBlock {
   positions: Record<string, LayoutRect>;
   width: number;
@@ -384,7 +377,10 @@ function placeRadialGraph(
 ): Record<string, LayoutRect> {
   if (graph.nodes.length === 0) return {};
 
-  const adjacency = adjacencyOf(graph);
+  const adjacency = buildUndirectedAdjacency(
+    graph.nodes.map((node) => node.id),
+    graph.edges.map((edge) => [edge.source, edge.target] as const),
+  );
   const rootId =
     (focus && graph.nodes.some((node) => node.id === focus)
       ? focus

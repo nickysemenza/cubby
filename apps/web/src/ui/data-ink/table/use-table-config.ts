@@ -265,7 +265,6 @@ export function useTableConfig<TData extends RowData>({
     [baseVisibility, setBaseVisibility],
   );
 
-  // Memoize table options to prevent recreating on every render
   const tableOptions = useMemo(() => {
     const meta: CubbyTableMeta = {
       defaultLayout,

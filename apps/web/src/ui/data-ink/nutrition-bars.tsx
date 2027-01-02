@@ -91,17 +91,13 @@ export default function NutritionBars({
     usesKnownGeometry,
   } = useMemo(() => {
     const knownRows = ingredients
-      .map((ingredient) => ({
-        key: ingredient.id,
-        name: ingredientName(ingredient),
-        estimate: scaleNutrition(ingredient.nutrition, factor).kcal,
-      }))
-      .filter((row) => hasKnownEstimate(row.estimate) && row.estimate.lower > 0)
-      .sort((a, b) =>
-        hasKnownEstimate(a.estimate) && hasKnownEstimate(b.estimate)
-          ? b.estimate.lower - a.estimate.lower
-          : 0,
-      );
+      .flatMap((ingredient) => {
+        const estimate = scaleNutrition(ingredient.nutrition, factor).kcal;
+        return hasKnownEstimate(estimate) && estimate.lower > 0
+          ? [{ key: ingredient.id, name: ingredientName(ingredient), estimate }]
+          : [];
+      })
+      .sort((a, b) => b.estimate.lower - a.estimate.lower);
 
     const topRows = knownRows.slice(0, 5);
     const remainingRows = knownRows.slice(5);

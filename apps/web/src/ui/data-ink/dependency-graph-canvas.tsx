@@ -84,7 +84,10 @@ import {
 import "@xyflow/react/dist/style.css";
 import "./graph-canvas.css";
 import "./dependency-graph.css";
-import { frameAroundMembers } from "./graph-layout-geometry";
+import {
+  buildUndirectedAdjacency,
+  frameAroundMembers,
+} from "./graph-layout-geometry";
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2.5;
@@ -306,7 +309,7 @@ const DependencyRecordNode = memo(function DependencyRecordNode({
   selected,
 }: NodeProps<DependencyRecordFlowNode>) {
   const ctx = useContext(DependencyCanvasContext);
-  const zoomTier = useZoomTier();
+  const zoomTier = useViewportStore(selectZoomTier);
   const { node, inCycle, isFocus, accent } = data;
 
   const isHovered = ctx.hoveredNodeId === node.id;
@@ -632,10 +635,6 @@ const DEPENDENCY_EDGE_TYPES = {
   dependency: DependencyEdgeComponent,
 };
 
-function useZoomTier(): ZoomTier {
-  return useViewportStore(selectZoomTier);
-}
-
 const LAYOUT_MODES: ReadonlyArray<{
   mode: LayoutMode;
   label: string;
@@ -924,25 +923,16 @@ export function DependencyGraphCanvas({
   }, [baseLayout.groupFrames, activeOverrides, groups, effectivePositions]);
 
   const { adjacency, edgesByNode, edgeById } = useMemo(() => {
-    const adj = new Map<string, Set<string>>();
+    const adj = buildUndirectedAdjacency(
+      graph.nodes.map((node) => node.id),
+      graph.edges.map((edge) => [edge.source, edge.target] as const),
+    );
     const byNode = new Map<string, string[]>();
     const byId = new Map<string, GraphEdge>();
 
     for (const edge of graph.edges) {
       const id = graphEdgeIdentity(edge);
       byId.set(id, edge);
-      let sAdj = adj.get(edge.source);
-      if (!sAdj) {
-        sAdj = new Set();
-        adj.set(edge.source, sAdj);
-      }
-      sAdj.add(edge.target);
-      let tAdj = adj.get(edge.target);
-      if (!tAdj) {
-        tAdj = new Set();
-        adj.set(edge.target, tAdj);
-      }
-      tAdj.add(edge.source);
 
       const sList = byNode.get(edge.source);
       if (sList) sList.push(id);
@@ -953,7 +943,7 @@ export function DependencyGraphCanvas({
       else byNode.set(edge.target, [id]);
     }
     return { adjacency: adj, edgesByNode: byNode, edgeById: byId };
-  }, [graph.edges]);
+  }, [graph.edges, graph.nodes]);
 
   const handleToggleGroupCollapse = useCallback(
     (groupId: string) => {

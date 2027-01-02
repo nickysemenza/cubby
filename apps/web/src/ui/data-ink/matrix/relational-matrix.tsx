@@ -458,6 +458,70 @@ function MatrixHeader<R, C>({
     onSelect({ rowId: null, columnKey });
   };
 
+  const renderGroupRow = (angledBand: boolean) => {
+    if (!renderGroupHeader) return null;
+    return (
+      <tr className={angledBand ? cn(headRule, "bg-well/85") : "eyebrow"}>
+        <th
+          scope="col"
+          aria-label={angledBand ? "Row hierarchy group band" : "Row hierarchy"}
+          className={cn(
+            sticky,
+            "z-30 border-r border-hairline-strong bg-well px-3 py-1",
+            !hasFixedLayout &&
+              "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
+          )}
+        />
+        {leadingColumns.map((col, index) => (
+          <th
+            key={col.key}
+            scope="col"
+            aria-label={typeof col.header === "string" ? col.header : col.key}
+            style={leadingStickyStyle(index, leadingColumns)}
+            className="sticky z-30 border-r border-border bg-well px-2 py-1"
+          />
+        ))}
+        {runs.map((run) => (
+          <th
+            key={run.columns[0]?.key ?? run.groupKey}
+            scope="colgroup"
+            colSpan={run.columns.length}
+            className={
+              angledBand
+                ? "border-l border-hairline-strong bg-well px-1 py-1 text-left text-2xs font-medium text-muted-foreground"
+                : "border-l border-border bg-well px-2 py-1 text-left font-medium"
+            }
+          >
+            {run.groupKey === undefined ||
+            (angledBand && run.columns.length === 1) ? null : angledBand ? (
+              <span
+                style={{
+                  maxWidth: `${Math.max(1.75, run.columns.length * ANGLED_COL_WIDTH_REM - 0.5)}rem`,
+                }}
+                className="block truncate"
+              >
+                {renderGroupHeader(run.groupKey, run.columns)}
+              </span>
+            ) : (
+              renderGroupHeader(run.groupKey, run.columns)
+            )}
+          </th>
+        ))}
+        {trailingColumns.map((col) => (
+          <th
+            key={col.key}
+            scope="col"
+            aria-label={typeof col.header === "string" ? col.header : col.key}
+            className={cn(
+              "border-l border-border bg-well px-2 py-1",
+              col.stickyRight && ["sticky z-30", col.stickyRight, surfaceBg],
+            )}
+          />
+        ))}
+      </tr>
+    );
+  };
+
   return (
     <thead
       className={cn(
@@ -465,52 +529,7 @@ function MatrixHeader<R, C>({
         isAngled ? "bg-sheet" : "bg-well/95 backdrop-blur-xs",
       )}
     >
-      {showGroupOnTop && renderGroupHeader && (
-        <tr className="eyebrow">
-          <th
-            scope="col"
-            aria-label="Row hierarchy"
-            className={cn(
-              sticky,
-              "z-30 border-r border-hairline-strong bg-well px-3 py-1",
-              !hasFixedLayout &&
-                "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
-            )}
-          />
-          {leadingColumns.map((col, index) => (
-            <th
-              key={col.key}
-              scope="col"
-              aria-label={typeof col.header === "string" ? col.header : col.key}
-              style={leadingStickyStyle(index, leadingColumns)}
-              className="sticky z-30 border-r border-border bg-well px-2 py-1"
-            />
-          ))}
-          {runs.map((run) => (
-            <th
-              key={run.columns[0]?.key ?? run.groupKey}
-              scope="colgroup"
-              colSpan={run.columns.length}
-              className="border-l border-border bg-well px-2 py-1 text-left font-medium"
-            >
-              {run.groupKey === undefined
-                ? null
-                : renderGroupHeader(run.groupKey, run.columns)}
-            </th>
-          ))}
-          {trailingColumns.map((col) => (
-            <th
-              key={col.key}
-              scope="col"
-              aria-label={typeof col.header === "string" ? col.header : col.key}
-              className={cn(
-                "border-l border-border bg-well px-2 py-1",
-                col.stickyRight && ["sticky z-30", col.stickyRight, surfaceBg],
-              )}
-            />
-          ))}
-        </tr>
-      )}
+      {showGroupOnTop && renderGroupRow(false)}
 
       <tr
         className={cn(
@@ -722,59 +741,7 @@ function MatrixHeader<R, C>({
         ))}
       </tr>
 
-      {showGroupUnderAngled && renderGroupHeader && (
-        <tr className={cn(headRule, "bg-well/85")}>
-          <th
-            scope="col"
-            aria-label="Row hierarchy group band"
-            className={cn(
-              sticky,
-              "z-30 border-r border-hairline-strong bg-well px-3 py-1",
-              !hasFixedLayout &&
-                "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
-            )}
-          />
-          {leadingColumns.map((col, index) => (
-            <th
-              key={col.key}
-              scope="col"
-              aria-label={typeof col.header === "string" ? col.header : col.key}
-              style={leadingStickyStyle(index, leadingColumns)}
-              className="sticky z-30 border-r border-border bg-well px-2 py-1"
-            />
-          ))}
-          {runs.map((run) => (
-            <th
-              key={run.columns[0]?.key ?? run.groupKey}
-              scope="colgroup"
-              colSpan={run.columns.length}
-              className="border-l border-hairline-strong bg-well px-1 py-1 text-left text-2xs font-medium text-muted-foreground"
-            >
-              {run.groupKey === undefined || run.columns.length === 1 ? null : (
-                <span
-                  style={{
-                    maxWidth: `${Math.max(1.75, run.columns.length * ANGLED_COL_WIDTH_REM - 0.5)}rem`,
-                  }}
-                  className="block truncate"
-                >
-                  {renderGroupHeader(run.groupKey, run.columns)}
-                </span>
-              )}
-            </th>
-          ))}
-          {trailingColumns.map((col) => (
-            <th
-              key={col.key}
-              scope="col"
-              aria-label={typeof col.header === "string" ? col.header : col.key}
-              className={cn(
-                "border-l border-border bg-well px-2 py-1",
-                col.stickyRight && ["sticky z-30", col.stickyRight, surfaceBg],
-              )}
-            />
-          ))}
-        </tr>
-      )}
+      {showGroupUnderAngled && renderGroupRow(true)}
     </thead>
   );
 }

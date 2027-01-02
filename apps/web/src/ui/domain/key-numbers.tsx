@@ -205,12 +205,7 @@ export function KeyNumbers({
   );
 }
 
-const TONE_TEXT = {
-  positive: "text-positive",
-  warning: "text-warning-ink",
-  destructive: "text-destructive",
-  muted: "text-muted-foreground",
-} as const satisfies Record<RecordTone, string>;
+import { TONE_TEXT } from "./facts";
 
 /**
  * What sits beside a figure that jumps: its links and popovers stay above the

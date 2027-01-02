@@ -26,7 +26,7 @@ const NetworkChartFallback = () => (
   <div className="h-[400px] w-full rounded-lg border border-border bg-muted/25" />
 );
 
-const LazyNetworkFlowCanvas = browserOnlyLazy<
+export const NetworkChart = browserOnlyLazy<
   ComponentProps<typeof NetworkFlowCanvasComponent>
 >(
   import.meta.env.SSR
@@ -37,9 +37,3 @@ const LazyNetworkFlowCanvas = browserOnlyLazy<
         })),
   NetworkChartFallback,
 );
-
-export function NetworkChart(
-  props: ComponentProps<typeof NetworkFlowCanvasComponent>,
-) {
-  return <LazyNetworkFlowCanvas {...props} />;
-}

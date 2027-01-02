@@ -1,15 +1,16 @@
 import { historicalDateRangePresets } from "@cubby/schemas/date-range";
-import { Suspense, type ComponentProps, type Ref, useState } from "react";
+import { Suspense, type Ref, useState } from "react";
 import type { DateRange } from "react-day-picker";
 
 import { formatCalendarDay } from "~/lib/date-format";
 import { resolveDateRange } from "~/lib/date-range-presets";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
-import type { Calendar as CalendarComponent } from "~/ui/data-ink/calendar";
-import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import {
+  DatePickerInput,
+  LazyCalendar as Calendar,
+} from "~/ui/data-ink/date-picker-input";
 import { Picker } from "~/ui/forms/picker";
 import { DateIcon } from "~/ui/icons/date.gen";
-import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -23,15 +24,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-
-const Calendar = browserOnlyLazy<ComponentProps<typeof CalendarComponent>>(
-  import.meta.env.SSR
-    ? null
-    : () =>
-        import("~/ui/data-ink/calendar").then((module) => ({
-          default: module.Calendar,
-        })),
-);
 
 /** One editor for a declared pair of plain dates; never converts through UTC. */
 export function DateSpanInput({

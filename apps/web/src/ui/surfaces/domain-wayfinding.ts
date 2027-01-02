@@ -25,9 +25,6 @@ export function domainIconClass(
   return domain ? DOMAIN_ICON_CLASSES[domain] : "";
 }
 
-/** The stable wayfinding families used by the Field Guide shell. */
-export type { WayfindingDomain };
-
 type DomainWayfinding = {
   id: WayfindingDomain;
   label: string;

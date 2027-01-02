@@ -64,7 +64,7 @@ export function factColumnStyle(column: number | undefined) {
   return { "--fact-column": column } as CSSProperties;
 }
 
-const TONE_TEXT = {
+export const TONE_TEXT = {
   positive: "text-positive",
   warning: "text-warning-ink",
   destructive: "text-destructive",

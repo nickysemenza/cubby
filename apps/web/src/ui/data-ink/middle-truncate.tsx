@@ -64,8 +64,7 @@ function safeDecode(segment: string) {
 
 /**
  * One-line text that truncates in the middle when it has a distinguishing
- * tail, else at the end; it shows in full when it fits. `data-cell-spill`
- * marks the whole value as what a clipped table cell spills on hover. A
+ * tail, else at the end; it shows in full when it fits. A
  * `code` always shows "0123…8905": its
  * middle stays in the text but takes no width (`data-fit-elide`) and a drawn
  * "…" stands in. Regression: a one-ellipsis-wide

@@ -113,7 +113,7 @@ const FORM_FOOTER_CLASS = {
   inline: "flex flex-col gap-2 sm:flex-row sm:justify-end",
 } as const;
 
-const FOCUSABLE_SELECTOR =
+export const FOCUSABLE_SELECTOR =
   'input:not([type="hidden"]), textarea, select, button, [role="combobox"], [tabindex]:not([tabindex="-1"])';
 
 /** The first invalid control in the form, or the focusable inside an invalid wrapper. */
@@ -140,30 +140,6 @@ function invalidSubmitMessage(count: number): string {
   return "Some fields need attention before you can save.";
 }
 
-function formFooterClassName(
-  stickyFooter: boolean,
-  footerMode: "inline" | "dialog",
-) {
-  return stickyFooter
-    ? FORM_FOOTER_CLASS.sticky
-    : FORM_FOOTER_CLASS[footerMode];
-}
-
-/**
- * The sticky bar's live tally stays in the form when its actions live in an overlay.
- */
-function FormTallyLine({
-  stickyFooter,
-  footerStart,
-}: {
-  stickyFooter: boolean;
-  footerStart: ReactNode;
-}) {
-  if (!stickyFooter || !footerStart) return null;
-  return <div className="text-xs text-muted-foreground">{footerStart}</div>;
-}
-
-// Form wrapper component with common layout and buttons
 export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
   form,
   id,
@@ -309,16 +285,19 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
         )}
 
         {hideActions ? (
-          <FormTallyLine
-            stickyFooter={stickyFooter}
-            footerStart={footerStart}
-          />
+          stickyFooter && footerStart ? (
+            <div className="text-xs text-muted-foreground">{footerStart}</div>
+          ) : null
         ) : (
           <div
             data-slot={
               footerMode === "dialog" ? "dialog-form-footer" : "form-footer"
             }
-            className={formFooterClassName(stickyFooter, footerMode)}
+            className={
+              stickyFooter
+                ? FORM_FOOTER_CLASS.sticky
+                : FORM_FOOTER_CLASS[footerMode]
+            }
           >
             {stickyFooter && footerStart && (
               <div className="min-w-0 flex-1">{footerStart}</div>
@@ -493,7 +472,6 @@ export function PlainDateField<TFieldValues extends FieldValues = FieldValues>({
   );
 }
 
-// Helper for handling nullable numeric fields with number input type
 export function NullableNumericField<
   TFieldValues extends FieldValues = FieldValues,
 >({
@@ -565,7 +543,6 @@ export function NullableNumericField<
   );
 }
 
-// Generic function to build an update object based on changed fields
 export function buildUpdateObject<
   T extends object,
   K extends keyof T,
@@ -584,7 +561,6 @@ export function buildUpdateObject<
   return updates;
 }
 
-// Helper to build a common form layout with two fields side by side
 export function SideBySideFields({
   children,
   className,
@@ -618,7 +594,6 @@ export function SideBySideFields({
   );
 }
 
-// Unified text field component that combines nullable and required functionality
 export function UnifiedTextField<
   TFieldValues extends FieldValues = FieldValues,
 >({

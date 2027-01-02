@@ -116,24 +116,14 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
             Open Workers Observability <ExternalLinkIcon className="size-3" />
           </a>
         )}
-        <Button
+        <CopyDetailsButton
+          detail={detail}
+          copied={copied}
+          onCopied={() => setCopied(true)}
+          label="Copy details"
           variant="ghost"
           size="sm"
-          onClick={async () => {
-            if (await copyText(JSON.stringify(detail, null, 2)))
-              setCopied(true);
-            else toast.error("Could not copy error details");
-          }}
-        >
-          {copied ? (
-            <CheckIcon aria-hidden className="size-3" />
-          ) : (
-            <CopyIcon aria-hidden className="size-3" />
-          )}
-          <span aria-live="polite">
-            {copied ? SHARED_COPY.diagnostics.copied : "Copy details"}
-          </span>
-        </Button>
+        />
       </div>
       {diagnostics?.cfRayId && (
         <p>
@@ -142,6 +132,46 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
         </p>
       )}
     </div>
+  );
+}
+
+function CopyDetailsButton({
+  detail,
+  copied,
+  onCopied,
+  label,
+  variant,
+  size,
+  className,
+}: {
+  detail: unknown;
+  copied: boolean;
+  onCopied: () => void;
+  label: string;
+  variant: "ghost" | "link";
+  size: "sm" | "xs";
+  className?: string;
+}) {
+  return (
+    <Button
+      type="button"
+      variant={variant}
+      size={size}
+      className={className}
+      onClick={async () => {
+        if (await copyText(JSON.stringify(detail, null, 2))) onCopied();
+        else toast.error("Could not copy error details");
+      }}
+    >
+      {copied ? (
+        <CheckIcon aria-hidden className="size-3" />
+      ) : (
+        <CopyIcon aria-hidden className="size-3" />
+      )}
+      <span aria-live="polite">
+        {copied ? SHARED_COPY.diagnostics.copied : label}
+      </span>
+    </Button>
   );
 }
 
@@ -195,28 +225,15 @@ export function ErrorDetails({
             {SHARED_COPY.diagnostics.details}
           </Button>
         ) : null}
-        <Button
-          type="button"
+        <CopyDetailsButton
+          detail={detail}
+          copied={copied}
+          onCopied={() => setCopied(true)}
+          label={SHARED_COPY.diagnostics.copy}
           variant="link"
           size="xs"
           className="h-auto px-0 text-xs"
-          onClick={async () => {
-            if (await copyText(JSON.stringify(detail, null, 2)))
-              setCopied(true);
-            else toast.error("Could not copy error details");
-          }}
-        >
-          {copied ? (
-            <CheckIcon aria-hidden className="size-3" />
-          ) : (
-            <CopyIcon aria-hidden className="size-3" />
-          )}
-          <span aria-live="polite">
-            {copied
-              ? SHARED_COPY.diagnostics.copied
-              : SHARED_COPY.diagnostics.copy}
-          </span>
-        </Button>
+        />
         {diagnostics?.sentryUrl ? (
           <a
             className="inline-flex items-center gap-1 text-xs font-medium text-link underline-offset-4 hover:underline"
