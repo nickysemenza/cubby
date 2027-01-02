@@ -218,27 +218,16 @@
 
         var body: some View {
             Form {
-                Section {
-                    ForEach(outfit.pieces) { piece in
-                        Toggle(
-                            isOn: Binding(
-                                get: { !deselected.contains(piece.productId) },
-                                set: { checked in
-                                    if checked {
-                                        deselected.remove(piece.productId)
-                                    } else {
-                                        deselected.insert(piece.productId)
-                                    }
-                                })
-                        ) {
-                            WardrobePairingPieceRow(piece: piece)
-                        }
-                        .sunroomRow()
-                    }
-                } header: {
+                WardrobeWearPieceSection(pieces: outfit.pieces) {
                     Text("What did you wear?")
-                } footer: {
-                    Text("Wear entries appear under your name and are visible to the household.")
+                } row: { piece in
+                    Toggle(
+                        isOn: WardrobeWearSelection.toggleBinding(
+                            for: piece.productId, in: $deselected, inverted: true)
+                    ) {
+                        WardrobePairingPieceRow(piece: piece)
+                    }
+                    .sunroomRow()
                 }
                 if logging {
                     Section { ProgressView("Logging wear…").sunroomRow() }

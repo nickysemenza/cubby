@@ -982,35 +982,8 @@ final class RecordPageLoadStore {
     private func fieldRecorded(key: String, row: EntityRow) -> Bool {
         guard let field = descriptor.field(key) else { return false }
         if descriptor.key == .product && key == "owners" { return true }
-        if descriptor.key == .usdaFood {
-            guard let value = row.raw[key], value != .null else { return false }
-            return value.arrayValue?.isEmpty != true
-        }
-        if field.detailRenderer == .runPurchase {
-            return RunFieldPresentation.purchaseRef(in: row.raw) != nil
-        }
-        if field.detailRenderer == .runStartedBy {
-            return RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
-                || RunFieldPresentation.startedByText(in: row.raw) != nil
-        }
-        if field.detailRenderer == .runWallTime {
-            return RunFieldPresentation.isActive(in: row.raw)
-                || EntityFieldValue.text(in: row.raw, field: field, surface: "detail") != nil
-        }
-        if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
-        if NativePresentationCoverage.detailHandoff(field) != nil { return true }
-        if EntityFieldValue.reference(in: row.raw, field: field) != nil { return true }
-        if field.itemsPath != nil, !field.detailItems(in: row.raw).isEmpty { return true }
-        if let text = EntityFieldValue.text(in: row.raw, field: field, surface: "detail") {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-                .localizedCaseInsensitiveCompare("Not recorded") != .orderedSame
-        }
-        if let envelope = FieldEnvelope.of(row.raw, field: field),
-            envelope.visibleEmptyLabel(field: field) != nil
-        {
-            return true
-        }
-        return false
+        return DetailFieldVisibility.hasDisplayableContent(
+            field: field, descriptor: descriptor, in: row)
     }
 
     private func hasOpenQualityGap(for output: String, quality: DetailQualityModel?) -> Bool {

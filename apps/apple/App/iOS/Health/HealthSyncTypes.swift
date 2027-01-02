@@ -79,9 +79,7 @@ public nonisolated struct HealthSyncScope: Sendable, Hashable, Codable {
     /// Stable, filesystem-safe SHA-256 hex digest uniquely identifying `(origin, loginID, installationID)`
     /// across generations so superseded generations can be pruned cleanly.
     var installationNamespaceKey: String {
-        let canonical = "\(origin)\u{0}\(loginID)\u{0}\(installationID)"
-        let digest = SHA256.hash(data: Data(canonical.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        Data("\(origin)\u{0}\(loginID)\u{0}\(installationID)".utf8).sha256Hex
     }
 
     /// Stable, filesystem-safe SHA-256 hex digest of this scope's `generation`.
@@ -91,9 +89,7 @@ public nonisolated struct HealthSyncScope: Sendable, Hashable, Codable {
 
     /// Stable, filesystem-safe SHA-256 hex digest uniquely identifying this scope.
     public var storageKey: String {
-        let canonical = "\(origin)\u{0}\(loginID)\u{0}\(installationID)\u{0}\(generation)"
-        let digest = SHA256.hash(data: Data(canonical.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        Data("\(origin)\u{0}\(loginID)\u{0}\(installationID)\u{0}\(generation)".utf8).sha256Hex
     }
 }
 
@@ -307,8 +303,7 @@ public nonisolated enum HealthDeterministicUUID {
     }
 
     public static func sha256Hex(_ string: String) -> String {
-        let digest = SHA256.hash(data: Data(string.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        Data(string.utf8).sha256Hex
     }
 }
 

@@ -73,7 +73,7 @@ final class HealthBodyCompositionModel {
     private(set) var failure: String?
     /// Keeps the range picker visible once the member has shown data, even if a narrower range is empty.
     private(set) var hasObservedData = false
-    private var generation = 0
+    private let loader = HealthPlotLoader()
 
     /// The body composition query for `member` over `range` ending `today`.
     static func request(
@@ -126,32 +126,30 @@ final class HealthBodyCompositionModel {
         forceRefreshCatalog: Bool = false,
         now: Date = .now
     ) async {
-        generation += 1
-        let current = generation
         let requestedRange = range
         selection.release()
-        do {
-            let catalog = try await client.cachedPlotCatalog(
-                PlotCatalogInput(member: member), forceRefresh: forceRefreshCatalog)
-            try Task.checkCancellation()
-            guard current == generation else { return }
-            guard
-                let request = Self.request(
-                    catalog: catalog,
-                    member: member,
-                    range: requestedRange,
-                    today: HouseholdDay.string(for: now)
-                )
-            else {
-                frame = nil
-                loadedRange = nil
-                failure = nil
-                if !catalog.healthAuthorized { hasObservedData = false }
-                return
-            }
-            let output = try await client.plotQuery(request)
-            try Task.checkCancellation()
-            guard current == generation else { return }
+        let outcome = await loader.load(
+            member: member,
+            client: client,
+            forceRefreshCatalog: forceRefreshCatalog,
+            diagnosticContext: "health.body-composition"
+        ) { catalog in
+            Self.request(
+                catalog: catalog,
+                member: member,
+                range: requestedRange,
+                today: HouseholdDay.string(for: now)
+            )
+        }
+        switch outcome {
+        case .stale:
+            return
+        case .unavailable(let healthAuthorized):
+            frame = nil
+            loadedRange = nil
+            failure = nil
+            if !healthAuthorized { hasObservedData = false }
+        case .loaded(let output):
             let loaded = PlotAdapter.frame(output)
             frame = loaded
             loadedRange = requestedRange
@@ -159,22 +157,19 @@ final class HealthBodyCompositionModel {
                 hasObservedData = true
             }
             failure = nil
-        } catch {
-            guard !error.isCancellation, current == generation else { return }
+        case .failed(let message):
             frame = nil
             loadedRange = nil
             selection.release()
-            failure = HealthPresentation.chartFailureMessage(for: error)
-            if failure != nil {
-                Diagnostics.report(error, context: "health.body-composition")
-            } else {
+            failure = message
+            if message == nil {
                 hasObservedData = false
             }
         }
     }
 
     func reset() {
-        generation += 1
+        loader.invalidate()
         frame = nil
         loadedRange = nil
         failure = nil

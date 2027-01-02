@@ -543,8 +543,6 @@ struct RecordsBlockView: View {
     @State private var busy = false
     @State private var selectedCapture: String?
     @State private var captureOffset = 0
-    // The one finance verb (`records.verbs`) native runs; the rest hand off to web.
-    @State private var receiving: ReceivingModel?
     // The answers to the block's choices (a prepared import's per-line decisions).
     @State private var answers = ReportChoiceAnswers()
 
@@ -676,9 +674,6 @@ struct RecordsBlockView: View {
             }
             verbs
         }
-        .sheet(item: $receiving) { model in
-            ReceiveExpenseSheet(model: model)
-        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(item: $action) { model in
             HeroActionSheet(model: model) { outcome in finish(outcome) }
@@ -754,15 +749,8 @@ struct RecordsBlockView: View {
         switch verb.verb {
         case .receiveExpense:
             let productID = host?.row.raw.recordValue("productId")?.stringValue
-            Button {
-                guard let host, let productID else { return }
-                receiving = ReceivingModel(
-                    expenseID: host.row.id, productID: ProductCode(productID), service: appModel.client)
-            } label: {
-                Label("Receive into Inventory", icon: .inbox)
-            }
-            .disabled(verb.disabledReason != nil || productID == nil)
-            .accessibilityIdentifier("receive.open.\(host?.row.id ?? "")")
+            ReceiveExpenseButton(expenseID: host?.row.id ?? "", productID: productID ?? "")
+                .disabled(verb.disabledReason != nil || productID == nil)
         // Handed off to web (`native-coverage.ts`): `verbs` draws their web rows instead.
         case .matchStatement, .splitExpense, .assignLinePerson, .linkExpenses, .linkProducts:
             EmptyView()

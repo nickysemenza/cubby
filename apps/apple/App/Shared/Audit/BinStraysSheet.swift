@@ -65,32 +65,14 @@ struct BinStraysSheet: View {
                 .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
             ForEach(session.strays) { stray in
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    Text(stray.productName)
-                        .font(.cubbyTitle)
-                        .foregroundStyle(CubbyTokens.foreground)
-                        .lineLimit(2)
-                    ForEach(stray.rows) { row in
-                        HStack(spacing: CubbyTokens.Space.sm) {
-                            DomainMark(.location)
-                            Text("in \(row.location.name)")
-                                .font(.cubbyBody)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                .lineLimit(1)
-                            if row.ambiguousQuantity {
-                                StatusPill(text: "1 of several units", tone: .warning)
-                            }
-                            FieldValueStatus(
-                                raw: .object(["fields": .object(["amount": row.fields.amount])]),
-                                field: EntityCatalog[.inventory].field("amount"))
-                        }
-                    }
-                }
-                .padding(.vertical, CubbyTokens.Space.xs)
-                .swipeActions {
-                    Button("Dismiss", systemImage: CubbyIcon.close.systemName, role: .destructive) {
-                        session.dismissStray(stray.productID)
-                    }
+                StrayProductRow(
+                    stray: stray,
+                    locationPrefix: "in ",
+                    ambiguousLabel: "1 of several units",
+                    dismissLabel: "Dismiss",
+                    dismissIcon: .close
+                ) {
+                    session.dismissStray(stray.productID)
                 }
             }
         }
@@ -145,8 +127,7 @@ struct BinStraysSheet: View {
         failure = nil
         do {
             if let result = try await session.resolveStrays() {
-                let skipped = result.skipped.isEmpty ? "" : " · \(result.skipped.count) skipped"
-                summary = "Moved \(result.moved)\(skipped)."
+                summary = StrayResolutionSummary.text(for: result)
             }
         } catch {
             failure = model.handleInlineError(error, context: "audit.resolveStrays")

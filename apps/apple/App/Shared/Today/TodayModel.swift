@@ -140,6 +140,25 @@ final class ActivityWatermarkState {
         seenAtByHost[host] = seenAt
     }
 
+    enum MarkCaughtUpOutcome: Sendable {
+        case recorded(Date)
+        case cancelled
+        case failed(String)
+    }
+
+    func markCaughtUp(client: CubbyClient, host: String) async -> MarkCaughtUpOutcome {
+        do {
+            let seen = try await client.markActivitySeen()
+            record(seenAt: seen.activitySeenAt, host: host)
+            return .recorded(seen.activitySeenAt)
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            Diagnostics.report(error, context: "observability.markActivitySeen")
+            return .failed(error.userMessage)
+        }
+    }
+
     func reset(host: String) {
         seenAtByHost.removeValue(forKey: host)
     }
@@ -269,14 +288,8 @@ final class TodayPulseModel {
         isMarkingCaughtUp = true
         markCaughtUpError = nil
         defer { isMarkingCaughtUp = false }
-        do {
-            let seen = try await client.markActivitySeen()
-            watermark.record(seenAt: seen.activitySeenAt, host: host)
-        } catch is CancellationError {
-            return
-        } catch {
-            markCaughtUpError = error.userMessage
-            Diagnostics.report(error, context: "observability.markActivitySeen")
+        if case .failed(let message) = await watermark.markCaughtUp(client: client, host: host) {
+            markCaughtUpError = message
         }
     }
 

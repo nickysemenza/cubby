@@ -1150,7 +1150,7 @@ struct QuickLogFoodSheet: View {
                 return false
             }
             if logForBoth, usesMemberDrafts, otherPerson != nil, secondAmount == nil { return false }
-            if let selectedUsdaUnit { return parsedAmount?.unit == selectedUsdaUnit }
+            if selectedUsdaUnit != nil { return parsedAmount != nil }
             if case .manual = selectedRecent?.source { return true }
             return parsedAmount != nil
         }

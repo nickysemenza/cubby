@@ -1905,15 +1905,24 @@ package struct EntityListView: View {
         }
     }
 
-    private func tableTitle(_ row: EntityRow) -> some View {
-        let titleParts = EntityRowPresentation.titleParts(descriptor: descriptor, row: row)
-        let subtitle = [
+    private func resolvedTableTitle(_ row: EntityRow) -> (title: String, subtitle: String?) {
+        let declared = [
             EntityRowPresentation.titleSubtitle(descriptor: descriptor, row: row)?.value,
-            row.subtitle, titleParts.subtitle,
+            row.subtitle,
         ].compactMap { $0 }.first(where: EntityRowPresentation.isVisibleListFactValue)
+        let titleParts = EntityRowPresentation.titleParts(
+            descriptor: descriptor, row: row, subtitle: declared)
+        let subtitle = [declared, titleParts.subtitle]
+            .compactMap { $0 }
+            .first(where: EntityRowPresentation.isVisibleListFactValue)
+        return (titleParts.title, subtitle)
+    }
+
+    private func tableTitle(_ row: EntityRow) -> some View {
+        let resolved = resolvedTableTitle(row)
         return EntityTableTitleCell(
-            title: titleParts.title,
-            subtitle: descriptor.presentation.titleSubtitle ? subtitle : nil,
+            title: resolved.title,
+            subtitle: descriptor.presentation.titleSubtitle ? resolved.subtitle : nil,
             imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
             emoji: descriptor.recordEmoji(in: row),
             shortcode: descriptor.shortcodePrefix != nil ? row.id : nil,
@@ -2262,13 +2271,7 @@ package struct EntityListView: View {
             let facts = EntityRowPresentation.resolve(
                 descriptor: descriptor, row: row, columns: fields.map(\.key)
             ).facts
-            let declaredTitleSubtitle =
-                EntityRowPresentation.titleSubtitle(
-                    descriptor: descriptor, row: row)?.value ?? row.subtitle
-            let titleParts = EntityRowPresentation.titleParts(
-                descriptor: descriptor, row: row, subtitle: declaredTitleSubtitle)
-            let titleSubtitle = [declaredTitleSubtitle, titleParts.subtitle].compactMap { $0 }
-                .first(where: EntityRowPresentation.isVisibleListFactValue)
+            let resolved = resolvedTableTitle(row)
             return VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -2282,7 +2285,7 @@ package struct EntityListView: View {
                         }
                         NavigationLink(value: Route.entityDetail(key, id: row.id)) {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                Text(titleParts.title)
+                                Text(resolved.title)
                                     .font(.body.weight(.medium))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -2294,7 +2297,7 @@ package struct EntityListView: View {
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                                         .lineLimit(1)
-                                } else if let subtitle = titleSubtitle {
+                                } else if let subtitle = resolved.subtitle {
                                     Text(subtitle)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)

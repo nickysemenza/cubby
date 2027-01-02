@@ -388,34 +388,12 @@ struct SearchContent: View {
                         let hasSiblings = !entry.foldedSiblings.isEmpty
                         let isExpanded = search.expandedFoldedIDs.contains(entry.id)
 
-                        #if os(macOS)
+                        searchRowContainer(key: group.key, id: entry.id) {
                             HStack(spacing: 0) {
-                                SearchHitRow(hit: entry.hit)
-                                if hasSiblings, let foldLabel = entry.foldLabel {
-                                    foldedDisclosureButton(
-                                        label: foldLabel,
-                                        title: entry.hit.title,
-                                        expanded: isExpanded
-                                    ) {
-                                        search.toggleFoldedGroup(entry.id)
-                                    }
-                                    .accessibilityIdentifier("search.result.expand.\(entry.id)")
-                                }
-                            }
-                            .tag(RecordSelection(key: group.key, id: entry.id))
-                            .recordListRowInsets()
-                            .accessibilityIdentifier("search.result.\(entry.id)")
-                        #else
-                            HStack(spacing: 0) {
-                                // Primary hit stays directly tappable; disclosure chevron sits outside this button.
-                                Button {
-                                    openEntity(group.key, id: entry.id)
-                                } label: {
+                                // Primary hit stays directly tappable on iOS; disclosure chevron sits outside this button.
+                                searchRowLabel(key: group.key, id: entry.id) {
                                     SearchHitRow(hit: entry.hit)
-                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
-
                                 if hasSiblings, let foldLabel = entry.foldLabel {
                                     foldedDisclosureButton(
                                         label: foldLabel,
@@ -427,30 +405,20 @@ struct SearchContent: View {
                                     .accessibilityIdentifier("search.result.expand.\(entry.id)")
                                 }
                             }
-                            .recordListRowInsets()
-                            .accessibilityIdentifier("search.result.\(entry.id)")
-                        #endif
+                        }
+                        .recordListRowInsets()
+                        .accessibilityIdentifier("search.result.\(entry.id)")
 
                         if hasSiblings, isExpanded {
                             ForEach(entry.foldedSiblings) { sibling in
-                                #if os(macOS)
-                                    SearchFoldedSiblingRow(key: group.key, sibling: sibling)
-                                        .tag(RecordSelection(key: group.key, id: sibling.id))
-                                        .recordListRowInsets()
-                                        .listRowBackground(CubbyTokens.well.opacity(0.45))
-                                        .accessibilityIdentifier("search.result.sibling.\(sibling.id)")
-                                #else
-                                    Button {
-                                        openEntity(group.key, id: sibling.id)
-                                    } label: {
+                                searchRowContainer(key: group.key, id: sibling.id) {
+                                    searchRowLabel(key: group.key, id: sibling.id) {
                                         SearchFoldedSiblingRow(key: group.key, sibling: sibling)
-                                            .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
-                                    .recordListRowInsets()
-                                    .listRowBackground(CubbyTokens.well.opacity(0.45))
-                                    .accessibilityIdentifier("search.result.sibling.\(sibling.id)")
-                                #endif
+                                }
+                                .recordListRowInsets()
+                                .listRowBackground(CubbyTokens.well.opacity(0.45))
+                                .accessibilityIdentifier("search.result.sibling.\(sibling.id)")
                             }
                         }
                     }
@@ -497,6 +465,35 @@ struct SearchContent: View {
         .accessibilityLabel(
             expanded ? "Hide \(label) for \(title)" : "Show \(label) for \(title)"
         )
+    }
+
+    @ViewBuilder
+    private func searchRowLabel<Content: View>(
+        key: EntityKey, id: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        #if os(macOS)
+            content()
+        #else
+            Button {
+                openEntity(key, id: id)
+            } label: {
+                content()
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        #endif
+    }
+
+    @ViewBuilder
+    private func searchRowContainer<Content: View>(
+        key: EntityKey, id: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        #if os(macOS)
+            content()
+                .tag(RecordSelection(key: key, id: id))
+        #else
+            content()
+        #endif
     }
 
     #if os(macOS)

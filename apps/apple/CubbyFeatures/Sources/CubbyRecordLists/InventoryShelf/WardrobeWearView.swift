@@ -10,6 +10,65 @@
         let available: Bool
     }
 
+    enum WardrobeWearCopy {
+        static let householdVisibilityFooter =
+            "Wear entries appear under your name and are visible to the household."
+    }
+
+    enum WardrobeWearSelection {
+        static func toggleBinding(
+            for id: String,
+            in selection: Binding<Set<String>>,
+            inverted: Bool = false
+        ) -> Binding<Bool> {
+            Binding(
+                get: {
+                    let present = selection.wrappedValue.contains(id)
+                    return inverted ? !present : present
+                },
+                set: { checked in
+                    let shouldContain = inverted ? !checked : checked
+                    if shouldContain {
+                        selection.wrappedValue.insert(id)
+                    } else {
+                        selection.wrappedValue.remove(id)
+                    }
+                }
+            )
+        }
+    }
+
+    struct WardrobeWearPieceSection<Piece: Identifiable, Header: View, Row: View>: View {
+        let pieces: [Piece]
+        let footer: String
+        @ViewBuilder let header: () -> Header
+        @ViewBuilder let row: (Piece) -> Row
+
+        init(
+            pieces: [Piece],
+            footer: String = WardrobeWearCopy.householdVisibilityFooter,
+            @ViewBuilder header: @escaping () -> Header,
+            @ViewBuilder row: @escaping (Piece) -> Row
+        ) {
+            self.pieces = pieces
+            self.footer = footer
+            self.header = header
+            self.row = row
+        }
+
+        var body: some View {
+            Section {
+                ForEach(pieces) { piece in
+                    row(piece)
+                }
+            } header: {
+                header()
+            } footer: {
+                Text(footer)
+            }
+        }
+    }
+
     struct WardrobeWearView: View {
         @Environment(AppModel.self) private var app
         @Environment(\.dismiss) private var dismiss
@@ -32,20 +91,22 @@
         var body: some View {
             NavigationStack {
                 Form {
-                    Section {
-                        ForEach(pieces) { piece in
-                            if piece.available {
-                                Toggle(piece.name, isOn: selection(piece.id))
-                                    .disabled(isWorking || notice != nil || pending != nil)
-                            } else {
-                                LabeledContent(piece.name, value: "Unavailable")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    } header: {
+                    WardrobeWearPieceSection(
+                        pieces: pieces,
+                        footer: "Wear days are visible to the household."
+                    ) {
                         Text(wearer)
-                    } footer: {
-                        Text("Wear days are visible to the household.")
+                    } row: { piece in
+                        if piece.available {
+                            Toggle(
+                                piece.name,
+                                isOn: WardrobeWearSelection.toggleBinding(for: piece.id, in: $selected)
+                            )
+                            .disabled(isWorking || notice != nil || pending != nil)
+                        } else {
+                            LabeledContent(piece.name, value: "Unavailable")
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     if let notice {
@@ -74,15 +135,6 @@
                 }
             }
             .interactiveDismissDisabled(isWorking)
-        }
-
-        private func selection(_ id: String) -> Binding<Bool> {
-            Binding(
-                get: { selected.contains(id) },
-                set: { included in
-                    if included { selected.insert(id) } else { selected.remove(id) }
-                }
-            )
         }
 
         private func log() async {

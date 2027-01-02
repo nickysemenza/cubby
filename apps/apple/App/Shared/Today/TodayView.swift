@@ -76,18 +76,16 @@ final class AuditHistoryModel {
         isMarkingCaughtUp = true
         markCaughtUpError = nil
         defer { isMarkingCaughtUp = false }
-        do {
-            let seen = try await client.markActivitySeen()
-            watermark.record(seenAt: seen.activitySeenAt, host: host)
+        switch await watermark.markCaughtUp(client: client, host: host) {
+        case .recorded(let seenAt):
             if sinceOnly {
                 sinceOnly = false
-                await load(client: client, reset: true, sinceAt: seen.activitySeenAt)
+                await load(client: client, reset: true, sinceAt: seenAt)
             }
-        } catch is CancellationError {
+        case .cancelled:
             return
-        } catch {
-            markCaughtUpError = error.userMessage
-            Diagnostics.report(error, context: "observability.markActivitySeen")
+        case .failed(let message):
+            markCaughtUpError = message
         }
     }
 }
