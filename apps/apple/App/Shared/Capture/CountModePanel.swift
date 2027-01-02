@@ -75,7 +75,7 @@ private struct SweepPanel: View {
                 icon: camera.sweeping ? .pause : .scanBarcode
             ).symbolVariant(camera.sweeping ? .fill : .none)
                 .font(.cubbyTitle)
-                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 14)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget)
         }
         .buttonStyle(.borderedProminent)
         .tint(CubbyTokens.interaction)
@@ -85,20 +85,28 @@ private struct SweepPanel: View {
     private var tally: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             Text("\(capture.session.tally.added) added")
-            Text("·").foregroundStyle(CubbyTokens.hairline)
+            Text("·")
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .accessibilityHidden(true)
             Text("\(capture.session.tally.confirmed) confirmed")
-            Text("·").foregroundStyle(CubbyTokens.hairline)
+            Text("·")
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .accessibilityHidden(true)
             Text("\(capture.session.pendingCount) pending")
             Spacer(minLength: CubbyTokens.Space.sm)
             if !capture.session.strays.isEmpty {
-                Button(
-                    "\(capture.session.strays.count) elsewhere",
-                    systemImage: CubbyIcon.transactionImport.systemName
-                ) {
+                Button {
                     showingStrays = true
+                } label: {
+                    Label(
+                        "\(capture.session.strays.count) elsewhere",
+                        icon: .transactionImport
+                    )
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(CubbyTokens.warning)
+                .foregroundStyle(CubbyTokens.warningInk)
             }
         }
         .font(.cubbyData)
@@ -128,10 +136,17 @@ private struct SweepPanel: View {
     private var missingReview: some View {
         if capture.location != nil {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                Button("I got everything") { Task { await capture.checkMissing() } }
-                    .disabled(capture.checkingMissing)
+                Button {
+                    Task { await capture.checkMissing() }
+                } label: {
+                    Text("I got everything")
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(capture.checkingMissing)
                 if let error = capture.missingError {
-                    Text(error).foregroundStyle(CubbyTokens.destructive)
+                    ActionFailureNotice(title: "Couldn’t check missing bins", message: error)
                 }
                 if let missing = capture.missingBins {
                     SheetCard {
@@ -145,11 +160,15 @@ private struct SweepPanel: View {
                         ForEach(missing, id: \.id) { bin in
                             VStack(alignment: .leading) {
                                 Text(bin.name).font(.cubbyTitle)
-                                HStack {
-                                    Button("Move to Unknown") {
+                                HStack(spacing: CubbyTokens.Space.md) {
+                                    Button {
                                         Task { await capture.sendMissingToUnknown(bin.id) }
+                                    } label: {
+                                        Text("Move to Unknown")
+                                            .frame(minHeight: CubbyTokens.hitTarget)
+                                            .contentShape(Rectangle())
                                     }
-                                    Menu("Move to…") {
+                                    Menu {
                                         ForEach(
                                             capture.locations.filter {
                                                 $0.id != capture.location?.id && $0.id != bin.id
@@ -159,14 +178,23 @@ private struct SweepPanel: View {
                                                 Task { await capture.moveMissing(bin.id, to: target.id) }
                                             }
                                         }
+                                    } label: {
+                                        Text("Move to…")
+                                            .frame(minHeight: CubbyTokens.hitTarget)
+                                            .contentShape(Rectangle())
                                     }
                                 }
                                 .buttonStyle(.borderless)
                             }
                         }
-                        Button("Recount the items too", systemImage: CubbyIcon.task.systemName) {
+                        Button {
                             camera.countWrite = .recount
+                        } label: {
+                            Label("Recount the items too", icon: .task)
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.borderless)
                     }
                 }
             }
@@ -221,7 +249,7 @@ private struct RecountPanel: View {
                     } label: {
                         Label("Recount \(location.name)", icon: .task)
                             .font(.cubbyTitle)
-                            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 14)
+                            .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(CubbyTokens.interaction)

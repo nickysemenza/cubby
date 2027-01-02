@@ -68,14 +68,6 @@ private struct HouseholdPulseSpecimen: View {
         }
     }
 
-    private var background: Color {
-        #if os(macOS)
-            Color(nsColor: .windowBackgroundColor)
-        #else
-            Color(uiColor: .systemBackground)
-        #endif
-    }
-
     private func sample(_ title: String, _ snapshot: HouseholdPulseSnapshot?) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(title).font(.caption.bold())
@@ -84,9 +76,9 @@ private struct HouseholdPulseSpecimen: View {
             )
             .padding(CubbyTokens.Space.lg)
             .frame(maxWidth: size == .small ? 158 : 338)
-            .frame(height: 158)
+            .frame(minHeight: 158)
             // token-ok: matches system Widget container corner radius
-            .background(background, in: RoundedRectangle(cornerRadius: 22))
+            .background(CubbyTokens.surface, in: RoundedRectangle(cornerRadius: 22))
         }
     }
 }

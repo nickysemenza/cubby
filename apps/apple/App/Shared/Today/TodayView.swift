@@ -245,7 +245,11 @@ struct AuditEntryRow: View {
                 Text(entry.source.label).accessibilityLabel("Source: \(entry.source.label)")
             }
         } rail: {
-            Text(group.foldSummary ?? entry.action.rawValue.capitalized)
+            if entry.action == .delete {
+                StatusPill(text: group.foldSummary ?? "Deleted", tone: .neutral)
+            } else {
+                Text(group.foldSummary ?? entry.action.rawValue.capitalized)
+            }
             #if os(iOS)
                 DateDisplay(date: entry.createdAt)
             #endif
@@ -258,8 +262,6 @@ struct AuditEntryRow: View {
                 EmptyView()
             #endif
         }
-        // A deleted record keeps its logo, faded: there is nothing left to open.
-        .opacity(entry.action == .delete ? 0.6 : 1)
     }
 }
 
@@ -279,11 +281,11 @@ struct AuditChangeLines: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ForEach(changes, id: \.field) { change in
                 let field = descriptor?.field(change.field)
-                AttributeLabel(
-                    "\(field?.label ?? change.label): \(change.from ?? "(empty)") → \(change.to ?? "(empty)")",
-                    icon: field?.icon ?? .info
-                )
-                .lineLimit(1)
+                let summary =
+                    "\(field?.label ?? change.label): \(change.from ?? "(empty)") → \(change.to ?? "(empty)")"
+                AttributeLabel(summary, icon: field?.icon ?? .info)
+                    .lineLimit(1)
+                    .help(summary)
             }
             ForEach(effects, id: \.self) { effect in
                 AttributeLabel(effect, icon: descriptor?.field("externalIds")?.icon ?? .identifier)
@@ -602,7 +604,11 @@ struct TodayContent: View {
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
-    @State private var macDashboardWidth: CGFloat = 0
+    #if os(macOS)
+        @State private var macDashboardWidth: CGFloat = 800
+    #else
+        @State private var macDashboardWidth: CGFloat = 0
+    #endif
     @State private var selectedEvent: CalendarEntry?
     @State private var showingUpdateStatus = false
 
@@ -748,14 +754,13 @@ struct TodayContent: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                if pulse.error != nil {
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        Text("Refresh failed")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Retry") { Task { _ = await pulse.refresh() } }
-                            .font(.caption.weight(.medium))
-                            .buttonStyle(.borderless)
+                if let error = pulse.error {
+                    InlineLoadFailure(
+                        title: "household status",
+                        message: error,
+                        isRetrying: pulse.isLoading
+                    ) {
+                        _ = await pulse.refresh()
                     }
                 }
             }
@@ -773,18 +778,13 @@ struct TodayContent: View {
             }
             .padding(.horizontal, CubbyTokens.Space.xs)
             .accessibilityIdentifier("today.statusLine")
-        } else if pulse.error != nil {
-            HStack(spacing: CubbyTokens.Space.sm) {
-                Circle()
-                    .fill(CubbyTokens.graphiteSecondary)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                Text("Household status unavailable")
-                    .font(.footnote)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                Button("Retry") { Task { _ = await pulse.refresh() } }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.borderless)
+        } else if let error = pulse.error {
+            InlineLoadFailure(
+                title: "household status",
+                message: error,
+                isRetrying: pulse.isLoading
+            ) {
+                _ = await pulse.refresh()
             }
             .padding(.horizontal, CubbyTokens.Space.xs)
             .accessibilityIdentifier("today.statusLine")
@@ -953,58 +953,49 @@ struct TodayContent: View {
     }
 
     private func whereIsMyUpdateCard(_ update: HouseholdPulseDataWhereIsMyUpdate) -> some View {
-        DisclosureGroup("Where is my update?", isExpanded: $showingUpdateStatus) {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                if let photoRun = update.photoRun {
-                    NavigationLink(value: Route.entityDetail(.run, id: photoRun.shortcode)) {
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                            HStack {
-                                Label("Photos", icon: .run)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer(minLength: CubbyTokens.Space.xs)
-                                Text(DatePresentation.relativeInstant(photoRun.updatedAt, compact: true))
-                                    .font(.caption.monospacedDigit())
+        SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
+            DisclosureGroup("Where is my update?", isExpanded: $showingUpdateStatus) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    if let photoRun = update.photoRun {
+                        NavigationLink(value: Route.entityDetail(.run, id: photoRun.shortcode)) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                HStack {
+                                    Label("Photos", icon: .run)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: CubbyTokens.Space.xs)
+                                    Text(DatePresentation.relativeInstant(photoRun.updatedAt, compact: true))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text("\(photoRun.label) · \(photoRun.stateSummary)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(CubbyTokens.foreground)
+                                Text("Next: \(photoRun.nextActor)")
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                            Text("\(photoRun.label) · \(photoRun.stateSummary)")
-                                .font(.subheadline)
-                                .foregroundStyle(CubbyTokens.foreground)
-                            Text("Next: \(photoRun.nextActor)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            .todayRowFrame()
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .todayRowStyle()
+                    } else {
+                        LabeledContent("Photos", value: "No photo import yet")
+                            .font(.subheadline)
                     }
-                    .todayRowStyle()
-                } else {
-                    LabeledContent("Photos", value: "No photo import yet")
-                        .font(.subheadline)
+                    Separator()
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Label("Calendar", icon: .calendar)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(update.calendarFeed.statusLabel)
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.foreground)
+                    }
                 }
-                Divider()
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Label("Calendar", icon: .calendar)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(update.calendarFeed.statusLabel)
-                        .font(.subheadline)
-                        .foregroundStyle(CubbyTokens.foreground)
-                }
+                .padding(.top, CubbyTokens.Space.xs)
             }
-            .padding(.top, CubbyTokens.Space.xs)
+            .font(.subheadline.weight(.medium))
         }
-        .font(.subheadline.weight(.medium))
-        .padding(.horizontal, CubbyTokens.Space.md)
-        .padding(.vertical, CubbyTokens.Space.sm)
-        .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                .fill(CubbyTokens.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-        )
         .accessibilityIdentifier("today.whereIsMyUpdate")
     }
 
@@ -1155,8 +1146,11 @@ struct TodayContent: View {
                     } label: {
                         Image(.add)
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .help("New \(descriptor.singular)")
                     .accessibilityLabel("New \(descriptor.singular)")
                     .accessibilityIdentifier("today.browse.create.\(descriptor.key.rawValue)")
                 }
@@ -1172,7 +1166,9 @@ struct TodayContent: View {
                 Label("Open stuck work on web", icon: .openInBrowser)
                     .foregroundStyle(CubbyTokens.foreground)
                 Spacer(minLength: CubbyTokens.Space.sm)
-                Image(.open).foregroundStyle(.secondary)
+                Image(.open)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
             .todayRowFrame()
         }
@@ -1265,7 +1261,7 @@ struct TodayContent: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                 if let pulse { statusLine(pulse) }
                 if let needsYou, needsYou.showsAlertsOrStatus {
-                    TodayGroup(section: .needsYou) {
+                    TodayGroup(section: .needsYou, badgeCount: needsYou.badgeCount) {
                         NeedsYouRows(
                             model: needsYou,
                             maxPriorityGroups: Self.todayPriorityLimit,
@@ -1396,7 +1392,7 @@ extension View {
     /// A navigation row's hit area and height: the whole row, 44 points on iPhone, compact on Mac.
     fileprivate func todayRowFrame() -> some View {
         #if os(macOS)
-            frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            frame(maxWidth: .infinity, minHeight: CubbyTokens.controlHeight, alignment: .leading)
                 .contentShape(Rectangle())
         #else
             frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
@@ -1418,17 +1414,20 @@ private struct TodayGroup<Content: View>: View {
     var detail: [ReportPresentation.Figure] = []
     /// Set where the section shows someone's orders, for the Mine and Everyone switch.
     var orders: Binding<OrderScope>?
+    var badgeCount: Int?
     @ViewBuilder let content: Content
 
     init(
         title: String,
         detail: [ReportPresentation.Figure] = [],
         orders: Binding<OrderScope>? = nil,
+        badgeCount: Int? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
         self.detail = detail
         self.orders = orders
+        self.badgeCount = badgeCount
         self.content = content()
     }
 
@@ -1436,9 +1435,12 @@ private struct TodayGroup<Content: View>: View {
         section: TodaySection,
         detail: [ReportPresentation.Figure] = [],
         orders: Binding<OrderScope>? = nil,
+        badgeCount: Int? = nil,
         @ViewBuilder content: () -> Content
     ) {
-        self.init(title: section.title, detail: detail, orders: orders, content: content)
+        self.init(
+            title: section.title, detail: detail, orders: orders, badgeCount: badgeCount,
+            content: content)
     }
 
     var body: some View {
@@ -1459,23 +1461,19 @@ private struct TodayGroup<Content: View>: View {
         }
     }
 
-    @ViewBuilder private var header: some View {
+    private var header: some View {
+        CubbySectionHeader(title) {
+            headerTrailing
+        }
         #if os(iOS)
-            CubbySectionHeader(title) {
-                headerTrailing
-            }
             .padding(.horizontal, CubbyTokens.Space.xs)
-        #else
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                Text(title).font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: CubbyTokens.Space.sm)
-                headerTrailing
-            }
         #endif
     }
 
     @ViewBuilder private var headerTrailing: some View {
+        if let badgeCount, badgeCount > 0 {
+            LiveCountBadge(count: badgeCount, attention: true)
+        }
         ForEach(detail) { figure in
             AttributeLabel("\(figure.label) \(figure.text)", icon: figure.icon)
                 .font(.subheadline.monospacedDigit())

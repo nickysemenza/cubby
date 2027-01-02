@@ -86,7 +86,7 @@ struct RootSplitView: View {
         }
         .background {
             RootRefreshFocusedValue(refresh: refresh)
-            if didRestoreSection, isBrowser, hostedBrowsePath == nil, let browsing {
+            if didRestoreSection, isBrowser, let browsing {
                 FirstRecordSelectionObserver(browsing: browsing)
             }
         }
@@ -453,6 +453,15 @@ private struct DispatchStatusCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.controlActiveState) private var controlActiveState
+    @State private var needsYouFailed = false
+
+    private var needsYouLabel: String {
+        switch model.needsYouCount {
+        case 0: "Nothing needs you"
+        case 1: "1 item needs you"
+        case let count: "\(ValueFormat.count(count)) need you"
+        }
+    }
 
     var body: some View {
         let working = model.backgroundActivity.visibleActivities
@@ -479,6 +488,12 @@ private struct DispatchStatusCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if needsYouFailed {
+                    Image(.warning)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.warningInk)
+                        .accessibilityLabel("Needs you count may be out of date")
+                }
                 if model.needsYouCount > 0 {
                     LiveCountBadge(count: model.needsYouCount, attention: true)
                 }
@@ -488,9 +503,9 @@ private struct DispatchStatusCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Open Work")
+        .help(needsYouFailed ? "Open Work (Needs you count couldn’t refresh)" : "Open Work")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Dispatch, \(statusLine(working)), \(model.needsYouCount) need you")
+        .accessibilityLabel("Dispatch, \(statusLine(working)), \(needsYouLabel)")
         .accessibilityIdentifier("sidebar.dispatch")
         // Refresh on host switch, local mutations, and window focus — never poll on a
         // background timer, so an idle Mac app cannot keep a scale-to-zero database awake.
@@ -507,8 +522,10 @@ private struct DispatchStatusCard: View {
                 try Task.checkCancellation()
                 guard session == model.sessionGeneration, model.phase == .signedIn else { return }
                 model.needsYouCount = page.badgeCount
+                needsYouFailed = false
             } catch {
                 if session == model.sessionGeneration {
+                    needsYouFailed = true
                     model.handleInlineError(error, context: "sidebar.needsYou")
                 }
             }

@@ -12,8 +12,8 @@ struct HealthArchiveView: View {
     @State private var member: LedgerPartyShortcode?
     @State private var filter = ""
     @State private var showAll = false
-    @State private var failed = false
-    @State private var refreshFailed = false
+    @State private var loadError: ErrorDiagnostic?
+    @State private var refreshError: ErrorDiagnostic?
     @State private var disconnectFailure: (erase: Bool, message: String)?
     @State private var statusGeneration = 0
     @State private var confirmErase = false
@@ -26,6 +26,7 @@ struct HealthArchiveView: View {
     @State private var vitalsFailure: String?
     #if os(iOS)
         @State private var liveSnapshot: HealthSyncSnapshot?
+        @State private var priorIdleTimerDisabled: Bool?
     #endif
 
     private var summary: HealthArchiveSummary? {
@@ -48,10 +49,10 @@ struct HealthArchiveView: View {
 
     var body: some View {
         Group {
-            if status == nil && failed {
+            if status == nil, let loadError {
                 LoadFailureView(
                     title: "Health",
-                    message: "Check your connection and try again."
+                    diagnostic: loadError
                 ) {
                     await refresh(silent: false)
                 }
@@ -88,12 +89,33 @@ struct HealthArchiveView: View {
             .task {
                 await observeLocalSync()
             }
-            // Returning from a measurement re-appears without a change, so set it in both places.
-            .onAppear { UIApplication.shared.isIdleTimerDisabled = liveProgress?.isImporting == true }
-            .onChange(of: liveProgress?.isImporting == true) { _, importing in
-                UIApplication.shared.isIdleTimerDisabled = importing
+            // Returning from a measurement re-appears without a change, so save and restore the prior value.
+            .onAppear {
+                if priorIdleTimerDisabled == nil {
+                    priorIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+                }
+                if liveProgress?.isImporting == true {
+                    UIApplication.shared.isIdleTimerDisabled = true
+                } else if let prior = priorIdleTimerDisabled {
+                    UIApplication.shared.isIdleTimerDisabled = prior
+                }
             }
-            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+            .onChange(of: liveProgress?.isImporting == true) { _, importing in
+                if importing {
+                    if priorIdleTimerDisabled == nil {
+                        priorIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+                    }
+                    UIApplication.shared.isIdleTimerDisabled = true
+                } else {
+                    UIApplication.shared.isIdleTimerDisabled = priorIdleTimerDisabled ?? false
+                }
+            }
+            .onDisappear {
+                if let prior = priorIdleTimerDisabled {
+                    UIApplication.shared.isIdleTimerDisabled = prior
+                    priorIdleTimerDisabled = nil
+                }
+            }
         #endif
         .task(id: shouldPollRemoteSync) {
             guard shouldPollRemoteSync else { return }
@@ -103,7 +125,7 @@ struct HealthArchiveView: View {
                 await refresh(silent: true)
             }
         }
-        .refreshable {
+        .refreshControl {
             async let stages: Void = sleepStages.load(
                 member: member, client: model.client, forceRefreshCatalog: true)
             async let composition: Void = bodyComposition.load(
@@ -157,9 +179,9 @@ struct HealthArchiveView: View {
                     .sunroomRowOnPhone()
                 }
             }
-            if refreshFailed {
+            if let refreshError {
                 Section {
-                    InlineLoadFailure(message: "Couldn’t refresh Health status.") {
+                    InlineLoadFailure(title: "Health status", diagnostic: refreshError) {
                         await refresh(silent: false)
                     }
                     .sunroomRowOnPhone()
@@ -381,21 +403,22 @@ struct HealthArchiveView: View {
         statusGeneration += 1
         let generation = statusGeneration
         if !silent {
-            failed = false
-            refreshFailed = false
+            loadError = nil
+            refreshError = nil
         }
         do {
             let result = try await model.client.healthStatus(.init(member: requested))
             guard member == requested, generation == statusGeneration, !Task.isCancelled else { return }
             status = result
-            failed = false
-            refreshFailed = false
+            loadError = nil
+            refreshError = nil
         } catch {
             guard !error.isCancellation, member == requested, generation == statusGeneration else { return }
+            let diagnostic = model.handleInlineError(error, context: "health.status")
             if status == nil {
-                failed = true
+                loadError = diagnostic
             } else if !silent {
-                refreshFailed = true
+                refreshError = diagnostic
             }
         }
     }

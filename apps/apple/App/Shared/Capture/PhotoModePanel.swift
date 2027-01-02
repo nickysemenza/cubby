@@ -45,15 +45,11 @@ struct PhotoModePanel: View {
                     .accessibilityIdentifier("camera.library")
                 }
                 if let error = camera.photoError {
-                    Text(error)
-                        .font(.cubbyLabel)
-                        .foregroundStyle(CubbyTokens.destructive)
-                        .fixedSize(horizontal: false, vertical: true)
+                    ActionFailureNotice(title: "Couldn’t attach photo", message: error)
                 }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let location = camera.capture.location {
-                        Button("Add a photo of \(location.name)", systemImage: CubbyIcon.location.systemName)
-                        {
+                        Button {
                             Task {
                                 if usesCamera {
                                     if let shot = await camera.takeStill() { onLocationPhoto(location, shot) }
@@ -61,11 +57,19 @@ struct PhotoModePanel: View {
                                     onLocationPhoto(location, nil)
                                 }
                             }
+                        } label: {
+                            Label("Add a photo of \(location.name)", icon: .location)
+                                .frame(
+                                    maxWidth: .infinity, minHeight: CubbyTokens.hitTarget, alignment: .leading
+                                )
+                                .contentShape(Rectangle())
                         }
                         .disabled(camera.takingPhoto)
                     }
                     NavigationLink(value: Route.locationPhotoPass(scope: camera.capture.location?.id)) {
                         Label("Location photo pass", icon: .camera)
+                            .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                 }
                 .buttonStyle(.borderless)

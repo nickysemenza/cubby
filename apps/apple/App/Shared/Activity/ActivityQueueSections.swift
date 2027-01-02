@@ -64,7 +64,7 @@ struct CompanionWorkerStatusRow: View {
             HStack(spacing: CubbyTokens.Space.sm) {
                 Label(activity.statusTitle, icon: activity.statusSymbol)
                     .font(.headline)
-                    .foregroundStyle(activity.statusNeedsAttention ? CubbyTokens.warning : .primary)
+                    .foregroundStyle(activity.statusNeedsAttention ? CubbyTokens.warningInk : .primary)
                 if activity.phase == .connecting || activity.phase == .pulling {
                     LoadingIndicator.spinner(label: "Working")
                 }

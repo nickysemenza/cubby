@@ -90,6 +90,17 @@ package extension AppModel {
         CountDrafts.move(from: from, to: to, in: defaults)
     }
 
+    /// Whether signing out will discard unsent photo commits on this device.
+    var hasUnsentPhotoCommitsForSignOut: Bool {
+        guard let current = photoCommitCoordinator else { return false }
+        return !current.coordinator.uploads.isEmpty || !current.coordinator.queue.jobs.isEmpty
+    }
+
+    /// Whether signing out will discard saved recount or photo-pass drafts on this device.
+    var hasCountDraftsForSignOut: Bool {
+        CountDrafts.hasDrafts(workOwner, in: defaults)
+    }
+
     internal func discardCountDrafts() { CountDrafts.discard(workOwner, in: defaults) }
 
     /// Import runs kept before owners were recorded belong to the login this app already had. That

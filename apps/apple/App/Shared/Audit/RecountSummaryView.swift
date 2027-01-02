@@ -13,8 +13,12 @@ struct RecountSummaryView: View {
         List {
             if let warning = session.lastError {
                 Section {
-                    Text(warning)
-                        .foregroundStyle(CubbyTokens.warningInk)
+                    Label {
+                        DiagnosticMessage(message: warning)
+                    } icon: {
+                        Image(.warning)
+                    }
+                    .foregroundStyle(CubbyTokens.warningInk)
                 }
             }
             Section {

@@ -15,11 +15,13 @@ struct ActivitySpecimenFrame<Lock: View, Expanded: View, Mark: View, Trailing: V
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // token-ok: matches system Live Activity container corner radius
                 .background(.black, in: RoundedRectangle(cornerRadius: 24))
-                .accessibilityHint("Lock Screen")
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Lock Screen")
             expanded().padding(CubbyTokens.Space.md).frame(maxWidth: .infinity, alignment: .leading)
                 // token-ok: matches system Live Activity container corner radius
                 .background(.black, in: RoundedRectangle(cornerRadius: 24))
-                .accessibilityHint("Expanded Dynamic Island")
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Expanded Dynamic Island")
             HStack {
                 HStack {
                     mark()

@@ -21,9 +21,7 @@ struct CodeModePanel: View {
                     if let outcome = camera.codes.outcome { result(outcome) }
                     // Beside the result: creating its product can fail while it stays up.
                     if let error = camera.codes.error {
-                        DiagnosticMessage(message: error)
-                            .font(.cubbyBody)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(title: "Couldn’t resolve code", message: error)
                     } else if camera.codes.outcome == nil {
                         note("Reading a code writes nothing.")
                     }
@@ -109,17 +107,24 @@ struct CodeModePanel: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            Button("Clear", systemImage: CubbyIcon.clear.systemName, action: camera.codes.clear)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            Button(action: camera.codes.clear) {
+                Image(.clear)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Clear")
+            .buttonStyle(.borderless)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 
     private func actions(@ViewBuilder _ buttons: () -> some View) -> some View {
-        HStack(spacing: CubbyTokens.Space.sm) { buttons() }
-            .buttonStyle(.bordered)
-            .tint(CubbyTokens.interaction)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: CubbyTokens.Space.sm) { buttons() }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { buttons() }
+        }
+        .buttonStyle(.bordered)
+        .tint(CubbyTokens.interaction)
     }
 
     private func note(_ text: String) -> some View {

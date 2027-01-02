@@ -153,7 +153,7 @@ struct SearchContent: View {
             case .idle:
                 emptyState
             case .searching:
-                List { LoadingIndicator(label: "Searching") }.listStyle(.plain)
+                LoadingIndicator.screen(label: "Searching")
             case .results(let groups):
                 if presentation == .list {
                     resultsList(groups)
@@ -514,7 +514,7 @@ struct SearchContent: View {
                         .accessibilityAddTraits(.isHeader)
                     EntityShelfView(
                         descriptor: descriptor,
-                        rows: group.hits.map(Self.row),
+                        rows: group.hits.map { Self.row($0, descriptor: descriptor) },
                         density: density,
                         section: .search)
                 }
@@ -545,10 +545,19 @@ struct SearchContent: View {
         }
     }
 
-    private static func row(_ hit: SearchHit) -> EntityRow {
-        EntityRow(
-            id: hit.id, title: hit.title, subtitle: hit.subtitle, imageURL: hit.imageURL,
-            raw: .object([:]))
+    private static func row(_ hit: SearchHit, descriptor: EntityDescriptor) -> EntityRow {
+        var rawFields: [String: JSONValue] = [:]
+        if let emoji = hit.emoji.valueIfPresent.flatMap({ $0 }), !emoji.isEmpty,
+            let emojiField = descriptor.recordEmojiField
+        {
+            rawFields[emojiField] = .string(emoji)
+        }
+        return EntityRow(
+            id: hit.id,
+            title: hit.title,
+            subtitle: hit.context ?? hit.subtitle,
+            imageURL: hit.imageURL,
+            raw: .object(rawFields))
     }
 
     @ViewBuilder
@@ -623,71 +632,40 @@ struct SearchHitRow: View {
 }
 
 /// An expanded folded sibling hit under a Search leader row: 3 pt left rail, thumbnail, title,
-/// server-formatted distinguishing fact pill, and mono shortcode.
+/// and server-formatted distinguishing fact pill.
 struct SearchFoldedSiblingRow: View {
     let key: EntityKey
     let sibling: SearchModel.FoldedSibling
 
     var body: some View {
-        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            MediaCover(
-                url: sibling.imageURL,
-                size: 36,
-                symbol: entitySymbol(for: key),
-                contentMode: .fit
-            )
-
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(sibling.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                HStack(spacing: CubbyTokens.Space.xs) {
+        CompactEntityRow(
+            title: sibling.title,
+            imageURL: sibling.imageURL,
+            symbol: entitySymbol(for: key)
+        ) {
+            if hasFacts {
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     if let factSummary = sibling.factSummary, !factSummary.isEmpty {
-                        Text(factSummary)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(CubbyTokens.foregroundSecondary)
-                            .padding(.horizontal, CubbyTokens.Space.sm)
-                            .padding(.vertical, CubbyTokens.Space.xs)
-                            .background(
-                                RoundedRectangle(
-                                    cornerRadius: CubbyTokens.Radius.chip, style: .continuous
-                                )
-                                .fill(CubbyTokens.surface)
-                            )
-                            .overlay(
-                                RoundedRectangle(
-                                    cornerRadius: CubbyTokens.Radius.chip, style: .continuous
-                                )
-                                .strokeBorder(
-                                    CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-                            )
+                        StatusPill(text: factSummary, tone: .neutral)
                     }
                     if let context = sibling.hit.context, !context.isEmpty {
                         Text(context)
                             .font(.caption)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .lineLimit(1)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Text(sibling.id)
-                .font(.cubbyCode)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .lineLimit(1)
         }
         .padding(.leading, CubbyTokens.Space.md)
-        .padding(.vertical, CubbyTokens.Space.xs)
-        .frame(minHeight: CubbyTokens.touchTarget)
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(CubbyTokens.hairlineStrong)
                 .frame(width: 3)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var hasFacts: Bool {
+        !(sibling.factSummary ?? "").isEmpty || !(sibling.hit.context ?? "").isEmpty
     }
 }

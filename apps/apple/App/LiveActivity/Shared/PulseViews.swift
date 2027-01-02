@@ -79,26 +79,28 @@ struct HouseholdPulseContent: View {
                 // display-format-ok: widget clock in device zone
                 Text("Updated \(snapshot.updatedAt, format: .dateTime.hour().minute())")
                     .font(.caption2)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
     }
 
-    /// Calm when nothing needs a member; the interaction blue once something does.
+    /// Calm when nothing needs a member; persimmon Signal attention colour once something does.
     private func needsYou(_ count: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(count, format: .number)
                 .font(.system(.largeTitle, weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(count > 0 ? Color("Interaction") : Color.secondary)
+                .foregroundStyle(count > 0 ? Color("Signal") : Color.secondary)
                 .widgetAccentable(count > 0)
             Text("Needs you")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(count == 0 ? "Nothing needs you" : "\(count) need you")
+        .accessibilityLabel(
+            count == 0 ? "Nothing needs you" : (count == 1 ? "1 item needs you" : "\(count) need you"))
     }
 
     @ViewBuilder

@@ -54,6 +54,10 @@ package enum CountDrafts {
         }
     }
 
+    static func hasDrafts(_ owner: WorkOwner, in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: recountKey(owner)) != nil || !photoPasses(of: owner, in: defaults).isEmpty
+    }
+
     static func discard(_ owner: WorkOwner, in defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: recountKey(owner))
         for (key, _) in photoPasses(of: owner, in: defaults) { defaults.removeObject(forKey: key) }

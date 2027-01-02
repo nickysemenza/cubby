@@ -172,6 +172,8 @@ private struct ServerSettingsSection: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedServer = SettingsServer.production
     @State private var draftURL = ""
+    @State private var confirmingSignOut = false
+    @State private var signingOut = false
 
     var body: some View {
         Section {
@@ -228,17 +230,39 @@ private struct ServerSettingsSection: View {
             }
             .settingsRowHeight()
             if model.phase == .signedIn {
-                Button("Sign out", role: .destructive) {
-                    Task {
-                        await model.signOut()
-                        #if os(iOS)
-                            dismiss()
-                        #endif
+                Button(role: .destructive) {
+                    confirmingSignOut = true
+                } label: {
+                    if signingOut {
+                        LoadingIndicator(label: "Signing out")
+                    } else {
+                        Text("Sign out")
                     }
                 }
+                .disabled(signingOut)
                 // The window's interaction tint overrides the destructive role's red.
                 .foregroundStyle(CubbyTokens.destructive)
                 .settingsRowHeight()
+                .confirmationDialog(
+                    "Sign out of Cubby?",
+                    isPresented: $confirmingSignOut,
+                    titleVisibility: .visible
+                ) {
+                    Button("Sign out", role: .destructive) {
+                        guard !signingOut else { return }
+                        signingOut = true
+                        Task {
+                            defer { signingOut = false }
+                            await model.signOut()
+                            #if os(iOS)
+                                dismiss()
+                            #endif
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(signOutWarningMessage)
+                }
             }
         } header: {
             SettingsSectionHeader("Server")
@@ -246,6 +270,19 @@ private struct ServerSettingsSection: View {
             Text(
                 "Each host keeps its own credential, so switching never sends one server's token to another."
             )
+        }
+    }
+
+    private var signOutWarningMessage: String {
+        switch (model.hasUnsentPhotoCommitsForSignOut, model.hasCountDraftsForSignOut) {
+        case (true, true):
+            "Signing out discards unsent photo commits and saved count drafts on this device."
+        case (true, false):
+            "Signing out discards unsent photo commits on this device."
+        case (false, true):
+            "Signing out discards saved count drafts on this device."
+        case (false, false):
+            "You can sign back in to this server at any time."
         }
     }
 
@@ -490,9 +527,20 @@ private struct PhotoAnalysisSettingsSection: View {
                     Text(window.title).tag(window)
                 }
             }
-            LabeledContent("Analysed") { Text(photoAnalysisSummaryText) }
-                .settingsRowHeight()
-                .task(id: model.photoLibrary.count) { await loadPhotoAnalysisSummary() }
+            LabeledContent("Analysed") {
+                if let photoStorageSummary {
+                    Text(
+                        "\(ValueFormat.count(photoStorageSummary.classifiedCount)) of \(ValueFormat.count(model.photoLibrary.count))"
+                    )
+                    .monospacedDigit()
+                } else if photoStorageError != nil {
+                    Text("Unavailable").foregroundStyle(.secondary)
+                } else {
+                    LoadingIndicator.spinner(label: "Loading photo analysis summary")
+                }
+            }
+            .settingsRowHeight()
+            .task(id: model.photoLibrary.count) { await loadPhotoAnalysisSummary() }
             PhotoStorageRows(summary: photoStorageSummary)
             if let photoStorageError {
                 InlineLoadFailure(message: photoStorageError) { await loadPhotoAnalysisSummary() }
@@ -513,11 +561,6 @@ private struct PhotoAnalysisSettingsSection: View {
                 photoAnalysisWindowRaw = window.rawValue
                 model.photoClassificationSweep?.setWindow(window)
             })
-    }
-
-    private var photoAnalysisSummaryText: String {
-        guard let photoStorageSummary else { return photoStorageError == nil ? "…" : "Unavailable" }
-        return "\(photoStorageSummary.classifiedCount) of \(model.photoLibrary.count)"
     }
 
     private func loadPhotoAnalysisSummary() async {
@@ -554,10 +597,8 @@ private struct AboutSettingsSection: View {
                 .settingsRowHeight()
                 OpenTestFlightButton()
             }
-            Link(destination: model.webHandoff.url(.route(path: "/"))) {
-                Label("Open Cubby on the web", icon: .externalLink)
-            }
-            .accessibilityIdentifier("settings.openOnWeb")
+            OpenOnWebButton(target: .route(path: "/"), label: "Open Cubby on the web")
+                .accessibilityIdentifier("settings.openOnWeb")
         } header: {
             SettingsSectionHeader("About")
         }
@@ -587,6 +628,7 @@ private struct PhotoStorageRows: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
+                        .help(url.path(percentEncoded: false))
                 }
             }
             .settingsRowHeight()
@@ -610,8 +652,10 @@ private struct PhotoStorageRows: View {
                 }
             #endif
         } else {
-            LabeledContent("Database") { Text("…") }
-                .settingsRowHeight()
+            LabeledContent("Database") {
+                LoadingIndicator.spinner(label: "Loading storage")
+            }
+            .settingsRowHeight()
         }
     }
 }

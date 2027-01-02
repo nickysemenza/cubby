@@ -51,9 +51,7 @@ import SwiftUI
                         // Beside the result: creating its product can fail while it stays up.
                         if let error = codes.error {
                             SheetCard {
-                                Text(error)
-                                    .font(.cubbyBody)
-                                    .foregroundStyle(CubbyTokens.destructive)
+                                ActionFailureNotice(title: "Couldn’t look up code", message: error)
                             }
                         }
                     }
@@ -97,7 +95,7 @@ import SwiftUI
 
         private var manualEntryField: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                Text("Barcode, ISBN, or label").cubbyEyebrow()
+                Text("Manual entry").cubbyEyebrow()
                 CodeEntryField(
                     prompt: "Barcode, ISBN, or label", text: $manualEntry, actionTitle: "Look up"
                 ) { handleRead(manualEntry) }

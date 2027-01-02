@@ -326,7 +326,7 @@ struct HealthConnectionControls: View {
     let snapshot: HealthSyncSnapshot?
     let refresh: () async -> Void
     @State private var connecting = false
-    @State private var failed = false
+    @State private var connectError: String?
 
     var body: some View {
         Group {
@@ -371,22 +371,33 @@ struct HealthConnectionControls: View {
                     .sunroomRowOnPhone()
             }
         }
-        .alert("Couldn’t connect to Apple Health", isPresented: $failed) {
-            Button("OK") {}
+        .alert(
+            "Couldn’t connect to Apple Health",
+            isPresented: Binding(
+                get: { connectError != nil },
+                set: { if !$0 { connectError = nil } }
+            )
+        ) {
+            Button("OK") { connectError = nil }
         } message: {
-            Text("Check your Health permissions and internet connection, then try again.")
+            Text(connectError ?? "")
         }
     }
 
     private func connect() {
         guard !connecting else { return }
         connecting = true
+        connectError = nil
         Task {
             defer { connecting = false }
             do {
                 try await HealthSyncCoordinator.shared.connect(model, member: status.member)
                 await refresh()
-            } catch { failed = true }
+            } catch {
+                guard !error.isCancellation else { return }
+                Diagnostics.report(error, context: "health.connect")
+                connectError = error.userMessage
+            }
         }
     }
 }

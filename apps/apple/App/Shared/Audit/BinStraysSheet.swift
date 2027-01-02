@@ -71,6 +71,14 @@ struct BinStraysSheet: View {
                         session.dismissAdoption(bin.id)
                     }
                 }
+                .contextMenu {
+                    Button("Dismiss", systemImage: CubbyIcon.close.systemName, role: .destructive) {
+                        session.dismissAdoption(bin.id)
+                    }
+                }
+                .accessibilityAction(named: "Dismiss") {
+                    session.dismissAdoption(bin.id)
+                }
             }
         }
     }

@@ -378,7 +378,11 @@ struct NeedsYouClusterTriageSheet: View {
     nonisolated private static let sideBySideWidth: CGFloat = 640
 
     @State private var model: NeedsYouClusterTriageModel
-    @State private var isWide = false
+    #if os(macOS)
+        @State private var isWide = true
+    #else
+        @State private var isWide = false
+    #endif
     @State private var showingJumpList = false
     @State private var confirmingGroup = false
     @State private var webReview: NeedsYouClusterTriageModel.Card?
@@ -404,7 +408,7 @@ struct NeedsYouClusterTriageSheet: View {
             HStack(spacing: 0) {
                 if isWide, !model.cards.isEmpty {
                     backlog.frame(width: 280)
-                    Divider()
+                    Separator(.vertical)
                 }
                 review
             }
@@ -428,7 +432,7 @@ struct NeedsYouClusterTriageSheet: View {
                 ToolbarItem(placement: .primaryAction) {
                     OpenOnWebButton(
                         target: .route(path: "/work", query: model.webQuery),
-                        label: "Open on web")
+                        label: "Open Work on web")
                 }
             }
             .task { await model.load() }
@@ -457,7 +461,7 @@ struct NeedsYouClusterTriageSheet: View {
                 content
             }
             .padding(CubbyTokens.Space.md)
-            .frame(maxWidth: 720)
+            .frame(maxWidth: CubbyTokens.readingWidth)
             .frame(maxWidth: .infinity)
         }
         .refreshable { await model.load() }
@@ -570,7 +574,7 @@ struct NeedsYouClusterTriageSheet: View {
     }
 
     private func pageButton(_ title: String, icon: CubbyIcon, forward: Bool) -> some View {
-        Button(title, systemImage: icon.systemName) {
+        Button {
             Task {
                 await model.turnPage(forward: forward)
                 if let error = model.loadError {
@@ -584,8 +588,12 @@ struct NeedsYouClusterTriageSheet: View {
                     }
                 }
             }
+        } label: {
+            Image(icon)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
         }
-        .labelStyle(.iconOnly)
+        .accessibilityLabel(title)
         .accessibilityIdentifier(forward ? "needsYou.cluster.nextPage" : "needsYou.cluster.previousPage")
     }
 
@@ -615,10 +623,14 @@ struct NeedsYouClusterTriageSheet: View {
 
     private var positionBar: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            Button("Previous question", systemImage: CubbyIcon.chevronLeft.systemName) {
+            Button {
                 model.step(by: -1)
+            } label: {
+                Image(.chevronLeft)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
             }
-            .labelStyle(.iconOnly)
+            .accessibilityLabel("Previous question")
             .disabled(!model.canStep(by: -1))
             Spacer(minLength: 0)
             let place =
@@ -630,7 +642,10 @@ struct NeedsYouClusterTriageSheet: View {
                 Button {
                     showingJumpList = true
                 } label: {
-                    Label(position, icon: .list).monospacedDigit()
+                    Label(position, icon: .list)
+                        .monospacedDigit()
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Question \(position)")
                 .accessibilityHint(
@@ -640,10 +655,14 @@ struct NeedsYouClusterTriageSheet: View {
                 .accessibilityIdentifier("needsYou.cluster.jumpList")
             }
             Spacer(minLength: 0)
-            Button("Next question", systemImage: CubbyIcon.chevronRight.systemName) {
+            Button {
                 model.step(by: 1)
+            } label: {
+                Image(.chevronRight)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
             }
-            .labelStyle(.iconOnly)
+            .accessibilityLabel("Next question")
             .disabled(!model.canStep(by: 1))
             .accessibilityIdentifier("needsYou.cluster.next")
         }
@@ -677,7 +696,7 @@ struct NeedsYouClusterTriageSheet: View {
                 if model.selectableCards.count > 1 { selectionHeader }
                 ForEach(model.cards) { card in
                     backlogRow(card)
-                    Divider()
+                    Separator()
                 }
                 pageBar.padding(.top, CubbyTokens.Space.sm)
             }
@@ -700,19 +719,28 @@ struct NeedsYouClusterTriageSheet: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             Spacer(minLength: CubbyTokens.Space.sm)
             if model.selection.isEmpty {
-                Button(
-                    "Select all \(ValueFormat.count(model.selectableCards.count))\(model.hasOtherPages ? " on this page" : "")"
-                ) {
+                Button {
                     model.selectPage()
+                } label: {
+                    Text(
+                        "Select all \(ValueFormat.count(model.selectableCards.count))\(model.hasOtherPages ? " on this page" : "")"
+                    )
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
                 }
             } else {
-                Button("Clear") { model.clearSelection() }
+                Button {
+                    model.clearSelection()
+                } label: {
+                    Text("Clear")
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
             }
         }
         .font(.caption)
         .buttonStyle(.borderless)
         .disabled(!model.canInteract)
-        .frame(minHeight: CubbyTokens.touchTarget)
     }
 
     private func backlogRow(_ card: NeedsYouClusterTriageModel.Card) -> some View {
@@ -977,8 +1005,8 @@ private struct NeedsYouQuestionCard: View {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) { actionButtons }
                 }
                 .disabled(isAnswering || disabled)
-                .overlay(alignment: .trailing) {
-                    if isAnswering { LoadingIndicator.spinner(label: "Saving answer") }
+                if isAnswering {
+                    LoadingIndicator(label: "Saving answer")
                 }
             }
             .padding(CubbyTokens.Space.md)
@@ -990,12 +1018,18 @@ private struct NeedsYouQuestionCard: View {
 
     @ViewBuilder private var actionButtons: some View {
         if let openReview {
-            Button("Review on web", systemImage: CubbyIcon.openInBrowser.systemName, action: openReview)
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier(
-                    question.clusterKey?.hasPrefix("nutrition-repair:") == true
-                        ? "needsYou.card.reviewNutrition" : "needsYou.card.compare"
-                )
+            let reviewButton = Button(
+                "Review on web", systemImage: CubbyIcon.openInBrowser.systemName, action: openReview
+            )
+            .accessibilityIdentifier(
+                question.clusterKey?.hasPrefix("nutrition-repair:") == true
+                    ? "needsYou.card.reviewNutrition" : "needsYou.card.compare"
+            )
+            if recommendedActionID == nil {
+                reviewButton.buttonStyle(.borderedProminent)
+            } else {
+                reviewButton.buttonStyle(.bordered)
+            }
         }
         ForEach(question.actions, id: \.id) { action in
             let recommended = action.id == recommendedActionID
@@ -1028,7 +1062,9 @@ private struct NeedsYouQuestionCard: View {
             } else if action.kind == .uploadEvidence {
                 Image(.outbox).accessibilityHidden(true)
             }
-            Text(question.label(for: action, naming: appModel.referenceName)).lineLimit(1)
+            Text(question.label(for: action, naming: appModel.referenceName))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .font(.subheadline)
     }
@@ -1079,7 +1115,7 @@ private struct NeedsYouMissingFactDetails: View {
             }
             NeedsYouMissingFactDetail(fact: fact)
             if !fact.searchesTried.isEmpty {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs / 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(SharedCopy.NeedsYou.alreadySearched)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)

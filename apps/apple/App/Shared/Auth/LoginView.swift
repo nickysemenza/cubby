@@ -86,15 +86,11 @@ struct LoginView: View {
                             .disabled(!canSubmit)
 
                             HStack(spacing: CubbyTokens.Space.sm) {
-                                Rectangle()
-                                    .fill(CubbyTokens.hairline)
-                                    .frame(maxWidth: .infinity, maxHeight: CubbyTokens.hairlineWidth)
+                                Separator()
                                 Text("or")
                                     .font(.cubbyLabel)
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                Rectangle()
-                                    .fill(CubbyTokens.hairline)
-                                    .frame(maxWidth: .infinity, maxHeight: CubbyTokens.hairlineWidth)
+                                Separator()
                             }
 
                             Button {
@@ -115,13 +111,19 @@ struct LoginView: View {
                                 HStack(spacing: CubbyTokens.Space.xs) {
                                     Text("Signing in to \(model.host)")
                                         .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                    Text("·").foregroundStyle(CubbyTokens.hairline)
+                                    Text("·")
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                        .accessibilityHidden(true)
                                     Text("Change").foregroundStyle(CubbyTokens.interaction)
                                 }
                                 .font(.cubbyLabel)
-                                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 16)
+                                .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("Server: \(model.host). Change server.")
+                            .accessibilityHint("Opens server settings")
                             .disabled(submitting)
                         }
                         .frame(maxWidth: 420)
@@ -167,7 +169,7 @@ extension View {
         #if os(macOS)
             frame(minHeight: 22)
         #else
-            frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 12)
+            frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
         #endif
     }
 }

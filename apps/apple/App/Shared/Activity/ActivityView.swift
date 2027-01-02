@@ -319,7 +319,7 @@ struct ActivityView: View {
         case .unavailable(let message):
             // Not a transient failure: Retry would ask the same unsupported question again.
             Label(message, icon: .warning)
-                .font(.callout).foregroundStyle(CubbyTokens.warning)
+                .font(.callout).foregroundStyle(CubbyTokens.warningInk)
         case .loaded:
             if let error = model.refreshError {
                 InlineLoadFailure(message: error) { await model.refresh() }
@@ -335,22 +335,22 @@ struct ActivityView: View {
                 CompanionWorkerStatusRow(activity: worker)
             }
             ForEach(activities) { activity in
-                let row = LocalActivityRow(activity: activity) {
-                    appModel.backgroundActivity.cancel(id: activity.id)
-                }
-                if case .serverRun(let runID) = activity.link {
-                    Button {
-                        appModel.navigator.selectedActivity = .serverRun(runID)
-                        #if os(macOS)
-                            appModel.navigator.paths[.activity] = []
-                        #endif
-                    } label: {
-                        row
+                let openAction: (() -> Void)? =
+                    if case .serverRun(let runID) = activity.link {
+                        {
+                            appModel.navigator.selectedActivity = .serverRun(runID)
+                            #if os(macOS)
+                                appModel.navigator.paths[.activity] = []
+                            #endif
+                        }
+                    } else {
+                        nil
                     }
-                    .buttonStyle(.plain)
-                } else {
-                    row
-                }
+                LocalActivityRow(
+                    activity: activity,
+                    onOpen: openAction,
+                    onCancel: { appModel.backgroundActivity.cancel(id: activity.id) }
+                )
             }
             Toggle("Automatic work on this device", isOn: automaticWorkBinding)
         } header: {
@@ -382,9 +382,35 @@ struct ActivitySelectionDetailView: View {
 
 private struct LocalActivityRow: View {
     let activity: BackgroundActivity
+    let onOpen: (() -> Void)?
     let onCancel: () -> Void
 
     var body: some View {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+            if let onOpen {
+                Button(action: onOpen) {
+                    leadingSummary
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                leadingSummary
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if activity.isCancellable {
+                Button(role: .destructive, action: onCancel) {
+                    Text("Stop")
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, CubbyTokens.Space.xs)
+    }
+
+    private var leadingSummary: some View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             Group {
                 if let progress = activity.progress {
@@ -402,13 +428,7 @@ private struct LocalActivityRow: View {
                 DateDisplay(date: activity.startedAt).font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
-            if activity.isCancellable {
-                Button("Stop", role: .destructive, action: onCancel)
-                    .buttonStyle(.borderless)
-            }
         }
-        .padding(.vertical, CubbyTokens.Space.xs)
     }
 }
 

@@ -112,8 +112,8 @@ struct NeedsYouRows: View {
             group: group, isAlert: true, style: style, domain: model.domain, refresh: model.refresh)
     }
 
-    private func workQueueLink(title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    @ViewBuilder private func workQueueLink(title: String, action: @escaping () -> Void) -> some View {
+        let button = Button(action: action) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 Label(title, icon: .work)
                     .font(.subheadline)
@@ -131,13 +131,32 @@ struct NeedsYouRows: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("today.needsYou.openWork")
+
+        if style == .inline {
+            SheetCard(padding: 0, spacing: 0) { button }
+        } else {
+            button
+        }
     }
 
-    private func optionalRows(_ groups: [NeedsYouListResponseGroupsItem]) -> some View {
-        ForEach(groups, id: \.clusterKey) { group in
-            NeedsYouClusterRow(
-                group: group, isAlert: false, style: style, domain: model.domain,
-                refresh: model.refresh)
+    @ViewBuilder private func optionalRows(_ groups: [NeedsYouListResponseGroupsItem]) -> some View {
+        if style == .inline {
+            if let firstKey = groups.first?.clusterKey {
+                SheetCard(padding: 0, spacing: 0) {
+                    ForEach(groups, id: \.clusterKey) { group in
+                        if group.clusterKey != firstKey { Separator(inset: CubbyTokens.Space.md) }
+                        NeedsYouClusterRow(
+                            group: group, isAlert: false, style: style, domain: model.domain,
+                            refresh: model.refresh)
+                    }
+                }
+            }
+        } else {
+            ForEach(groups, id: \.clusterKey) { group in
+                NeedsYouClusterRow(
+                    group: group, isAlert: false, style: style, domain: model.domain,
+                    refresh: model.refresh)
+            }
         }
     }
 
@@ -225,36 +244,60 @@ private struct NeedsYouClusterRow: View {
     }
 
     private var queueLabel: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
+        ViewThatFits(in: .horizontal) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                leadingMark
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text(group.sample.prompt ?? "Needs your answer")
-                        .font(.subheadline.weight(isAlert ? .semibold : .regular))
-                        .foregroundStyle(isAlert ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
-                    context
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
+                queueLead
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                queueTrailing
+                    .fixedSize()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: CubbyTokens.Space.sm) {
-                if let anomaly = group.sample.anomaly {
-                    StatusPill(text: anomaly.codeLabel, tone: .warning)
-                } else if let suggestion = group.sample.aiSuggestion {
-                    NeedsYouAIBadge(confidence: suggestion.confidence)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                queueLead
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    queueTrailingItems
                 }
-                if isAlert {
-                    LiveCountBadge(count: group.count, attention: true)
-                } else {
-                    Text(ValueFormat.count(group.count))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-                Text("Review")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.interaction)
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens review")
+    }
+
+    private var queueLead: some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            leadingMark
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(group.sample.prompt ?? "Needs your answer")
+                    .font(.subheadline.weight(isAlert ? .semibold : .regular))
+                    .foregroundStyle(isAlert ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
+                context
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+    }
+
+    private var queueTrailing: some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            queueTrailingItems
+        }
+    }
+
+    @ViewBuilder private var queueTrailingItems: some View {
+        if let anomaly = group.sample.anomaly {
+            StatusPill(text: anomaly.codeLabel, tone: .warning)
+        } else if let suggestion = group.sample.aiSuggestion {
+            NeedsYouAIBadge(confidence: suggestion.confidence)
+        }
+        if isAlert {
+            LiveCountBadge(count: group.count, attention: true)
+        } else {
+            Text(ValueFormat.count(group.count))
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+        Text("Review")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(CubbyTokens.interaction)
     }
 
     @ViewBuilder private var leadingMark: some View {

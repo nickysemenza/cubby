@@ -8,23 +8,46 @@ import SwiftUI
 /// newer TestFlight build clears it.
 struct UpdateAvailableBanner: View {
     var body: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            Label {
-                Text("This version of Cubby can't save changes. Update it from TestFlight.")
-            } icon: {
-                Image(.update)
+        VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    message
+                    Spacer(minLength: 0)
+                    updateAction
+                }
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    message
+                    updateAction
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.footnote)
-            Spacer(minLength: 0)
-            OpenTestFlightButton()
-                .font(.footnote.weight(.semibold))
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
+            .frame(maxWidth: .infinity)
+            Separator()
         }
-        .padding(.horizontal, CubbyTokens.Space.md)
-        .padding(.vertical, CubbyTokens.Space.sm)
-        .frame(maxWidth: .infinity)
-        .background(.bar)
+        .background(CubbyTokens.warningSurface)
+    }
+
+    private var message: some View {
+        Label {
+            Text("This version of Cubby can't save changes. Update it from TestFlight.")
+                .foregroundStyle(CubbyTokens.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(.update)
+                .foregroundStyle(CubbyTokens.warningInk)
+        }
+        .font(.footnote)
+    }
+
+    private var updateAction: some View {
+        OpenTestFlightButton()
+            .font(.footnote.weight(.semibold))
+            .buttonStyle(.bordered)
+            #if os(macOS)
+                .controlSize(.small)
+            #endif
     }
 }
 
@@ -34,10 +57,14 @@ struct OpenTestFlightButton: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        Button("Open TestFlight") {
+        Button {
             openURL(URL(string: "itms-beta://")!) { accepted in
                 if !accepted { openURL(URL(string: "https://testflight.apple.com")!) }
             }
+        } label: {
+            Text("Open TestFlight")
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
         }
         .accessibilityIdentifier("update.openTestFlight")
     }
