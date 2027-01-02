@@ -6,10 +6,14 @@
   "ignore": [
     "**/*Tests/**",
     "**/*Test.swift",
+    "**/tests/**",
     "**/Generated/**",
     "**/DerivedData/**",
     "**/build/**",
     "**/target/**",
     "**/fixtures/**"
+  ],
+  "ignorePattern": [
+    "(?s)#\\[cfg\\(test\\)\\]\\s*(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+\\w+\\s*\\{.*"
   ]
 }

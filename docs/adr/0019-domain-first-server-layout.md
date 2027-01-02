@@ -48,7 +48,7 @@ product concept or workflow. Include only the parts it uses.
   network, locks or an implicit clock. Repository code loads its inputs and
   applies its output. Table imports used only for row types are erased.
 - **Layer direction.** Fallow checks resolved imports against the zones and
-  rules in [`.fallowrc.jsonc`](../../.fallowrc.jsonc). Domain imports flow from
+  rules in [`fallow.config.ts`](../../fallow.config.ts). Domain imports flow from
   `operations` to `service` to `repo` to `db`, even across domains. HTTP, Worker, workflow
   and operation-handler entry points compose domain services. MCP and the
   rest of server core consume domain behavior through composition roots.

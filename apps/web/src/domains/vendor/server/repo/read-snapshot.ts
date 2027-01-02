@@ -7,12 +7,16 @@ import {
   purchaseMissingItemizationSql,
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { derivedSink } from "~/server/generic/derived/repo/compute";
+import {
+  idBatchDerivedSink,
+  narrowDirtyChildOverlaySql,
+  snapshotDirtyOverlaySql,
+  UUID_TEXT_REGEX_SQL,
+} from "~/server/generic/derived/repo/dirty-child-overlay";
 
 /**
  * Set-based computation of `"VendorReadSnapshot"` rows for a scoped set of
@@ -141,27 +145,19 @@ export async function refreshVendorReadSnapshots(
   `);
 }
 
-export const vendorReadSnapshotSink = derivedSink({
-  preparationBatchSize: 200,
-  prepare: async (_db, ids) => ids,
-  publish: async (tx, ids) => {
-    await refreshVendorReadSnapshots(tx, ids);
-  },
-});
+export const vendorReadSnapshotSink = idBatchDerivedSink(
+  refreshVendorReadSnapshots,
+);
 
-const DIRTY_VENDOR_LIVE_OVERLAY_LIMIT = 250;
-const DIRTY_VENDOR_LIVE_OVERLAY_LIMIT_SQL = sql.raw(
-  String(DIRTY_VENDOR_LIVE_OVERLAY_LIMIT),
-);
-const DIRTY_VENDOR_LIVE_OVERLAY_PROBE_LIMIT_SQL = sql.raw(
-  String(DIRTY_VENDOR_LIVE_OVERLAY_LIMIT + 1),
-);
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-const UUID_TEXT_REGEX_SQL = sql.raw(
-  "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
-);
+const VENDOR_CHILD_OVERLAY_COMPUTES = [
+  "table:Purchase",
+  "table:Product",
+  "table:Expense",
+  "table:EntityAttachment",
+  "table:EntityLink",
+  "table:SourceOrderObservation",
+  "table:EmailPurchaseLink",
+] as const;
 
 /**
  * Bounded set of Vendor IDs invalidated by narrow pending child writes in
@@ -170,36 +166,10 @@ const UUID_TEXT_REGEX_SQL = sql.raw(
  * Evaluated once per query as an uncorrelated InitPlan.
  */
 // includes-deleted: soft-deleted child rows must still invalidate parent vendor snapshot
-const narrowDirtyChildVendorIdsSql = (): SQL => sql`
-  WITH child_targets AS MATERIALIZED (
-    SELECT c.compute, t."entityId", t.previous
-    FROM (VALUES
-      ('table:Purchase'),
-      ('table:Product'),
-      ('table:Expense'),
-      ('table:EntityAttachment'),
-      ('table:EntityLink'),
-      ('table:SourceOrderObservation'),
-      ('table:EmailPurchaseLink')
-    ) AS c(compute)
-    CROSS JOIN LATERAL (
-      SELECT d."entityId", d.previous
-      FROM "DerivedDirtyTarget" d
-      WHERE d.compute = c.compute
-        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID_SQL}
-      LIMIT ${DIRTY_VENDOR_LIVE_OVERLAY_PROBE_LIMIT_SQL}
-    ) t
-  ), narrow_dirty AS MATERIALIZED (
-    SELECT ct.compute, ct."entityId", ct.previous
-    FROM child_targets ct
-    WHERE ct.compute IN (
-      SELECT compute
-      FROM child_targets
-      GROUP BY compute
-      HAVING count(*) <= ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT_SQL}
-    )
-  ), resolved_ids AS MATERIALIZED (
-    (
+const narrowDirtyChildVendorIdsSql = (): SQL =>
+  narrowDirtyChildOverlaySql({
+    computes: VENDOR_CHILD_OVERLAY_COMPUTES,
+    resolvedIdsSql: sql`
       SELECT p."vendorId" AS id
       FROM narrow_dirty d
       JOIN "Purchase" p ON p.id = d."entityId"
@@ -327,13 +297,8 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
         WHEN prior.id ~* ${UUID_TEXT_REGEX_SQL}
         THEN prior.id::uuid END
       WHERE p."vendorId" IS NOT NULL
-    )
-    LIMIT ${DIRTY_VENDOR_LIVE_OVERLAY_PROBE_LIMIT_SQL}
-  )
-  SELECT id
-  FROM resolved_ids
-  WHERE (SELECT count(*) <= ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT_SQL} FROM resolved_ids)
-`;
+    `,
+  });
 
 /**
  * Bounded per-row dirty predicate scoped to `vendorIdSql`:
@@ -342,17 +307,15 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
  * 2. Uncorrelated InitPlan `ARRAY(...)` over `narrowDirtyChildVendorIdsSql()`,
  *    covering narrow child mutations, reassignments, and hard deletes.
  * Broad/sweep markers, category-wide mutations, and bulk child queues above
- * `DIRTY_VENDOR_LIVE_OVERLAY_LIMIT` intentionally serve the last good stored
+ * `DIRTY_LIVE_OVERLAY_LIMIT` intentionally serve the last good stored
  * snapshot while background drain/sweeps catch up.
  */
-const vendorSnapshotDirtySql = (vendorIdSql: SQL): SQL => sql`(
-  EXISTS (
-    SELECT 1 FROM "DerivedDirtyTarget" d
-    WHERE d.compute IN ('table:Vendor', 'vendor.readSnapshot')
-      AND d."entityId" = ${vendorIdSql}
-  )
-  OR ${vendorIdSql} = ANY (ARRAY(${narrowDirtyChildVendorIdsSql()}))
-)`;
+const vendorSnapshotDirtySql = (vendorIdSql: SQL): SQL =>
+  snapshotDirtyOverlaySql({
+    entityIdSql: vendorIdSql,
+    directComputes: ["table:Vendor", "vendor.readSnapshot"],
+    childOverlaySql: narrowDirtyChildVendorIdsSql(),
+  });
 
 /**
  * Reads a column from `"VendorReadSnapshot"` when materialized and clean,

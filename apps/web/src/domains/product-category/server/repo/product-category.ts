@@ -48,10 +48,6 @@ import { product, productCategory } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { categoryPathLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import {
-  type MutationReceipt,
-  readMutationById,
-} from "~/server/entity-kernel/repo/mutation-writer";
-import {
   asActor,
   createEntityCrud,
   defineMutationWriter,
@@ -446,12 +442,7 @@ type CreateProductCategoryInput = Omit<
 
 export const createProductCategory = defineMutationWriter({
   entity: "productCategory",
-  read: async (
-    receipt: MutationReceipt<"productCategory">,
-    db: Database,
-    _data: CreateProductCategoryInput,
-    _actor: ActorContext,
-  ) => readMutationById(crud.getByID, db, receipt.entityId),
+  readById: crud.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -512,13 +503,7 @@ type ProductCategoryWriterData = ProductCategoryUpdateData &
 
 export const updateProductCategory = defineMutationWriter({
   entity: "productCategory",
-  read: async (
-    receipt: MutationReceipt<"productCategory">,
-    db: Database,
-    _shortcode: ProductCategoryShortcode,
-    _data: ProductCategoryWriterData,
-    _actor: ActorContext,
-  ) => readMutationById(crud.getByID, db, receipt.entityId),
+  readById: crud.getByID,
   write: async (
     readOutput,
     db: Database,

@@ -174,25 +174,19 @@ describe("EntityReportSlot records", () => {
           reports: slots.map((slot, i) => ({
             slot,
             report: {
-              blocks: [
-                ...(i === 0
-                  ? [
-                      {
-                        kind: "stats",
-                        figures: [
-                          { label: "Stock", value: 1, format: "count" },
-                        ],
-                      },
-                    ]
-                  : []),
-                ...(i === 0 ? records.slice(0, 1) : records.slice(1)).map(
-                  (record) => ({
-                    kind: "records",
-                    rows: [{ ...record, imageUrl: cover, trailing: null }],
-                    empty: "None",
-                  }),
-                ),
-              ],
+              figure: i === 0 ? "1" : "1",
+              context: i === 0 ? "Storage bin" : "Test shop · Order 123",
+              contextParts: (i === 0
+                ? records.slice(0, 1)
+                : records.slice(1)
+              ).map((record) => ({
+                kind: "ref" as const,
+                entity: record.entity,
+                id: record.id,
+                label: record.title,
+                imageUrl: cover,
+              })),
+              blocks: [],
             },
           })),
         },
@@ -1511,5 +1505,57 @@ describe("EntityReportSlot records", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it("renders empty purchase evidence alongside a clean title link for entity-less listLink rows", async () => {
+    answer = () => ({
+      digest: "Tracked via expenses",
+      blocks: [
+        {
+          kind: "note",
+          strong: true,
+          text: "Actual Expenses record charge history; bill amounts may vary.",
+        },
+        {
+          kind: "records",
+          title: "Purchase evidence",
+          rows: [],
+          totalCount: 0,
+          listLink: { entity: "purchase", filters: { productId: "PRD-4K7M" } },
+          empty: "No purchases linked to this product.",
+        },
+        {
+          kind: "records",
+          rows: [
+            {
+              entity: null,
+              id: null,
+              key: "review-purchase-evidence",
+              title: "Review purchase evidence",
+              trailing: "Open purchases",
+              listLink: {
+                entity: "purchase",
+                filters: { productId: "PRD-4K7M" },
+              },
+            },
+          ],
+          empty: "",
+        },
+      ],
+    });
+    render(<EntityReportSlot slot="product.ownership" id="PRD-4K7M" />, {
+      wrapper: harness.wrapper,
+    });
+    expect(
+      await screen.findByText("No purchases linked to this product."),
+    ).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Review purchase evidence" });
+    expect(link).toHaveAttribute("aria-label", "Review purchase evidence");
+    expect(link.getAttribute("href")).toContain("/purchases");
+    expect(link.getAttribute("href")).toContain("PRD-4K7M");
+    expect(screen.getByText("Open purchases")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /Show all Open purchases/i }),
+    ).toBeNull();
   });
 });

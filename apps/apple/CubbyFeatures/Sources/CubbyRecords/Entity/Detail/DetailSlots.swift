@@ -16,9 +16,10 @@ enum DetailSlotRegistry {
             }
     }
 
-    /// The implemented slots (`packages/schemas/src/native-coverage.ts`) that draw their own view;
-    /// every other one is the server-composed report of the same id, drawn by `reportSlot`. A slot
-    /// may still return nil for a row it does not apply to (the section is then skipped).
+    /// The implemented slots (`packages/schemas/src/native-coverage.ts`) that draw their own view.
+    /// Every other custom slot renders directly in `RecordPageSectionViews.customSection` or falls
+    /// through to its declared `report:` via `firstReportSlot`. A slot may still return nil for a
+    /// row it does not apply to (the section is then skipped).
     @MainActor
     private static func build(
         _ slot: ImplementedDetailSlotID, _ row: EntityRow, onChanged: @escaping () -> Void
@@ -46,15 +47,8 @@ enum DetailSlotRegistry {
             guard hasFoodDetails(row) || row.raw.recordValue("unitMappings")?.arrayValue?.isEmpty == false
             else { return nil }
             return AnyView(ProductUnitMappingsDetailSlot(row: row))
-        case .productOwnership:
-            guard let detail = try? row.decode(ProductDetail.self) else { return nil }
-            return AnyView(ProductJourneySummaryView(product: detail))
-        case .productProductGroup:
-            return AnyView(ProductGroupDetailSlot(row: row))
         case .mealNutrition:
             return AnyView(MealNutritionSlot(mealID: row.id))
-        case .recipeWorkflow:
-            return AnyView(RecipeWorkflowDetailSlot(row: row))
         case .ingredientNutritionProduct:
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
@@ -65,77 +59,26 @@ enum DetailSlotRegistry {
                     IngredientNutritionProductSlot(row: row)
                     RelatedRecipes(row: row).id(row.id)
                 })
-        case .cookbookToc:
+        case .ingredientRecipeUsages:
             return AnyView(
-                CookbookContentsSlot(
-                    cookbookID: row.id,
-                    extraction: FieldEnvelope.of(row.raw, key: "needsReextract")))
+                ReportDetailSlot(
+                    slot: .ingredientRecipeUsages, id: row.id,
+                    host: ReportHost(entity: .ingredient, row: row, onChanged: onChanged)))
         case .cookbookImportProgress:
             return AnyView(CookbookImportProgressSlot(row: row))
         case .shipmentTracking:
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     ShipmentReceiveSlot(shipmentID: row.id)
-                    reportSlot(.shipmentTracking, row)
+                    ReportDetailSlot(
+                        slot: .shipmentTracking, id: row.id,
+                        host: ReportHost(entity: .shipment, row: row, onChanged: onChanged))
                 })
         case .purchaseReceiving:
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
-        // Category Catalog & Spending, Run custom sections, Product group and prices, Recipe workflow,
-        // Cookbook TOC, Meal composition, and Purchase settlement/reconciliation render directly
-        // inside `RecordPageSectionViews` through the shared planner-driven page shell.
-        case .productCategoryCatalog, .productCategorySpendingClassification, .productPrices,
-            .runWork, .runTrace, .runChanges, .runTelemetry:
-            return nil
         default:
-            return reportSlot(ReportSlot(rawValue: slot.rawValue), row, onChanged: onChanged)
-        }
-    }
-
-    /// The Run report slots every Run takes. The rest are import slots, shown only for the purposes
-    /// that follow shared import report presentation, independently of execution capability.
-    private static let everyRunReports: Set<ReportSlot> = [
-        .runSteps, .runResults, .runLiveProgress, .runAiUsage, .runDiagnostics, .runChanges,
-    ]
-
-    /// Progress variants that split on whether the run is still moving; true marks the live one.
-    private static let runReportLiveness: [ReportSlot: Bool] = [
-        .runImportProgressLive: true, .runImportProgressStopped: false,
-    ]
-
-    /// The server-composed report (`entityReport.get`) one generic view draws; the row id is the
-    /// record's code. A Run's slot is nil (the section is skipped) when the run does not take it;
-    /// the server enforces the same rules.
-    @MainActor
-    private static func reportSlot(
-        _ slot: ReportSlot, _ row: EntityRow, onChanged: @escaping () -> Void = {}
-    ) -> AnyView? {
-        // The slot id's first segment is the record's entity (`product.labels`).
-        guard ReportSlot.allCases.contains(slot),
-            let entity = slot.rawValue.split(separator: ".").first.flatMap({
-                EntityKey(rawValue: String($0))
-            })
-        else {
-            assertionFailure("\(slot.rawValue) is implemented but has neither a view nor a report")
             return nil
         }
-        guard entity == .run else {
-            return AnyView(
-                ReportDetailSlot(
-                    slot: slot, id: row.id,
-                    host: ReportHost(entity: entity, row: row, onChanged: onChanged)))
-        }
-        let status = row.raw["status"]?.stringValue
-        if !everyRunReports.contains(slot),
-            !SharedConstants.importReportRunPurposes.contains(row.raw["purpose"]?.stringValue ?? "")
-        {
-            return nil
-        }
-        if let live = runReportLiveness[slot],
-            live != SharedConstants.activeRunStatuses.contains(status ?? "")
-        {
-            return nil
-        }
-        return AnyView(ReportDetailSlot(slot: slot, id: row.id, shownStatus: status))
     }
 
     /// Section content for `slot` on a detail screen; nil renders nothing (the section is skipped).
@@ -143,12 +86,6 @@ enum DetailSlotRegistry {
     static func view(
         slot: String, row: EntityRow, onChanged: @escaping () -> Void = {}
     ) -> AnyView? {
-        if slot == "product.labels", row.raw.recordValue("labelImages")?.arrayValue?.isEmpty == true {
-            return nil
-        }
-        if slot == "product.cookbooks", row.raw.recordValue("cookbooks")?.arrayValue?.isEmpty == true {
-            return nil
-        }
         if let implemented = ImplementedDetailSlotID(rawValue: slot) {
             return build(implemented, row, onChanged: onChanged)
         }
@@ -183,82 +120,6 @@ enum DetailSlotRegistry {
         default:
             return handoff
         }
-    }
-}
-
-private struct ProductJourneySummaryView: View {
-    let product: ProductDetail
-
-    private var ownPhotos: Int { product.attachments.filter { $0.source == .own }.count }
-    private var isService: Bool {
-        ["services", "software"].contains(categoryFeature ?? "")
-    }
-
-    private var categoryFeature: String? {
-        (try? JSONValue(encoding: product.fields.categoryFeature)).flatMap(FieldEnvelope.init)?
-            .effectiveValue?.stringValue
-    }
-
-    private var quantityEnvelope: FieldEnvelope? {
-        (try? JSONValue(encoding: product.fields.onHandUnits)).flatMap(FieldEnvelope.init)
-    }
-
-    private var onHandUnits: Double? { quantityEnvelope?.effectiveValue?.doubleValue }
-
-    /// Stock recorded in units that cannot be counted, such as `1 oz`.
-    private var onHandUnitsLabel: String? {
-        (try? JSONValue(encoding: product.fields.onHandUnitsLabel)).flatMap(FieldEnvelope.init)?
-            .effectiveValue?.stringValue
-    }
-
-    private var quantityEmptyLabel: String {
-        guard let field = EntityCatalog[.product].field("onHandUnits") else {
-            return FieldEnvelopePresentation.unavailableLabel
-        }
-        return FieldEnvelopePresentation.emptyLabel(quantityEnvelope, field: field)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Text(
-                isService
-                    ? "Actual Expenses record charge history; bill amounts may vary."
-                    : product.ownershipEvidence.state == .exited
-                        ? "Recorded ownership ended\(product.ownershipEvidence.exitedAt.map { " on \($0.rawValue)" } ?? "")."
-                        : product.ownershipEvidence.state == .owned
-                            ? "Recorded movements establish ownership."
-                            : "Ownership is uncertain: recorded movements do not establish the current quantity."
-            )
-            .font(.subheadline)
-            if !isService { ReceiptPriceHistory(productID: product.id).id(product.id) }
-            if !isService && product.ownershipEvidence.state != .exited {
-                Label(
-                    ownPhotos == 0 ? "Add an item photo" : "\(ownPhotos) own photos",
-                    icon: ownPhotos == 0 ? .notStarted : .success
-                )
-                if let onHandUnits {
-                    Label(
-                        onHandUnits <= 0
-                            ? product.ownershipEvidence.state == .uncertain
-                                ? "Confirm whether you still own it before recording stock"
-                                : "Record where it lives"
-                            : "Inventory recorded",
-                        icon: onHandUnits <= 0 ? .notStarted : .success
-                    )
-                } else {
-                    Text("Inventory quantity: \(onHandUnitsLabel ?? quantityEmptyLabel)")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if isService || product.ownershipEvidence.state != .exited {
-                OpenOnWebButton(
-                    target: .record(key: .product, id: product.id.rawValue),
-                    label: "Review purchase and statement on web")
-            }
-        }
-        .font(.caption)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, CubbyTokens.Space.xs)
     }
 }
 

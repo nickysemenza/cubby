@@ -38,8 +38,6 @@ import {
   defineRepository,
   mergeInputFor,
   mergeWithReadback,
-  readMutationById,
-  type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/generated/declared-edges.gen";
@@ -296,12 +294,7 @@ export async function setArtistMembersTx(
 
 export const createArtist = defineMutationWriter({
   entity: "artist",
-  read: async (
-    receipt: MutationReceipt<"artist">,
-    db: Database,
-    _data: ArtistCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(artistCrud.getByID, db, receipt.entityId),
+  readById: artistCrud.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -334,13 +327,7 @@ type ArtistUpdateData = ArtistUpdateInput["data"];
 
 export const updateArtist = defineMutationWriter({
   entity: "artist",
-  read: async (
-    receipt: MutationReceipt<"artist">,
-    db: Database,
-    _id: ArtistShortcode,
-    _data: ArtistUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(artistCrud.getByID, db, receipt.entityId),
+  readById: artistCrud.getByID,
   write: async (
     readOutput,
     db: Database,

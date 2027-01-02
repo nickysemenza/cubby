@@ -21,7 +21,7 @@ interface Finding {
 function fixture(run: (root: string) => void) {
   const root = mkdtempSync(join(tmpdir(), "cubby-fallow-"));
   try {
-    cpSync(join(repo, ".fallowrc.jsonc"), join(root, ".fallowrc.jsonc"));
+    cpSync(join(repo, "fallow.config.ts"), join(root, "fallow.config.ts"));
     write(root, "pnpm-workspace.yaml", "packages: [apps/*]\n");
     write(
       root,
@@ -74,7 +74,15 @@ function startWeb(root: string, files: readonly string[]) {
 function fallow(root: string, command: string, ...args: string[]): Finding[] {
   const result = spawnSync(
     join(repo, "node_modules/.bin/fallow"),
-    [command, "--format", "json", "--no-cache", ...args],
+    [
+      "--code-config",
+      "allow",
+      command,
+      "--format",
+      "json",
+      "--no-cache",
+      ...args,
+    ],
     { cwd: root, encoding: "utf8" },
   );
   assert.equal(result.signal, null, result.stderr);

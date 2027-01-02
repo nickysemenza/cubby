@@ -126,7 +126,6 @@ async function callWrites(
   if (!tool) return undefined;
   // The generated data names each action's kind without loading a contract.
   const { MCP_TOOL_DATA } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the generated tool data loads without the MCP contracts.
     await import("~/server/generated/mcp-tool-data.gen");
   const binding = Object.entries(MCP_TOOL_DATA).find(
     ([name]) => name === tool,
@@ -175,7 +174,6 @@ async function jsonRpcFailure(failure: {
       : tool
     : jsonRpcMethod.safeParse(message).data?.method;
   const { normalizeOperationError } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the operation runtime loads only to describe a failure.
     await import("~/server/operation-runtime/operation.server");
   const detail = normalizeOperationError(
     error,
@@ -244,10 +242,8 @@ export async function serveMcpWithPrincipal(
     if (catalog) return catalog;
   }
 
-  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server loads only when a request is not a prebuilt catalog read.
   const { handleMcpRequest } = await import("~/server/mcp/server");
   const { recordMcpToolCall } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- loads with the MCP server.
     await import("~/server/observability/analytics-engine");
   return await handleMcpRequest(
     served,
@@ -279,10 +275,8 @@ async function serveAuthenticatedMcp(
   request: Request,
   progress: McpRequestProgress,
 ): Promise<Response> {
-  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a caller with its own principal never authenticates a token.
   const { unauthorizedResponse } = await import("~/server/mcp/auth");
   const { authenticate, isChallenge, MCP_AUTH } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a caller with its own principal never authenticates a token.
     await import("~/server/http/authenticate");
 
   const principal = await authenticate(request, MCP_AUTH, {

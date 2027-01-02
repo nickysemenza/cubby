@@ -258,7 +258,11 @@ describe("shared page report loader", () => {
         ? [(input as { slots: string[] }).slots]
         : [],
     );
-    expect(batches).toContainEqual(["product.labels", "product.runs"]);
+    expect(batches).toContainEqual([
+      "product.labels",
+      "product.ownership",
+      "product.runs",
+    ]);
   });
 
   it("shares the header's report slots with the page loader", async () => {

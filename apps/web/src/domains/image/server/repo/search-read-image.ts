@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql, and } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -14,6 +14,7 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 
 import { matchingDocumentText } from "./document-text";
 
@@ -21,34 +22,21 @@ async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: image.id,
-      filename: image.filename,
-      markdown: sql<string | null>`${aiAnalysis.result}->>'markdown'`,
-    })
-    .from(image)
-    .leftJoin(aiAnalysis, matchingDocumentText)
-    .where(
-      and(
-        notDeleted(image),
-        options.ids?.length
-          ? inArray(
-              image.id,
-              options.ids.map((id) => parseEntityId("image", id)),
-            )
-          : undefined,
-      ),
-    );
-  const rows =
-    options.limit === undefined
-      ? await query
-      : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "image",
-    entityId: row.id,
-    embeddingText: [row.filename, row.markdown].filter(Boolean).join("\n"),
-  }));
+  return searchReadRows({
+    entity: "image",
+    table: image,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: image.id,
+        filename: image.filename,
+        markdown: sql<string | null>`${aiAnalysis.result}->>'markdown'`,
+      })
+      .from(image)
+      .leftJoin(aiAnalysis, matchingDocumentText),
+    toEmbeddingText: (row) =>
+      [row.filename, row.markdown].filter(Boolean).join("\n"),
+  });
 }
 export const imageSearch = {
   document: ({ types, requested, bounded }) => sql`

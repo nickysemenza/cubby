@@ -70,6 +70,7 @@ import {
   HEALTH_RECENT_SYNC_DAYS,
   LEFTOVER_WINDOW_DAYS,
   STALE_RUN_GRACE_MINUTES,
+  STALE_RUN_MS,
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
   HOUSEHOLD_TIMEZONE,
@@ -82,6 +83,7 @@ import {
   TASK_BOARD_UNTITLED_PROJECT_LABEL,
 } from "@cubby/schemas/values/client-constants";
 import { ORDER_SCOPE_LABELS, ORDER_SCOPES } from "@cubby/schemas/values/filter";
+import { SEARCH_STOPWORDS } from "@cubby/schemas/values/search-stopwords";
 import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { APPLE_MARKETING_VERSION } from "@cubby/schemas/values/apple-client-version";
 import {
@@ -463,6 +465,10 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         "    /// Recent days a new Health type uploads first (`HEALTH_RECENT_SYNC_DAYS`).\n" +
         `    public nonisolated static let healthRecentSyncDays = ${HEALTH_RECENT_SYNC_DAYS}\n` +
         `    public nonisolated static let healthNormalDays = ${HEALTH_NORMAL_DAYS}\n` +
+        "    /// Milliseconds without a Health sync report before the iPhone run is stale (`STALE_RUN_MS`).\n" +
+        `    public nonisolated static let staleRunMs = ${STALE_RUN_MS}\n` +
+        "    /// PostgreSQL English stopwords shared by server, web, and native catalog search (`SEARCH_STOPWORDS`).\n" +
+        `    public nonisolated static let searchStopwords: Set<String> = [${[...SEARCH_STOPWORDS].sort().map(swiftString).join(", ")}]\n` +
         "}\n\n" +
         `public struct MealSlotPresentation: Sendable {
     public let id: String

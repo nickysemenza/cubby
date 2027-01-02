@@ -1,5 +1,9 @@
 import { entityRefKey } from "@cubby/schemas/entity";
-import type { ReportBlock } from "@cubby/schemas/entity-report";
+import type {
+  EntityReportOut,
+  ReportBlock,
+  ReportContextPart,
+} from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import {
@@ -11,6 +15,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
+import { formatCount, formatUnits } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -50,11 +55,111 @@ async function withCovers<Row extends { id: string }>(
   }));
 }
 
+export function buildProductSellersEntityReport({
+  rows,
+  orders,
+  sellerCount,
+  sellerCodes,
+}: {
+  rows: readonly {
+    id: string;
+    name: string;
+    count: number;
+    lastPurchase: string | null;
+    imageUrl?: string;
+  }[];
+  orders: readonly {
+    id: string;
+    title: string;
+    imageUrl?: string;
+  }[];
+  sellerCount: number;
+  sellerCodes: readonly string[];
+}): EntityReportOut {
+  const [firstRow] = rows;
+  if (!firstRow) return { blocks: [] };
+  const firstOrder = orders[0];
+  const contextParts: ReportContextPart[] = [
+    {
+      kind: "ref",
+      entity: "vendor",
+      id: firstRow.id,
+      label: firstRow.name,
+      ...(firstRow.imageUrl ? { imageUrl: firstRow.imageUrl } : {}),
+    },
+  ];
+  if (firstOrder) {
+    contextParts.push({
+      kind: "ref",
+      entity: "purchase",
+      id: firstOrder.id,
+      label: firstOrder.title,
+      ...(firstOrder.imageUrl ? { imageUrl: firstOrder.imageUrl } : {}),
+    });
+  }
+  if (firstRow.lastPurchase) {
+    contextParts.push({
+      kind: "time",
+      prefix: "Last bought",
+      time: { kind: "date", value: firstRow.lastPurchase },
+    });
+  }
+  const context = [firstRow.name, firstOrder?.title]
+    .filter(Boolean)
+    .join(" · ");
+  const figure = String(sellerCount);
+  return {
+    blocks: [
+      {
+        kind: "records",
+        rows: rows.map((row) => ({
+          entity: "vendor",
+          id: row.id,
+          imageUrl: row.imageUrl,
+          title: row.name,
+          trailing: countLabel(row.count, "purchase"),
+          time: row.lastPurchase
+            ? { kind: "date", value: row.lastPurchase }
+            : undefined,
+          lines: [
+            {
+              text: row.lastPurchase
+                ? "Last purchase"
+                : "Purchase date not recorded",
+            },
+          ],
+        })),
+        totalCount: sellerCount,
+        listLink: {
+          entity: "vendor",
+          filters: { ids: sellerCodes.join(",") },
+        },
+        footer: `Top ${rows.length} of ${sellerCount} sellers by distinct acquisition Purchases`,
+        empty: "No acquisition sellers recorded.",
+      },
+      {
+        kind: "records",
+        title: "Latest purchase from each seller",
+        rows: orders.map((order) => ({
+          ...order,
+          entity: "purchase",
+          trailing: null,
+        })),
+        empty: "No purchases recorded.",
+      },
+    ],
+    digest: `${countLabel(sellerCount, "seller")} · ${context}`,
+    figure,
+    context,
+    contextParts,
+  };
+}
+
 /** Count purchases once even when several actual lines name the same Product. */
-export async function productSellersReport(
+export async function productSellersEntityReport(
   db: Database,
   productId: ProductId,
-): Promise<ReportBlock[]> {
+): Promise<EntityReportOut> {
   const { productSellerPurchasesSql } = await loadEntityReportDomainHooks();
   const result = await unwrapDb(db).execute(
     sql`
@@ -75,7 +180,7 @@ export async function productSellersReport(
   );
   const sellers = z.array(sellerRow).parse(result);
   const [firstSeller] = sellers;
-  if (!firstSeller) return [];
+  if (!firstSeller) return { blocks: [] };
   const [rows, orders] = await Promise.all([
     withCovers(db, "vendor", sellers),
     withCovers(
@@ -89,45 +194,20 @@ export async function productSellersReport(
       })),
     ),
   ]);
-  return [
-    {
-      kind: "records",
-      rows: rows.map((row) => ({
-        entity: "vendor",
-        id: row.id,
-        imageUrl: row.imageUrl,
-        title: row.name,
-        trailing: countLabel(row.count, "purchase"),
-        time: row.lastPurchase
-          ? { kind: "date", value: row.lastPurchase }
-          : undefined,
-        lines: [
-          {
-            text: row.lastPurchase
-              ? "Last purchase"
-              : "Purchase date not recorded",
-          },
-        ],
-      })),
-      totalCount: firstSeller.sellerCount,
-      listLink: {
-        entity: "vendor",
-        filters: { ids: firstSeller.sellerCodes.join(",") },
-      },
-      footer: `Top ${rows.length} of ${firstSeller.sellerCount} sellers by distinct acquisition Purchases`,
-      empty: "No acquisition sellers recorded.",
-    },
-    {
-      kind: "records",
-      title: "Latest purchase from each seller",
-      rows: orders.map((order) => ({
-        ...order,
-        entity: "purchase",
-        trailing: null,
-      })),
-      empty: "No purchases recorded.",
-    },
-  ];
+  return buildProductSellersEntityReport({
+    rows,
+    orders,
+    sellerCount: firstSeller.sellerCount,
+    sellerCodes: firstSeller.sellerCodes,
+  });
+}
+
+/** Count purchases once even when several actual lines name the same Product. */
+export async function productSellersReport(
+  db: Database,
+  productId: ProductId,
+): Promise<ReportBlock[]> {
+  return (await productSellersEntityReport(db, productId)).blocks;
 }
 
 const productStockRowSchema = z.object({
@@ -247,24 +327,108 @@ export function buildProductStockSummaryBlocks({
   ];
 }
 
-export async function productStockSummary(
+export function buildProductStockSummaryEntityReport({
+  code,
+  onHandUnits,
+  onHandUnitsLabel,
+  locations,
+  isService = false,
+}: {
+  code: string;
+  onHandUnits: number | null;
+  onHandUnitsLabel: string | null;
+  locations: readonly StockedLocation[];
+  isService?: boolean;
+}): EntityReportOut {
+  if (isService) {
+    return {
+      blocks: [
+        {
+          kind: "note",
+          text: "Stock is not applicable: this Product is a service, so charges do not represent physical inventory.",
+        },
+      ],
+      digest: "Service",
+      figure: "Service",
+    };
+  }
+  const blocks = buildProductStockSummaryBlocks({
+    code,
+    onHandUnits,
+    onHandUnitsLabel,
+    locations,
+  });
+  const placeCount = locations[0]?.locationCount ?? locations.length;
+  const firstPlace = locations[0];
+  const figure =
+    onHandUnits !== null
+      ? formatUnits(onHandUnits)
+      : onHandUnitsLabel !== null
+        ? onHandUnitsLabel
+        : placeCount > 0
+          ? countLabel(placeCount, "place")
+          : "0";
+  let context: string | undefined;
+  let contextParts: ReportContextPart[] | undefined;
+  if (firstPlace) {
+    const parts: string[] = [firstPlace.name];
+    const structured: ReportContextPart[] = [
+      {
+        kind: "ref",
+        entity: "location",
+        id: firstPlace.id,
+        label: firstPlace.name,
+        ...(firstPlace.imageUrl ? { imageUrl: firstPlace.imageUrl } : {}),
+      },
+    ];
+    if (firstPlace.within) {
+      parts.push(`in ${firstPlace.within}`);
+      structured.push({ kind: "text", text: `in ${firstPlace.within}` });
+    }
+    if (placeCount > 1) {
+      const more = `+${formatCount(placeCount - 1)} more`;
+      parts.push(more);
+      structured.push({ kind: "text", text: more });
+    }
+    context = parts.join(" ");
+    contextParts = structured;
+  }
+  return {
+    blocks,
+    digest: context ? `${figure} · ${context}` : figure,
+    figure,
+    ...(context !== undefined ? { context } : {}),
+    ...(contextParts !== undefined ? { contextParts } : {}),
+  };
+}
+
+export async function productStockSummaryEntityReport(
   db: Database,
   code: string,
   resolvedId?: ProductId,
-): Promise<ReportBlock[]> {
+): Promise<EntityReportOut> {
   const productId = resolvedId ?? (await resolveOrThrow(db, "product", code));
   const product = await readProductStockRow(db, code);
   if (isServiceProductFeature(product.categoryFeature))
-    return [
-      {
-        kind: "note",
-        text: "Stock is not applicable: this Product is a service, so charges do not represent physical inventory.",
-      },
-    ];
-  return buildProductStockSummaryBlocks({
+    return buildProductStockSummaryEntityReport({
+      code,
+      onHandUnits: null,
+      onHandUnitsLabel: null,
+      locations: [],
+      isService: true,
+    });
+  return buildProductStockSummaryEntityReport({
     code,
     onHandUnits: product.onHandUnits,
     onHandUnitsLabel: product.onHandUnitsLabel,
     locations: await readStockedLocations(db, productId),
   });
+}
+
+export async function productStockSummary(
+  db: Database,
+  code: string,
+  resolvedId?: ProductId,
+): Promise<ReportBlock[]> {
+  return (await productStockSummaryEntityReport(db, code, resolvedId)).blocks;
 }

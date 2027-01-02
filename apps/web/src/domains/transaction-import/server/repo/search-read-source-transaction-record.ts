@@ -1,5 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql, and } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
@@ -19,55 +19,41 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: sourceObservationColumns.id,
-      source: sourceObservationColumns.source,
-      rawDescription: sourceObservationColumns.rawDescription,
-      merchant: sourceObservationColumns.merchant,
-      accountDescriptor: sourceObservationColumns.accountDescriptor,
-      sourceCategory: sourceObservationColumns.sourceCategory,
-      notes: sourceObservationColumns.notes,
-    })
-    .from(sourceObservationFactsFrom)
-    .where(
-      and(
-        notDeleted(sourceTransactionRecord),
-        options.ids?.length
-          ? inArray(
-              sourceTransactionRecord.id,
-              options.ids.map((id) =>
-                parseEntityId("sourceTransactionRecord", id),
-              ),
-            )
-          : undefined,
+  return searchReadRows({
+    entity: "sourceTransactionRecord",
+    table: sourceTransactionRecord,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: sourceObservationColumns.id,
+        source: sourceObservationColumns.source,
+        rawDescription: sourceObservationColumns.rawDescription,
+        merchant: sourceObservationColumns.merchant,
+        accountDescriptor: sourceObservationColumns.accountDescriptor,
+        sourceCategory: sourceObservationColumns.sourceCategory,
+        notes: sourceObservationColumns.notes,
+      })
+      .from(sourceObservationFactsFrom),
+    toEmbeddingText: (row) =>
+      normalizeSearchText(
+        [
+          row.source,
+          row.rawDescription,
+          row.merchant,
+          row.accountDescriptor,
+          row.sourceCategory,
+          row.notes,
+        ]
+          .filter(Boolean)
+          .join(" "),
       ),
-    );
-  const rows =
-    options.limit === undefined
-      ? await query
-      : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "sourceTransactionRecord",
-    entityId: row.id,
-    embeddingText: normalizeSearchText(
-      [
-        row.source,
-        row.rawDescription,
-        row.merchant,
-        row.accountDescriptor,
-        row.sourceCategory,
-        row.notes,
-      ]
-        .filter(Boolean)
-        .join(" "),
-    ),
-  }));
+  });
 }
 export const sourceTransactionRecordSearch = {
   document: ({ types, requested, bounded }) => sql`

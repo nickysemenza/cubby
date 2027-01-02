@@ -1,3 +1,9 @@
+import {
+  accumulateMatrixAncestors,
+  addMetric,
+  findMatrixTreeRootId,
+} from "~/ui/data-ink/matrix/matrix-rollup";
+
 export const UNCATEGORIZED_ITEM_KEY = "__uncategorized__";
 
 export interface LocationCategoryMetric {
@@ -19,33 +25,13 @@ interface LocationCategoryCellInput {
   unvalued: number;
 }
 
-function addMetric(
-  target: Map<string, LocationCategoryMetric>,
-  key: string,
+function mergeLocationCategoryMetric(
+  existing: LocationCategoryMetric,
   delta: LocationCategoryMetric,
 ) {
-  const existing = target.get(key);
-  if (existing) {
-    existing.entries += delta.entries;
-    existing.valuationCents += delta.valuationCents;
-    existing.unvalued += delta.unvalued;
-  } else {
-    target.set(key, { ...delta });
-  }
-}
-
-function addNestedMetric(
-  outer: Map<string, Map<string, LocationCategoryMetric>>,
-  outerKey: string,
-  innerKey: string,
-  delta: LocationCategoryMetric,
-) {
-  let inner = outer.get(outerKey);
-  if (!inner) {
-    inner = new Map();
-    outer.set(outerKey, inner);
-  }
-  addMetric(inner, innerKey, delta);
+  existing.entries += delta.entries;
+  existing.valuationCents += delta.valuationCents;
+  existing.unvalued += delta.unvalued;
 }
 
 /**
@@ -62,17 +48,8 @@ export function rollupLocationCategoryMatrix(input: {
   const locationById = new Map(input.locations.map((loc) => [loc.id, loc]));
   const categoryById = new Map(input.categories.map((cat) => [cat.id, cat]));
 
-  const categoryRootOf = (id: string): string => {
-    const seen = new Set<string>();
-    let cursor = id;
-    while (cursor && !seen.has(cursor)) {
-      seen.add(cursor);
-      const parentId = categoryById.get(cursor)?.parentId;
-      if (!parentId || !categoryById.has(parentId)) return cursor;
-      cursor = parentId;
-    }
-    return id;
-  };
+  const categoryRootOf = (id: string): string =>
+    findMatrixTreeRootId(categoryById, id);
 
   const categorySubtreeByRoot = new Map<string, string[]>();
   for (const cat of input.categories) {
@@ -113,16 +90,17 @@ export function rollupLocationCategoryMatrix(input: {
     grandTotal.entries += delta.entries;
     grandTotal.valuationCents += delta.valuationCents;
     grandTotal.unvalued += delta.unvalued;
-    addMetric(columnTotals, colKey, delta);
-
-    const seen = new Set<string>();
-    let cursor: string | null | undefined = cell.locationId;
-    while (cursor && locationById.has(cursor) && !seen.has(cursor)) {
-      seen.add(cursor);
-      addMetric(locationTotals, cursor, delta);
-      addNestedMetric(splitsByLocation, cursor, colKey, delta);
-      cursor = locationById.get(cursor)?.parentId;
-    }
+    addMetric(columnTotals, colKey, delta, mergeLocationCategoryMetric);
+    accumulateMatrixAncestors({
+      startId: cell.locationId,
+      colKey,
+      delta,
+      hasNode: (id) => locationById.has(id),
+      parentOf: (id) => locationById.get(id)?.parentId,
+      rowTotals: locationTotals,
+      splitsByRow: splitsByLocation,
+      merge: mergeLocationCategoryMetric,
+    });
   }
 
   let maxEntries = 0;

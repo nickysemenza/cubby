@@ -350,14 +350,6 @@ export const plugin = defineEntityWebPlugin("product")({
       ),
       untitled: true,
     }),
-    ownership: implemented({
-      component: lazy(() =>
-        named(import("./product-runs"), "ProductOwnershipEvidence"),
-      ),
-      headerAction: lazy(() =>
-        named(import("./product-runs"), "ProductOwnershipSummary"),
-      ),
-    }),
     prices: implemented({
       component: lazy(() => named(import("./slots"), "ProductPrices")),
       create: ({ id }) => captureRequest("price", { productId: id }),

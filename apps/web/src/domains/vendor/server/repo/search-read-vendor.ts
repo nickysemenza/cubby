@@ -1,6 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -14,37 +13,26 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: vendor.id,
-      name: vendor.name,
-      website: vendor.website,
-      notes: vendor.notes,
-    })
-    .from(vendor)
-    .where(
-      and(
-        notDeleted(vendor),
-        options.ids?.length
-          ? inArray(
-              vendor.id,
-              options.ids.map((id) => parseEntityId("vendor", id)),
-            )
-          : undefined,
-      ),
-    );
-  const rows =
-    options.limit == null ? await query : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "vendor",
-    entityId: row.id,
-    embeddingText: buildVendorEmbeddingText(row),
-  }));
+  return searchReadRows({
+    entity: "vendor",
+    table: vendor,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: vendor.id,
+        name: vendor.name,
+        website: vendor.website,
+        notes: vendor.notes,
+      })
+      .from(vendor),
+    toEmbeddingText: buildVendorEmbeddingText,
+  });
 }
 export const vendorSearch = {
   document: ({ types, requested, bounded }) => sql`

@@ -1,6 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
@@ -15,40 +14,29 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 
 const loadEmbeddingText = async (
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
-): Promise<SearchableEntityText[]> => {
-  const query = unwrapDb(db)
-    .select({
-      id: shipment.id,
-      name: shipment.name,
-      trackingNumber: shipment.trackingNumber,
-      notes: shipment.notes,
-    })
-    .from(shipment)
-    .where(
-      and(
-        notDeleted(shipment),
-        options.ids?.length
-          ? inArray(
-              shipment.id,
-              options.ids.map((id) => parseEntityId("shipment", id)),
-            )
-          : undefined,
+): Promise<SearchableEntityText[]> =>
+  searchReadRows({
+    entity: "shipment",
+    table: shipment,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: shipment.id,
+        name: shipment.name,
+        trackingNumber: shipment.trackingNumber,
+        notes: shipment.notes,
+      })
+      .from(shipment),
+    toEmbeddingText: (row) =>
+      normalizeSearchText(
+        [row.name, row.trackingNumber, row.notes].filter(Boolean).join(" "),
       ),
-    );
-  const rows =
-    options.limit == null ? await query : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "shipment",
-    entityId: row.id,
-    embeddingText: normalizeSearchText(
-      [row.name, row.trackingNumber, row.notes].filter(Boolean).join(" "),
-    ),
-  }));
-};
+  });
 export const shipmentSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.shipment}, s.id::text, s.shortcode, s.name, s."trackingNumber",

@@ -56,10 +56,6 @@ import {
   cardNumbersLabel,
   sourceAliasesLabel,
 } from "~/server/entity-kernel/repo/detail-display-labels";
-import {
-  type MutationReceipt,
-  readMutationById,
-} from "~/server/entity-kernel/repo/mutation-writer";
 import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   asActor,
@@ -417,12 +413,7 @@ export async function backfillOpenSourceRecordAccountIds(
 
 export const createFinancialAccount = defineMutationWriter({
   entity: "financialAccount",
-  read: async (
-    receipt: MutationReceipt<"financialAccount">,
-    db: Database,
-    _data: FinancialAccountCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(financialAccountCrud.getByID, db, receipt.entityId),
+  readById: financialAccountCrud.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -492,13 +483,7 @@ export const createFinancialAccount = defineMutationWriter({
 
 export const updateFinancialAccount = defineMutationWriter({
   entity: "financialAccount",
-  read: async (
-    receipt: MutationReceipt<"financialAccount">,
-    db: Database,
-    _id: FinancialAccountShortcode,
-    _data: FinancialAccountUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(financialAccountCrud.getByID, db, receipt.entityId),
+  readById: financialAccountCrud.getByID,
   write: async (
     readOutput,
     db: Database,

@@ -16,8 +16,10 @@ uniffi::setup_scaffolding!();
 
 mod display;
 mod food;
+mod food_estimate;
 mod ingredient;
 mod isbn;
+mod measured_amount;
 mod photo_hash;
 mod portion_plan;
 mod recipe_portion;
@@ -26,8 +28,10 @@ mod servings;
 
 pub use display::*;
 pub use food::*;
+pub use food_estimate::*;
 pub use ingredient::*;
 pub use isbn::*;
+pub use measured_amount::*;
 pub use photo_hash::*;
 pub use portion_plan::*;
 pub use recipe_portion::*;

@@ -33,11 +33,9 @@ import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
 import { outer } from "~/server/db/helpers/related";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import {
-  readMutationById,
   asActor,
   createEntityReader,
   defineMutationWriter,
-  type MutationReceipt,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -314,13 +312,7 @@ const sourceReader = createEntityReader<
 
 const updateSource = defineMutationWriter({
   entity: "sourceTransactionRecord",
-  read: async (
-    receipt: MutationReceipt<"sourceTransactionRecord">,
-    db: ReaderDb,
-    _code: ShortcodeFor<"sourceTransactionRecord">,
-    _data: z.infer<typeof sourceTransactionRecordUpdateData>,
-    _actor: ActorContext,
-  ) => readMutationById(sourceReader.getByID, db, receipt.entityId),
+  readById: sourceReader.getByID,
   write: async (
     readOutput,
     db: ReaderDb,

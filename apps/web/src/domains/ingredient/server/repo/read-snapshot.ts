@@ -3,12 +3,16 @@ import { eq, sql, type SQL } from "drizzle-orm";
 
 import { currentProductConversionCoverageCondition } from "~/domains/product/server/repo/conversion-coverage";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { productConversionCoverage } from "~/server/db/schema";
-import { derivedSink } from "~/server/generic/derived/repo/compute";
+import {
+  idBatchDerivedSink,
+  narrowDirtyChildOverlaySql,
+  snapshotDirtyOverlaySql,
+  UUID_TEXT_REGEX_SQL,
+} from "~/server/generic/derived/repo/dirty-child-overlay";
 
 /**
  * Set-based computation of `"IngredientReadSnapshot"` rows for a scoped set of
@@ -129,25 +133,17 @@ export async function refreshIngredientReadSnapshots(
   `);
 }
 
-export const ingredientReadSnapshotSink = derivedSink({
-  preparationBatchSize: 200,
-  prepare: async (_db, ids) => ids,
-  publish: refreshIngredientReadSnapshots,
-});
+export const ingredientReadSnapshotSink = idBatchDerivedSink(
+  refreshIngredientReadSnapshots,
+);
 
-const DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT = 250;
-const DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT_SQL = sql.raw(
-  String(DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT),
-);
-const DIRTY_INGREDIENT_LIVE_OVERLAY_PROBE_LIMIT_SQL = sql.raw(
-  String(DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT + 1),
-);
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-const UUID_TEXT_REGEX_SQL = sql.raw(
-  "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
-);
+const INGREDIENT_CHILD_OVERLAY_COMPUTES = [
+  "table:Product",
+  "product.conversionCoverage",
+  "table:RecipeSectionIngredient",
+  "table:RecipeSection",
+  "table:Recipe",
+] as const;
 
 /**
  * Bounded set of Ingredient IDs invalidated by narrow pending child writes in
@@ -156,34 +152,10 @@ const UUID_TEXT_REGEX_SQL = sql.raw(
  * Evaluated once per query as an uncorrelated InitPlan.
  */
 // includes-deleted: soft-deleted child rows must still invalidate parent ingredient snapshot
-const narrowDirtyChildIngredientIdsSql = (): SQL => sql`
-  WITH child_targets AS MATERIALIZED (
-    SELECT c.compute, t."entityId", t.previous
-    FROM (VALUES
-      ('table:Product'),
-      ('product.conversionCoverage'),
-      ('table:RecipeSectionIngredient'),
-      ('table:RecipeSection'),
-      ('table:Recipe')
-    ) AS c(compute)
-    CROSS JOIN LATERAL (
-      SELECT d."entityId", d.previous
-      FROM "DerivedDirtyTarget" d
-      WHERE d.compute = c.compute
-        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID_SQL}
-      LIMIT ${DIRTY_INGREDIENT_LIVE_OVERLAY_PROBE_LIMIT_SQL}
-    ) t
-  ), narrow_dirty AS MATERIALIZED (
-    SELECT ct.compute, ct."entityId", ct.previous
-    FROM child_targets ct
-    WHERE ct.compute IN (
-      SELECT compute
-      FROM child_targets
-      GROUP BY compute
-      HAVING count(*) <= ${DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT_SQL}
-    )
-  ), resolved_ids AS MATERIALIZED (
-    (
+const narrowDirtyChildIngredientIdsSql = (): SQL =>
+  narrowDirtyChildOverlaySql({
+    computes: INGREDIENT_CHILD_OVERLAY_COMPUTES,
+    resolvedIdsSql: sql`
       SELECT p."ingredientId" AS id
       FROM narrow_dirty d
       JOIN "Product" p ON p.id = d."entityId"
@@ -220,13 +192,8 @@ const narrowDirtyChildIngredientIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
       WHERE val ~* ${UUID_TEXT_REGEX_SQL}
-    )
-    LIMIT ${DIRTY_INGREDIENT_LIVE_OVERLAY_PROBE_LIMIT_SQL}
-  )
-  SELECT id
-  FROM resolved_ids
-  WHERE (SELECT count(*) <= ${DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT_SQL} FROM resolved_ids)
-`;
+    `,
+  });
 
 /**
  * Bounded per-row dirty predicate scoped to `ingredientIdSql`:
@@ -235,17 +202,15 @@ const narrowDirtyChildIngredientIdsSql = (): SQL => sql`
  * 2. Uncorrelated InitPlan `ARRAY(...)` over `narrowDirtyChildIngredientIdsSql()`,
  *    covering narrow child mutations, reassignments, and hard deletes.
  * Broad/sweep markers and bulk child queues above
- * `DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT` intentionally serve the last good
+ * `DIRTY_LIVE_OVERLAY_LIMIT` intentionally serve the last good
  * stored snapshot while background drain/sweeps catch up.
  */
-const ingredientSnapshotDirtySql = (ingredientIdSql: SQL): SQL => sql`(
-  EXISTS (
-    SELECT 1 FROM "DerivedDirtyTarget" d
-    WHERE d.compute IN ('table:Ingredient', 'ingredient.readSnapshot')
-      AND d."entityId" = ${ingredientIdSql}
-  )
-  OR ${ingredientIdSql} = ANY (ARRAY(${narrowDirtyChildIngredientIdsSql()}))
-)`;
+const ingredientSnapshotDirtySql = (ingredientIdSql: SQL): SQL =>
+  snapshotDirtyOverlaySql({
+    entityIdSql: ingredientIdSql,
+    directComputes: ["table:Ingredient", "ingredient.readSnapshot"],
+    childOverlaySql: narrowDirtyChildIngredientIdsSql(),
+  });
 
 /**
  * Reads a column from `"IngredientReadSnapshot"` when materialized and clean,
