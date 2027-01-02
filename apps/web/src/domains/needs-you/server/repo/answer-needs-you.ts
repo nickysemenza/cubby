@@ -57,6 +57,7 @@ import {
   applyGroupedDuplicateSettlementReconcile,
   openGroupedDuplicateSettlementReview,
   reconcilePurchaseOrder,
+  refreshAllocatedOrderReview,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
@@ -516,6 +517,20 @@ async function applyKeepDistinctAction(
     // Re-evaluate remaining grouped candidates after per-group rejection so
     // unaffected competing groups stay reviewable while rejected ones drop out.
     await openGroupedDuplicateSettlementReview(tx, row.primaryEntityId);
+  } else if (
+    row.primaryEntity === "purchase" &&
+    secondaryEntity === "purchase" &&
+    row.clusterKey === LIKELY_DUPLICATES_CLUSTER_KEY
+  ) {
+    const affectedPurchaseIds = new Set<string>([
+      row.primaryEntityId,
+      ...targets
+        .filter((target) => target.entity === "purchase")
+        .map((target) => target.id),
+    ]);
+    for (const orderId of affectedPurchaseIds) {
+      await refreshAllocatedOrderReview(tx, orderId);
+    }
   } else if (
     row.primaryEntity === "purchase" &&
     secondaryEntity === "purchase" &&

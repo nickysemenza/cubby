@@ -88,6 +88,10 @@ export interface UsdaServicePort {
   getFoodSummaryByID(
     fdc_id: number,
   ): Promise<FoodSummaryWithLinkedProducts | null>;
+  countLinkedFoods?(
+    nameFilter: string | undefined,
+    foodsOnly?: boolean,
+  ): Promise<number>;
   listFoods(
     nameFilter: string | undefined,
     dataTypeFilter: DataType | undefined,

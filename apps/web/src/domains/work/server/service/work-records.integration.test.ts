@@ -70,9 +70,22 @@ function makeUsdaService(
       };
     },
   );
+  const countLinkedFoods = vi.fn(async (nameFilter?: string) => {
+    if (options?.fail) {
+      throw new Error("Synthetic USDA worker timeout");
+    }
+    const lower = nameFilter?.trim().toLowerCase();
+    return foods.filter((food) => {
+      if (food.linkedProducts.length === 0) return false;
+      if (lower && !food.foodInfo.description.toLowerCase().includes(lower))
+        return false;
+      return true;
+    }).length;
+  });
   return {
     findFood: vi.fn(async () => null),
     getFoodSummaryByID: vi.fn(async () => null),
+    countLinkedFoods,
     listFoods,
   };
 }

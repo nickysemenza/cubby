@@ -39,7 +39,7 @@ export class USDAService {
       lookups: FoodLookupParam[],
     ) => Promise<FoodSummaryWithLinkedProducts["linkedProducts"][]>,
     private countLinkedProducts?: (
-      lookups: FoodLookupParam[],
+      lookups: readonly (FoodLookupParam | readonly FoodLookupParam[])[],
     ) => Promise<number[]>,
   ) {}
 
@@ -106,6 +106,19 @@ export class USDAService {
     };
   }
 
+  async countLinkedFoods(
+    nameFilter: string | undefined,
+    foodsOnly = true,
+  ): Promise<number> {
+    const filtered = await this.loadFilteredLinkedFoods(
+      nameFilter,
+      undefined,
+      foodsOnly,
+      undefined,
+    );
+    return filtered.length;
+  }
+
   private async enrichWithLinkedProducts(
     foodSummary: FoodSummary,
   ): Promise<FoodSummaryWithLinkedProducts> {
@@ -116,28 +129,28 @@ export class USDAService {
     };
   }
 
-  private foodLookup(foodSummary: FoodSummaryCompact): FoodLookupParam {
+  private foodLookups(foodSummary: FoodSummaryCompact): FoodLookupParam[] {
+    const lookups: FoodLookupParam[] = [
+      { kind: "fdc", fdc_id: foodSummary.fdc_id },
+    ];
     const upc = foodSummary.brandedFoodInfo?.gtin_upc;
-    return upc !== undefined
-      ? { kind: "upc", gtin_upc: upc }
-      : { kind: "fdc", fdc_id: foodSummary.fdc_id };
+    if (upc !== undefined) {
+      lookups.push({ kind: "upc", gtin_upc: upc });
+    }
+    return lookups;
   }
 
-  private async enrichFoodsWithLinkedProducts(
-    foods: FoodSummaryCompact[],
-  ): Promise<UsdaFoodListRow[]> {
+  private async linkedProductsForFoods(
+    foods: readonly FoodSummaryCompact[],
+  ): Promise<UsdaFoodListRow["linkedProducts"][]> {
+    if (foods.length === 0) return [];
     const lookups: FoodLookupParam[] = [];
-    const lookupIndices: Array<{ fdcIdx: number; upcIdx: number | null }> = [];
+    const spans: Array<{ start: number; count: number }> = [];
     for (const food of foods) {
-      const fdcIdx = lookups.length;
-      lookups.push({ kind: "fdc", fdc_id: food.fdc_id });
-      const upc = food.brandedFoodInfo?.gtin_upc;
-      let upcIdx: number | null = null;
-      if (upc !== undefined) {
-        upcIdx = lookups.length;
-        lookups.push({ kind: "upc", gtin_upc: upc });
-      }
-      lookupIndices.push({ fdcIdx, upcIdx });
+      const start = lookups.length;
+      const foodLookups = this.foodLookups(food);
+      lookups.push(...foodLookups);
+      spans.push({ start, count: foodLookups.length });
     }
     const linkedByLookup = this.getLinkedProductsBatch
       ? await this.getLinkedProductsBatch(lookups)
@@ -147,34 +160,36 @@ export class USDAService {
     if (linkedByLookup.length !== lookups.length) {
       throw new Error("USDA product batch result cardinality mismatch");
     }
-    return foods.map((food, index) => {
-      const { fdcIdx, upcIdx } = lookupIndices[index]!;
+    return spans.map(({ start, count }) => {
       const byId = new Map<string, UsdaFoodListRow["linkedProducts"][number]>();
-      for (const product of linkedByLookup[fdcIdx] ?? []) {
-        byId.set(product.id, product);
-      }
-      if (upcIdx !== null) {
-        for (const product of linkedByLookup[upcIdx] ?? []) {
+      for (let i = start; i < start + count; i++) {
+        for (const product of linkedByLookup[i] ?? []) {
           byId.set(product.id, product);
         }
       }
-      return {
-        ...food,
-        description: food.foodInfo.description,
-        inferredUnitMappings: unitMappingsFromFood(food),
-        linkedProducts: [...byId.values()],
-      };
+      return [...byId.values()];
     });
   }
 
-  private async listLinkedProductFoods(
+  private async enrichFoodsWithLinkedProducts(
+    foods: FoodSummaryCompact[],
+  ): Promise<UsdaFoodListRow[]> {
+    if (foods.length === 0) return [];
+    const linkedByFood = await this.linkedProductsForFoods(foods);
+    return foods.map((food, index) => ({
+      ...food,
+      description: food.foodInfo.description,
+      inferredUnitMappings: unitMappingsFromFood(food),
+      linkedProducts: linkedByFood[index] ?? [],
+    }));
+  }
+
+  private async loadFilteredLinkedFoods(
     nameFilter: string | undefined,
     dataTypeFilter: DataType | undefined,
-    sort: SortParams,
-    pagination: PaginationParams,
     foodsOnly?: boolean,
     dataTypes?: DataType[],
-  ): Promise<{ data: UsdaFoodListRow[]; count: number }> {
+  ): Promise<FoodSummaryCompact[]> {
     const lookups = this.getLinkedProductLookups
       ? await this.getLinkedProductLookups()
       : [];
@@ -187,7 +202,7 @@ export class USDAService {
 
     const lowerName = nameFilter?.trim().toLowerCase();
     const dataTypeSet = dataTypes?.length ? new Set(dataTypes) : null;
-    const filtered = [...byFdcId.values()].filter((food) => {
+    return [...byFdcId.values()].filter((food) => {
       if (
         lowerName &&
         !food.foodInfo.description.toLowerCase().includes(lowerName)
@@ -210,18 +225,34 @@ export class USDAService {
       }
       return true;
     });
+  }
+
+  private async listLinkedProductFoods(
+    nameFilter: string | undefined,
+    dataTypeFilter: DataType | undefined,
+    sort: SortParams,
+    pagination: PaginationParams,
+    foodsOnly?: boolean,
+    dataTypes?: DataType[],
+  ): Promise<{ data: UsdaFoodListRow[]; count: number }> {
+    const filtered = await this.loadFilteredLinkedFoods(
+      nameFilter,
+      dataTypeFilter,
+      foodsOnly,
+      dataTypes,
+    );
+    if (pagination.pageSize <= 0) {
+      return { data: [], count: filtered.length };
+    }
 
     const linkedCounts =
       sort.orderBy === "linkedProducts"
         ? this.countLinkedProducts
           ? await this.countLinkedProducts(
-              filtered.map((food) => this.foodLookup(food)),
+              filtered.map((food) => this.foodLookups(food)),
             )
-          : await Promise.all(
-              filtered.map(
-                async (food) =>
-                  (await this.getLinkedProducts(this.foodLookup(food))).length,
-              ),
+          : (await this.linkedProductsForFoods(filtered)).map(
+              (products) => products.length,
             )
         : [];
     if (
@@ -270,8 +301,9 @@ export class USDAService {
   private async getFoodEnrichment(
     foodSummary: FoodSummary,
   ): Promise<FoodSummaryEnrichment> {
-    const linkedProducts: FoodSummaryWithLinkedProducts["linkedProducts"] =
-      await this.getLinkedProducts(this.foodLookup(foodSummary));
+    const [linkedProducts = []] = await this.linkedProductsForFoods([
+      foodSummary,
+    ]);
 
     const inferredUnitMappings = unitMappingsFromFood(foodSummary);
 

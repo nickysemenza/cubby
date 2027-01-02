@@ -17,7 +17,7 @@ test("Work keeps decisions and other queues reachable across reloads", async ({
   await expect(
     page.getByRole("heading", { name: /Retailer visits/ }),
   ).toBeVisible();
-  await page.getByRole("radio", { name: "Extraction review" }).click();
+  await page.getByRole("button", { name: "Extraction review" }).click();
   await expect(
     page.getByRole("heading", { name: /Extraction review/ }),
   ).toBeVisible();

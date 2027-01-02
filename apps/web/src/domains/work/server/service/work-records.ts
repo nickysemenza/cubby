@@ -198,20 +198,27 @@ async function countAllListEntities(
 
 async function countLinkedUsdaFoods(
   usdaService: WorkRecordsContext["usdaService"],
+  nameFilter?: string,
 ): Promise<WorkRecordCountsOut["usdaLinked"]> {
   try {
-    const result = await usdaService.listFoods(
-      undefined,
-      undefined,
-      { orderBy: "fdc_id", direction: "asc" },
-      { pageIndex: 0, pageSize: 1 },
-      true,
-      undefined,
-      true,
-    );
+    const count = usdaService.countLinkedFoods
+      ? await usdaService.countLinkedFoods(nameFilter, true)
+      : (
+          await usdaService.listFoods(
+            nameFilter,
+            undefined,
+            nameFilter
+              ? { orderBy: "relevance", direction: "asc" }
+              : { orderBy: "fdc_id", direction: "asc" },
+            { pageIndex: 0, pageSize: 0 },
+            true,
+            undefined,
+            true,
+          )
+        ).count;
     return {
       available: true,
-      count: result.count,
+      count,
       error: null,
     };
   } catch (error) {
@@ -663,24 +670,15 @@ export async function browseWorkRecords(
     }),
     summary.usdaLinked.available
       ? summary.usdaLinked.count && summary.usdaLinked.count > 0
-        ? context.usdaService
-            .listFoods(
-              query,
-              undefined,
-              { orderBy: "relevance", direction: "asc" },
-              { pageIndex: 0, pageSize: 1 },
-              true,
-              undefined,
-              true,
-            )
-            .then((result) => result.count)
-            .catch((error) => {
-              log.warn("Linked USDA search failed", { error });
+        ? countLinkedUsdaFoods(context.usdaService, query).then((result) => {
+            if (!result.available) {
               partialWarnings.push(
                 "Linked USDA foods could not be searched right now.",
               );
               return 0;
-            })
+            }
+            return result.count ?? 0;
+          })
         : Promise.resolve(0)
       : Promise.resolve(
           (() => {

@@ -4642,11 +4642,75 @@ function isDelegatedSettlement(actor: ActorContext) {
   return actor.agentId?.startsWith("pi:") === true && !!piPublicationCheck();
 }
 
-function isStoredPurchaseDuplicateStillActive(
-  row: { clusterKey: string; metadata: Record<string, unknown> | null },
+function isStoredGroupedReviewStillActive(
+  row: { primaryEntityId: string; metadata: Record<string, unknown> | null },
   distinctPairs: ReadonlySet<string>,
 ): boolean {
-  if (row.clusterKey !== "likelyDuplicates") return true;
+  const meta = row.metadata;
+  if (!meta || typeof meta !== "object") return true;
+  const candidatesRaw = meta.candidates;
+  if (!Array.isArray(candidatesRaw) || candidatesRaw.length === 0) return true;
+  const uuidByShortcode = new Map<string, string>();
+  const allCandidateIds: string[] = [];
+  for (const entry of candidatesRaw) {
+    if (
+      entry &&
+      typeof entry === "object" &&
+      typeof (entry as { id?: unknown }).id === "string"
+    ) {
+      const id = (entry as { id: string }).id;
+      allCandidateIds.push(id);
+      if (typeof (entry as { shortcode?: unknown }).shortcode === "string") {
+        uuidByShortcode.set((entry as { shortcode: string }).shortcode, id);
+      }
+    }
+  }
+  if (allCandidateIds.length === 0) return true;
+  const isDistinctFromOrder = (donorId: string) =>
+    distinctPairs.has(
+      identitySubjectPairKey(
+        `purchase:${row.primaryEntityId}`,
+        `purchase:${donorId}`,
+      ),
+    );
+  if (meta.subsetSearchOverflow === true) {
+    return allCandidateIds.some((donorId) => !isDistinctFromOrder(donorId));
+  }
+  const groupsRaw = meta.candidateGroups;
+  if (Array.isArray(groupsRaw) && groupsRaw.length > 0) {
+    return groupsRaw.some((group) => {
+      if (!group || typeof group !== "object") return true;
+      const lumps = (group as { lumps?: unknown }).lumps;
+      if (!Array.isArray(lumps) || lumps.length === 0) return true;
+      return lumps.every((lump) => {
+        if (
+          !lump ||
+          typeof lump !== "object" ||
+          typeof (lump as { purchaseId?: unknown }).purchaseId !== "string"
+        ) {
+          return true;
+        }
+        const donorId = uuidByShortcode.get(
+          (lump as { purchaseId: string }).purchaseId,
+        );
+        return donorId ? !isDistinctFromOrder(donorId) : true;
+      });
+    });
+  }
+  return allCandidateIds.some((donorId) => !isDistinctFromOrder(donorId));
+}
+
+function isStoredPurchaseDuplicateStillActive(
+  row: {
+    clusterKey: string;
+    primaryEntityId: string;
+    metadata: Record<string, unknown> | null;
+  },
+  distinctPairs: ReadonlySet<string>,
+): boolean {
+  if (row.clusterKey !== "likelyDuplicates") {
+    return isStoredGroupedReviewStillActive(row, distinctPairs);
+  }
   const meta = parseLikelyDuplicateMetadata(row.metadata);
   if (!meta) return true;
   if (meta.members.kind === "pair") {
@@ -4680,6 +4744,7 @@ async function assertDelegatedOrderHasNoOpenDuplicate(
     .select({
       id: needsYouQuestion.id,
       clusterKey: needsYouQuestion.clusterKey,
+      primaryEntityId: needsYouQuestion.primaryEntityId,
       metadata: needsYouQuestion.metadata,
     })
     .from(needsYouQuestion)
@@ -4690,15 +4755,6 @@ async function assertDelegatedOrderHasNoOpenDuplicate(
       ),
     );
   if (openRows.length > 0) {
-    const hasGrouped = openRows.some(
-      (row) => row.clusterKey !== "likelyDuplicates",
-    );
-    if (hasGrouped) {
-      throw createAppError(
-        "MACHINERY_DECISION_NOT_OFFERED",
-        "Review the competing payments before linking this charge.",
-      );
-    }
     const distinctPairs = await loadDistinctFinancePairs(tx);
     if (
       openRows.some((row) =>
