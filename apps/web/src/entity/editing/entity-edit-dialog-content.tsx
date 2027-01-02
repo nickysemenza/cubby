@@ -206,37 +206,56 @@ function EditChangeSummary({
 }
 
 /** Restore focus inside the editor once the failed submit releases the fields. */
-function recoverEditorFailureFocus(host: HTMLElement | null) {
-  requestAnimationFrame(() => {
-    if (!host) return;
-    const review = host.querySelector<HTMLElement>(
-      "[data-draft-review-action]",
-    );
-    if (review) {
-      review.focus();
-      return;
-    }
-    const invalid = firstInvalidControl(host);
-    if (invalid) {
-      invalid.focus({ preventScroll: true });
-      return;
-    }
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && host.contains(active)) return;
-    const alert = host.querySelector<HTMLElement>(
-      '[data-slot="action-failure"], [role="alert"]',
-    );
-    if (alert) {
-      if (!alert.hasAttribute("tabindex")) alert.setAttribute("tabindex", "-1");
-      alert.focus({ preventScroll: true });
-      return;
-    }
-    host
-      .querySelector<HTMLElement>(
-        'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [role="combobox"]',
-      )
-      ?.focus({ preventScroll: true });
-  });
+function focusEditorFailureTarget(host: HTMLElement | null) {
+  if (!host) return;
+  const review = host.querySelector<HTMLElement>("[data-draft-review-action]");
+  if (review) {
+    review.focus();
+    return;
+  }
+  const invalid = firstInvalidControl(host);
+  if (invalid) {
+    invalid.focus({ preventScroll: true });
+    return;
+  }
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && host.contains(active)) return;
+  const alert = host.querySelector<HTMLElement>(
+    '[data-slot="action-failure"], [role="alert"]',
+  );
+  if (alert) {
+    if (!alert.hasAttribute("tabindex")) alert.setAttribute("tabindex", "-1");
+    alert.focus({ preventScroll: true });
+    return;
+  }
+  host
+    .querySelector<HTMLElement>(
+      'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [role="combobox"]',
+    )
+    ?.focus({ preventScroll: true });
+}
+
+/**
+ * Focus the review prompt, first invalid control, error banner, or first input
+ * once submitting settles and React has committed the error banner and lifted `inert`.
+ */
+function useFailureFocusRecovery(
+  formHostRef: RefObject<HTMLDivElement | null>,
+  pending: boolean,
+) {
+  const requestedRef = useRef(false);
+  const [token, setToken] = useState(0);
+
+  useEffect(() => {
+    if (!requestedRef.current || pending) return;
+    requestedRef.current = false;
+    focusEditorFailureTarget(formHostRef.current);
+  }, [formHostRef, pending, token]);
+
+  return () => {
+    requestedRef.current = true;
+    setToken((count) => count + 1);
+  };
 }
 
 function DockedEditorFrame({
@@ -401,6 +420,7 @@ function usePurchaseCreateGuard({
     revisionPurchaseId,
   ] = useWatch({
     control: form.control,
+    disabled: !enabled,
     name: [
       "purchaseId",
       "allocations",
@@ -732,8 +752,8 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const [shellError, setShellError] = useState<unknown>(null);
   const mounted = useRef(false);
   const formHostRef = useRef<HTMLDivElement>(null);
-  const recoverFailureFocus = () =>
-    recoverEditorFailureFocus(formHostRef.current);
+  const recoverFailureFocusRef = useRef<() => void>(() => {});
+  const recoverFailureFocus = () => recoverFailureFocusRef.current();
   const {
     session,
     record,
@@ -772,6 +792,10 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     onReviewApplied: () => setShellError(null),
     onReviewDismissed: recoverFailureFocus,
   });
+  recoverFailureFocusRef.current = useFailureFocusRecovery(
+    formHostRef,
+    pending,
+  );
   const resetSession = session.reset;
   const purchaseGuard = usePurchaseCreateGuard({
     enabled:
