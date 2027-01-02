@@ -924,6 +924,40 @@ describe("derived field explanations against canonical records", () => {
         .where(eq(run.id, verifiedRunId))
     )[0]!;
 
+    // While the cached 100 snapshot still agrees with live verification, passing
+    // its cached displayedResult must stay current (not get stuck on refresh).
+    const explainedFreshRun = await explainField(context(), {
+      entityKind: "run",
+      entityId: verifiedRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+    });
+    expect(explainedFreshRun.envelope.result.kind).toBe("cached");
+    expect(explainedFreshRun.qualityBreakdown).toMatchObject({
+      score: 100,
+      status: "complete",
+    });
+    const freshCachedResult =
+      explainedFreshRun.envelope.result.kind === "cached"
+        ? {
+            kind: "cached" as const,
+            computedAt: explainedFreshRun.envelope.result.computedAt,
+            decision: explainedFreshRun.envelope.result.decision,
+          }
+        : undefined;
+    const explainedFreshWithDisplay = await explainField(context(), {
+      entityKind: "run",
+      entityId: verifiedRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+      displayedResult: freshCachedResult,
+    });
+    expect(explainedFreshWithDisplay.publication?.kind).toBe("current");
+    expect(explainedFreshWithDisplay.qualityBreakdown).toMatchObject({
+      score: 100,
+      status: "complete",
+    });
+
     // Mutate the target Purchase WITHOUT republishing QualitySnapshot.
     await db
       .update(purchase)
@@ -953,20 +987,7 @@ describe("derived field explanations against canonical records", () => {
       entityId: verifiedRunRow.shortcode,
       field: "dataQuality",
       surface: "detail",
-      displayedResult: {
-        kind: "cached",
-        computedAt: started.toISOString(),
-        decision: {
-          outcome: {
-            kind: "value",
-            value: {
-              score: 100,
-              status: "complete",
-            },
-          },
-          provenance: { kind: "computed" },
-        },
-      },
+      displayedResult: freshCachedResult,
     });
     expect(explainedWithStaleDisplay.publication?.kind).toBe("superseded");
     expect(fieldValueOf(explainedWithStaleDisplay.envelope)).toMatchObject({

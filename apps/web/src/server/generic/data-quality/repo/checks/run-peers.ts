@@ -122,12 +122,40 @@ export async function runQualityPeers(
     "BrowserOrderLocator",
     "orderKey",
   );
+  const prevLocatorVendorIds = prevUuidsOf(
+    writes,
+    "BrowserOrderLocator",
+    "vendorId",
+  );
+  const prevLocatorPartyIds = prevUuidsOf(
+    writes,
+    "BrowserOrderLocator",
+    "ledgerPartyId",
+  );
 
   const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
     WITH written_locators AS MATERIALIZED (
-      SELECT l.id, l."orderKey", l."purchaseId"
+      SELECT l.id, l."ledgerPartyId", l."vendorId", l."orderKey", l."purchaseId"
       FROM "BrowserOrderLocator" l
       WHERE l.id = ANY(${uuidArrayParam(locatorIds)})
+    ),
+    prev_locator_vendors AS MATERIALIZED (
+      SELECT id FROM unnest(${uuidArrayParam(prevLocatorVendorIds)}) AS id
+      UNION
+      SELECT e."mergedIntoId" FROM "Entity" e
+      WHERE e.id = ANY(${uuidArrayParam(prevLocatorVendorIds)}) AND e."mergedIntoId" IS NOT NULL
+      UNION
+      SELECT e.id FROM "Entity" e
+      WHERE e."mergedIntoId" = ANY(${uuidArrayParam(prevLocatorVendorIds)})
+    ),
+    written_locator_vendors AS MATERIALIZED (
+      SELECT wl."vendorId" AS id FROM written_locators wl
+      UNION
+      SELECT e."mergedIntoId" FROM "Entity" e
+      WHERE e.id IN (SELECT "vendorId" FROM written_locators) AND e."mergedIntoId" IS NOT NULL
+      UNION
+      SELECT e.id FROM "Entity" e
+      WHERE e."mergedIntoId" IN (SELECT "vendorId" FROM written_locators)
     ),
     written_decisions AS MATERIALIZED (
       SELECT d.subject, d.slot, d.field, d.value
@@ -376,6 +404,9 @@ export async function runQualityPeers(
       UNION
       SELECT dcs."subjectKey"::uuid
       FROM "DecisionCurrentState" dcs
+      LEFT JOIN "Run" rr
+        ON pg_input_is_valid(dcs."subjectKey", 'uuid')
+       AND rr.id = dcs."subjectKey"::uuid
       WHERE dcs."subjectType" = 'repairWrite'
         AND dcs.channel = ${decisionChannel.enum.assignment}
         AND dcs.field = 'repairWrite'
@@ -389,10 +420,27 @@ export async function runQualityPeers(
           OR dcs.value#>>'{undo,productShortcode}' IN (SELECT shortcode FROM product_codes)
           OR dcs.value#>>'{undo,after,productId}' IN (SELECT id::text FROM all_products)
           OR dcs.value#>>'{undo,attachedImageShortcode}' IN (SELECT shortcode FROM image_codes)
-          OR dcs.value#>>'{undo,orderKey}' IN (SELECT wl."orderKey" FROM written_locators wl)
+          OR EXISTS (
+            SELECT 1
+            FROM written_locators wl
+            WHERE dcs.value#>>'{undo,orderKey}' = wl."orderKey"
+              AND (rr."ledgerPartyId" IS NULL OR rr."ledgerPartyId" = wl."ledgerPartyId")
+              AND (
+                dcs.value#>>'{undo,vendorId}' IS NULL
+                OR dcs.value#>>'{undo,vendorId}' IN (SELECT id::text FROM written_locator_vendors)
+              )
+          )
           OR (
             ${prevLocatorOrderKeys.length > 0}
             AND dcs.value#>>'{undo,orderKey}' = ANY(${textArrayParam(prevLocatorOrderKeys)})
+            AND (
+              rr."ledgerPartyId" IS NULL
+              OR rr."ledgerPartyId" = ANY(${uuidArrayParam(prevLocatorPartyIds)})
+            )
+            AND (
+              dcs.value#>>'{undo,vendorId}' IS NULL
+              OR dcs.value#>>'{undo,vendorId}' IN (SELECT id::text FROM prev_locator_vendors)
+            )
           )
         )
       UNION

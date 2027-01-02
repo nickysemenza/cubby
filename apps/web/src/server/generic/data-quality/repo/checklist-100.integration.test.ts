@@ -2440,11 +2440,21 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       sentinelTime.toISOString(),
     );
 
-    // Deleting one BrowserOrderLocator invalidates ONLY the save_order_page Run for that orderKey,
-    // not an unrelated save_order_page Run.
-    const makeOrderPageRun = async (orderId: string, orderKey: string) => {
+    // Deleting one BrowserOrderLocator invalidates ONLY the save_order_page Run for that
+    // (ledgerPartyId, vendorId, orderKey) identity, not an unrelated Run sharing the same orderKey
+    // under a different vendor.
+    const otherVendorId = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic Run Invalidation Other Vendor",
+    );
+    const otherVendor = await readVendorById(ctx.db, otherVendorId);
+    const makeOrderPageRun = async (
+      orderId: string,
+      orderKey: string,
+      targetVendor: { shortcode: string; uuid: typeof vendorId },
+    ) => {
       const p = await createRepoEntity(ctx, "purchase", {
-        vendorId: v.id,
+        vendorId: targetVendor.shortcode,
         defaultProjectId: project.id,
         orderId,
         date: "2026-12-10",
@@ -2456,7 +2466,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         status: "completed",
         trigger: "manual",
         ledgerPartyId: member.id,
-        clientKey: `syn-loc:${orderKey}:${crypto.randomUUID()}`,
+        clientKey: `syn-loc:${targetVendor.uuid}:${orderKey}:${crypto.randomUUID()}`,
       });
       await db
         .update(run)
@@ -2466,7 +2476,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         .insert(browserOrderLocator)
         .values({
           ledgerPartyId: member.id,
-          vendorId,
+          vendorId: targetVendor.uuid,
           orderKey,
           orderId,
           purchaseId: pUuid,
@@ -2486,7 +2496,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
           runId: rId,
           purchaseId: p.entityId,
           undo: {
-            vendorId,
+            vendorId: targetVendor.uuid,
             orderKey,
             after: {
               orderId,
@@ -2505,12 +2515,14 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       return { rId, locId: loc!.id };
     };
     const locRunA = await makeOrderPageRun(
-      "SYN-LOC-DEL-A",
-      "order:syn-loc-del-a",
+      "SYN-LOC-COLLIDE",
+      "order:syn-loc-collide",
+      { shortcode: v.id, uuid: vendorId },
     );
     const locRunB = await makeOrderPageRun(
-      "SYN-LOC-DEL-B",
-      "order:syn-loc-del-b",
+      "SYN-LOC-COLLIDE",
+      "order:syn-loc-collide",
+      { shortcode: otherVendor.id, uuid: otherVendorId },
     );
     await db
       .update(qualitySnapshot)

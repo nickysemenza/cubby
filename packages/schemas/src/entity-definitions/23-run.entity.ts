@@ -1599,7 +1599,7 @@ export default defineEntity(
               "detailUrl",
               "verifiedAt",
             ],
-            previous: ["orderKey", "purchaseId"],
+            previous: ["ledgerPartyId", "orderKey", "purchaseId", "vendorId"],
             targetWhere: completedUnretiredRun,
             peers: true,
           },

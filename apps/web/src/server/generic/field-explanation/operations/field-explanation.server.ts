@@ -644,25 +644,31 @@ function resolveExplanationEnvelope({
   entity: Entity;
 }) {
   const rawEnvelope = resolveFieldEnvelope(projection, path, readKey);
-  const useLiveRunQuality =
-    fieldKey === "dataQuality" &&
-    entity === "run" &&
-    rawEnvelope?.result.kind === "cached" &&
-    rawDetail !== null &&
-    "dataQuality" in rawDetail &&
-    rawDetail.dataQuality !== undefined;
-  if (!useLiveRunQuality) return rawEnvelope;
+  if (
+    fieldKey !== "dataQuality" ||
+    entity !== "run" ||
+    rawEnvelope?.result.kind !== "cached" ||
+    rawDetail === null ||
+    !("dataQuality" in rawDetail) ||
+    rawDetail.dataQuality === undefined
+  ) {
+    return rawEnvelope;
+  }
+  const liveDecision = {
+    outcome:
+      rawDetail.dataQuality === null
+        ? { kind: "empty" as const, reason: "unset" as const }
+        : { kind: "value" as const, value: rawDetail.dataQuality },
+    provenance: { kind: "computed" as const },
+  };
+  if (isEqual(rawEnvelope.result.decision, liveDecision)) {
+    return rawEnvelope;
+  }
   return fieldEnvelope(z.json(), z.json()).parse({
     ...rawEnvelope,
     result: {
       kind: "live",
-      decision: {
-        outcome:
-          rawDetail.dataQuality === null
-            ? { kind: "empty", reason: "unset" }
-            : { kind: "value", value: rawDetail.dataQuality },
-        provenance: { kind: "computed" },
-      },
+      decision: liveDecision,
     },
   });
 }
