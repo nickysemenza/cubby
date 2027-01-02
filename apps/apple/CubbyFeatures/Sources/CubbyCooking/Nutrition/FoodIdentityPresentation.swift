@@ -53,7 +53,7 @@ enum FoodIdentityPresentation {
         return [
             brandName.flatMap { $0.isEmpty ? nil : $0 } ?? brandOwner,
             dataTypeLabel,
-            kcalPer100.map { "\(NutritionFormat.kcal($0)) kcal / 100 \(basis.unit)" },
+            kcalPer100.map { "\(ValueFormat.count($0.rounded())) kcal / 100 \(basis.unit)" },
             servingLabel,
         ].compactMap { $0 }.filter { !$0.isEmpty }
     }
@@ -87,7 +87,7 @@ enum FoodIdentityPresentation {
             servingWeight.map { "1 serving = \(ValueFormat.amount(unit: "g", value: $0))" },
             brand, usda?["description"]?.stringValue, usda?["dataTypeLabel"]?.stringValue,
             kcal.map { value in
-                ["\(NutritionFormat.kcal(value)) kcal", basis].compactMap { $0 }.joined(separator: " · ")
+                ["\(ValueFormat.count(value.rounded())) kcal", basis].compactMap { $0 }.joined(separator: " · ")
             },
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return .init(

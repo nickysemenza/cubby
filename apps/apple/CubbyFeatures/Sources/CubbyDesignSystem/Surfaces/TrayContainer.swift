@@ -1,7 +1,7 @@
 import CubbyKitCore
 import SwiftUI
 
-/// The Tray step of the flat surface ladder: a warm 10pt continuous region for sidebar, inspector and
+/// The Tray step of the flat surface ladder: a warm 12pt continuous region for sidebar, inspector and
 /// edge panels. It is never wrapped around inline sheets on a screen's canvas (Today renders titled
 /// groups of flat sheets instead). It publishes its corners as the container shape, so a sheet or
 /// well inside draws concentric corners. An optional title row names the region and can carry a

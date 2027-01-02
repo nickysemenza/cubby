@@ -747,11 +747,11 @@ struct SharedPortionAndLeftoversSheet: View {
         for person in model.people {
             let text = portionTexts[person.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty, unit(for: person.id) != target else { continue }
-            if portionValue(text) == 0 { continue }
             guard let value = portionValue(text) else {
                 errorMessage = "Enter a valid portion for \(person.name) before changing units."
                 return
             }
+            if value == 0 { continue }
             let amount = DiaryAmount(value: value, unit: unit(for: person.id))
             let convertedAmount =
                 if let batchNutrition {

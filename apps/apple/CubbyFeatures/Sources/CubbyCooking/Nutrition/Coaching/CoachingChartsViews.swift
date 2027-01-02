@@ -225,17 +225,11 @@ struct WeightTrendChart: View {
     }
 
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                titleBlock
-                Spacer(minLength: CubbyTokens.Space.sm)
-                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
-            }
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                titleBlock
-                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
-            }
-        }
+        chartHeader(
+            alignment: .firstTextBaseline,
+            showsBenchmarkToggle: !benchmarkPoints.isEmpty,
+            showImportedBenchmark: $showImportedBenchmark
+        ) { titleBlock }
     }
 
     private var titleBlock: some View {
@@ -276,23 +270,8 @@ struct WeightTrendChart: View {
             }
 
             if showImportedBenchmark {
-                ForEach(benchmarkPoints) { point in
-                    if let benchmark = point.benchmarkTrend {
-                        if benchmarkPoints.count == 1 {
-                            PointMark(x: .value("Date", point.date), y: .value("Imported trend", benchmark))
-                                .foregroundStyle(CubbyTokens.categoryRamp[1])
-                        } else {
-                            LineMark(
-                                x: .value("Date", point.date),
-                                y: .value("Imported trend", benchmark),
-                                series: .value("Series", "Imported benchmark")
-                            )
-                            .foregroundStyle(CubbyTokens.categoryRamp[1])
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                            .interpolationMethod(.monotone)
-                        }
-                    }
-                }
+                importedBenchmarkMarks(
+                    points: benchmarkPoints, date: \.date, yLabel: "Imported trend", value: \.benchmarkTrend)
             }
 
             ForEach(trendRuns) { run in
@@ -646,17 +625,11 @@ struct ExpenditureIntakeChart: View {
     }
 
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
-                titleBlock
-                Spacer(minLength: CubbyTokens.Space.sm)
-                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
-            }
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                titleBlock
-                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
-            }
-        }
+        chartHeader(
+            alignment: .top,
+            showsBenchmarkToggle: !benchmarkPoints.isEmpty,
+            showImportedBenchmark: $showImportedBenchmark
+        ) { titleBlock }
     }
 
     private var titleBlock: some View {
@@ -757,23 +730,9 @@ struct ExpenditureIntakeChart: View {
             }
 
             if showImportedBenchmark {
-                ForEach(benchmarkPoints) { point in
-                    if let bench = point.benchmarkExpenditure {
-                        if benchmarkPoints.count == 1 {
-                            PointMark(x: .value("Date", point.date), y: .value("Imported expenditure", bench))
-                                .foregroundStyle(CubbyTokens.categoryRamp[1])
-                        } else {
-                            LineMark(
-                                x: .value("Date", point.date),
-                                y: .value("Imported expenditure", bench),
-                                series: .value("Series", "Imported benchmark")
-                            )
-                            .foregroundStyle(CubbyTokens.categoryRamp[1])
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                            .interpolationMethod(.monotone)
-                        }
-                    }
-                }
+                importedBenchmarkMarks(
+                    points: benchmarkPoints, date: \.date,
+                    yLabel: "Imported expenditure", value: \.benchmarkExpenditure)
             }
 
             ForEach(expenditureRuns) { run in
@@ -941,6 +900,52 @@ struct ExpenditureIntakeChart: View {
 }
 
 // MARK: - Shared chart chrome
+
+private func chartHeader<Title: View>(
+    alignment: VerticalAlignment,
+    showsBenchmarkToggle: Bool,
+    showImportedBenchmark: Binding<Bool>,
+    @ViewBuilder title: () -> Title
+) -> some View {
+    let titleContent = title()
+    return ViewThatFits(in: .horizontal) {
+        HStack(alignment: alignment, spacing: CubbyTokens.Space.sm) {
+            titleContent
+            Spacer(minLength: CubbyTokens.Space.sm)
+            if showsBenchmarkToggle { ImportedBenchmarkToggle(isOn: showImportedBenchmark) }
+        }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            titleContent
+            if showsBenchmarkToggle { ImportedBenchmarkToggle(isOn: showImportedBenchmark) }
+        }
+    }
+}
+
+@ChartContentBuilder
+private func importedBenchmarkMarks<Point: Identifiable>(
+    points: [Point],
+    date: KeyPath<Point, Date>,
+    yLabel: String,
+    value: KeyPath<Point, Double?>
+) -> some ChartContent {
+    ForEach(points) { point in
+        if let benchmark = point[keyPath: value] {
+            if points.count == 1 {
+                PointMark(x: .value("Date", point[keyPath: date]), y: .value(yLabel, benchmark))
+                    .foregroundStyle(CubbyTokens.categoryRamp[1])
+            } else {
+                LineMark(
+                    x: .value("Date", point[keyPath: date]),
+                    y: .value(yLabel, benchmark),
+                    series: .value("Series", "Imported benchmark")
+                )
+                .foregroundStyle(CubbyTokens.categoryRamp[1])
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                .interpolationMethod(.monotone)
+            }
+        }
+    }
+}
 
 private enum LegendMarkStyle {
     case line, dashed, dotted, dot, ring, dashedRing, diamond

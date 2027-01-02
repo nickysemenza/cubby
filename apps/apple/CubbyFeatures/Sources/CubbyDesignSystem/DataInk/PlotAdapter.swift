@@ -72,19 +72,23 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
 
     /// Percentiles require a pooled provider value. Bucket percentiles cannot be averaged.
     package nonisolated var figure: Double? {
-        // The provider leaves the total absent when none of the purchased lines have known weight.
-        if metric == .expensePurchasedWeight { return total }
-        if aggregation == .p50 || aggregation == .p90 { return total }
-        return total ?? (sums ? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points))
+        resolveFigure(total: total, points: points)
     }
 
     /// The comparison period's figure on the same rule, when there is one.
     package nonisolated var compareFigure: Double? {
-        if metric == .expensePurchasedWeight { return compareTotal }
-        if aggregation == .p50 || aggregation == .p90 { return compareTotal }
-        guard let comparePoints else { return nil }
-        return compareTotal
-            ?? (sums ? comparePoints.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(comparePoints))
+        guard let comparePoints else {
+            return (metric == .expensePurchasedWeight || aggregation == .p50 || aggregation == .p90)
+                ? compareTotal : nil
+        }
+        return resolveFigure(total: compareTotal, points: comparePoints)
+    }
+
+    private nonisolated func resolveFigure(total: Double?, points: [PeriodPoint]) -> Double? {
+        // The provider leaves the total absent when none of the purchased lines have known weight.
+        if metric == .expensePurchasedWeight { return total }
+        if aggregation == .p50 || aggregation == .p90 { return total }
+        return total ?? (sums ? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points))
     }
 
     package nonisolated var figureText: String { PlotAdapter.format(figure, unit: unit) }
@@ -505,8 +509,9 @@ nonisolated package enum PlotDrillMapper {
 }
 
 extension PeriodSeries {
-    /// The mean of the observed buckets, nil with none.
-    package nonisolated static func mean(_ points: [PeriodPoint]) -> Double? {
+    /// The raw mean of the observed buckets, nil with none (unlike `PeriodSeries.average`, which
+    /// cent-rounds money values and requires at least two points).
+    fileprivate nonisolated static func mean(_ points: [PeriodPoint]) -> Double? {
         let values = points.compactMap(\.value)
         guard !values.isEmpty else { return nil }
         return values.reduce(0, +) / Double(values.count)

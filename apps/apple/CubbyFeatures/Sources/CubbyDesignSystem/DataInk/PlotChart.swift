@@ -91,7 +91,8 @@ package struct PlotChart: View {
             switch mode {
             case .bar, .stackedBar: bars
             case .area: areas
-            case .line, .donut: lines(frame.parts)
+            case .line: lines(frame.parts)
+            case .donut: break
             }
             // Parts never hold a rollup, so every mode draws it once, over them.
             lines(frame.lanes.filter { $0.role == .rollup })
@@ -270,13 +271,8 @@ package struct PlotChart: View {
 
     // MARK: Donut
 
-    /// The positive parts of one whole; a below-zero lane is not a share of it.
-    private var slices: [PlotLane] {
-        frame.summedParts.filter { ($0.figure ?? 0) > 0 }
-    }
-
     private var donut: some View {
-        let slices = slices
+        let slices = frame.donutSlices
         let ids = slices.map(\.id)
         let weights = slices.map { $0.figure ?? 0 }
         return Chart(slices) { lane in
@@ -363,6 +359,13 @@ private struct PlotReadoutHeader: View {
 
 /// The lanes ranked by size under a `PlotChart`: swatch, name and the read bucket's value (or the
 /// window's), a share for a donut, and the caller's trailing drill for each lane.
+extension PlotFrame {
+    /// The positive parts of one whole; a below-zero lane is not a share of it.
+    fileprivate var donutSlices: [PlotLane] {
+        summedParts.filter { ($0.figure ?? 0) > 0 }
+    }
+}
+
 package struct PlotLegend<Trailing: View>: View {
     private let frame: PlotFrame
     private let mode: PlotChartMode
@@ -382,7 +385,7 @@ package struct PlotLegend<Trailing: View>: View {
     package var body: some View {
         let bucket = mode.readsBuckets ? frame.bucket(selection.active) : nil
         let lanes = PlotAdapter.ranked(frame.lanes)
-        let parts = frame.summedParts.filter { ($0.figure ?? 0) > 0 }
+        let parts = frame.donutSlices
         VStack(spacing: 0) {
             ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
                 if index > 0 {

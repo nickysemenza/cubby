@@ -701,32 +701,38 @@ private struct PhotoAttachReview {
             )
         }
         let matches = remaining.map(\.match)
-        if matches.contains(where: { $0.onTarget == .sameBytes }) {
-            notes.append("This record already has an attachment with identical bytes.")
-        }
-        if matches.contains(where: { $0.onTarget == .samePhotosAsset }) {
-            notes.append("The same Photos asset was used in an import for an attachment on this record.")
-        }
-        if matches.contains(where: { $0.onTarget == .possible || $0.onTarget == .likely }) {
-            notes.append("An attachment on this record looks similar to a selected photo.")
-        }
-        if matches.contains(where: { $0.elsewhere == .sameBytes }) {
-            notes.append("A photo with identical bytes is attached to another record.")
-        }
-        if matches.contains(where: { $0.elsewhere == .samePhotosAsset }) {
-            notes.append("A photo from the same Photos asset is attached to another record.")
-        }
-        if matches.contains(where: { $0.elsewhere == .possible || $0.elsewhere == .likely }) {
-            notes.append("A photo attached to another record looks similar to a selected photo.")
-        }
-        if matches.contains(where: { $0.withoutOwner == .sameBytes }) {
-            notes.append("An image in Cubby with identical bytes has no known record link.")
-        }
-        if matches.contains(where: { $0.withoutOwner == .samePhotosAsset }) {
-            notes.append("An image from the same Photos asset in Cubby has no known record link.")
-        }
-        if matches.contains(where: { $0.withoutOwner == .possible || $0.withoutOwner == .likely }) {
-            notes.append("An image in Cubby with no known record link looks similar to a selected photo.")
+        let checks: [(
+            keyPath: KeyPath<PhotoAttachMatch, PhotoAttachMatch.Evidence?>,
+            sameBytes: String,
+            sameAsset: String,
+            similar: String
+        )] = [
+            (
+                \.onTarget,
+                "This record already has an attachment with identical bytes.",
+                "The same Photos asset was used in an import for an attachment on this record.",
+                "An attachment on this record looks similar to a selected photo."
+            ),
+            (
+                \.elsewhere,
+                "A photo with identical bytes is attached to another record.",
+                "A photo from the same Photos asset is attached to another record.",
+                "A photo attached to another record looks similar to a selected photo."
+            ),
+            (
+                \.withoutOwner,
+                "An image in Cubby with identical bytes has no known record link.",
+                "An image from the same Photos asset in Cubby has no known record link.",
+                "An image in Cubby with no known record link looks similar to a selected photo."
+            ),
+        ]
+        for check in checks {
+            let evidence = matches.map { $0[keyPath: check.keyPath] }
+            if evidence.contains(.sameBytes) { notes.append(check.sameBytes) }
+            if evidence.contains(.samePhotosAsset) { notes.append(check.sameAsset) }
+            if evidence.contains(where: { $0 == .possible || $0 == .likely }) {
+                notes.append(check.similar)
+            }
         }
         message = notes.joined(separator: "\n\n")
     }

@@ -126,12 +126,8 @@ private struct PhotoMealShelfCard: View {
             .padding(CubbyTokens.Space.sm)
         }
         .frame(width: width)
-        .background(CubbyTokens.surface)
         .clipShape(.rect(cornerRadius: CubbyTokens.Radius.sheet))
-        .overlay {
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet)
-                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-        }
+        .sunroomSurface(.sheet)
         .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
         .accessibilityElement(children: .contain)
     }

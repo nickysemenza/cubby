@@ -684,21 +684,7 @@ struct QuickLogFoodSheet: View {
                             }
                             .buttonStyle(.plain)
 
-                            Button {
-                                if logForBoth || (item.fdcID != nil && item.lastEaterID != selectedPersonID) {
-                                    pickRecentFood(item)
-                                } else {
-                                    Task { await quickAddRecent(item) }
-                                }
-                            } label: {
-                                Image(.add)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(CubbyTokens.interaction)
-                                    .frame(minWidth: 36, minHeight: 36)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isSaving)
-                            .accessibilityLabel("Quick log \(item.name)")
+                            quickAddButton(for: item, accessibilityLabel: "Quick log \(item.name)")
                         }
                     }
                 }
@@ -1051,26 +1037,32 @@ struct QuickLogFoodSheet: View {
             .buttonStyle(.plain)
             .accessibilityHint("Choose a portion")
 
-            Button {
-                if logForBoth || (recent.fdcID != nil && recent.lastEaterID != selectedPersonID) {
-                    pickRecentFood(recent)
-                } else {
-                    Task { await quickAddRecent(recent) }
-                }
-            } label: {
-                Image(.add)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.interaction)
-                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isSaving)
-            .accessibilityLabel(
-                recent.source.historySubject != nil
+            quickAddButton(
+                for: recent,
+                accessibilityLabel:
+                    recent.source.historySubject != nil
                     ? "Log \(item.name)"
                     : item.usualAmount.map { "Log \(item.name), \($0.label)" } ?? "Log \(item.name)")
         }
+    }
+
+    private func quickAddButton(for item: RecentFrequentFood, accessibilityLabel: String) -> some View {
+        Button {
+            if logForBoth || (item.fdcID != nil && item.lastEaterID != selectedPersonID) {
+                pickRecentFood(item)
+            } else {
+                Task { await quickAddRecent(item) }
+            }
+        } label: {
+            Image(.add)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.interaction)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isSaving)
+        .accessibilityLabel(accessibilityLabel)
     }
 
     private func recentFood(from item: DiaryFoodSuggestionItem) -> RecentFrequentFood {
@@ -1100,7 +1092,7 @@ struct QuickLogFoodSheet: View {
             }
             LabeledContent("Nutrition source", value: "Manual")
             if caloriesText.isEmpty, let computed = derivedCalories {
-                Button("Fill calories from macros (\(NutritionFormat.kcal(computed)) kcal)") {
+                Button("Fill calories from macros (\(ValueFormat.count(computed.rounded())) kcal)") {
                     caloriesText = String(
                         format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), computed.rounded())
                 }

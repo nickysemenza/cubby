@@ -494,13 +494,8 @@ struct RecipeQuickLogSheet: View {
         var mealIDs = suggested.map(\.mealId)
         if !hasCompleteList {
             var batches = candidates
-            if batches.isEmpty, suggested.isEmpty,
-                let from = NutritionFormat.shiftDay(day, by: -SharedConstants.leftoverWindowDays)
-            {
-                let page = try await client.list(
-                    EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
-                    filters: EntityFilterState(["from": [from], "to": [day]]))
-                batches = MealHistoryExtractor.recipePreparations(from: page.items)
+            if batches.isEmpty, suggested.isEmpty {
+                batches = try await NutritionDiaryModel.recentPreparations(using: client, around: day)
             }
             mealIDs += batches.filter { $0.recipeID == recipe.id }.map(\.sourceMealID)
         }

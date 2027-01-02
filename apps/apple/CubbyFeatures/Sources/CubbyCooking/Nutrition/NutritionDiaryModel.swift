@@ -5,9 +5,10 @@ import Foundation
 import Observation
 
 /// Unified state and write coordinator for the Diary-first Nutrition screen.
-/// Uses only existing `CubbyClient` read operations and `WorkflowCommandCatalog` meal mutations
-/// (`meal.saveFood`, `meal.removeFood`, `meal.duplicate`, `meal.copyRange`,
-/// `meal.savePreparation`), notifying `AppModel.recordEntityMutation(keys: [.meal])` on writes.
+/// Uses `CubbyClient` read operations and diary/meal/coaching commands (`diary.log`,
+/// `meal.saveFoods`, `diary.savePreparation`, `meal.savePreparation`, `diary.move`, repeat
+/// commands, and `coaching.*DayReview`), notifying `AppModel.recordEntityMutation(keys: [.meal])`
+/// on writes.
 @MainActor
 @Observable
 final class NutritionDiaryModel {
@@ -380,16 +381,23 @@ final class NutritionDiaryModel {
         }
     }
 
-    private func refreshHistory(around anchorDay: String, generation expectedGeneration: Int) async {
+    static func recentPreparations(using client: CubbyClient, around anchorDay: String) async throws
+        -> [RecipePreparationCandidate]
+    {
         guard let fromDay = NutritionFormat.shiftDay(anchorDay, by: -SharedConstants.leftoverWindowDays)
-        else { return }
+        else { return [] }
+        let page = try await client.list(
+            EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
+            filters: EntityFilterState(["from": [fromDay], "to": [anchorDay]]))
+        return MealHistoryExtractor.recipePreparations(from: page.items)
+    }
+
+    private func refreshHistory(around anchorDay: String, generation expectedGeneration: Int) async {
         do {
-            let page = try await client.list(
-                EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
-                filters: EntityFilterState(["from": [fromDay], "to": [anchorDay]]))
+            let preparations = try await Self.recentPreparations(using: client, around: anchorDay)
             try Task.checkCancellation()
             guard expectedGeneration == generation else { return }
-            openPreparations = MealHistoryExtractor.recipePreparations(from: page.items)
+            openPreparations = preparations
             historyLoadedForDay = anchorDay
         } catch is CancellationError {
             // Ignored.

@@ -2,7 +2,7 @@ import SwiftUI
 
 package extension View {
     /// Orchard input chrome for a free-standing text field or search field outside a `Form`: a
-    /// sheet fill inside a 6pt control edge, at least `CubbyTokens.controlHeight` tall (30pt on
+    /// sheet fill inside an 8pt control edge, at least `CubbyTokens.controlHeight` tall (28pt on
     /// Mac, 44pt on iOS). The edge is `inputBorder` at rest, `inputBorderHover` under a Mac
     /// pointer, and a 2pt Orchard-green ring while `isFocused`; `isInvalid` turns it destructive.
     /// Apply it to the field itself or to an `HStack` holding the field with its leading glyph and

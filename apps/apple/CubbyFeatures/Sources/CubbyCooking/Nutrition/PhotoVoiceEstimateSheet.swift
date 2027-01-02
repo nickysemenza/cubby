@@ -12,7 +12,8 @@ import SwiftUI
 
 /// Photo & Voice food estimation with correction-first review.
 /// Uses on-device `FoundationModels` (multimodal vision for photos, text generation for voice/notes)
-/// with deterministic fallback and full item-level editing before saving via `meal.saveFood` (`isEstimate: true`).
+/// with deterministic fallback and full item-level editing before saving via `model.saveBatch`
+/// (`diary.log` or `meal.saveFoods`, `isEstimate: true`).
 struct PhotoVoiceEstimateSheet: View {
     enum Mode: Hashable {
         case photo

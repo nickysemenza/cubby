@@ -12,7 +12,7 @@ enum KitchenSinkSurfacesSection {
             title: "TrayContainer & LiveCountBadge",
             files: ["Surfaces/TrayContainer.swift"],
             summary:
-                "Warm 10pt Tray for sidebar, inspector and edge panels with optional header, domain tint, and plain or citron LiveCountBadge."
+                "Warm 12pt Tray for sidebar, inspector and edge panels with optional header, domain tint, and plain or citron LiveCountBadge."
         ) { TrayContainerSpecimen(config: $0) },
         .rendered(
             "sheetCard",
@@ -20,7 +20,7 @@ enum KitchenSinkSurfacesSection {
             title: "SheetCard & SunroomSurface",
             files: ["Surfaces/SheetCard.swift"],
             summary:
-                "Flat paper-and-hairline sheets: titled groups of 8pt SheetCards on the canvas, rows parted by separators, and .sunroomSurface(_:)."
+                "Flat paper-and-hairline sheets: titled groups of 12pt SheetCards on the canvas, rows parted by separators, and .sunroomSurface(_:)."
         ) { SheetCardSpecimen(config: $0) },
         .rendered(
             "wellInset",
@@ -28,7 +28,7 @@ enum KitchenSinkSurfacesSection {
             title: "WellInset",
             files: ["Surfaces/WellInset.swift"],
             summary:
-                "Recessed 6pt Well fill (no stroke) inside sheets for quoted evidence, payloads, and grouped facts."
+                "Recessed 8pt Well fill (no stroke) inside sheets for quoted evidence, payloads, and grouped facts."
         ) { WellInsetSpecimen(config: $0) },
         .rendered(
             "noticeSurface",
@@ -100,7 +100,7 @@ private struct SheetCardSpecimen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            Text("Flat paper and hairline: Canvas → Sheet (8pt) → Well (6pt)")
+            Text("Flat paper and hairline: Canvas → Sheet (12pt) → Well (8pt)")
                 .cubbyEyebrow()
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Text("Titled group on the canvas")

@@ -719,10 +719,6 @@ enum MealHistoryExtractor {
 // MARK: - Formatting Helpers
 
 enum NutritionFormat {
-    static func kcal(_ value: Double) -> String {
-        ValueFormat.count(value.rounded())
-    }
-
     static func shiftDay(_ day: String, by offset: Int) -> String? {
         guard let date = HouseholdDay.date(from: day) else { return nil }
         var calendar = Calendar(identifier: .gregorian)

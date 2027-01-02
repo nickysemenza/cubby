@@ -566,6 +566,7 @@ struct PhotoAssignContent: View {
                 finish(title: source.title)
             }
         case .createSelf:
+            // Unreachable: `destinationOptions` excludes `.createSelf` from route pickers.
             break
         }
     }
