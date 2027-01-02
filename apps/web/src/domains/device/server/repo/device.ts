@@ -29,11 +29,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { device, deviceInstall } from "~/server/db/schema";
 import {
-  readMutationById,
   asActor,
   createEntityCrud,
   defineMutationWriter,
-  type MutationReceipt,
   defineRepository,
   mergeInputFor,
   mergeWithReadback,
@@ -158,12 +156,7 @@ export const readDevice = deviceCrud.getByShortcode;
 
 export const createDevice = defineMutationWriter({
   entity: "device",
-  read: async (
-    receipt: MutationReceipt<"device">,
-    db: Database,
-    _data: DeviceCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(deviceCrud.getByID, db, receipt.entityId),
+  readById: deviceCrud.getByID,
   write: async (
     readOutput,
     db: Database,

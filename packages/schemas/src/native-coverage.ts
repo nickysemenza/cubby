@@ -431,7 +431,6 @@ export const nativeCoverage = {
       "device.installs",
       "meal.nutrition",
       "purchase.receiving",
-      "product.ownership",
       "product.product-group",
       "product.nutrition",
       "product.unit-mappings",

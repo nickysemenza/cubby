@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CubbyKit
 import Foundation
 import FoundationModels
 import ImageIO
@@ -254,35 +255,25 @@ enum FoodEstimateEngine {
     }
 
     /// Deterministic fallback parser when Apple Intelligence is unavailable (e.g. simulator).
-    /// Splits comma/"and"/newline-separated items and extracts explicit quantities and macros.
+    /// Delegates to the shared Rust heuristic parser (all 35 canonical units, fractions, and macros).
     static func parseHeuristic(_ text: String) -> FoodEstimateResult {
-        let normalized =
-            text
-            .replacingOccurrences(of: "\n", with: ",")
-            .replacingOccurrences(of: " and ", with: ",", options: .caseInsensitive)
-        let chunks =
-            normalized
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        let items = chunks.map { chunk -> EditableFoodEstimateItem in
-            let kcal = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:kcal|cals?|calories)\b"#)
-            let protein = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*protein|protein|p)\b"#)
-            let carbs = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*carbs?|carbs?|c)\b"#)
-            let fat = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*fat|fat|f)\b"#)
-            let fiber = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*)?fiber\b"#)
-            let quantity = extractQuantity(in: chunk)
-            let cleanedName = stripNumericTokens(from: chunk)
+        let drafts = FoodEstimateParser.parseHeuristic(text)
+        let items = drafts.map { draft -> EditableFoodEstimateItem in
+            let kcal = nonnegativeFoodNumber(draft.kcal)
+            let protein = nonnegativeFoodNumber(draft.protein)
+            let carbs = nonnegativeFoodNumber(draft.carbs)
+            let fat = nonnegativeFoodNumber(draft.fat)
+            let fiber = nonnegativeFoodNumber(draft.fiber)
             // Energy follows from the macros only when all three were stated; a missing one is not zero.
             var resolvedKcal = kcal
             if resolvedKcal == nil, let protein, let carbs, let fat {
-                resolvedKcal = protein * 4 + carbs * 4 + fat * 9
+                resolvedKcal = FoodEstimateParser.impliedMacroKcal(
+                    protein: protein, carbs: carbs, fat: fat)
             }
             return EditableFoodEstimateItem(
-                name: cleanedName.isEmpty ? chunk : cleanedName,
-                amountValue: quantity?.value ?? 1,
-                amountUnit: quantity?.unit ?? "serving",
+                name: draft.name,
+                amountValue: draft.amount?.value ?? 1,
+                amountUnit: draft.amount?.unit ?? "serving",
                 calories: resolvedKcal,
                 protein: protein,
                 carbs: carbs,
@@ -295,57 +286,6 @@ enum FoodEstimateEngine {
             ? "Apple Intelligence is unavailable here; fill in or tweak the rough macros below before saving."
             : "Parsed from your description; review and adjust before saving."
         return FoodEstimateResult(items: items, summaryNote: note)
-    }
-
-    private static func extractNumber(in text: String, pattern: String) -> Double? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-            match.numberOfRanges > 1,
-            let numRange = Range(match.range(at: 1), in: text)
-        else { return nil }
-        return Double(text[numRange])
-    }
-
-    private static func extractQuantity(in text: String) -> (value: Double, unit: String)? {
-        let pattern = #"^(\d+(?:\.\d+)?)\s*(g|grams?|oz|cups?|tbsp|tsp|slices?|eggs?|servings?|ml)\b"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-            match.numberOfRanges > 2,
-            let valueRange = Range(match.range(at: 1), in: text),
-            let unitRange = Range(match.range(at: 2), in: text),
-            let value = Double(text[valueRange])
-        else { return nil }
-        let rawUnit = String(text[unitRange]).lowercased()
-        let canonicalUnit = rawUnit.hasPrefix("gram") ? "g" : rawUnit
-        return (value, canonicalUnit)
-    }
-
-    private static func stripNumericTokens(from text: String) -> String {
-        let patterns = [
-            #"\b\d+(?:\.\d+)?\s*(?:kcal|cals?|calories)\b"#,
-            #"\b\d+(?:\.\d+)?\s*(?:g\s*protein|protein|p)\b"#,
-            #"\b\d+(?:\.\d+)?\s*(?:g\s*carbs?|carbs?|c)\b"#,
-            #"\b\d+(?:\.\d+)?\s*(?:g\s*fat|fat|f)\b"#,
-            #"\b\d+(?:\.\d+)?\s*(?:g\s*)?fiber\b"#,
-        ]
-        var working = text
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let range = NSRange(working.startIndex..<working.endIndex, in: working)
-                working = regex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-            }
-        }
-        return
-            working
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
     }
 }
 

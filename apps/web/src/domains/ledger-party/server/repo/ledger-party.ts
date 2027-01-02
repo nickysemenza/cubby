@@ -40,10 +40,6 @@ import {
   task,
 } from "~/server/db/schema";
 import {
-  type MutationReceipt,
-  readMutationById,
-} from "~/server/entity-kernel/repo/mutation-writer";
-import {
   defineMutationWriter,
   createEntityCrud,
   writerResult,
@@ -204,12 +200,7 @@ export const readLedgerParty = reader.getByShortcode;
 
 export const createLedgerParty = defineMutationWriter({
   entity: "ledgerParty",
-  read: async (
-    receipt: MutationReceipt<"ledgerParty">,
-    db: Database,
-    _data: LedgerPartyCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(reader.getByID, db, receipt.entityId),
+  readById: reader.getByID,
   write: async (
     readOutput,
     db: Database,

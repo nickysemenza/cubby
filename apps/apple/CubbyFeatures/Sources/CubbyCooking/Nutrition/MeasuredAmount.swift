@@ -25,26 +25,30 @@ nonisolated struct MeasuredBounds: Hashable, Sendable {
     /// The distance between the ends: how much this figure alone can move a total.
     var spread: Double { upper - lower }
 
+    fileprivate init(_ engine: MeasuredAmountEngine.Bounds) {
+        self.init(
+            lower: engine.lower, upper: engine.upper, inferredZeroCount: engine.inferredZeroCount,
+            supplementFdcIds: engine.supplementFdcIds)
+    }
+
+    fileprivate var engineBounds: MeasuredAmountEngine.Bounds {
+        .init(
+            lower: lower, upper: upper, inferredZeroCount: inferredZeroCount,
+            supplementFdcIds: supplementFdcIds)
+    }
+
     static func + (lhs: Self, rhs: Self) -> Self {
-        Self(
-            lower: lhs.lower + rhs.lower, upper: lhs.upper + rhs.upper,
-            inferredZeroCount: lhs.inferredZeroCount + rhs.inferredZeroCount,
-            supplementFdcIds: Set(lhs.supplementFdcIds + rhs.supplementFdcIds).sorted())
+        Self(MeasuredAmountEngine.add(lhs.engineBounds, rhs.engineBounds))
     }
 
     func scaled(by factor: Double) -> Self {
-        Self(
-            lower: lower * factor, upper: upper * factor, inferredZeroCount: inferredZeroCount,
-            supplementFdcIds: supplementFdcIds)
+        Self(MeasuredAmountEngine.scale(engineBounds, by: factor))
     }
 
     /// One share when the number of shares is itself a range: the low end is the small total over
     /// many shares. Nil when a share count could be zero.
     func divided(by shares: MeasuredBounds) -> Self? {
-        guard shares.lower > 0, shares.upper.isFinite else { return nil }
-        return Self(
-            lower: lower / shares.upper, upper: upper / shares.lower, inferredZeroCount: inferredZeroCount,
-            supplementFdcIds: supplementFdcIds)
+        MeasuredAmountEngine.divide(engineBounds, by: shares.engineBounds).map(Self.init)
     }
 }
 
@@ -57,7 +61,13 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
     private(set) var hasPending: Bool
     var covered: Int { coverage?.alternativesCovered ?? 0 }
     var alternatives: Int { coverage?.alternativesTotal ?? 0 }
-    var hasProxy: Bool { covered < alternatives }
+    var hasProxy: Bool {
+        if let covered = coverage?.alternativesCovered, let total = coverage?.alternativesTotal {
+            covered < total
+        } else {
+            false
+        }
+    }
     var hasUnknownContribution: Bool { hasMissing || hasPending }
 
     var coverage: MeasureEstimateCoverage? {
@@ -125,13 +135,11 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
 
     /// A proxy or supplement can overstate or understate intake.
     var factualTotal: MeasuredBounds? {
-        guard !hasProxy, let total, total.supplementFdcIds.isEmpty else { return nil }
-        return total
+        MeasuredAmountEngine.factualBounds(estimate: estimate).map(MeasuredBounds.init)
     }
 
     func certainLower(rough: Bool, stale: Bool) -> Double? {
-        guard !rough, !stale else { return nil }
-        return factualTotal?.lower
+        MeasuredAmountEngine.certainLower(estimate: estimate, rough: rough, stale: stale)
     }
 
     static func + (lhs: Self, rhs: Self) -> Self {
@@ -200,34 +208,26 @@ nonisolated enum GoalProgress: Hashable, Sendable {
     case overAtLeast(Double)
 
     init(intake: MeasuredAmount, goal: NutrientGoal) {
-        guard let total = intake.factualTotal else {
-            self = intake.hasPending ? .pending : .unknown
-            return
-        }
-        let target = goal.target
-        // Remaining flips the ends: the least remains after the highest possible intake.
-        let remaining = MeasuredBounds(lower: target - total.upper, upper: target - total.lower)
-        switch goal {
-        case .minimum:
-            if total.lower >= target {
-                self = .reached
-            } else if total.upper >= target {
-                self = .mayHaveReached
-            } else {
-                self = intake.isPartial ? .shortAtMost(remaining.upper) : .short(remaining)
+        let engineGoal: MeasuredAmountEngine.Goal =
+            switch goal {
+            case .minimum(let value): .minimum(value)
+            case .budget(let value): .budget(value)
             }
-        case .budget:
-            if total.lower > target {
-                self =
-                    intake.isPartial
-                    ? .overAtLeast(total.lower - target)
-                    : .over(MeasuredBounds(lower: total.lower - target, upper: total.upper - target))
-            } else if total.upper > target {
-                self = .mayBeOver(
-                    left: remaining.upper, over: intake.isPartial ? nil : total.upper - target)
-            } else {
-                self = intake.isPartial ? .leftAtMost(remaining.upper) : .left(remaining)
-            }
+        switch MeasuredAmountEngine.goalProgress(
+            estimate: intake.estimate, hasMissing: intake.hasMissing, hasPending: intake.hasPending,
+            goal: engineGoal)
+        {
+        case .unknown: self = .unknown
+        case .pending: self = .pending
+        case .reached: self = .reached
+        case .short(let bounds): self = .short(MeasuredBounds(bounds))
+        case .mayHaveReached: self = .mayHaveReached
+        case .shortAtMost(let amount): self = .shortAtMost(amount)
+        case .left(let bounds): self = .left(MeasuredBounds(bounds))
+        case .leftAtMost(let amount): self = .leftAtMost(amount)
+        case .mayBeOver(let left, let over): self = .mayBeOver(left: left, over: over)
+        case .over(let bounds): self = .over(MeasuredBounds(bounds))
+        case .overAtLeast(let amount): self = .overAtLeast(amount)
         }
     }
 

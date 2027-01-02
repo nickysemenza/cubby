@@ -6,58 +6,33 @@ import { useMemo } from "react";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
-import { addSuggested } from "~/lib/suggested-spend";
+import {
+  addMetric,
+  addNestedMetric,
+  findMatrixTreeRootId,
+  mergeSpendCellMetric,
+  type SpendCellMetric,
+} from "~/ui/data-ink/matrix/matrix-rollup";
 
 export type ProductCategoryRow = ListRowOf<"productCategory">;
 export type SpendingCategoryRow = ListRowOf<"spendingCategory">;
 
 export const UNCATEGORIZED_SPENDING_KEY = "__uncategorized__";
 
-interface CategoryCellMetric {
-  netCents: number;
-  count: number;
-  unpricedCount: number;
-  /** The part of `netCents` whose category is only an AI suggestion. */
-  suggestedCents?: number;
+interface CategoryCellMetric extends SpendCellMetric {
   /** Expenses whose leaf ProductCategory has a configured SPC that differs from the booked column. */
   divergedCount: number;
   /** Expenses whose leaf ProductCategory has no configured SPC (unmapped/blocked). */
   unmappedCount: number;
 }
 
-function addMetric(
-  target: Map<string, CategoryCellMetric>,
-  key: string,
+function mergeCategoryCellMetric(
+  existing: CategoryCellMetric,
   delta: CategoryCellMetric,
 ) {
-  const existing = target.get(key);
-  if (existing) {
-    existing.netCents += delta.netCents;
-    existing.count += delta.count;
-    existing.unpricedCount += delta.unpricedCount;
-    existing.suggestedCents = addSuggested(
-      existing.suggestedCents,
-      delta.suggestedCents,
-    );
-    existing.divergedCount += delta.divergedCount;
-    existing.unmappedCount += delta.unmappedCount;
-  } else {
-    target.set(key, { ...delta });
-  }
-}
-
-function addNestedMetric(
-  outer: Map<string, Map<string, CategoryCellMetric>>,
-  outerKey: string,
-  innerKey: string,
-  delta: CategoryCellMetric,
-) {
-  let inner = outer.get(outerKey);
-  if (!inner) {
-    inner = new Map();
-    outer.set(outerKey, inner);
-  }
-  addMetric(inner, innerKey, delta);
+  mergeSpendCellMetric(existing, delta);
+  existing.divergedCount += delta.divergedCount;
+  existing.unmappedCount += delta.unmappedCount;
 }
 
 interface AnalyzeCellLike {
@@ -129,17 +104,39 @@ export function rollupCategoryMatrixCells(input: {
       unmappedCount: !leafEffSpcId ? cell.current.count : 0,
     };
 
-    addMetric(directProductMetrics, cell.rowKey, delta);
-    addMetric(spendingColumnTotals, colKey, delta);
-    addMetric(spendingRootTotals, rootKey, delta);
+    addMetric(
+      directProductMetrics,
+      cell.rowKey,
+      delta,
+      mergeCategoryCellMetric,
+    );
+    addMetric(spendingColumnTotals, colKey, delta, mergeCategoryCellMetric);
+    addMetric(spendingRootTotals, rootKey, delta, mergeCategoryCellMetric);
 
     const seenCat = new Set<string>();
     let catCursor: string | null | undefined = cell.rowKey;
     while (catCursor && !seenCat.has(catCursor)) {
       seenCat.add(catCursor);
-      addMetric(productSubtreeMetrics, catCursor, delta);
-      addNestedMetric(splitsByProduct, catCursor, colKey, delta);
-      addNestedMetric(rootSplitsByProduct, catCursor, rootKey, delta);
+      addMetric(
+        productSubtreeMetrics,
+        catCursor,
+        delta,
+        mergeCategoryCellMetric,
+      );
+      addNestedMetric(
+        splitsByProduct,
+        catCursor,
+        colKey,
+        delta,
+        mergeCategoryCellMetric,
+      );
+      addNestedMetric(
+        rootSplitsByProduct,
+        catCursor,
+        rootKey,
+        delta,
+        mergeCategoryCellMetric,
+      );
       catCursor = products.get(catCursor)?.parentId;
     }
   }
@@ -173,7 +170,7 @@ function rollupSpendingSubtreeMetrics(
     let cursor: string | null | undefined = cell.rowKey;
     while (cursor && !seen.has(cursor)) {
       seen.add(cursor);
-      addMetric(spendingSubtreeMetrics, cursor, delta);
+      addMetric(spendingSubtreeMetrics, cursor, delta, mergeCategoryCellMetric);
       cursor = spendingById.get(cursor)?.parentId;
     }
   }
@@ -280,17 +277,8 @@ export function useCategoryWorkspaceData() {
       return false;
     };
 
-    const spendingRootOf = (id: string): string => {
-      const seen = new Set<string>();
-      let cursor = id;
-      while (cursor && !seen.has(cursor)) {
-        seen.add(cursor);
-        const parentId = spendingById.get(cursor)?.parentId;
-        if (!parentId || !spendingById.has(parentId)) return cursor;
-        cursor = parentId;
-      }
-      return id;
-    };
+    const spendingRootOf = (id: string): string =>
+      findMatrixTreeRootId(spendingById, id);
 
     const spendingRoots = spendingRows
       .filter((row) => !row.parentId || !spendingById.has(row.parentId))

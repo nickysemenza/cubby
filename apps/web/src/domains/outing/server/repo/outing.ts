@@ -68,8 +68,6 @@ import {
   createEntityCrud,
   defineMutationWriter,
   defineRepository,
-  readMutationById,
-  type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -519,12 +517,7 @@ export const removeOutingChildren = async (
 
 export const createOuting = defineMutationWriter({
   entity: "outing",
-  read: async (
-    receipt: MutationReceipt<"outing">,
-    db: Database,
-    _data: OutingCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(outingCrud.getByID, db, receipt.entityId),
+  readById: outingCrud.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -570,13 +563,7 @@ type OutingUpdateData = OutingUpdateInput["data"];
 
 export const updateOuting = defineMutationWriter({
   entity: "outing",
-  read: async (
-    receipt: MutationReceipt<"outing">,
-    db: Database,
-    _id: OutingShortcode,
-    _data: OutingUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(outingCrud.getByID, db, receipt.entityId),
+  readById: outingCrud.getByID,
   write: async (
     readOutput,
     db: Database,

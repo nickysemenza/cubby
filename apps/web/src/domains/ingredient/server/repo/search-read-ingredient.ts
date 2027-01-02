@@ -1,6 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { loadIngredientFacts } from "~/domains/ingredient/server/repo/search-facts";
@@ -14,38 +13,25 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: ingredient.id,
-      name: ingredient.name,
-      aliases: ingredient.aliases,
-    })
-    .from(ingredient)
-    .where(
-      and(
-        notDeleted(ingredient),
-        options.ids?.length
-          ? inArray(
-              ingredient.id,
-              options.ids.map((id) => parseEntityId("ingredient", id)),
-            )
-          : undefined,
-      ),
-    )
-    .$dynamic();
-  const rows = await (options.limit === undefined
-    ? query
-    : query.limit(options.limit));
-  return rows.map((row) => ({
-    entityKind: "ingredient",
-    entityId: row.id,
-    embeddingText: buildIngredientEmbeddingText(row),
-  }));
+  return searchReadRows({
+    entity: "ingredient",
+    table: ingredient,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: ingredient.id,
+        name: ingredient.name,
+        aliases: ingredient.aliases,
+      })
+      .from(ingredient),
+    toEmbeddingText: buildIngredientEmbeddingText,
+  });
 }
 export const ingredientSearch = {
   facts: loadIngredientFacts,

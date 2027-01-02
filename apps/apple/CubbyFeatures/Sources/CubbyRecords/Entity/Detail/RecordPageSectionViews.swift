@@ -270,17 +270,6 @@ struct RecordPageFiguresView: View {
             let presentation = loads.resolveReportBatch(
                 for: slot, reportBatch: reportBatch, reportBatches: reportBatches
             )?.presentation(for: slot)
-            if slot == .productStockSummary, let presentation {
-                let stock = Self.readProductStockSummary(presentation)
-                return reading(figure, context: stock.context) { _ in stock.value }
-            }
-            if slot == .productSellers, let presentation {
-                let context = presentation.glance?.context ?? Self.readProductSellerContext(presentation)
-                let fallback = presentation.isEmpty ? "None" : "View"
-                return reading(figure, context: context) { _ in
-                    presentation.glance?.figure ?? fallback
-                }
-            }
             let fallback: String? = presentation.map { $0.isEmpty ? "None" : "View" }
             return reading(figure, context: presentation?.glance?.context) { _ in
                 presentation?.glance?.figure ?? fallback
@@ -289,66 +278,6 @@ struct RecordPageFiguresView: View {
         case .chart:
             return reading(figure) { _ in nil }
         }
-    }
-
-    private static func readProductStockSummary(
-        _ presentation: ReportPresentation
-    ) -> (value: String, context: String?) {
-        var units: String?
-        var isService = true
-        var places: [ReportPresentation.RecordRow] = []
-        var placeCount = 0
-        for block in presentation.blocks {
-            switch block {
-            case .stats(_, let figures):
-                isService = false
-                // Stock in other units, such as `1 oz`, arrives as words without a count.
-                units = figures.first.flatMap { figure in
-                    figure.value.map { ValueFormat.count($0, maxFractionDigits: 3) }
-                        ?? (figure.text == "—" ? nil : figure.text)
-                }
-            case .records(let records):
-                places = records.rows
-                placeCount = records.totalCount ?? records.rows.count
-            default:
-                break
-            }
-        }
-        let value: String =
-            if isService {
-                "Service"
-            } else if let units {
-                units
-            } else if placeCount > 0 {
-                "\(ValueFormat.count(placeCount)) \(placeCount == 1 ? "place" : "places")"
-            } else {
-                "0"
-            }
-        let context: String? = {
-            guard let place = places.first else { return nil }
-            var parts = [place.title]
-            if let line = place.lines.first?.text, !line.isEmpty {
-                parts.append("in \(line)")
-            }
-            if placeCount > 1 {
-                parts.append("+\(ValueFormat.count(placeCount - 1)) more")
-            }
-            return parts.joined(separator: " ")
-        }()
-        return (value, context)
-    }
-
-    private static func readProductSellerContext(_ presentation: ReportPresentation) -> String? {
-        let rows = presentation.blocks.flatMap { block -> [ReportPresentation.RecordRow] in
-            if case .records(let records) = block { return records.rows }
-            return []
-        }
-        guard let seller = rows.first else { return nil }
-        var parts = [seller.title]
-        if let order = rows.first(where: { $0.entity == .purchase }), !order.title.isEmpty {
-            parts.append(order.title)
-        }
-        return parts.joined(separator: " · ")
     }
 
     /// A value the page has read, or why there is none: still loading, failed, or read and unknown,

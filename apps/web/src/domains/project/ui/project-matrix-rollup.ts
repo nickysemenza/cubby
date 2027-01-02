@@ -1,14 +1,11 @@
-import { addSuggested } from "~/lib/suggested-spend";
+import {
+  accumulateMatrixAncestors,
+  addMetric,
+  mergeSpendCellMetric,
+  type SpendCellMetric,
+} from "~/ui/data-ink/matrix/matrix-rollup";
 
 export const UNASSIGNED_COLUMN_KEY = "__unassigned__";
-
-interface ProjectMatrixMetric {
-  netCents: number;
-  count: number;
-  unpricedCount: number;
-  /** The part of `netCents` whose category is only an AI suggestion. */
-  suggestedCents?: number;
-}
 
 interface ProjectMatrixNode<Id extends string = string> {
   id: Id;
@@ -24,39 +21,6 @@ interface ProjectAnalyzeCell {
     unpricedCount: number;
     suggestedNet?: number;
   };
-}
-
-function addMetric(
-  target: Map<string, ProjectMatrixMetric>,
-  key: string,
-  delta: ProjectMatrixMetric,
-) {
-  const existing = target.get(key);
-  if (existing) {
-    existing.netCents += delta.netCents;
-    existing.count += delta.count;
-    existing.unpricedCount += delta.unpricedCount;
-    existing.suggestedCents = addSuggested(
-      existing.suggestedCents,
-      delta.suggestedCents,
-    );
-  } else {
-    target.set(key, { ...delta });
-  }
-}
-
-function addNestedMetric(
-  outer: Map<string, Map<string, ProjectMatrixMetric>>,
-  outerKey: string,
-  innerKey: string,
-  delta: ProjectMatrixMetric,
-) {
-  let inner = outer.get(outerKey);
-  if (!inner) {
-    inner = new Map();
-    outer.set(outerKey, inner);
-  }
-  addMetric(inner, innerKey, delta);
 }
 
 /**
@@ -103,15 +67,15 @@ export function rollupProjectMatrixCells<Id extends string = string>(input: {
     subtreeIdsByProject.set(project.id, collectSubtreeIds(project.id));
   }
 
-  const projectTotals = new Map<string, ProjectMatrixMetric>();
-  const columnTotals = new Map<string, ProjectMatrixMetric>();
-  const splitsByProject = new Map<string, Map<string, ProjectMatrixMetric>>();
+  const projectTotals = new Map<string, SpendCellMetric>();
+  const columnTotals = new Map<string, SpendCellMetric>();
+  const splitsByProject = new Map<string, Map<string, SpendCellMetric>>();
   let grandTotalCents = 0;
 
   for (const cell of input.cells) {
     if (!projectById.has(cell.rowKey)) continue;
     const colKey = cell.columnKey ?? UNASSIGNED_COLUMN_KEY;
-    const delta: ProjectMatrixMetric = {
+    const delta: SpendCellMetric = {
       netCents: Math.round(cell.current.net * 100),
       count: cell.current.count,
       unpricedCount: cell.current.unpricedCount,
@@ -122,16 +86,17 @@ export function rollupProjectMatrixCells<Id extends string = string>(input: {
     };
 
     grandTotalCents += delta.netCents;
-    addMetric(columnTotals, colKey, delta);
-
-    const seen = new Set<string>();
-    let cursor: string | null | undefined = cell.rowKey;
-    while (cursor && projectById.has(cursor) && !seen.has(cursor)) {
-      seen.add(cursor);
-      addMetric(projectTotals, cursor, delta);
-      addNestedMetric(splitsByProject, cursor, colKey, delta);
-      cursor = projectById.get(cursor)?.parentProjectId;
-    }
+    addMetric(columnTotals, colKey, delta, mergeSpendCellMetric);
+    accumulateMatrixAncestors({
+      startId: cell.rowKey,
+      colKey,
+      delta,
+      hasNode: (id) => projectById.has(id),
+      parentOf: (id) => projectById.get(id)?.parentProjectId,
+      rowTotals: projectTotals,
+      splitsByRow: splitsByProject,
+      merge: mergeSpendCellMetric,
+    });
   }
 
   let maxAbsCellCents = 0;

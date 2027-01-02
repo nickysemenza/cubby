@@ -18,11 +18,9 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { deviceInstall } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
-  readMutationById,
   asActor,
   createEntityCrud,
   defineMutationWriter,
-  type MutationReceipt,
   defineRepository,
   writerResult,
 } from "~/server/entity-kernel/repo/repository";
@@ -128,12 +126,7 @@ export const readDeviceInstallById = deviceInstallCrud.getByID;
 
 export const createDeviceInstall = defineMutationWriter({
   entity: "deviceInstall",
-  read: (
-    receipt: MutationReceipt<"deviceInstall">,
-    db: Database,
-    _data: DeviceInstallCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(deviceInstallCrud.getByID, db, receipt.entityId),
+  readById: deviceInstallCrud.getByID,
   write: async (
     readOutput,
     db: Database,

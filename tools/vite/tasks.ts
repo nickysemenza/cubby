@@ -81,7 +81,6 @@ const checkCache = {
     ...source,
     ".ignore",
     ".rgignore",
-    ".fallowrc.jsonc",
     "apps/chrome/{native-host,tests}/**",
     "apps/chrome/playwright.config.ts",
   ],
@@ -107,7 +106,10 @@ const missingCloneBase = process.env.CI
   ? 'echo "Missing merge base with origin/main for clone comparison" >&2 && exit 1'
   : 'echo "Skipping clone comparison: no merge base with origin/main"';
 const checkWebClones = hasCloneBase
-  ? `fallow audit --only-analyses duplication --no-css --changed-since ${cloneBase} --fail-on-findings --quiet`
+  ? `fallow --code-config allow audit --only-analyses duplication --no-css --changed-since ${cloneBase} --fail-on-findings --quiet`
+  : missingCloneBase;
+const checkWebHealth = hasCloneBase
+  ? `fallow --code-config allow audit --only-analyses health --no-css --changed-since ${cloneBase} --worsened error --quiet`
   : missingCloneBase;
 const checkNativeClones = hasCloneBase
   ? `jscpd --config .jscpd.json --baseline-from-ref ${cloneBase} --new-only --fail-on-new-clones`
@@ -355,11 +357,12 @@ export const run: NonNullable<UserConfig["run"]> = {
     },
     "fallow-web": {
       command: [
-        "fallow dead-code",
+        "fallow --code-config allow dead-code",
         // Production discovers a different graph than the surrounding checks.
-        "FALLOW_CACHE_DIR=.fallow/production fallow dead-code --production --only-rules unused-file,unused-dependency",
-        "fallow architecture",
-        "fallow health --complexity --only-rules high-cyclomatic-complexity,invalid-threshold-override",
+        "FALLOW_CACHE_DIR=.fallow/production fallow --code-config allow dead-code --production --only-rules unused-file,unused-dependency",
+        "fallow --code-config allow architecture",
+        "fallow --code-config allow health --complexity --only-rules high-cyclomatic-complexity,invalid-threshold-override",
+        checkWebHealth,
         checkWebClones,
       ].join(" && "),
       dependsOn: web,
@@ -427,7 +430,6 @@ export const run: NonNullable<UserConfig["run"]> = {
     // Repository invariant tests in `scripts` can read any source, doc, or agent file.
     "vitest-node": test("test:node", undefined, false, [
       ...source,
-      ".fallowrc.jsonc",
       "Cargo.lock",
       "AGENTS.md",
       "apps/*/AGENTS.md",

@@ -1,7 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { Trade } from "@cubby/schemas/task-fields";
-import { sql, and, eq, inArray } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -15,45 +14,34 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 import { liveAliasSql } from "~/server/lib/live-row";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: task.id,
-      name: task.name,
-      status: task.status,
-      trade: effectiveFieldSql<Trade | null>("task", "trade"),
-      projectName: project.name,
-      subjectProductName: product.name,
-    })
-    .from(task)
-    .leftJoin(project, eq(effectiveFieldSql("task", "projectId"), project.id))
-    .leftJoin(
-      product,
-      eq(effectiveFieldSql("task", "subjectProductId"), product.id),
-    )
-    .where(
-      and(
-        notDeleted(task),
-        options.ids?.length
-          ? inArray(
-              task.id,
-              options.ids.map((id) => parseEntityId("task", id)),
-            )
-          : undefined,
+  return searchReadRows({
+    entity: "task",
+    table: task,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: task.id,
+        name: task.name,
+        status: task.status,
+        trade: effectiveFieldSql<Trade | null>("task", "trade"),
+        projectName: project.name,
+        subjectProductName: product.name,
+      })
+      .from(task)
+      .leftJoin(project, eq(effectiveFieldSql("task", "projectId"), project.id))
+      .leftJoin(
+        product,
+        eq(effectiveFieldSql("task", "subjectProductId"), product.id),
       ),
-    );
-  const rows =
-    options.limit == null ? await query : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "task",
-    entityId: row.id,
-    embeddingText: buildTaskEmbeddingText(row),
-  }));
+    toEmbeddingText: buildTaskEmbeddingText,
+  });
 }
 export const taskSearch = {
   groupProductId: (candidateId) => sql`(

@@ -133,7 +133,7 @@ describe("category-based service Products", () => {
       expect(detail.stockStatusItems).toEqual([]);
       expect(detail.totalBought).toBeNull();
       expect(detail.ownershipEvidence).toEqual({
-        state: "uncertain",
+        state: "not_applicable",
         acquiredAt: null,
         exitedAt: null,
         confidenceLostAt: null,

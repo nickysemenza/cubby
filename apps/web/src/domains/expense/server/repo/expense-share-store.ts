@@ -17,14 +17,17 @@ import {
   DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
 } from "~/server/db/derived-write-schema";
-import { unwrapDb } from "~/server/db/helpers/core";
+import {
+  dirtyMatchesColumns,
+  refreshMaterializedForPurchases,
+  upsertMaterializedRowsSql,
+  withUniqueExpenseIds,
+} from "~/server/db/helpers/materialized-expense-store";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  derivedSink,
-  type DerivedPublishOptions,
-} from "~/server/generic/derived/repo/compute";
+import type { DerivedPublishOptions } from "~/server/generic/derived/repo/compute";
+import { idBatchDerivedSink } from "~/server/generic/derived/repo/dirty-child-overlay";
 
 const BROAD_SHARE_TABLES = [
   {
@@ -78,14 +81,6 @@ const SHARE_PURCHASE_COLUMNS = [
 ] as const;
 
 const SHARE_PRODUCT_COLUMNS = ["categoryId", "deletedAt"] as const;
-
-const dirtyMatchesColumns = (
-  alias: string,
-  columns: readonly string[],
-): SQL => {
-  const a = sql.identifier(alias);
-  return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
-};
 
 const dirtyMatchesNarrowWrite = (
   alias: string,
@@ -146,6 +141,23 @@ export const refreshedExpenseIdsSql = (
     )
     ${exhaustivePass ? sql`AND sibling."deletedAt" IS NOT NULL` : sql``}`;
 
+const EXPENSE_SHARE_KEY_COLUMNS = ["expenseId", "rowKey"] as const;
+const EXPENSE_SHARE_VALUE_COLUMNS = [
+  "purchaseId",
+  "principalExpenseId",
+  "projectId",
+  "spendingCategoryId",
+  "productCategoryId",
+  "productCategoryRemainder",
+  "trade",
+  "costType",
+  "basis",
+  "incomplete",
+  "categoryIncomplete",
+  "sourceCents",
+  "attributedCents",
+] as const;
+
 /**
  * Recompute and materialize `"ExpenseShare"` rows for every Expense in the
  * given set plus, outside an exhaustive pass, all sibling Expenses sharing
@@ -157,117 +169,45 @@ export async function refreshExpenseShares(
   expenseIds: readonly string[],
   options: DerivedPublishOptions = {},
 ): Promise<void> {
-  const uniqueIds = [...new Set(expenseIds)].map((id) =>
-    parseEntityId("expense", id),
-  );
-  if (uniqueIds.length === 0) return;
+  await withUniqueExpenseIds(db, expenseIds, async (q, uniqueIds) => {
+    const replaced = await q.execute<{ id: string }>(
+      refreshedExpenseIdsSql(uniqueIds, options),
+    );
+    const replacedIds = replaced.rows.map((r) =>
+      parseEntityId("expense", r.id),
+    );
+    const computedIds = options.exhaustivePass ? uniqueIds : replacedIds;
 
-  const q = unwrapDb(db);
-  const replaced = await q.execute<{ id: string }>(
-    refreshedExpenseIdsSql(uniqueIds, options),
-  );
-  const replacedIds = replaced.rows.map((r) => parseEntityId("expense", r.id));
-  const computedIds = options.exhaustivePass ? uniqueIds : replacedIds;
-
-  await q.execute(sql`
-    WITH desired AS MATERIALIZED (
-      SELECT
-        a."expenseId",
-        ${expenseShareRowKeySql("a")} AS "rowKey",
-        a."purchaseId",
-        a."principalExpenseId",
-        a."projectId",
-        a."spendingCategoryId",
-        a."productCategoryId",
-        a."productCategoryRemainder",
-        a.trade,
-        a."costType",
-        a.basis,
-        a.incomplete,
-        a."categoryIncomplete",
-        a."sourceCents"::bigint AS "sourceCents",
-        a."attributedCents"::bigint AS "attributedCents"
-      FROM (${expenseJointAllocationSql(computedIds)}) a
-    ),
-    deleted AS (
-      DELETE FROM "ExpenseShare" s
-      WHERE s."expenseId" = ANY(${uuidArrayParam(replacedIds)})
-        AND NOT EXISTS (
-          SELECT 1
-          FROM desired d
-          WHERE d."expenseId" = s."expenseId"
-            AND d."rowKey" = s."rowKey"
-        )
-    )
-    INSERT INTO "ExpenseShare" (
-      "expenseId", "rowKey", "purchaseId", "principalExpenseId",
-      "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder",
-      trade, "costType", basis, incomplete, "categoryIncomplete",
-      "sourceCents", "attributedCents", "updatedAt"
-    )
-    SELECT
-      d."expenseId",
-      d."rowKey",
-      d."purchaseId",
-      d."principalExpenseId",
-      d."projectId",
-      d."spendingCategoryId",
-      d."productCategoryId",
-      d."productCategoryRemainder",
-      d.trade,
-      d."costType",
-      d.basis,
-      d.incomplete,
-      d."categoryIncomplete",
-      d."sourceCents",
-      d."attributedCents",
-      now()
-    FROM desired d
-    ON CONFLICT ("expenseId", "rowKey") DO UPDATE SET
-      "purchaseId" = EXCLUDED."purchaseId",
-      "principalExpenseId" = EXCLUDED."principalExpenseId",
-      "projectId" = EXCLUDED."projectId",
-      "spendingCategoryId" = EXCLUDED."spendingCategoryId",
-      "productCategoryId" = EXCLUDED."productCategoryId",
-      "productCategoryRemainder" = EXCLUDED."productCategoryRemainder",
-      trade = EXCLUDED.trade,
-      "costType" = EXCLUDED."costType",
-      basis = EXCLUDED.basis,
-      incomplete = EXCLUDED.incomplete,
-      "categoryIncomplete" = EXCLUDED."categoryIncomplete",
-      "sourceCents" = EXCLUDED."sourceCents",
-      "attributedCents" = EXCLUDED."attributedCents",
-      "updatedAt" = EXCLUDED."updatedAt"
-    WHERE (
-      "ExpenseShare"."purchaseId",
-      "ExpenseShare"."principalExpenseId",
-      "ExpenseShare"."projectId",
-      "ExpenseShare"."spendingCategoryId",
-      "ExpenseShare"."productCategoryId",
-      "ExpenseShare"."productCategoryRemainder",
-      "ExpenseShare".trade,
-      "ExpenseShare"."costType",
-      "ExpenseShare".basis,
-      "ExpenseShare".incomplete,
-      "ExpenseShare"."categoryIncomplete",
-      "ExpenseShare"."sourceCents",
-      "ExpenseShare"."attributedCents"
-    ) IS DISTINCT FROM (
-      EXCLUDED."purchaseId",
-      EXCLUDED."principalExpenseId",
-      EXCLUDED."projectId",
-      EXCLUDED."spendingCategoryId",
-      EXCLUDED."productCategoryId",
-      EXCLUDED."productCategoryRemainder",
-      EXCLUDED.trade,
-      EXCLUDED."costType",
-      EXCLUDED.basis,
-      EXCLUDED.incomplete,
-      EXCLUDED."categoryIncomplete",
-      EXCLUDED."sourceCents",
-      EXCLUDED."attributedCents"
-    )
-  `);
+    await q.execute(sql`
+      WITH desired AS MATERIALIZED (
+        SELECT
+          a."expenseId",
+          ${expenseShareRowKeySql("a")} AS "rowKey",
+          a."purchaseId",
+          a."principalExpenseId",
+          a."projectId",
+          a."spendingCategoryId",
+          a."productCategoryId",
+          a."productCategoryRemainder",
+          a.trade,
+          a."costType",
+          a.basis,
+          a.incomplete,
+          a."categoryIncomplete",
+          a."sourceCents"::bigint AS "sourceCents",
+          a."attributedCents"::bigint AS "attributedCents"
+        FROM (${expenseJointAllocationSql(computedIds)}) a
+      ),
+      ${upsertMaterializedRowsSql({
+        table: "ExpenseShare",
+        alias: "s",
+        deleteScope: (s) =>
+          sql`${s}."expenseId" = ANY(${uuidArrayParam(replacedIds)})`,
+        keyColumns: EXPENSE_SHARE_KEY_COLUMNS,
+        valueColumns: EXPENSE_SHARE_VALUE_COLUMNS,
+      })}
+    `);
+  });
 }
 
 /** Recompute `"ExpenseShare"` rows for all Expenses belonging to the given Purchases. */
@@ -275,17 +215,7 @@ export async function refreshExpenseSharesForPurchases(
   db: Database | DrizzleTransaction,
   purchaseIds: readonly PurchaseId[],
 ): Promise<void> {
-  const uniqueIds = [...new Set(purchaseIds)];
-  if (uniqueIds.length === 0) return;
-  const rows = await unwrapDb(db).execute<{ id: string }>(sql`
-    SELECT e.id::text AS id
-    FROM "Expense" e
-    WHERE e."purchaseId" = ANY(${uuidArrayParam(uniqueIds)})
-  `);
-  await refreshExpenseShares(
-    db,
-    rows.rows.map((row) => row.id),
-  );
+  await refreshMaterializedForPurchases(db, purchaseIds, refreshExpenseShares);
 }
 
 /**
@@ -466,10 +396,4 @@ export function expenseSharesStoredOrLiveSql(
   `;
 }
 
-export const expenseSharesSink = derivedSink({
-  preparationBatchSize: 200,
-  prepare: async (_db, ids) => ids,
-  publish: async (tx, ids, _prepared, _followUpLimit, options) => {
-    await refreshExpenseShares(tx, ids, options);
-  },
-});
+export const expenseSharesSink = idBatchDerivedSink(refreshExpenseShares);

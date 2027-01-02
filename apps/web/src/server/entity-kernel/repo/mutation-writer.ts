@@ -47,7 +47,55 @@ export function savedAuthoredColumns(
   );
 }
 
+type MutationWriteFn<
+  E extends ShortcodeEntity,
+  Args extends [ReaderDb, ...unknown[]],
+  Full,
+  Receipt extends MutationReceipt<E>,
+> = <Output>(
+  readOutput: (
+    receipt: NoInfer<Receipt>,
+    readFull?: () => Promise<NoInfer<Full>>,
+  ) => Promise<Output>,
+  ...args: Args
+) => Promise<Output>;
+
+type MutationWriter<
+  E extends ShortcodeEntity,
+  Args extends [ReaderDb, ...unknown[]],
+  Full,
+  Receipt extends MutationReceipt<E>,
+> = ((...args: Args) => Promise<Full>) & {
+  read: (
+    fields: readonly string[],
+    ...args: Args
+  ) => Promise<Receipt & { output: ReturnType<typeof selectListReadFields> }>;
+  withOutput: MutationWriteFn<E, Args, Full, Receipt>;
+};
+
 /** One mutation body; only its final output reader varies between full and requested fields. */
+export function defineMutationWriter<
+  const E extends ShortcodeEntity,
+  Db extends ReaderDb,
+  Rest extends unknown[],
+  Output,
+  Receipt extends MutationReceipt<E> = MutationReceipt<E>,
+>(config: {
+  entity: E;
+  readById: (db: Db, id: EntityId<E>) => Promise<Output>;
+  write: MutationWriteFn<
+    E,
+    [db: Db, ...rest: Rest],
+    { output: Output; entityId: EntityId<E> },
+    Receipt
+  >;
+  item?: (full: { output: NoInfer<Output>; entityId: EntityId<E> }) => object;
+}): MutationWriter<
+  E,
+  [db: Db, ...rest: Rest],
+  { output: Output; entityId: EntityId<E> },
+  Receipt
+>;
 export function defineMutationWriter<
   const E extends ShortcodeEntity,
   Args extends [ReaderDb, ...unknown[]],
@@ -55,23 +103,41 @@ export function defineMutationWriter<
   Receipt extends MutationReceipt<E> = MutationReceipt<E>,
 >(config: {
   entity: E;
-  write: <Output>(
-    readOutput: (
-      receipt: NoInfer<Receipt>,
-      readFull?: () => Promise<NoInfer<Full>>,
-    ) => Promise<Output>,
-    ...args: Args
-  ) => Promise<Output>;
+  write: MutationWriteFn<E, Args, Full, Receipt>;
   read: (receipt: Receipt, ...args: Args) => Promise<Full>;
   item?: (full: NoInfer<Full>) => object;
-}) {
+}): MutationWriter<E, Args, Full, Receipt>;
+export function defineMutationWriter<
+  const E extends ShortcodeEntity,
+  Args extends [ReaderDb, ...unknown[]],
+  Full,
+  Receipt extends MutationReceipt<E> = MutationReceipt<E>,
+>(config: {
+  entity: E;
+  write: MutationWriteFn<E, Args, Full, Receipt>;
+  read?: (receipt: Receipt, ...args: Args) => Promise<Full>;
+  readById?: (db: Args[0], id: EntityId<E>) => Promise<unknown>;
+  item?: (full: NoInfer<Full>) => object;
+}): MutationWriter<E, Args, Full, Receipt> {
+  const readReceipt = (receipt: Receipt, ...args: Args): Promise<Full> => {
+    if (config.read) return config.read(receipt, ...args);
+    if (config.readById) {
+      // SAFETY: the `readById` overload constrains `Full` to `{ output: Output; entityId: EntityId<E> }`.
+      return readMutationById(
+        config.readById,
+        args[0],
+        receipt.entityId,
+      ) as Promise<Full>;
+    }
+    throw new Error(`Missing reader for ${config.entity} mutation writer`);
+  };
   // Methods, not arrow constants: the dev SSR transform wraps named arrow
   // constants in `__name(...)`, which is undefined during Worker startup.
   const writer = {
     run(...args: Args): Promise<Full> {
       return config.write(
         (receipt, readFull) =>
-          readFull ? readFull() : config.read(receipt, ...args),
+          readFull ? readFull() : readReceipt(receipt, ...args),
         ...args,
       );
     },
@@ -92,7 +158,7 @@ export function defineMutationWriter<
           }
           const full = await (readFull
             ? readFull()
-            : config.read(receipt, ...args));
+            : readReceipt(receipt, ...args));
           let item = config.item?.(full);
           if (item === undefined) {
             const envelope = z

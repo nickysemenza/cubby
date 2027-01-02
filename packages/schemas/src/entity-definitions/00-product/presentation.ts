@@ -116,12 +116,11 @@ export const productPresentation = defineEntityPresentation({
       filter: { descriptor: "productIdFilter" },
     },
     {
-      kind: "custom",
+      kind: "report",
       id: "ownership",
       title: "Ownership & evidence",
+      report: "product.ownership",
       weight: "evidence",
-      selfReporting: false,
-      draws: ["view:ownership"],
     },
     {
       kind: "timeline",

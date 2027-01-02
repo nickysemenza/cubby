@@ -25,6 +25,7 @@
   },
   "include": [
     "vite.config.ts",
+    "fallow.config.ts",
     "tools/*.ts",
     "tools/lib/**/*.ts",
     "tools/vite/**/*.ts",

@@ -60,3 +60,4 @@ live contract details in place.
 | [0047](0047-single-worker-and-lazy-entity-runtime.md)                 | Single Worker with structural lazy entity and table seams                          |
 | [0048](0048-health-archive-and-evidence-retention.md)                 | Private R2 health archive and evidence-preserving retention                        |
 | [0049](0049-catalog-replication-and-local-index.md)                   | Durable catalog replication for on-device search                                   |
+| [0050](0050-deepening-entity-presentation-and-server-seams.md)        | Deepening entity presentation, manifest primitives, and server seams               |

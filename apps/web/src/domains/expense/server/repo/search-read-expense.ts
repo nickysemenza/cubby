@@ -1,7 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, eq, inArray } from "drizzle-orm";
+import { sql, and, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { expenseDerivedReadSql } from "~/domains/expense/server/repo/expense-derived-read";
@@ -18,54 +18,49 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 import { liveAliasSql } from "~/server/lib/live-row";
+
+const LIVE_EXPENSE_PURCHASE_ON = and(
+  eq(expense.purchaseId, purchase.id),
+  notDeleted(purchase),
+);
+const LIVE_PURCHASE_VENDOR_ON = and(
+  eq(purchase.vendorId, vendor.id),
+  notDeleted(vendor),
+);
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: expense.id,
-      name: expense.name,
-      lineKind: expense.lineKind,
-      costType: expense.costType,
-      trade: effectiveExpenseTradeSql(),
-      notes: expense.notes,
-      projectName: sql<string | null>`derived_names."projectNames"`,
-      vendorName: vendor.name,
-      orderId: purchase.orderId,
-    })
-    .from(expense)
-    .leftJoin(
-      sql`(${expenseDerivedReadSql("names", {
-        expenseIds: options.ids?.map((id) => parseEntityId("expense", id)),
-      })}) derived_names`,
-      sql`derived_names."expenseId" = ${expense.id}`,
-    )
-    .leftJoin(
-      purchase,
-      and(eq(expense.purchaseId, purchase.id), notDeleted(purchase)),
-    )
-    .leftJoin(vendor, and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)))
-    .where(
-      and(
-        notDeleted(expense),
-        options.ids?.length
-          ? inArray(
-              expense.id,
-              options.ids.map((id) => parseEntityId("expense", id)),
-            )
-          : undefined,
-      ),
-    );
-  const rows =
-    options.limit == null ? await query : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "expense",
-    entityId: row.id,
-    embeddingText: buildExpenseEmbeddingText(row),
-  }));
+  return searchReadRows({
+    entity: "expense",
+    table: expense,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: expense.id,
+        name: expense.name,
+        lineKind: expense.lineKind,
+        costType: expense.costType,
+        trade: effectiveExpenseTradeSql(),
+        notes: expense.notes,
+        projectName: sql<string | null>`derived_names."projectNames"`,
+        vendorName: vendor.name,
+        orderId: purchase.orderId,
+      })
+      .from(expense)
+      .leftJoin(
+        sql`(${expenseDerivedReadSql("names", {
+          expenseIds: options.ids?.map((id) => parseEntityId("expense", id)),
+        })}) derived_names`,
+        sql`derived_names."expenseId" = ${expense.id}`,
+      )
+      .leftJoin(purchase, LIVE_EXPENSE_PURCHASE_ON)
+      .leftJoin(vendor, LIVE_PURCHASE_VENDOR_ON),
+    toEmbeddingText: buildExpenseEmbeddingText,
+  });
 }
 export const expenseSearch = {
   groupProductId: (candidateId) => sql`(

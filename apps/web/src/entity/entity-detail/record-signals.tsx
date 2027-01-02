@@ -1,9 +1,7 @@
 import type {
-  EntityReportOut,
-  ReportRecordRow,
+  ReportContextPart,
   ReportSlot,
 } from "@cubby/schemas/entity-report";
-import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   type QueryClient,
   useQuery,
@@ -11,11 +9,12 @@ import {
 } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { routedEntity } from "~/entity/components/report-ref-link";
 import { entityMetadata } from "~/entity/metadata";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { formatCount, formatCurrency, formatUnits } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { addSuggested, suggestedSpendText } from "~/lib/suggested-spend";
 import { ChartRows } from "~/ui/data-ink/chart-card";
 import { PeriodBars } from "~/ui/data-ink/spark-echarts";
@@ -45,33 +44,56 @@ function useGlanceReport(id: string, slots: ReportSlot[], enabled = true) {
   });
 }
 
-/** What a product.stock-summary report says: how many, and where. */
-function readProductStockSummary(blocks: EntityReportOut["blocks"]) {
-  let units: string | null = null;
-  let isService = true;
-  let places: ReportRecordRow[] = [];
-  let placeCount = 0;
-  for (const block of blocks) {
-    if (block.kind === "stats") {
-      isService = false;
-      const figure = block.figures[0];
-      units =
-        figure?.text ??
-        (figure?.value == null ? null : formatUnits(figure.value));
-    } else if (block.kind === "records") {
-      places = block.rows;
-      placeCount = block.totalCount ?? block.rows.length;
-    }
-  }
-  return { units, place: places[0], placeCount, isService };
-}
-
 /** "Created 0 · Edited 0" under a 0 says nothing the 0 did not. */
 const repeatsZero = (
   figure: string | null | undefined,
   context: string,
 ): boolean =>
   figure?.trim() === "0" && /0/u.test(context) && !/[1-9]/u.test(context);
+
+function contextPartKey(item: ReportContextPart): string {
+  if (item.kind === "ref") return `ref:${item.entity}:${item.id}`;
+  if (item.kind === "time")
+    return `time:${item.prefix ?? ""}:${JSON.stringify(item.time)}`;
+  return `text:${item.text}`;
+}
+
+function renderContextParts(parts: readonly ReportContextPart[]) {
+  const seen = new Map<string, number>();
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1.5">
+      {parts.map((item) => {
+        const base = contextPartKey(item);
+        const count = seen.get(base) ?? 0;
+        seen.set(base, count + 1);
+        const key = count === 0 ? base : `${base}#${count}`;
+        if (item.kind === "ref") {
+          const entity = routedEntity(item.entity);
+          return entity !== null ? (
+            <EntityRefLink
+              key={key}
+              entity={entity}
+              id={item.id}
+              name={item.label}
+              displayImage={item.imageUrl ? { url: item.imageUrl } : undefined}
+            />
+          ) : (
+            <span key={key}>{item.label}</span>
+          );
+        }
+        if (item.kind === "time") {
+          return (
+            <span key={key}>
+              {item.prefix ? `${item.prefix} ` : null}
+              <ReportTimeDisplay time={item.time} />
+            </span>
+          );
+        }
+        return <span key={key}>{item.text}</span>;
+      })}
+    </span>
+  );
+}
 
 export function ReportFigure({
   id,
@@ -91,68 +113,16 @@ export function ReportFigure({
     : query.data?.reports.find((entry) => entry.slot === slot)?.report;
   const isPending = shared ? shared.isPending : query.isPending;
   const isError = shared ? shared.isError : query.isError;
-  if (slot === "product.sellers" && report && part === "context") {
-    const block = report.blocks.find((item) => item.kind === "records");
-    const seller = block?.rows[0];
-    const order = report.blocks
-      .flatMap((item) => (item.kind === "records" ? item.rows : []))
-      .find((row) => row.entity === "purchase");
-    if (seller?.id)
-      return (
-        <span className="inline-flex flex-wrap items-center gap-x-1.5">
-          <EntityRefLink
-            entity="vendor"
-            id={seller.id}
-            name={seller.title}
-            displayImage={
-              seller.imageUrl ? { url: seller.imageUrl } : undefined
-            }
-          />
-          {order?.id ? (
-            <EntityRefLink
-              entity="purchase"
-              id={order.id}
-              name={order.title}
-              displayImage={
-                order.imageUrl ? { url: order.imageUrl } : undefined
-              }
-            />
-          ) : null}
-          {seller.time ? (
-            <span>
-              Last bought <ReportTimeDisplay time={seller.time} />
-            </span>
-          ) : null}
-        </span>
-      );
-  }
-  if (slot === "product.stock-summary" && report) {
-    const stock = readProductStockSummary(report.blocks);
-    const place = stock.place?.id ? (
-      <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
-        <EntityRefLink
-          entity="location"
-          id={stock.place.id}
-          name={stock.place.title}
-          displayImage={
-            stock.place.imageUrl ? { url: stock.place.imageUrl } : undefined
-          }
-        />
-        {stock.place.lines?.[0]?.text ? (
-          <span>in {stock.place.lines[0].text}</span>
-        ) : null}
-        {stock.placeCount > 1 ? `+${stock.placeCount - 1} more` : null}
-      </span>
-    ) : null;
-    if (part === "context") return place;
-    if (stock.isService) return "Service";
-    if (stock.units !== null) return stock.units;
-    return stock.placeCount > 0 ? countLabel(stock.placeCount, "place") : "0";
-  }
-  if (part === "context")
+  if (part === "context") {
+    if (report?.contextParts?.length) {
+      if (report.context && repeatsZero(report.figure, report.context))
+        return null;
+      return renderContextParts(report.contextParts);
+    }
     return report?.context && !repeatsZero(report.figure, report.context)
       ? report.context
       : null;
+  }
   if (isPending) return <Skeleton className="h-5 w-14" />;
   if (isError && !report) return "—";
   return (

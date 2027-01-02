@@ -1,5 +1,4 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -12,40 +11,27 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: cookbook.id,
-      name: cookbook.name,
-      author: cookbook.author,
-      subjects: cookbook.subjects,
-      sourceLabel: cookbook.sourceLabel,
-    })
-    .from(cookbook)
-    .where(
-      and(
-        notDeleted(cookbook),
-        options.ids?.length
-          ? inArray(
-              cookbook.id,
-              options.ids.map((id) => parseEntityId("cookbook", id)),
-            )
-          : undefined,
-      ),
-    )
-    .$dynamic();
-  const rows = await (options.limit === undefined
-    ? query
-    : query.limit(options.limit));
-  return rows.map((row) => ({
-    entityKind: "cookbook",
-    entityId: row.id,
-    embeddingText: buildCookbookEmbeddingText(row),
-  }));
+  return searchReadRows({
+    entity: "cookbook",
+    table: cookbook,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: cookbook.id,
+        name: cookbook.name,
+        author: cookbook.author,
+        subjects: cookbook.subjects,
+        sourceLabel: cookbook.sourceLabel,
+      })
+      .from(cookbook),
+    toEmbeddingText: buildCookbookEmbeddingText,
+  });
 }
 export const cookbookSearch = {
   document: ({ types, requested, bounded }) => sql`
