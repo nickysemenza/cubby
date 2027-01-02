@@ -7,6 +7,7 @@ import {
   type DataCheck,
   dataCheck,
   dataCheckAssessed,
+  dataCheckEssential,
   dataCheckKind,
   dataChecksByEntity,
   dataQualityExceptionEntities,
@@ -173,4 +174,63 @@ export function qualityCheckStateLabel(
   if (reason === "not_issued") return "Confirmed absent";
   if (reason === "not_applicable") return "Not applicable";
   return "Accepted exception";
+}
+
+export const QUALITY_TIER_GROUPS = [
+  {
+    tier: "essential",
+    weight: 3,
+    title: "Essential · 3× weight · halves score if open",
+  },
+  { tier: "core", weight: 2, title: "Core · 2× weight" },
+  { tier: "polish", weight: 1, title: "Polish · 1× weight" },
+] as const;
+
+type QualityTier = (typeof QUALITY_TIER_GROUPS)[number]["tier"];
+
+export function qualityCheckTierOf(check: {
+  tier?: string | null;
+  weight: number;
+  check?: string;
+}): QualityTier | null {
+  if (
+    check.tier === "essential" ||
+    check.tier === "core" ||
+    check.tier === "polish"
+  ) {
+    return check.tier;
+  }
+  if (check.weight === 3) return "essential";
+  if (check.weight === 2) return "core";
+  if (check.weight === 1) return "polish";
+  if (check.check) {
+    const parsed = dataCheck.safeParse(check.check);
+    if (parsed.success && dataCheckEssential[parsed.data]) return "essential";
+  }
+  return null;
+}
+
+export function isQualityScoreHalved(
+  breakdown: { scoreHalved?: boolean | null },
+  openEssentialCount: number,
+): boolean {
+  return breakdown.scoreHalved === true || openEssentialCount > 0;
+}
+
+export function isQualityScoreCapped(
+  breakdown: {
+    scoreCap?: number | null;
+    status: string;
+    score: number | null;
+  },
+  isHalved: boolean,
+  openDefectCount: number,
+): boolean {
+  return (
+    !isHalved &&
+    openDefectCount === 0 &&
+    (breakdown.scoreCap === 99 ||
+      (breakdown.status === "complete_with_exceptions" &&
+        breakdown.score === 99))
+  );
 }

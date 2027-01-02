@@ -2,10 +2,8 @@ import type {
   RecipeCreateInput,
   RecipeUpdateInput,
 } from "@cubby/schemas/entity-contracts/recipe";
+import { ingredientProvenance } from "@cubby/schemas/recipe-fields";
 import {
-  densityQualifier,
-  ingredientUsage,
-  itemsRelation,
   parseConfidenceSchema,
   recipeNotes,
   recipeServings,
@@ -90,17 +88,8 @@ const ingItemFields = {
   // Import provenance and v2 parser metadata. Carried through the form so
   // imports persist every v2 column and editing an existing recipe preserves
   // them instead of wiping them to null.
-  rawLine: z.string().nullish(),
-  modifier: z.string().nullish(),
-  parserVersion: z.string().nullish(),
-  optional: z.boolean().optional(),
-  usage: ingredientUsage.nullish(),
-  form: z.string().nullish(),
-  densityQualifier: densityQualifier.nullish(),
-  itemsRelation: itemsRelation.nullish(),
-  quantity: storedIngredientQuantitySchema.nullish(),
+  ...ingredientProvenance,
   parseQuality: parseQualityDraft.nullish(),
-  retainedFraction: z.number().gt(0).lte(1).nullish(),
   // The current ingredient's aliases, so the "re-parse" check can tell real drift
   // from a parse that just matches one of its aliases. Display-only, not submitted.
   aliases: z.array(z.string()).optional(),

@@ -3,7 +3,12 @@ import { imageOut } from "./entity-definitions/field-primitives";
 import { dataQuality } from "./data-quality-shape";
 import { locationValuation } from "./location-fields";
 import { recipeSource } from "./recipe-shared";
-import { merchantVendorInference } from "./financial-transaction-fields";
+import {
+  financialTransactionPurchaserBasis,
+  financialTransactionPurchaserCertainty,
+  merchantVendorInference,
+} from "./financial-transaction-fields";
+import { ledgerPartyShortcode } from "./identifier-fields";
 import { projectRollup } from "./project-output-fields";
 import { recipeTotals, rawRecipeTopLevelFields } from "./recipe-shared";
 import { listLabel } from "./entity-definitions/label-field";
@@ -201,6 +206,20 @@ export const nativeCoverage = {
       status: "generic",
       inputs: [{ path: "vendorInference", schema: merchantVendorInference }],
     },
+    "likely-purchaser": {
+      status: "generic",
+      inputs: [
+        { path: "likelyPurchaserId", schema: ledgerPartyShortcode.nullable() },
+        {
+          path: "likelyPurchaserCertainty",
+          schema: financialTransactionPurchaserCertainty.nullable(),
+        },
+        {
+          path: "likelyPurchaserBasis",
+          schema: financialTransactionPurchaserBasis,
+        },
+      ],
+    },
     "valuation-summary": {
       status: "generic",
       inputs: [{ path: "valuation", schema: locationValuation }],
@@ -327,6 +346,7 @@ export const nativeCoverage = {
       "shipment-order",
       "financial-account-identity",
       "financial-transaction-vendor-inference",
+      "likely-purchaser",
       "ledger-transfer-classification",
     ]),
     ...generic(SHARED_DETAIL_RENDERERS),
@@ -415,8 +435,6 @@ export const nativeCoverage = {
       // "map" layout is a graph drawing and stays web's.
       "recipe.workflow",
       "ingredient.nutrition-product",
-      // A `records` report: a drifted line carries a confirmed Re-parse command.
-      "ingredient.recipe-usages",
       // Contents plus the server-worded extraction report; import progress with Add and a
       // confirmed Reprocess as report commands.
       "cookbook.toc",
@@ -436,7 +454,6 @@ export const nativeCoverage = {
       "productCategory.spending-classification",
       // Read-only finance status: the same report view draws their `records` rows; a verb the
       // server offers there is classified under `sectionAction`.
-      "purchase.project-allocation",
       "purchase.financial-settlement",
       // A run's sections draw the server reports their `draws` name: progress, findings, prepared
       // orders with an approve command, targets, transcript, log, usage and changes. The same
@@ -486,10 +503,6 @@ export const nativeCoverage = {
     "artist.artist-activity": handoff(
       { section: "artist-activity", label: "Manage artist activity on web" },
       "Artist member hierarchy, sets seen, and linked merch are edited on web in Wave 1.",
-    ),
-    "place.place-outings": handoff(
-      { section: "place-outings", label: "View place outings on web" },
-      "Place ancestor breadcrumbs, sub-places, and rolled-up outings are viewed on web in Wave 1.",
     ),
     "outing.outing-sets-attendance": handoff(
       {

@@ -582,7 +582,6 @@ it("shows a Product's quality before opening details on a phone", async () => {
     facet: "identity",
     kind: "missing" as const,
     weight: 2,
-    scoreCap: 100,
     weightLabel: "Core",
     exceptionReasons: [],
   };
@@ -598,8 +597,8 @@ it("shows a Product's quality before opening details on a phone", async () => {
           ...assessment,
           weightedScore: 42,
           scoreCap: null,
-          expectedWeight: 7,
-          satisfiedWeight: 3,
+          totalWeight: 7,
+          earnedWeight: 3,
           summary: "Brand is missing. The product has no retaining evidence.",
           checks: [
             {

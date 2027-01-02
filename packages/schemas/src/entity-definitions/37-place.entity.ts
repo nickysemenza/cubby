@@ -200,12 +200,15 @@ export default defineEntity(
           filter: { descriptor: "parentPlaceId" },
         },
         {
-          kind: "custom",
+          kind: "relation",
           id: "place-outings",
           title: "Outings",
           weight: "answer",
-          draws: ["relation:outings", "view:place-outings", "field:ancestors"],
+          relation: "outings",
+          filter: { descriptor: "placeId" },
+          sort: { field: "startDate", direction: "desc" },
           whenEmpty: "create:outing",
+          empty: "No outings recorded at this place yet.",
         },
         {
           kind: "relation",
@@ -279,6 +282,10 @@ export default defineEntity(
       },
     },
     model: {
+      hierarchy: {
+        parentField: "parentPlaceId",
+        maxDepth: MAX_PLACE_TREE_DEPTH,
+      },
       fields: [
         identityNameField(),
         {

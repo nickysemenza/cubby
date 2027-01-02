@@ -72,8 +72,6 @@ const qualityBreakdownCheck = z
     weight: z.number(),
     /** Assessed check tier; null for defect gates and diagnostics. */
     tier: dataQualityCheckTier.nullable().optional(),
-    /** Always 100; kept for shipped native builds. */
-    scoreCap: z.number(),
     state: z.enum(["satisfied", "gap", "excepted"]),
     /** Display text for `state` (and `kind` when a gap): "Problem", "Missing data", … */
     stateLabel: z.string(),
@@ -113,9 +111,6 @@ export const qualityBreakdown = z.object({
   scoreHalved: z.boolean().optional(),
   weightedScore: z.number().nullable(),
   scoreCap: z.number().nullable(),
-  /** Counted and passed checks for shipped native clients. */
-  expectedWeight: z.number(),
-  satisfiedWeight: z.number(),
   /** What is missing, as display text; clients render it verbatim. */
   summary: z.string(),
   checks: z.array(qualityBreakdownCheck),

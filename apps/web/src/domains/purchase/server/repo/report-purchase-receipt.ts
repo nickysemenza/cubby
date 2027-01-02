@@ -24,7 +24,7 @@ import {
   type EffectiveDeliveryStatus,
 } from "@cubby/schemas/shipment-fields";
 import type { SpendingCategoryAllocation } from "@cubby/schemas/spending-classification";
-import { eq, and } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
 import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
@@ -39,6 +39,9 @@ import { createAppError } from "~/server/errors/app-error";
 import { listAll } from "~/server/generic/list/repo/list-all";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+type ReceiptTone = PurchaseReceiptOut["payment"]["tone"];
+type ReportFigure = Extract<ReportBlock, { kind: "stats" }>["figures"][number];
+
 const GAP_MISSING_FACTS: Record<string, string> = {
   product_brand: "brand",
   product_external_id: "identifier",
@@ -49,12 +52,42 @@ const GAP_MISSING_FACTS: Record<string, string> = {
   expense_quantity: "quantity",
 };
 
+const SETTLEMENT_STATUS_STYLE: Record<
+  FinancialReconciliationSummary["status"],
+  { statusLabel: string; tone: ReceiptTone }
+> = {
+  match: { statusLabel: "Settled", tone: "positive" },
+  partly_settled: { statusLabel: "Partly settled", tone: "warning" },
+  mismatch: { statusLabel: "Payment mismatch", tone: "destructive" },
+  pending: { statusLabel: "Payment unconfirmed", tone: "muted" },
+  unknown: { statusLabel: "Payment unconfirmed", tone: "muted" },
+};
+
+const RECONCILIATION_COPY = {
+  match: {
+    tone: "positive" as ReceiptTone,
+    dir: null,
+    summary: "The expenses add up to the stated total.",
+  },
+  refund_adjusted: {
+    tone: "muted" as ReceiptTone,
+    dir: ["under", "over"] as const,
+    summary: "Refunds explain the difference from the stated total.",
+  },
+  mismatch: {
+    tone: "warning" as ReceiptTone,
+    dir: ["short of", "over"] as const,
+    summary:
+      "The expenses don't match the stated total. Check the expenses, stated total, and any refunds.",
+  },
+};
+
 const LIST_FORMAT = new Intl.ListFormat("en", {
   style: "long",
   type: "conjunction",
 });
-
-type ReceiptTone = PurchaseReceiptOut["payment"]["tone"];
+const formatMoney2 = (amount: number) =>
+  formatCurrency(amount, 2, { fixedCents: true });
 
 interface PurchaseReceiptExpenseInput {
   id: string;
@@ -88,17 +121,11 @@ interface PurchaseReceiptSourceInput {
   financialReconciliation: FinancialReconciliationSummary | null;
   effectiveDeliveryStatus: EffectiveDeliveryStatus | null;
   hasShipments: boolean;
-  singleShopOrderDeliveryStatus: EffectiveDeliveryStatus | null;
   expenses: readonly PurchaseReceiptExpenseInput[];
 }
 
-function distinctStrings(values: readonly string[]): string[] {
-  const seen = new Set<string>();
-  return values.filter((value) => {
-    if (seen.has(value)) return false;
-    seen.add(value);
-    return true;
-  });
+function missingFactForCheck(check: string): string | null {
+  return GAP_MISSING_FACTS[check] ?? null;
 }
 
 function mapReceiptGaps(gaps: readonly DataQualityGap[]) {
@@ -107,7 +134,7 @@ function mapReceiptGaps(gaps: readonly DataQualityGap[]) {
     .map((gap) => ({
       check: gap.check,
       message: gap.message,
-      missingFact: GAP_MISSING_FACTS[gap.check] ?? null,
+      missingFact: missingFactForCheck(gap.check),
     }));
 }
 
@@ -115,159 +142,117 @@ export function formatReceiptGapSummary(
   gaps: ReadonlyArray<{ missingFact: string | null; message: string }>,
 ): string | null {
   if (gaps.length === 0) return null;
-  const facts = distinctStrings(
-    gaps
-      .map((gap) => gap.missingFact)
-      .filter((fact): fact is string => fact !== null),
-  );
-  const other = distinctStrings(
-    gaps.filter((gap) => gap.missingFact === null).map((gap) => gap.message),
-  ).length;
-  if (facts.length === 0) {
+  const facts = [
+    ...new Set(
+      gaps.map((g) => g.missingFact).filter((f): f is string => f !== null),
+    ),
+  ];
+  const other = new Set(
+    gaps.filter((g) => g.missingFact === null).map((g) => g.message),
+  ).size;
+  if (facts.length === 0)
     return other === 1 ? "1 record gap" : `${formatCount(other)} record gaps`;
-  }
   const missing = `Missing ${LIST_FORMAT.format(facts)}`;
   return other === 0 ? missing : `${missing} · +${formatCount(other)}`;
-}
-
-function formatLineQuantity(
-  expense: Pick<
-    PurchaseReceiptExpenseInput,
-    "productQuantity" | "productQuantityUnit" | "printedQuantity"
-  >,
-): string | null {
-  if (expense.productQuantity !== null) {
-    const qty = formatCount(expense.productQuantity);
-    return expense.productQuantityUnit
-      ? `${qty} ${expense.productQuantityUnit}`
-      : qty;
-  }
-  if (expense.printedQuantity !== null) {
-    return formatCount(expense.printedQuantity);
-  }
-  return null;
-}
-
-function formatCategoryLabel(params: {
-  name: string;
-  amount: number | null;
-  suggested: boolean;
-  incomplete: boolean;
-  showAmount: boolean;
-}): string {
-  const parts = [params.name];
-  if (params.showAmount) {
-    if (params.amount !== null) {
-      parts.push(
-        formatCurrency(params.amount, 2, { fixedCents: true }).replace(
-          "−$",
-          "−\u2060$",
-        ),
-      );
-    } else if (params.incomplete) {
-      parts.push("Unpriced share");
-    }
-  }
-  if (params.suggested) parts.push("Suggested");
-  if (params.incomplete) parts.push("Allocation incomplete");
-  return parts.join(" · ");
 }
 
 function buildReceiptCategories(
   expense: PurchaseReceiptExpenseInput,
 ): PurchaseReceiptLine["categories"] {
-  if (expense.spendingCategoryAllocations.length > 0) {
-    const count = expense.spendingCategoryAllocations.length;
-    return expense.spendingCategoryAllocations.map((allocation) => {
-      const name = allocation.spendingCategoryName ?? "Uncategorized";
-      const suggested = allocation.suggested === true;
-      const showAmount =
-        count > 1 ||
-        allocation.incomplete ||
-        (allocation.amount !== null && allocation.amount !== expense.cost);
-      return {
-        name,
-        suggested,
-        amount: allocation.amount,
-        incomplete: allocation.incomplete,
-        label: formatCategoryLabel({
-          name,
-          amount: allocation.amount,
-          suggested,
-          incomplete: allocation.incomplete,
-          showAmount,
-        }),
-      };
-    });
-  }
-  if (!expense.spendingCategoryName) return [];
-  return [
-    {
-      name: expense.spendingCategoryName,
-      suggested: expense.spendingCategorySuggested,
-      amount: null,
-      incomplete: false,
-      label: formatCategoryLabel({
-        name: expense.spendingCategoryName,
-        amount: null,
-        suggested: expense.spendingCategorySuggested,
-        incomplete: false,
-        showAmount: false,
-      }),
-    },
-  ];
+  const entries =
+    expense.spendingCategoryAllocations.length > 0
+      ? expense.spendingCategoryAllocations.map((a) => ({
+          name: a.spendingCategoryName ?? "Uncategorized",
+          suggested: a.suggested === true,
+          amount: a.amount,
+          incomplete: a.incomplete,
+          showAmount:
+            expense.spendingCategoryAllocations.length > 1 ||
+            a.incomplete ||
+            (a.amount !== null && a.amount !== expense.cost),
+        }))
+      : expense.spendingCategoryName
+        ? [
+            {
+              name: expense.spendingCategoryName,
+              suggested: expense.spendingCategorySuggested,
+              amount: null,
+              incomplete: false,
+              showAmount: false,
+            },
+          ]
+        : [];
+  return entries.map(({ name, suggested, amount, incomplete, showAmount }) => ({
+    name,
+    suggested,
+    amount,
+    incomplete,
+    label: [
+      name,
+      showAmount
+        ? amount !== null
+          ? formatMoney2(amount).replace("−$", "−\u2060$")
+          : incomplete
+            ? "Unpriced share"
+            : null
+        : null,
+      suggested ? "Suggested" : null,
+      incomplete ? "Allocation incomplete" : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  }));
 }
 
 function buildReceiptLine(
   expense: PurchaseReceiptExpenseInput,
   purchaseDate: string | null,
 ): PurchaseReceiptLine {
-  const adjustment = isPurchaseAdjustmentExpense({
-    lineKind: expense.lineKind as Parameters<
-      typeof isPurchaseAdjustmentExpense
-    >[0]["lineKind"],
-  });
-  const lineKindLabel =
-    expense.lineKind && expense.lineKind in EXPENSE_LINE_KIND_LABELS
-      ? EXPENSE_LINE_KIND_LABELS[
-          expense.lineKind as keyof typeof EXPENSE_LINE_KIND_LABELS
-        ]
-      : null;
   const expenseGaps = mapReceiptGaps(expense.expenseGaps);
   const productGaps = mapReceiptGaps(expense.productGaps);
-  const otherDayLabel =
-    expense.date && expense.date !== purchaseDate
-      ? formatCalendarDay(expense.date, "dateShort")
-      : null;
-  const product = expense.product
-    ? {
-        id: parseShortcodeFor("product", expense.product.id),
-        title: expense.product.name,
-        shortenedLabel:
-          expense.product.name.toLowerCase() === expense.name.toLowerCase()
-            ? "Product"
-            : expense.product.name,
-      }
-    : null;
+  const quantityLabel =
+    expense.productQuantity !== null
+      ? `${formatCount(expense.productQuantity)}${expense.productQuantityUnit ? ` ${expense.productQuantityUnit}` : ""}`
+      : expense.printedQuantity !== null
+        ? formatCount(expense.printedQuantity)
+        : null;
   return {
     id: parseShortcodeFor("expense", expense.id),
     title: expense.name,
-    isAdjustment: adjustment,
+    isAdjustment: isPurchaseAdjustmentExpense({
+      lineKind: expense.lineKind as Parameters<
+        typeof isPurchaseAdjustmentExpense
+      >[0]["lineKind"],
+    }),
     lineKind: expense.lineKind,
-    lineKindLabel,
-    cost: expense.cost,
-    formattedCost:
-      expense.cost !== null
-        ? formatCurrency(expense.cost, 2, { fixedCents: true })
+    lineKindLabel:
+      expense.lineKind && expense.lineKind in EXPENSE_LINE_KIND_LABELS
+        ? EXPENSE_LINE_KIND_LABELS[
+            expense.lineKind as keyof typeof EXPENSE_LINE_KIND_LABELS
+          ]
         : null,
-    quantityLabel: formatLineQuantity(expense),
+    cost: expense.cost,
+    formattedCost: expense.cost !== null ? formatMoney2(expense.cost) : null,
+    quantityLabel,
     date: expense.date,
-    otherDayLabel,
+    otherDayLabel:
+      expense.date && expense.date !== purchaseDate
+        ? formatCalendarDay(expense.date, "dateShort")
+        : null,
     planned: expense.future,
     plannedNote: expense.future
       ? "Planned · Excluded from expense total"
       : null,
-    product,
+    product: expense.product
+      ? {
+          id: parseShortcodeFor("product", expense.product.id),
+          title: expense.product.name,
+          shortenedLabel:
+            expense.product.name.toLowerCase() === expense.name.toLowerCase()
+              ? "Product"
+              : expense.product.name,
+        }
+      : null,
     project: expense.project
       ? { id: expense.project.id, title: expense.project.name }
       : null,
@@ -278,94 +263,33 @@ function buildReceiptLine(
   };
 }
 
-function resolveUnpricedLineNote(
-  input: PurchaseReceiptSourceInput,
-): string | null {
+function resolvePricingSummary(input: PurchaseReceiptSourceInput) {
   const hasIncurred =
     input.incurredExpenseCount !== null &&
     input.unpricedIncurredExpenseCount !== null;
   if (hasIncurred && input.incurredExpenseCount === 0) {
-    return "No incurred expenses";
+    return {
+      expenseTotalLabel: null,
+      unpricedLineNote: "No incurred expenses",
+    };
   }
+  const total = hasIncurred ? input.incurredExpenseCount! : input.expenseCount;
   const unpriced = hasIncurred
     ? input.unpricedIncurredExpenseCount!
     : input.unpricedExpenseCount;
-  if (unpriced <= 0) return null;
-  return unpriced === 1
-    ? "1 expense line unpriced"
-    : `${formatCount(unpriced)} expense lines unpriced`;
-}
-
-function resolveExpenseTotalLabel(
-  input: PurchaseReceiptSourceInput,
-): string | null {
-  const hasIncurred =
-    input.incurredExpenseCount !== null &&
-    input.unpricedIncurredExpenseCount !== null;
-  if (hasIncurred) {
-    if (
-      input.incurredExpenseCount === 0 ||
-      input.unpricedIncurredExpenseCount === input.incurredExpenseCount
-    ) {
-      return null;
-    }
-    return input.unpricedIncurredExpenseCount! > 0
-      ? "Priced lines subtotal"
-      : "Expense lines";
-  }
-  if (input.unpricedExpenseCount <= 0) return "Expense lines";
-  return input.expenseCount === input.unpricedExpenseCount
-    ? null
-    : "Priced lines subtotal";
-}
-
-function resolveReconciliationVariance(
-  reconciliation: PurchaseReconciliation,
-  statedTotal: number | null,
-  varianceAmount: number | null,
-): {
-  varianceLabel: string | null;
-  varianceTone: ReceiptTone;
-  reconciliationSummary: string;
-} {
-  if (reconciliation === "match") {
-    return {
-      varianceLabel: null,
-      varianceTone: "positive",
-      reconciliationSummary: "The expenses add up to the stated total.",
-    };
-  }
-  const hasNonZeroVariance = varianceAmount !== null && varianceAmount !== 0;
-  const formattedAbs = hasNonZeroVariance
-    ? formatCurrency(Math.abs(varianceAmount), 2, { fixedCents: true })
-    : null;
-  if (reconciliation === "refund_adjusted") {
-    return {
-      varianceLabel: formattedAbs
-        ? `${formattedAbs} ${varianceAmount! < 0 ? "under" : "over"} stated total`
-        : null,
-      varianceTone: "muted",
-      reconciliationSummary:
-        "Refunds explain the difference from the stated total.",
-    };
-  }
-  if (reconciliation === "mismatch") {
-    return {
-      varianceLabel: formattedAbs
-        ? `${formattedAbs} ${varianceAmount! < 0 ? "short of" : "over"} stated total`
-        : null,
-      varianceTone: "warning",
-      reconciliationSummary:
-        "The expenses don't match the stated total. Check the expenses, stated total, and any refunds.",
-    };
-  }
   return {
-    varianceLabel: null,
-    varianceTone: "neutral",
-    reconciliationSummary:
-      statedTotal !== null
-        ? "No expenses to compare with the stated total yet."
-        : "No stated total yet.",
+    expenseTotalLabel:
+      unpriced <= 0
+        ? "Expense lines"
+        : unpriced === total
+          ? null
+          : "Priced lines subtotal",
+    unpricedLineNote:
+      unpriced <= 0
+        ? null
+        : unpriced === 1
+          ? "1 expense line unpriced"
+          : `${formatCount(unpriced)} expense lines unpriced`,
   };
 }
 
@@ -376,26 +300,32 @@ function buildTotalsSection(
     input.statedTotal !== null && input.expenseTotal !== null
       ? Math.round((input.expenseTotal - input.statedTotal) * 100) / 100
       : null;
-  const variance = resolveReconciliationVariance(
-    input.reconciliation,
-    input.statedTotal,
-    varianceAmount,
-  );
+  const copy =
+    input.reconciliation in RECONCILIATION_COPY
+      ? RECONCILIATION_COPY[
+          input.reconciliation as keyof typeof RECONCILIATION_COPY
+        ]
+      : null;
+  const varianceLabel =
+    copy?.dir && varianceAmount !== null && varianceAmount !== 0
+      ? `${formatMoney2(Math.abs(varianceAmount))} ${varianceAmount < 0 ? copy.dir[0] : copy.dir[1]} stated total`
+      : null;
   return {
     statedTotal: input.statedTotal,
     formattedStatedTotal:
-      input.statedTotal !== null
-        ? formatCurrency(input.statedTotal, 2, { fixedCents: true })
-        : null,
+      input.statedTotal !== null ? formatMoney2(input.statedTotal) : null,
     expenseTotal: input.expenseTotal,
     formattedExpenseTotal:
-      input.expenseTotal !== null
-        ? formatCurrency(input.expenseTotal, 2, { fixedCents: true })
-        : null,
-    expenseTotalLabel: resolveExpenseTotalLabel(input),
-    unpricedLineNote: resolveUnpricedLineNote(input),
+      input.expenseTotal !== null ? formatMoney2(input.expenseTotal) : null,
+    ...resolvePricingSummary(input),
     varianceAmount,
-    ...variance,
+    varianceLabel,
+    varianceTone: copy?.tone ?? "neutral",
+    reconciliationSummary:
+      copy?.summary ??
+      (input.statedTotal !== null
+        ? "No expenses to compare with the stated total yet."
+        : "No stated total yet."),
     reconciliationStatus: input.reconciliation,
   };
 }
@@ -417,121 +347,58 @@ function buildPaymentSection(
     !noPayment && settlement.postedTransactionCount > 0
       ? settlement.postedTotal - (settlement.unverifiedPostedTotal ?? 0)
       : null;
-
-  let statusLabel: string | null = null;
-  let tone: ReceiptTone = "neutral";
-  if (noPayment) {
-    statusLabel = NO_PAYMENT_FOUND;
-    tone = "muted";
-  } else if (
+  const awaitingBank =
     settlement.outstandingTransactionCount > 0 &&
-    settlement.postedTransactionCount === 0
-  ) {
-    statusLabel = "Awaiting bank posting";
-    tone = "muted";
-  } else {
-    switch (settlement.status) {
-      case "pending":
-        statusLabel =
-          settlement.outstandingTransactionCount > 0
-            ? "Awaiting bank posting"
-            : "Payment unconfirmed";
-        tone = "muted";
-        break;
-      case "partly_settled":
-        statusLabel = "Partly settled";
-        tone = "warning";
-        break;
-      case "match":
-        statusLabel = "Settled";
-        tone = "positive";
-        break;
-      case "mismatch":
-        statusLabel = "Payment mismatch";
-        tone = "destructive";
-        break;
-      case "unknown":
-        statusLabel = "Payment unconfirmed";
-        tone = "muted";
-        break;
-    }
-  }
+    (settlement.postedTransactionCount === 0 ||
+      settlement.status === "pending");
+  const { statusLabel, tone } = noPayment
+    ? { statusLabel: NO_PAYMENT_FOUND, tone: "muted" as const }
+    : awaitingBank
+      ? { statusLabel: "Awaiting bank posting", tone: "muted" as const }
+      : SETTLEMENT_STATUS_STYLE[settlement.status];
   return {
     statusLabel,
     tone,
     hasNoPaymentFound: noPayment,
     matchedBankPayments: matched,
     formattedMatchedBankPayments:
-      matched !== null
-        ? formatCurrency(matched, 2, { fixedCents: true })
-        : null,
+      matched !== null ? formatMoney2(matched) : null,
   };
 }
 
-function deliveryOptionFor(status: EffectiveDeliveryStatus) {
-  return EFFECTIVE_DELIVERY_STATUS_OPTIONS.find(
-    (option) => option.value === status,
-  );
-}
-
 function buildShippingSection(
-  input: PurchaseReceiptSourceInput,
+  input: Pick<
+    PurchaseReceiptSourceInput,
+    "effectiveDeliveryStatus" | "hasShipments"
+  >,
 ): PurchaseReceiptOut["shipping"] {
-  if (input.effectiveDeliveryStatus) {
-    const option = deliveryOptionFor(input.effectiveDeliveryStatus);
-    const label =
-      input.effectiveDeliveryStatus === "pending"
-        ? "Shipment pending"
-        : (option?.label ?? input.effectiveDeliveryStatus);
-    const tone: ReceiptTone =
-      input.effectiveDeliveryStatus === "delivered"
+  const status = input.effectiveDeliveryStatus;
+  if (!status) {
+    return input.hasShipments
+      ? { statusLabel: null, tone: "neutral" }
+      : { statusLabel: "No shipment linked", tone: "muted" };
+  }
+  const option = EFFECTIVE_DELIVERY_STATUS_OPTIONS.find(
+    (o) => o.value === status,
+  );
+  return {
+    statusLabel:
+      status === "pending" ? "Shipment pending" : (option?.label ?? status),
+    tone:
+      status === "delivered"
         ? "positive"
-        : input.effectiveDeliveryStatus === "exception"
+        : status === "exception"
           ? "destructive"
-          : "neutral";
-    return { statusLabel: label, tone };
-  }
-  if (!input.hasShipments) {
-    if (input.singleShopOrderDeliveryStatus) {
-      const option = deliveryOptionFor(input.singleShopOrderDeliveryStatus);
-      return {
-        statusLabel: option?.label ?? input.singleShopOrderDeliveryStatus,
-        tone:
-          input.singleShopOrderDeliveryStatus === "delivered"
-            ? "positive"
-            : "neutral",
-      };
-    }
-    return { statusLabel: "No shipment linked", tone: "muted" };
-  }
-  return { statusLabel: null, tone: "neutral" };
+          : "neutral",
+  };
 }
 
 function receiptLineRow(line: PurchaseReceiptLine): ReportRecordRow {
-  const detailLines: NonNullable<ReportRecordRow["lines"]> = [];
-  const metaParts = [
+  const meta = [
     line.lineKindLabel && line.isAdjustment ? line.lineKindLabel : null,
     line.quantityLabel,
     line.otherDayLabel,
   ].filter(Boolean);
-  if (metaParts.length > 0) {
-    detailLines.push({ text: metaParts.join(" · "), tone: "muted" });
-  }
-  if (line.plannedNote) {
-    detailLines.push({ text: line.plannedNote, tone: "muted" });
-  }
-  for (const category of line.categories) {
-    detailLines.push({ text: category.label, tone: "muted" });
-  }
-  if (line.product) {
-    detailLines.push({
-      text: line.product.shortenedLabel,
-      ref: { entity: "product", id: line.product.id },
-    });
-  }
-  if (line.gapSummary) {
-    detailLines.push({ text: line.gapSummary, tone: "warning" });
-  }
   return {
     entity: "expense",
     id: line.id,
@@ -543,26 +410,63 @@ function receiptLineRow(line: PurchaseReceiptLine): ReportRecordRow {
         ? [{ label: "Needs details", tone: "warning" as const }]
         : []),
     ],
-    lines: detailLines,
+    lines: [
+      ...(meta.length > 0
+        ? [{ text: meta.join(" · "), tone: "muted" as const }]
+        : []),
+      ...(line.plannedNote
+        ? [{ text: line.plannedNote, tone: "muted" as const }]
+        : []),
+      ...line.categories.map((c) => ({
+        text: c.label,
+        tone: "muted" as const,
+      })),
+      ...(line.product
+        ? [
+            {
+              text: line.product.shortenedLabel,
+              ref: { entity: "product" as const, id: line.product.id },
+            },
+          ]
+        : []),
+      ...(line.gapSummary
+        ? [{ text: line.gapSummary, tone: "warning" as const }]
+        : []),
+    ],
   };
 }
 
 function buildReceiptBlocks(
-  items: readonly PurchaseReceiptLine[],
-  adjustments: readonly PurchaseReceiptLine[],
-  totals: PurchaseReceiptOut["totals"],
-  payment: PurchaseReceiptOut["payment"],
-  shipping: PurchaseReceiptOut["shipping"],
+  receipt: Pick<
+    PurchaseReceiptOut,
+    "items" | "adjustments" | "totals" | "payment" | "shipping"
+  >,
 ): ReportBlock[] {
-  const figures: Extract<ReportBlock, { kind: "stats" }>["figures"] = [];
-  if (totals.statedTotal !== null) {
+  const { items, adjustments, totals, payment, shipping } = receipt;
+  const figures: ReportFigure[] = [];
+  const pushText = (
+    id: string,
+    label: string,
+    text: string | null,
+    tone: ReceiptTone,
+  ) => {
+    if (text)
+      figures.push({
+        id,
+        label,
+        value: null,
+        format: "text",
+        text,
+        ...(tone !== "neutral" ? { tone } : {}),
+      });
+  };
+  if (totals.statedTotal !== null)
     figures.push({
       id: "statedTotal",
       label: "Stated total",
       value: totals.statedTotal,
       format: "money",
     });
-  }
   if (totals.expenseTotalLabel && totals.expenseTotal !== null) {
     figures.push({
       id: "expenseTotal",
@@ -571,16 +475,7 @@ function buildReceiptBlocks(
       format: "money",
     });
   }
-  if (payment.statusLabel) {
-    figures.push({
-      id: "paymentStatus",
-      label: "Payment",
-      value: null,
-      format: "text",
-      text: payment.statusLabel,
-      ...(payment.tone !== "neutral" ? { tone: payment.tone } : {}),
-    });
-  }
+  pushText("paymentStatus", "Payment", payment.statusLabel, payment.tone);
   if (payment.matchedBankPayments !== null) {
     figures.push({
       id: "matchedBankPayments",
@@ -589,24 +484,13 @@ function buildReceiptBlocks(
       format: "money",
     });
   }
-  if (shipping.statusLabel) {
-    figures.push({
-      id: "shippingStatus",
-      label: "Delivery",
-      value: null,
-      format: "text",
-      text: shipping.statusLabel,
-      ...(shipping.tone !== "neutral" ? { tone: shipping.tone } : {}),
-    });
-  }
+  pushText("shippingStatus", "Delivery", shipping.statusLabel, shipping.tone);
 
   const blocks: ReportBlock[] = [];
-  if (figures.length > 0) {
+  if (figures.length > 0)
     blocks.push({ kind: "stats", title: "Receipt summary", figures });
-  }
-  if (totals.unpricedLineNote) {
+  if (totals.unpricedLineNote)
     blocks.push({ kind: "note", tone: "muted", text: totals.unpricedLineNote });
-  }
   if (
     totals.reconciliationStatus === "mismatch" ||
     totals.reconciliationStatus === "refund_adjusted"
@@ -643,26 +527,24 @@ function buildReceiptBlocks(
 export function buildPurchaseReceiptPresentation(
   input: PurchaseReceiptSourceInput,
 ): PurchaseReceiptOut {
-  const lines = input.expenses.map((expense) =>
-    buildReceiptLine(expense, input.purchaseDate),
+  const lines = input.expenses.map((e) =>
+    buildReceiptLine(e, input.purchaseDate),
   );
-  const items = lines.filter((line) => !line.isAdjustment);
-  const adjustments = lines.filter((line) => line.isAdjustment);
-  const totals = buildTotalsSection(input);
-  const payment = buildPaymentSection(input.financialReconciliation);
-  const shipping = buildShippingSection(input);
+  const section = {
+    items: lines.filter((l) => !l.isAdjustment),
+    adjustments: lines.filter((l) => l.isAdjustment),
+    totals: buildTotalsSection(input),
+    payment: buildPaymentSection(input.financialReconciliation),
+    shipping: buildShippingSection(input),
+  };
   return {
     purchaseId: input.purchaseId,
-    items,
-    adjustments,
-    totals,
-    payment,
-    shipping,
-    blocks: buildReceiptBlocks(items, adjustments, totals, payment, shipping),
+    ...section,
+    blocks: buildReceiptBlocks(section),
   };
 }
 
-const receiptPurchaseFields = rawPurchaseOut.pick({
+const RECEIPT_PURCHASE_PICK = {
   date: true,
   statedTotal: true,
   expenseTotal: true,
@@ -674,7 +556,51 @@ const receiptPurchaseFields = rawPurchaseOut.pick({
   financialReconciliation: true,
   effectiveDeliveryStatus: true,
   dataQuality: true,
-});
+} as const;
+const receiptPurchaseFields = rawPurchaseOut.pick(RECEIPT_PURCHASE_PICK);
+const RECEIPT_PURCHASE_KEYS = Object.keys(RECEIPT_PURCHASE_PICK) as Array<
+  keyof typeof RECEIPT_PURCHASE_PICK
+>;
+
+function toReceiptExpenseInput(
+  rawExpense: unknown,
+  purchaseRelatedGaps: readonly DataQualityGap[],
+): PurchaseReceiptExpenseInput {
+  const e = expenseRawOut.parse(rawExpense);
+  const productId = e.productId ?? null;
+  return {
+    id: e.id,
+    name: e.name,
+    cost: e.cost ?? null,
+    lineKind: e.lineKind ?? null,
+    date: e.date ?? null,
+    future: Boolean(e.future),
+    printedQuantity: e.printedQuantity ?? null,
+    productQuantity: e.productQuantity ?? null,
+    productQuantityUnit: e.productQuantityUnit ?? null,
+    product:
+      e.productId && e.productName
+        ? { id: e.productId, name: e.productName }
+        : null,
+    project:
+      e.projectId && e.projectName
+        ? { id: e.projectId, name: e.projectName }
+        : null,
+    spendingCategoryName: e.spendingCategoryName ?? null,
+    spendingCategorySuggested:
+      e.spendingCategoryAllocations?.length === 1 &&
+      e.spendingCategoryAllocations[0]?.suggested === true,
+    spendingCategoryAllocations: e.spendingCategoryAllocations ?? [],
+    expenseGaps: (e.dataQuality?.gaps ?? []).filter(
+      (gap) => gap.targetType === "expense",
+    ),
+    productGaps: productId
+      ? [...(e.dataQuality?.relatedGaps ?? []), ...purchaseRelatedGaps].filter(
+          (g) => g.targetType === "product" && g.targetId === productId,
+        )
+      : [],
+  };
+}
 
 /** Loads a purchase and its expenses from Postgres and returns the receipt presentation. */
 export async function readPurchaseReceipt(
@@ -683,23 +609,7 @@ export async function readPurchaseReceipt(
 ): Promise<PurchaseReceiptOut> {
   const purchaseUuid = await resolveOrThrow(db, "purchase", purchaseCode);
   const [purchasePage, expensesPage, shipmentRows] = await Promise.all([
-    purchaseScaffold.getByIds(
-      db,
-      [purchaseUuid],
-      [
-        "date",
-        "statedTotal",
-        "expenseTotal",
-        "expenseCount",
-        "unpricedExpenseCount",
-        "incurredExpenseCount",
-        "unpricedIncurredExpenseCount",
-        "reconciliation",
-        "financialReconciliation",
-        "effectiveDeliveryStatus",
-        "dataQuality",
-      ],
-    ),
+    purchaseScaffold.getByIds(db, [purchaseUuid], RECEIPT_PURCHASE_KEYS),
     listAll((pagination) =>
       expenseScaffold.read(db, {
         filters: { purchaseId: purchaseCode },
@@ -719,56 +629,15 @@ export async function readPurchaseReceipt(
       .limit(1),
   ]);
   const rawPurchase = purchasePage.data[0];
-  if (!rawPurchase) {
+  if (!rawPurchase)
     throw createAppError(
       "PURCHASE_NOT_FOUND",
       `Purchase not found: ${purchaseCode}`,
     );
-  }
   const purchase = receiptPurchaseFields.parse(rawPurchase);
-  const purchaseRelatedGaps = purchase.dataQuality?.relatedGaps ?? [];
-  const expenses: PurchaseReceiptExpenseInput[] = expensesPage.data.map(
-    (rawExpense) => {
-      const expense = expenseRawOut.parse(rawExpense);
-      const productId = expense.productId ?? null;
-      const expenseOwnGaps = (expense.dataQuality?.gaps ?? []).filter(
-        (gap) => gap.targetType === "expense",
-      );
-      const productGaps = productId
-        ? [
-            ...(expense.dataQuality?.relatedGaps ?? []),
-            ...purchaseRelatedGaps,
-          ].filter(
-            (gap) => gap.targetType === "product" && gap.targetId === productId,
-          )
-        : [];
-      return {
-        id: expense.id,
-        name: expense.name,
-        cost: expense.cost ?? null,
-        lineKind: expense.lineKind ?? null,
-        date: expense.date ?? null,
-        future: Boolean(expense.future),
-        printedQuantity: expense.printedQuantity ?? null,
-        productQuantity: expense.productQuantity ?? null,
-        productQuantityUnit: expense.productQuantityUnit ?? null,
-        product:
-          expense.productId && expense.productName
-            ? { id: expense.productId, name: expense.productName }
-            : null,
-        project:
-          expense.projectId && expense.projectName
-            ? { id: expense.projectId, name: expense.projectName }
-            : null,
-        spendingCategoryName: expense.spendingCategoryName ?? null,
-        spendingCategorySuggested:
-          expense.spendingCategoryAllocations?.length === 1 &&
-          expense.spendingCategoryAllocations[0]?.suggested === true,
-        spendingCategoryAllocations: expense.spendingCategoryAllocations ?? [],
-        expenseGaps: expenseOwnGaps,
-        productGaps,
-      };
-    },
+  const relatedGaps = purchase.dataQuality?.relatedGaps ?? [];
+  const expenses = expensesPage.data.map((raw) =>
+    toReceiptExpenseInput(raw, relatedGaps),
   );
   return buildPurchaseReceiptPresentation({
     purchaseId: purchaseCode,
@@ -783,7 +652,6 @@ export async function readPurchaseReceipt(
     financialReconciliation: purchase.financialReconciliation ?? null,
     effectiveDeliveryStatus: purchase.effectiveDeliveryStatus ?? null,
     hasShipments: shipmentRows.length > 0,
-    singleShopOrderDeliveryStatus: null,
     expenses,
   });
 }

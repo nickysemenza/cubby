@@ -6,6 +6,7 @@ import {
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { useQueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
 import { Fragment } from "react";
 
 import { entities } from "~/entity/entities";
@@ -14,7 +15,7 @@ import {
   listFieldPresentation,
   listGroupingMenuKey,
 } from "~/entity/metadata";
-import { DisplayLayout, DisplayRow } from "~/entity/table/display-menu";
+import { DisplayLayout } from "~/entity/table/display-menu";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import {
   ATTRIBUTE_SECTION_THRESHOLD,
@@ -177,7 +178,7 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
  * where a choice nests. A choice that cannot group stays listed, disabled,
  * with its reason. Absent when the entity declares no grouping.
  */
-function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
+export function ListGroupButton({ entity }: { entity: BrowserRoutedEntity }) {
   const queryClient = useQueryClient();
   const { search, navigate } = useListSearch();
   const { density } = useEntityListCardDensity();
@@ -289,148 +290,148 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
     );
   };
   return (
-    <DisplayRow label="Group">
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-(--input-height) max-w-48 text-sm"
-              aria-label={summary ? `Grouped by ${summary}` : "Group by"}
-            />
-          }
-        >
-          <RowsIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{summary || "None"}</span>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="end"
-          className="max-h-96 min-w-56 overflow-y-auto"
-        >
-          <DropdownMenuGroup aria-label="Group by">
-            <DropdownMenuLabel>Group by · up to 3 fields</DropdownMenuLabel>
-            <DropdownMenuItem
-              aria-label="Group by None"
-              onClick={() => apply([])}
-            >
-              None
-              {dimensions.length === 0 && (
-                <CheckIcon className="ml-auto size-3.5" />
-              )}
-            </DropdownMenuItem>
-            {sections === null && listedChoices.map(renderChoice)}
-          </DropdownMenuGroup>
-          {sections?.map((section) => (
-            <Fragment key={section.key}>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup aria-label={section.label}>
-                <DropdownMenuLabel>{section.label}</DropdownMenuLabel>
-                {section.items.map(renderChoice)}
-              </DropdownMenuGroup>
-            </Fragment>
-          ))}
-          {dimensions.length > 0 && <DropdownMenuSeparator />}
-          {dimensions.map((dimension, index) => {
-            const choice = choices.find(({ key }) => key === dimension.key);
-            if (!choice) return null;
-            return (
-              <DropdownMenuSubmenu key={dimension.key}>
-                <DropdownMenuSubmenuTrigger>
-                  <AttributeIcon name={choice.icon} />
-                  {index + 1}. {choice.label}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(
+              "h-(--input-height) max-w-48 shrink-0 text-sm",
+              dimensions.length > 0 &&
+                "border-primary/40 bg-link-surface text-link",
+            )}
+            aria-label={summary ? `Grouped by ${summary}` : "Group by"}
+          />
+        }
+      >
+        <RowsIcon className="size-3.5 shrink-0" />
+        <span className="truncate">{summary || "Group"}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="max-h-96 min-w-56 overflow-y-auto"
+      >
+        <DropdownMenuGroup aria-label="Group by">
+          <DropdownMenuLabel>Group by · up to 3 fields</DropdownMenuLabel>
+          <DropdownMenuItem
+            aria-label="Group by None"
+            onClick={() => apply([])}
+          >
+            None
+            {dimensions.length === 0 && (
+              <CheckIcon className="ml-auto size-3.5" />
+            )}
+          </DropdownMenuItem>
+          {sections === null && listedChoices.map(renderChoice)}
+        </DropdownMenuGroup>
+        {sections?.map((section) => (
+          <Fragment key={section.key}>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup aria-label={section.label}>
+              <DropdownMenuLabel>{section.label}</DropdownMenuLabel>
+              {section.items.map(renderChoice)}
+            </DropdownMenuGroup>
+          </Fragment>
+        ))}
+        {dimensions.length > 0 && <DropdownMenuSeparator />}
+        {dimensions.map((dimension, index) => {
+          const choice = choices.find(({ key }) => key === dimension.key);
+          if (!choice) return null;
+          return (
+            <DropdownMenuSubmenu key={dimension.key}>
+              <DropdownMenuSubmenuTrigger>
+                <AttributeIcon name={choice.icon} />
+                {index + 1}. {choice.label}
+                {choice.levels > 0 && (
+                  <span className="ml-auto text-xs text-muted-foreground">
+                    {dimension.level
+                      ? groupLevelLabel(dimension.level)
+                      : "Exact"}
+                  </span>
+                )}
+              </DropdownMenuSubmenuTrigger>
+              <DropdownMenuSubmenuContent>
+                <DropdownMenuGroup>
+                  <DropdownMenuItem
+                    disabled={index === 0}
+                    onClick={() => move(index, -1)}
+                  >
+                    Move up
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={index === dimensions.length - 1}
+                    onClick={() => move(index, 1)}
+                  >
+                    Move down
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      apply(
+                        dimensions.filter((_, position) => position !== index),
+                      )
+                    }
+                  >
+                    Remove grouping
+                  </DropdownMenuItem>
                   {choice.levels > 0 && (
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {dimension.level
-                        ? groupLevelLabel(dimension.level)
-                        : "Exact"}
-                    </span>
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>Grouping level</DropdownMenuLabel>
+                      <DropdownMenuItem
+                        aria-label={`Group ${choice.label} at exact value`}
+                        onClick={() => update(index, { key: dimension.key })}
+                      >
+                        Exact {choice.label.toLowerCase()}
+                        {dimension.level === undefined && (
+                          <CheckIcon className="ml-auto size-3.5" />
+                        )}
+                      </DropdownMenuItem>
+                    </>
                   )}
-                </DropdownMenuSubmenuTrigger>
-                <DropdownMenuSubmenuContent>
-                  <DropdownMenuGroup>
+                  {Array.from({ length: choice.levels }, (_, level) => (
                     <DropdownMenuItem
-                      disabled={index === 0}
-                      onClick={() => move(index, -1)}
-                    >
-                      Move up
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={index === dimensions.length - 1}
-                      onClick={() => move(index, 1)}
-                    >
-                      Move down
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
+                      key={level}
+                      aria-label={`Group ${choice.label} at ${groupLevelLabel(level + 1)}`}
                       onClick={() =>
-                        apply(
-                          dimensions.filter(
-                            (_, position) => position !== index,
-                          ),
-                        )
+                        update(index, {
+                          key: dimension.key,
+                          level: level + 1,
+                        })
                       }
                     >
-                      Remove grouping
+                      {groupLevelLabel(level + 1)}
+                      {dimension.level === level + 1 && (
+                        <CheckIcon className="ml-auto size-3.5" />
+                      )}
                     </DropdownMenuItem>
-                    {choice.levels > 0 && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuLabel>Grouping level</DropdownMenuLabel>
-                        <DropdownMenuItem
-                          aria-label={`Group ${choice.label} at exact value`}
-                          onClick={() => update(index, { key: dimension.key })}
-                        >
-                          Exact {choice.label.toLowerCase()}
-                          {dimension.level === undefined && (
-                            <CheckIcon className="ml-auto size-3.5" />
-                          )}
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                    {Array.from({ length: choice.levels }, (_, level) => (
-                      <DropdownMenuItem
-                        key={level}
-                        aria-label={`Group ${choice.label} at ${groupLevelLabel(level + 1)}`}
-                        onClick={() =>
-                          update(index, {
-                            key: dimension.key,
-                            level: level + 1,
-                          })
-                        }
-                      >
-                        {groupLevelLabel(level + 1)}
-                        {dimension.level === level + 1 && (
-                          <CheckIcon className="ml-auto size-3.5" />
-                        )}
-                      </DropdownMenuItem>
-                    ))}
-                    {choice.buckets.length > 0 && <DropdownMenuSeparator />}
-                    {choice.buckets.map((bucket) => (
-                      <DropdownMenuItem
-                        key={bucket}
-                        onClick={() =>
-                          update(index, { key: dimension.key, bucket })
-                        }
-                      >
-                        By {bucket}
-                        {dimension.bucket === bucket && (
-                          <CheckIcon className="ml-auto size-3.5" />
-                        )}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                </DropdownMenuSubmenuContent>
-              </DropdownMenuSubmenu>
-            );
-          })}
-          {membershipGuidance && (
-            <p className="max-w-72 px-2 py-1 text-xs text-muted-foreground">
-              {membershipGuidance}
-            </p>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </DisplayRow>
+                  ))}
+                  {choice.buckets.length > 0 && <DropdownMenuSeparator />}
+                  {choice.buckets.map((bucket) => (
+                    <DropdownMenuItem
+                      key={bucket}
+                      onClick={() =>
+                        update(index, { key: dimension.key, bucket })
+                      }
+                    >
+                      By {bucket}
+                      {dimension.bucket === bucket && (
+                        <CheckIcon className="ml-auto size-3.5" />
+                      )}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuSubmenuContent>
+            </DropdownMenuSubmenu>
+          );
+        })}
+        {membershipGuidance && (
+          <p className="max-w-72 px-2 py-1 text-xs text-muted-foreground">
+            {membershipGuidance}
+          </p>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -476,16 +477,11 @@ export function ListViewSwitcher({ entity }: { entity: BrowserRoutedEntity }) {
   );
 }
 
-/** The Display popover's layout and grouping rows, from the entity's manifest. */
+/** The Display popover's layout row, from the entity's manifest. */
 export function ListDisplaySections({
   entity,
 }: {
   entity: BrowserRoutedEntity;
 }) {
-  return (
-    <>
-      <ListViewMenu entity={entity} />
-      <ListGroupMenu entity={entity} />
-    </>
-  );
+  return <ListViewMenu entity={entity} />;
 }

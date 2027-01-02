@@ -52,13 +52,6 @@ export function entityListFor<E extends ListEntity>(
     operation.id,
     { entity, input },
   ];
-  const withExplicitTotals = (
-    input: EntityListInputByEntity[E],
-  ): EntityListInputByEntity[E] =>
-    entityListInputFor(entity, {
-      ...input,
-      includeTotals: input.includeTotals ?? false,
-    });
   const call = async (
     input: EntityListInputByEntity[E],
     options?: OperationCallOptions,
@@ -67,9 +60,10 @@ export function entityListFor<E extends ListEntity>(
       throw new Error(
         "Selected list fields require the selected list query plan",
       );
-    // Always transmit an explicit boolean so `entity.list` distinguishes current
-    // web reads from legacy Apple builds that omit `includeTotals`.
-    const result = await operation.call(withExplicitTotals(input), options);
+    const result = await operation.call(
+      entityListInputFor(entity, input),
+      options,
+    );
     if ("selectedFields" in result)
       throw new Error("A complete list returned a selected projection");
     return correlateEntityList(entity, result);
@@ -78,7 +72,10 @@ export function entityListFor<E extends ListEntity>(
     input: EntityListInputByEntity[E],
     options?: OperationCallOptions,
   ): Promise<EntitySelectedListResultByEntity[ListEntity]> => {
-    const result = await operation.call(withExplicitTotals(input), options);
+    const result = await operation.call(
+      entityListInputFor(entity, input),
+      options,
+    );
     if (!("selectedFields" in result))
       throw new Error("A selected list returned no projection witness");
     if (

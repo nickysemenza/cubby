@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { uniqueBy } from "./base-entity";
 import { externalIdSource } from "./external-id";
-import { purchaseShortcode, vendorShortcode } from "./identifier-fields";
+import {
+  ledgerPartyShortcode,
+  purchaseShortcode,
+  vendorShortcode,
+} from "./identifier-fields";
 import { settledMoney } from "./money";
 import { plainDate } from "./base-entity";
 
@@ -161,6 +165,47 @@ export const merchantVendorInference = z.discriminatedUnion("status", [
     candidates: z.array(merchantVendorCandidate).min(2),
   }),
 ]);
+
+export const financialTransactionPurchaserCertainty = z.enum([
+  "confirmed",
+  "likely",
+]);
+export type FinancialTransactionPurchaserCertainty = z.infer<
+  typeof financialTransactionPurchaserCertainty
+>;
+
+const financialTransactionPurchaserBasisSource = z.enum([
+  "purchase_purchaser",
+  "sole_cardholder",
+  "vendor_account",
+  "vendor_history",
+  "merchant_history",
+  "mixed_history",
+  "none",
+]);
+
+const financialTransactionPurchaserSplit = z.object({
+  partyId: ledgerPartyShortcode,
+  partyName: z.string().min(1),
+  count: z.number().int().positive(),
+});
+export type FinancialTransactionPurchaserSplit = z.infer<
+  typeof financialTransactionPurchaserSplit
+>;
+
+export const financialTransactionPurchaserBasis = z.object({
+  certainty: z.enum(["confirmed", "likely", "unknown"]),
+  source: financialTransactionPurchaserBasisSource,
+  partyId: ledgerPartyShortcode.nullable(),
+  partyName: z.string().nullable(),
+  vendorName: z.string().nullable(),
+  matchedCount: z.number().int().nonnegative().nullable(),
+  totalCount: z.number().int().nonnegative().nullable(),
+  splits: z.array(financialTransactionPurchaserSplit),
+});
+export type FinancialTransactionPurchaserBasis = z.infer<
+  typeof financialTransactionPurchaserBasis
+>;
 
 /**
  * Payment processors recognized by a bank descriptor's prefix

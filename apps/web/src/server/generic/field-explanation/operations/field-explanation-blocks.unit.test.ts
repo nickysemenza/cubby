@@ -5,6 +5,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  attachFieldExplanationPresentation,
   buildFieldExplanationBlocks,
   buildFieldExplanationDraftActions,
   buildOriginSummaryLine,
@@ -108,8 +109,6 @@ describe("field-explanation-blocks", () => {
       scoreHalved: true,
       weightedScore: null,
       scoreCap: null,
-      expectedWeight: 5,
-      satisfiedWeight: 2,
       summary: "1 unresolved: Brand.",
       checks: [
         {
@@ -119,7 +118,6 @@ describe("field-explanation-blocks", () => {
           kind: "missing",
           weight: 3,
           tier: "essential",
-          scoreCap: 100,
           state: "gap",
           stateLabel: "Missing data",
           weightLabel: "Essential",
@@ -136,7 +134,6 @@ describe("field-explanation-blocks", () => {
           kind: "missing",
           weight: 2,
           tier: "core",
-          scoreCap: 100,
           state: "satisfied",
           stateLabel: "Done",
           weightLabel: "Core",
@@ -374,5 +371,65 @@ describe("field-explanation-blocks", () => {
         (text) => !text.includes("00000000-0000-4000-8000-000000000077"),
       ),
     ).toBe(true);
+  });
+
+  it("attaches blocks and draftActions with shared entity name lookup", () => {
+    const categoryCode = testShortcode("spendingCategory", "studio-tools");
+    const output: FieldExplanationOutput = {
+      subject: {
+        entityKind: "expense",
+        entityId: testShortcode("expense", "sample-1"),
+      },
+      field: "spendingCategoryId",
+      label: "Spending category",
+      evaluatedAt: "2026-09-20T12:00:00.000Z",
+      envelope: {
+        ...editableOverrideEnvelope,
+        current: {
+          ...editableOverrideEnvelope.current,
+          assignment: {
+            kind: "value",
+            value: categoryCode,
+            ownership: { kind: "record" },
+          },
+        },
+        result: {
+          kind: "live",
+          decision: {
+            outcome: { kind: "value", value: categoryCode },
+            provenance: { kind: "own", ownership: { kind: "record" } },
+          },
+        },
+      },
+      rule: {
+        id: "spendingCategoryId",
+        revision: 1,
+        description: "Spending category rule",
+      },
+      sources: [
+        {
+          label: "Category share",
+          entity: { entityKind: "spendingCategory", entityId: categoryCode },
+          value: { id: categoryCode, name: "Studio tools", amount: 12 },
+        },
+      ],
+      truncated: false,
+      actions: [],
+    };
+    const attached = attachFieldExplanationPresentation(
+      spendingCategoryField,
+      output,
+    );
+    expect(attached.blocks?.some((b) => b.kind === "stats")).toBe(true);
+    expect(attached.draftActions?.some((a) => a.mode === "useInherited")).toBe(
+      true,
+    );
+    const stats = attached.blocks?.find((b) => b.kind === "stats");
+    expect(stats).toMatchObject({
+      kind: "stats",
+      figures: expect.arrayContaining([
+        expect.objectContaining({ id: "effectiveValue", text: "Studio tools" }),
+      ]),
+    });
   });
 });

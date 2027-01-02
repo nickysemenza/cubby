@@ -106,7 +106,7 @@ package struct RunConsoleView: View {
         }
         .task(id: runID) { await follow() }
         // A poll tick never refreshes the whole record while the run is live. It refreshes photo
-        // processing on photo runs, and the lightweight Run row when its commands could have moved.
+        // processing on photo runs, and the Run row + work snapshot when commands or status move.
         // The first batch counts: the run may have ended since the row was read.
         .onChange(of: screen.batch?.revision) { _, revision in
             guard let revision, revision > 0 else { return }
@@ -323,6 +323,9 @@ package struct RunConsoleView: View {
             refreshRowOnly: {
                 await refreshRunRowOnly()
             },
+            refreshSnapshot: {
+                await session.refresh(runID: runID, client: appModel.client)
+            },
             refreshFinished: {
                 detailRefreshToken += 1
                 await screen.connectedRecords?.refresh()
@@ -354,9 +357,9 @@ package struct RunConsoleView: View {
 
     private func refreshRunRowAndSnapshot(session: RunConsoleSession) async {
         guard isCurrent(session) else { return }
-        await refreshRunRowOnly()
-        guard isCurrent(session) else { return }
-        await session.refresh(runID: runID, client: appModel.client)
+        async let rowLoad: Void = refreshRunRowOnly()
+        async let snapshotLoad: Void = session.refresh(runID: runID, client: appModel.client)
+        _ = await (rowLoad, snapshotLoad)
         guard isCurrent(session) else { return }
         await session.autoStartGroupingWhenAnalyzed(runID: runID, client: appModel.client)
     }

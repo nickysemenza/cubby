@@ -13,46 +13,71 @@ import type { z } from "zod";
 
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import {
+  asRecord,
+  cleanText,
+  UUID_RE,
+} from "~/server/generic/presentation-format";
 
 type HealthStatus = z.infer<typeof healthStatus>;
 type Tone = "neutral" | "positive" | "warning";
+type Narrative = HealthStatusPresentation["narrative"];
 
+const QUANTITY_PREFIX = "HKQuantityTypeIdentifier";
 const ACTIVITY_SUMMARY_IDENTIFIER = "HKActivitySummaryTypeIdentifier";
 const STALE_MEASUREMENT_MS = 86_400_000;
 
 const MEASUREMENT_TITLES: Record<string, string> = {
-  HKQuantityTypeIdentifierBodyMass: "Weight",
-  HKQuantityTypeIdentifierBodyMassIndex: "Body Mass Index",
-  HKQuantityTypeIdentifierVO2Max: "VO2 Max",
-  HKQuantityTypeIdentifierHeartRateVariabilitySDNN: "Heart Rate Variability",
-  HKQuantityTypeIdentifierOxygenSaturation: "Blood Oxygen",
-  HKQuantityTypeIdentifierUVExposure: "UV Exposure",
-  HKQuantityTypeIdentifierStepCount: "Steps",
-  HKQuantityTypeIdentifierActiveEnergyBurned: "Active energy",
-  HKQuantityTypeIdentifierDistanceWalkingRunning: "Walking & running distance",
+  BodyMass: "Weight",
+  BodyMassIndex: "Body Mass Index",
+  VO2Max: "VO2 Max",
+  HeartRateVariabilitySDNN: "Heart Rate Variability",
+  OxygenSaturation: "Blood Oxygen",
+  UVExposure: "UV Exposure",
+  StepCount: "Steps",
+  ActiveEnergyBurned: "Active energy",
+  DistanceWalkingRunning: "Walking & running distance",
   [ACTIVITY_SUMMARY_IDENTIFIER]: "Activity Summary",
   HKWorkoutTypeIdentifier: "Workouts",
   CubbyHealthTypeWorkoutEffortRelationship: "Workout Effort Relationships",
 };
 
 const MEASUREMENT_ICONS: Record<string, string> = {
-  HKQuantityTypeIdentifierBodyMass: "weight",
-  HKQuantityTypeIdentifierBodyFatPercentage: "bodyComposition",
-  HKQuantityTypeIdentifierBodyMassIndex: "bodyComposition",
-  HKQuantityTypeIdentifierLeanBodyMass: "bodyComposition",
+  BodyMass: "weight",
+  BodyFatPercentage: "bodyComposition",
+  BodyMassIndex: "bodyComposition",
+  LeanBodyMass: "bodyComposition",
   HKCategoryTypeIdentifierSleepAnalysis: "sleep",
-  HKQuantityTypeIdentifierStepCount: "steps",
-  HKQuantityTypeIdentifierActiveEnergyBurned: "activeEnergy",
-  HKQuantityTypeIdentifierBasalEnergyBurned: "energyExpenditure",
-  HKQuantityTypeIdentifierRestingHeartRate: "heartRate",
-  HKQuantityTypeIdentifierHeartRate: "heartRate",
-  HKQuantityTypeIdentifierHeartRateVariabilitySDNN: "heartRateVariability",
-  HKQuantityTypeIdentifierAppleExerciseTime: "exercise",
-  HKQuantityTypeIdentifierDietaryEnergyConsumed: "calories",
-  HKQuantityTypeIdentifierDietaryProtein: "protein",
-  HKQuantityTypeIdentifierDietaryCarbohydrates: "carbs",
-  HKQuantityTypeIdentifierDietaryFatTotal: "fat",
-  HKQuantityTypeIdentifierDietaryFiber: "fiber",
+  StepCount: "steps",
+  ActiveEnergyBurned: "activeEnergy",
+  BasalEnergyBurned: "energyExpenditure",
+  RestingHeartRate: "heartRate",
+  HeartRate: "heartRate",
+  HeartRateVariabilitySDNN: "heartRateVariability",
+  AppleExerciseTime: "exercise",
+  DietaryEnergyConsumed: "calories",
+  DietaryProtein: "protein",
+  DietaryCarbohydrates: "carbs",
+  DietaryFatTotal: "fat",
+  DietaryFiber: "fiber",
+};
+
+const CHECK_STATE_PRESENTATION: Record<
+  string,
+  { stateLabel: string; tone: Tone; isSyncing?: boolean }
+> = {
+  syncing: { stateLabel: "Syncing", tone: "neutral", isSyncing: true },
+  waitingForUnlock: {
+    stateLabel: "Waiting for iPhone unlock",
+    tone: "warning",
+  },
+  needsAuthorization: {
+    stateLabel: "Needs permission on iPhone",
+    tone: "warning",
+  },
+  failed: { stateLabel: "Sync unavailable", tone: "warning" },
+  unavailable: { stateLabel: "Sync unavailable", tone: "warning" },
+  pausedForConsent: { stateLabel: "Sync paused", tone: "warning" },
 };
 
 const PAUSE_TEXT: Record<string, string> = {
@@ -65,36 +90,53 @@ const PAUSE_TEXT: Record<string, string> = {
     "Another connection took over. Reconnect on this iPhone to resume.",
 };
 
-const KNOWN_SOURCE_NAMES: ReadonlyArray<readonly [string, string]> = [
-  ["inbody", "InBody"],
-  ["withings", "Withings"],
-  ["ouraring", "Oura"],
-  ["garmin", "Garmin Connect"],
-  ["strava", "Strava"],
-  ["whoop", "WHOOP"],
-  ["peloton", "Peloton"],
-  ["fitbit", "Fitbit"],
-  ["myfitnesspal", "MyFitnessPal"],
-  ["cronometer", "Cronometer"],
-  ["macrofactor", "MacroFactor"],
-  ["loseit", "Lose It!"],
-  ["dexcom", "Dexcom"],
-  ["abbott", "FreeStyle Libre"],
-  ["omron", "OMRON"],
-  ["renpho", "Renpho"],
-  ["eufylife", "Eufy"],
-  ["polar", "Polar"],
-  ["wahoofitness", "Wahoo"],
-  ["zwift", "Zwift"],
-  ["autosleep", "AutoSleep"],
-  ["sleepcycle", "Sleep Cycle"],
-  ["hevy", "Hevy"],
-  ["strongapp", "Strong"],
-  ["nikeplus", "Nike Run Club"],
-  ["headspace", "Headspace"],
-  ["calm", "Calm"],
-  ["cubby", "Cubby"],
-];
+const APPLE_SOURCE_PREFIXES: Record<string, string> = {
+  "com.apple.health": "Apple Health",
+  "com.apple.fitness": "Apple Fitness",
+  "com.apple.nanosleep": "Apple Sleep & Clock",
+  "com.apple.clock": "Apple Sleep & Clock",
+  "com.apple.watch": "Apple Watch",
+  "com.apple.nano": "Apple Watch",
+  "com.apple.mobilesafari": "Safari",
+  "com.apple.shortcuts": "Shortcuts",
+};
+
+const KNOWN_SOURCE_NAMES: Record<string, string> = {
+  inbody: "InBody",
+  withings: "Withings",
+  ouraring: "Oura",
+  garmin: "Garmin Connect",
+  strava: "Strava",
+  whoop: "WHOOP",
+  peloton: "Peloton",
+  fitbit: "Fitbit",
+  myfitnesspal: "MyFitnessPal",
+  cronometer: "Cronometer",
+  macrofactor: "MacroFactor",
+  loseit: "Lose It!",
+  dexcom: "Dexcom",
+  abbott: "FreeStyle Libre",
+  omron: "OMRON",
+  renpho: "Renpho",
+  eufylife: "Eufy",
+  polar: "Polar",
+  wahoofitness: "Wahoo",
+  zwift: "Zwift",
+  autosleep: "AutoSleep",
+  sleepcycle: "Sleep Cycle",
+  hevy: "Hevy",
+  strongapp: "Strong",
+  nikeplus: "Nike Run Club",
+  headspace: "Headspace",
+  calm: "Calm",
+  cubby: "Cubby",
+};
+
+const PRODUCT_TYPE_PREFIXES: Record<string, string> = {
+  Watch: "Apple Watch",
+  iPhone: "iPhone",
+  iPad: "iPad",
+};
 
 const IGNORED_BUNDLE_SEGMENTS = new Set([
   "com",
@@ -108,32 +150,42 @@ const IGNORED_BUNDLE_SEGMENTS = new Set([
   "me",
 ]);
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NARRATIVE_DEFAULTS = {
+  title: "No iPhone connected",
+  tone: "neutral" as Tone,
+  syncing: false,
+  runLine: null,
+  etaLine: null,
+  nowLine: null,
+  nextLine: null,
+  keepOpenLine: null,
+  stalledSince: null,
+  retryAt: null,
+};
+
+const EMPTY_PROVENANCE: HealthProvenancePresentation = {
+  sourceName: null,
+  readableSource: "Unknown source",
+  bundleIdentifier: null,
+  appVersion: null,
+  productType: null,
+  operatingSystemVersion: null,
+  deviceSummary: null,
+  timeZone: null,
+  extraFacts: [],
+};
+
+const measurementKey = (id: string) =>
+  id.startsWith(QUANTITY_PREFIX) ? id.slice(QUANTITY_PREFIX.length) : id;
 
 function healthMeasurementTitle(identifier: string): string {
-  const known = MEASUREMENT_TITLES[identifier];
+  const known = MEASUREMENT_TITLES[measurementKey(identifier)];
   if (known) return known;
   const suffix = identifier.split("TypeIdentifier").at(-1) || identifier;
   return suffix
     .replace(/^HK/, "")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
-}
-
-function healthMeasurementIcon(identifier: string): string {
-  return MEASUREMENT_ICONS[identifier] ?? "activity";
-}
-
-function healthSupportsSeriesChart(identifier: string): boolean {
-  return (
-    identifier.startsWith("HKQuantityTypeIdentifier") ||
-    identifier === ACTIVITY_SUMMARY_IDENTIFIER
-  );
-}
-
-function healthPauseText(reason: string | null | undefined): string {
-  return (reason && PAUSE_TEXT[reason]) || "Sync is paused.";
 }
 
 export function formatHealthEtaText(run: HealthRun): string | null {
@@ -150,9 +202,9 @@ export function formatHealthEtaText(run: HealthRun): string | null {
   const minutes = (s: number) => Math.max(1, Math.round(s / 60));
   const text = (s: number) => {
     const m = minutes(s);
-    if (m < 90) return `${m} min`;
-    const hours = Math.round((m / 60) * 2) / 2;
-    return `${formatCount(hours, 1)} h`;
+    return m < 90
+      ? `${m} min`
+      : `${formatCount(Math.round((m / 60) * 2) / 2, 1)} h`;
   };
   if (run.etaIsLowerBound) {
     return low < 60
@@ -160,141 +212,92 @@ export function formatHealthEtaText(run: HealthRun): string | null {
       : `At least ${text(low)} left`;
   }
   if (high < 45) return "Less than a minute left";
-  const a = text(low);
-  const b = text(high);
+  const [a, b] = [text(low), text(high)];
   if (a === b) return `About ${a} left`;
-  if (a.endsWith(" min") && b.endsWith(" min")) {
-    return `${minutes(low)}–${b} left`;
+  return a.endsWith(" min") && b.endsWith(" min")
+    ? `${minutes(low)}–${b} left`
+    : `${a} – ${b} left`;
+}
+
+function resolveMeasurementStatus(
+  connected: boolean,
+  isActiveType: boolean,
+  coverage: HealthStatus["coverage"][number] | undefined,
+  checkState: string | undefined,
+  checkedAt: string | null,
+  count: number,
+  nowMs: number,
+): { stateLabel: string; tone: Tone; isSyncing: boolean } {
+  const fromCheck = checkState
+    ? CHECK_STATE_PRESENTATION[checkState]
+    : undefined;
+  if (fromCheck) return { isSyncing: false, ...fromCheck };
+  if (!connected)
+    return { stateLabel: "Saved", tone: "neutral", isSyncing: false };
+  if (!isActiveType)
+    return { stateLabel: "Sync off", tone: "neutral", isSyncing: false };
+  if (!coverage)
+    return { stateLabel: "Not checked yet", tone: "neutral", isSyncing: false };
+  if (!coverage.complete)
+    return {
+      stateLabel: "Backfill incomplete",
+      tone: "warning",
+      isSyncing: false,
+    };
+  if (checkedAt && nowMs - Date.parse(checkedAt) > STALE_MEASUREMENT_MS) {
+    return { stateLabel: "Possibly stale", tone: "warning", isSyncing: false };
   }
-  return `${a} – ${b} left`;
+  if (count === 0)
+    return {
+      stateLabel: "No samples returned",
+      tone: "neutral",
+      isSyncing: false,
+    };
+  return { stateLabel: "Checked", tone: "positive", isSyncing: false };
 }
 
-function formatDateSpan(
-  earliest: string | null | undefined,
-  latest: string | null | undefined,
-): string | null {
-  if (!earliest || !latest) return null;
-  const startText = formatInstant(earliest, "dateShort");
-  const endText = formatInstant(latest, "dateShort");
-  return startText === endText ? startText : `${startText} – ${endText}`;
-}
-
-function buildMeasurementState(params: {
-  type: string;
-  connected: boolean;
-  isActiveType: boolean;
-  coverage: HealthStatus["coverage"][number] | undefined;
-  check: HealthStatus["checks"][number] | undefined;
-  nowMs: number;
-}): HealthMeasurementPresentation {
-  const { type, connected, isActiveType, coverage, check, nowMs } = params;
+function buildMeasurementState(
+  type: string,
+  connected: boolean,
+  isActiveType: boolean,
+  coverage: HealthStatus["coverage"][number] | undefined,
+  check: HealthStatus["checks"][number] | undefined,
+  nowMs: number,
+): HealthMeasurementPresentation {
   const checkedAt =
     [coverage?.checkedAt, check?.checkedAt]
       .filter((v): v is string => Boolean(v))
       .toSorted()
       .at(-1) ?? null;
-  const base = {
+  const count = Math.max(0, Math.round(coverage?.count ?? 0));
+  const start = coverage?.earliest
+    ? formatInstant(coverage.earliest, "dateShort")
+    : null;
+  const end = coverage?.latest
+    ? formatInstant(coverage.latest, "dateShort")
+    : null;
+  return {
     type,
     title: healthMeasurementTitle(type),
-    icon: healthMeasurementIcon(type),
-    supportsSeriesChart: healthSupportsSeriesChart(type),
-    dateSpan: formatDateSpan(coverage?.earliest, coverage?.latest),
+    icon: MEASUREMENT_ICONS[measurementKey(type)] ?? "activity",
+    supportsSeriesChart:
+      type.startsWith(QUANTITY_PREFIX) || type === ACTIVITY_SUMMARY_IDENTIFIER,
+    dateSpan:
+      start && end ? (start === end ? start : `${start} – ${end}`) : null,
     checkedAt,
     earliestAuthorized: check?.earliestAuthorized ?? null,
-    count: Math.max(0, Math.round(coverage?.count ?? 0)),
+    count,
     complete: coverage?.complete === true,
+    ...resolveMeasurementStatus(
+      connected,
+      isActiveType,
+      coverage,
+      check?.state,
+      checkedAt,
+      count,
+      nowMs,
+    ),
   };
-
-  if (check?.state === "syncing") {
-    return { ...base, stateLabel: "Syncing", tone: "neutral", isSyncing: true };
-  }
-  if (check?.state === "waitingForUnlock") {
-    return {
-      ...base,
-      stateLabel: "Waiting for iPhone unlock",
-      tone: "warning",
-      isSyncing: false,
-    };
-  }
-  if (check?.state === "needsAuthorization") {
-    return {
-      ...base,
-      stateLabel: "Needs permission on iPhone",
-      tone: "warning",
-      isSyncing: false,
-    };
-  }
-  if (check?.state === "failed" || check?.state === "unavailable") {
-    return {
-      ...base,
-      stateLabel: "Sync unavailable",
-      tone: "warning",
-      isSyncing: false,
-    };
-  }
-  if (check?.state === "pausedForConsent") {
-    return {
-      ...base,
-      stateLabel: "Sync paused",
-      tone: "warning",
-      isSyncing: false,
-    };
-  }
-  if (!connected) {
-    return { ...base, stateLabel: "Saved", tone: "neutral", isSyncing: false };
-  }
-  if (!isActiveType) {
-    return {
-      ...base,
-      stateLabel: "Sync off",
-      tone: "neutral",
-      isSyncing: false,
-    };
-  }
-  if (!coverage) {
-    return {
-      ...base,
-      stateLabel: "Not checked yet",
-      tone: "neutral",
-      isSyncing: false,
-    };
-  }
-  if (!coverage.complete) {
-    return {
-      ...base,
-      stateLabel: "Backfill incomplete",
-      tone: "warning",
-      isSyncing: false,
-    };
-  }
-  if (checkedAt && nowMs - Date.parse(checkedAt) > STALE_MEASUREMENT_MS) {
-    return {
-      ...base,
-      stateLabel: "Possibly stale",
-      tone: "warning",
-      isSyncing: false,
-    };
-  }
-  if (base.count === 0) {
-    return {
-      ...base,
-      stateLabel: "No samples returned",
-      tone: "neutral",
-      isSyncing: false,
-    };
-  }
-  return { ...base, stateLabel: "Checked", tone: "positive", isSyncing: false };
-}
-
-interface ActiveTypeTallies {
-  totalTypes: number;
-  checkedTypes: number;
-  failedTypes: number;
-  failedTitle: string | null;
-  waitingForUnlockTypes: number;
-  needsAuthorizationTypes: number;
-  unavailableTypes: number;
-  limitedHistoryTypes: number;
 }
 
 function tallyActiveHealthTypes(
@@ -302,334 +305,74 @@ function tallyActiveHealthTypes(
   activeTypes: ReadonlySet<string>,
   coverageByType: ReadonlyMap<string, HealthStatus["coverage"][number]>,
   checksByType: ReadonlyMap<string, HealthStatus["checks"][number]>,
-): ActiveTypeTallies {
+) {
   let totalTypes = 0;
   let checkedTypes = 0;
-  let failedTypes = 0;
-  let failedIdentifier: string | null = null;
-  let waitingForUnlockTypes = 0;
-  let needsAuthorizationTypes = 0;
-  let unavailableTypes = 0;
   let limitedHistoryTypes = 0;
-
+  let failedIdentifier: string | null = null;
+  const byState = {
+    failed: 0,
+    waitingForUnlock: 0,
+    needsAuthorization: 0,
+    unavailable: 0,
+  };
   if (connected) {
     for (const type of activeTypes) {
-      const row = coverageByType.get(type);
       const check = checksByType.get(type);
-      if (check?.earliestAuthorized) limitedHistoryTypes += 1;
       totalTypes += 1;
-      if (check?.state === "failed") {
-        failedTypes += 1;
-        failedIdentifier = type;
-      } else if (check?.state === "waitingForUnlock") {
-        waitingForUnlockTypes += 1;
-      } else if (check?.state === "needsAuthorization") {
-        needsAuthorizationTypes += 1;
-      } else if (check?.state === "unavailable") {
-        unavailableTypes += 1;
+      if (check?.earliestAuthorized) limitedHistoryTypes += 1;
+      if (check?.state && check.state in byState) {
+        byState[check.state as keyof typeof byState] += 1;
+        if (check.state === "failed") failedIdentifier = type;
       }
-      if (check?.state !== "unavailable" && row?.complete) checkedTypes += 1;
+      if (
+        check?.state !== "unavailable" &&
+        coverageByType.get(type)?.complete
+      ) {
+        checkedTypes += 1;
+      }
     }
   }
-
   return {
     totalTypes,
     checkedTypes,
-    failedTypes,
+    failedTypes: byState.failed,
     failedTitle:
-      failedTypes === 1 && failedIdentifier
+      byState.failed === 1 && failedIdentifier
         ? healthMeasurementTitle(failedIdentifier)
         : null,
-    waitingForUnlockTypes,
-    needsAuthorizationTypes,
-    unavailableTypes,
+    waitingForUnlockTypes: byState.waitingForUnlock,
+    needsAuthorizationTypes: byState.needsAuthorization,
+    unavailableTypes: byState.unavailable,
     limitedHistoryTypes,
   };
 }
 
-function resolveHealthStatusBadge(params: {
-  connected: boolean;
-  isStale: boolean;
-  isSyncing: boolean;
-  paused: boolean;
-  hasIssues: boolean;
-  hasUncheckedTypes: boolean;
-  isAllChecked: boolean;
-}): HealthStatusPresentation["summary"]["statusBadge"] {
-  if (!params.connected)
-    return { text: "Disconnected", tone: "neutral", icon: "offline" };
-  if (params.isStale)
-    return { text: "Waiting for iPhone", tone: "warning", icon: "offline" };
-  if (params.isSyncing)
-    return { text: "Syncing", tone: "neutral", icon: "sync" };
-  if (params.paused) return { text: "Paused", tone: "warning", icon: "lock" };
-  if (params.hasIssues)
-    return { text: "Needs attention", tone: "warning", icon: "warning" };
-  if (params.hasUncheckedTypes)
-    return { text: "Partial history", tone: "warning", icon: "inProgress" };
-  if (params.isAllChecked)
-    return { text: "Up to date", tone: "positive", icon: "check" };
-  return { text: "Connected", tone: "neutral", icon: "health" };
-}
-
-function buildHealthAttentionSummary(params: {
-  tallies: ActiveTypeTallies;
-  incompleteTypes: number;
-  isSyncing: boolean;
-  nextRetryAt: string | null;
-  nowMs: number;
-}): string | null {
-  const { tallies, incompleteTypes, isSyncing, nextRetryAt, nowMs } = params;
-  const parts: string[] = [];
-  if (tallies.failedTypes > 0) {
-    const retry =
-      nextRetryAt && Date.parse(nextRetryAt) > nowMs
-        ? `, retrying at ${formatInstant(nextRetryAt, "clock")}`
-        : isSyncing
-          ? ", retrying"
-          : "";
-    const subject =
-      tallies.failedTitle ?? `${formatCount(tallies.failedTypes)} types`;
-    parts.push(`${subject} couldn’t sync${retry}`);
-  }
-  if (tallies.needsAuthorizationTypes > 0) {
-    parts.push(
-      `${formatCount(tallies.needsAuthorizationTypes)} need permission`,
-    );
-  }
-  if (!isSyncing && incompleteTypes > 0) {
-    parts.push(`${formatCount(incompleteTypes)} still missing older history`);
-  }
-  if (tallies.limitedHistoryTypes > 0) {
-    parts.push(
-      `${formatCount(tallies.limitedHistoryTypes)} with limited history access`,
-    );
-  }
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
-
-function buildIdleNarrative(params: {
-  run: HealthRun | null;
-  paused: boolean;
-  hasIssues: boolean;
-  incompleteTypes: number;
-  isAllChecked: boolean;
-  hasUncheckedTypes: boolean;
-  retryAt: string | null;
-  base: Pick<
-    HealthStatusPresentation["narrative"],
-    "historyDone" | "historyTotal" | "freshnessLine" | "lastCheckedAt"
-  >;
-}): HealthStatusPresentation["narrative"] {
-  const {
-    run,
-    paused,
-    hasIssues,
-    incompleteTypes,
-    isAllChecked,
-    hasUncheckedTypes,
-    retryAt,
-    base,
-  } = params;
-  const title = paused
-    ? "Paused"
-    : hasIssues && incompleteTypes === 0
-      ? "Needs attention"
-      : isAllChecked
-        ? "Up to date"
-        : hasUncheckedTypes
-          ? "Partly imported"
-          : "Connected";
-  const tone: Tone = paused || !isAllChecked ? "warning" : "positive";
-  return {
-    ...base,
-    title,
-    tone,
-    syncing: false,
-    runLine: paused
-      ? healthPauseText(run?.pausedReason ?? "deviceLocked")
-      : null,
-    etaLine: null,
-    nowLine: null,
-    nextLine: retryAt
-      ? `Retrying at ${formatInstant(retryAt, "clock")}`
-      : paused
-        ? null
-        : "Next check: when Apple Health has new data, or when you open Cubby on iPhone",
-    keepOpenLine: null,
-    stalledSince: null,
-    retryAt,
-  };
-}
-
-function buildSyncingNarrative(
-  run: HealthRun,
-  base: Pick<
-    HealthStatusPresentation["narrative"],
-    "historyDone" | "historyTotal" | "freshnessLine" | "lastCheckedAt"
-  >,
-): HealthStatusPresentation["narrative"] {
-  const title =
-    run.phase === "recent"
-      ? `Getting the last ${HEALTH_RECENT_SYNC_DAYS} days first`
-      : run.phase === "history"
-        ? "Importing older history"
-        : "Checking for new readings";
-  const parts = [
-    `This check: ${formatCount(run.typesDone)} of ${formatCount(run.typesPlanned)} types`,
-  ];
-  if (run.samples > 0) parts.push(`${formatCount(run.samples)} samples`);
-  if (run.samplesPerSecond && run.samplesPerSecond >= 1) {
-    parts.push(`${formatCount(Math.round(run.samplesPerSecond))}/s`);
-  }
-  const active = run.active.map(healthMeasurementTitle);
-  const nowLine = active.length
-    ? `Now: ${active.slice(0, 3).join(", ")}${active.length > 3 ? ` +${active.length - 3}` : ""}`
-    : null;
-  return {
-    ...base,
-    title,
-    tone: "neutral",
-    syncing: true,
-    runLine: parts.join(" · "),
-    etaLine: formatHealthEtaText(run),
-    nowLine,
-    nextLine: run.next ? `Next: ${healthMeasurementTitle(run.next)}` : null,
-    keepOpenLine:
-      run.phase === "recent" || run.phase === "history"
-        ? "Importing continues in the background while your iPhone charges. If it pauses, open Cubby there."
-        : null,
-    stalledSince: null,
-    retryAt: null,
-  };
-}
-
-function buildHealthSyncNarrative(params: {
-  connected: boolean;
-  isStale: boolean;
-  isSyncing: boolean;
-  run: HealthRun | null;
-  reportedAt: string | null;
-  tallies: ActiveTypeTallies;
-  incompleteTypes: number;
-  hasIssues: boolean;
-  isAllChecked: boolean;
-  hasUncheckedTypes: boolean;
-  lastCheckedAt: string | null;
-  nowMs: number;
-}): HealthStatusPresentation["narrative"] {
-  const { run, reportedAt, tallies, nowMs } = params;
-  const narrativeCheckedAt = run?.lastSuccessAt ?? params.lastCheckedAt;
-  const base = {
-    historyDone: tallies.checkedTypes,
-    historyTotal: Math.max(0, tallies.totalTypes - tallies.unavailableTypes),
-    freshnessLine: narrativeCheckedAt
-      ? `Last checked ${formatRelative(narrativeCheckedAt, nowMs)}`
-      : null,
-    lastCheckedAt: narrativeCheckedAt,
-  };
-  if (!params.connected) {
-    return {
-      ...base,
-      title: "No iPhone connected",
-      tone: "neutral",
-      syncing: false,
-      runLine: null,
-      etaLine: null,
-      nowLine: null,
-      nextLine: null,
-      keepOpenLine: null,
-      stalledSince: null,
-      retryAt: null,
-    };
-  }
-  if (params.isStale && run && reportedAt) {
-    return {
-      ...base,
-      title: "Waiting for iPhone",
-      tone: "warning",
-      syncing: false,
-      runLine: `Last progress ${formatRelative(reportedAt, nowMs)}. Open Cubby on your iPhone to continue.`,
-      etaLine: null,
-      nowLine: null,
-      nextLine: null,
-      keepOpenLine: null,
-      stalledSince: reportedAt,
-      retryAt: null,
-    };
-  }
-  if (!run || !params.isSyncing) {
-    const retryAt =
-      run?.nextRetryAt && Date.parse(run.nextRetryAt) > nowMs
-        ? run.nextRetryAt
-        : null;
-    return buildIdleNarrative({
-      run,
-      paused: run?.phase === "paused" || tallies.waitingForUnlockTypes > 0,
-      hasIssues: params.hasIssues,
-      incompleteTypes: params.incompleteTypes,
-      isAllChecked: params.isAllChecked,
-      hasUncheckedTypes: params.hasUncheckedTypes,
-      retryAt,
-      base,
-    });
-  }
-  return buildSyncingNarrative(run, base);
-}
-
-/**
- * Pure server builder for Health archive metadata presentation, unifying Web's
- * `syncNarrative` and Swift's `HealthArchiveSummary`/`HealthSyncNarrative`/
- * `HealthMeasurementRowState` (leaving only live on-device HealthKit state on iOS).
- */
-export function buildHealthStatusPresentation(
+function deriveHealthRunState(
   status: Omit<HealthStatus, "presentation">,
-  nowMs = Date.now(),
-): HealthStatusPresentation {
-  const coverageByType = new Map(status.coverage.map((row) => [row.type, row]));
-  const checksByType = new Map(status.checks.map((row) => [row.type, row]));
-  const activeTypes = new Set(status.types);
+  activeTypes: ReadonlySet<string>,
+  coverageByType: ReadonlyMap<string, HealthStatus["coverage"][number]>,
+  checksByType: ReadonlyMap<string, HealthStatus["checks"][number]>,
+  nowMs: number,
+) {
   const tallies = tallyActiveHealthTypes(
     status.connected,
     activeTypes,
     coverageByType,
     checksByType,
   );
-
-  const totalSamples = status.coverage.reduce(
-    (sum, row) => sum + Math.max(0, Math.round(row.count)),
-    0,
-  );
-  const measurementsWithSamples = status.coverage.filter(
-    (row) => row.count > 0,
-  ).length;
-  const oldestSample =
-    status.coverage
-      .map((row) => row.earliest)
-      .filter((v): v is string => Boolean(v))
-      .toSorted()[0] ?? null;
-  const lastCheckedAt =
-    status.coverage
-      .map((row) => row.checkedAt)
-      .toSorted()
-      .at(-1) ?? null;
-
   const run = status.connected ? status.run : null;
   const reportedAt = status.connected ? status.reportedAt : null;
-  const isWorkingPhase =
-    run !== null && ["recent", "history", "catchUp"].includes(run.phase);
-  const reportedAgeMs = reportedAt ? nowMs - Date.parse(reportedAt) : Infinity;
-  const isStale = Boolean(
-    run &&
-    reportedAt &&
-    run.phase !== "idle" &&
-    run.phase !== "paused" &&
-    reportedAgeMs > STALE_RUN_MS,
-  );
+  const ageMs = reportedAt ? nowMs - Date.parse(reportedAt) : Infinity;
+  const working =
+    run !== null &&
+    (run.phase === "recent" ||
+      run.phase === "history" ||
+      run.phase === "catchUp");
+  const isStale = Boolean(working && reportedAt && ageMs > STALE_RUN_MS);
   const isSyncing = Boolean(
-    status.connected && isWorkingPhase && reportedAgeMs <= STALE_RUN_MS,
+    status.connected && working && ageMs <= STALE_RUN_MS,
   );
-
   const incompleteTypes = Math.max(
     0,
     tallies.totalTypes - tallies.checkedTypes - tallies.unavailableTypes,
@@ -647,25 +390,13 @@ export function buildHealthStatusPresentation(
     tallies.totalTypes > 0 &&
     tallies.checkedTypes === tallies.totalTypes &&
     !hasIssues;
-
-  const progressFraction =
-    status.connected && tallies.totalTypes > 0
-      ? Math.min(
-          tallies.checkedTypes / tallies.totalTypes,
-          tallies.checkedTypes === tallies.totalTypes ? 1 : 0.99,
-        )
-      : null;
-
-  const allKnownTypes = [
-    ...new Set([
-      ...status.types,
-      ...status.coverage.map((row) => row.type),
-      ...status.checks.map((row) => row.type),
-    ]),
-  ];
-
+  const lastCheckedAt =
+    status.coverage
+      .map((r) => r.checkedAt)
+      .toSorted()
+      .at(-1) ?? null;
   return {
-    summary: {
+    flags: {
       connected: status.connected,
       isSyncing,
       isStale,
@@ -674,55 +405,217 @@ export function buildHealthStatusPresentation(
       isAllChecked,
       ...tallies,
       incompleteTypes,
-      totalSamples,
-      measurementsWithSamples,
-      oldestSample,
-      lastCheckedAt,
-      statusBadge: resolveHealthStatusBadge({
-        connected: status.connected,
-        isStale,
-        isSyncing,
-        paused: tallies.waitingForUnlockTypes > 0 || run?.phase === "paused",
-        hasIssues,
-        hasUncheckedTypes,
-        isAllChecked,
-      }),
-      progressFraction,
-      progressHeadline:
-        status.connected && tallies.totalTypes > 0
-          ? `History imported · ${formatCount(tallies.checkedTypes)} of ${formatCount(tallies.totalTypes)} types`
-          : null,
-      attentionSummary: buildHealthAttentionSummary({
-        tallies,
-        incompleteTypes,
-        isSyncing,
-        nextRetryAt: run?.nextRetryAt ?? null,
-        nowMs,
-      }),
     },
-    narrative: buildHealthSyncNarrative({
-      connected: status.connected,
-      isStale,
-      isSyncing,
-      run,
-      reportedAt,
-      tallies,
-      incompleteTypes,
-      hasIssues,
-      isAllChecked,
-      hasUncheckedTypes,
-      lastCheckedAt,
-      nowMs,
-    }),
+    paused: tallies.waitingForUnlockTypes > 0 || run?.phase === "paused",
+    run,
+    reportedAt,
+    lastCheckedAt,
+    nowMs,
+  };
+}
+
+type HealthRunState = ReturnType<typeof deriveHealthRunState>;
+
+function resolveHealthStatusBadge(
+  s: HealthRunState,
+): HealthStatusPresentation["summary"]["statusBadge"] {
+  const { flags, paused } = s;
+  if (!flags.connected)
+    return { text: "Disconnected", tone: "neutral", icon: "offline" };
+  if (flags.isStale)
+    return { text: "Waiting for iPhone", tone: "warning", icon: "offline" };
+  if (flags.isSyncing)
+    return { text: "Syncing", tone: "neutral", icon: "sync" };
+  if (paused) return { text: "Paused", tone: "warning", icon: "lock" };
+  if (flags.hasIssues)
+    return { text: "Needs attention", tone: "warning", icon: "warning" };
+  if (flags.hasUncheckedTypes)
+    return { text: "Partial history", tone: "warning", icon: "inProgress" };
+  if (flags.isAllChecked)
+    return { text: "Up to date", tone: "positive", icon: "check" };
+  return { text: "Connected", tone: "neutral", icon: "health" };
+}
+
+function buildHealthAttentionSummary(s: HealthRunState): string | null {
+  const { flags, run, nowMs } = s;
+  const parts: string[] = [];
+  if (flags.failedTypes > 0) {
+    const retryAt = run?.nextRetryAt ?? null;
+    const retry =
+      retryAt && Date.parse(retryAt) > nowMs
+        ? `, retrying at ${formatInstant(retryAt, "clock")}`
+        : flags.isSyncing
+          ? ", retrying"
+          : "";
+    const subject =
+      flags.failedTitle ?? `${formatCount(flags.failedTypes)} types`;
+    parts.push(`${subject} couldn’t sync${retry}`);
+  }
+  if (flags.needsAuthorizationTypes > 0) {
+    parts.push(`${formatCount(flags.needsAuthorizationTypes)} need permission`);
+  }
+  if (!flags.isSyncing && flags.incompleteTypes > 0) {
+    parts.push(
+      `${formatCount(flags.incompleteTypes)} still missing older history`,
+    );
+  }
+  if (flags.limitedHistoryTypes > 0) {
+    parts.push(
+      `${formatCount(flags.limitedHistoryTypes)} with limited history access`,
+    );
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function idleNarrativeTitle(s: HealthRunState): string {
+  const { flags, paused } = s;
+  if (paused) return "Paused";
+  if (flags.hasIssues && flags.incompleteTypes === 0) return "Needs attention";
+  if (flags.isAllChecked) return "Up to date";
+  if (flags.hasUncheckedTypes) return "Partly imported";
+  return "Connected";
+}
+
+function buildSyncingNarrative(run: HealthRun, base: Narrative): Narrative {
+  const parts = [
+    `This check: ${formatCount(run.typesDone)} of ${formatCount(run.typesPlanned)} types`,
+    run.samples > 0 ? `${formatCount(run.samples)} samples` : null,
+    run.samplesPerSecond && run.samplesPerSecond >= 1
+      ? `${formatCount(Math.round(run.samplesPerSecond))}/s`
+      : null,
+  ].filter(Boolean);
+  const active = run.active.map(healthMeasurementTitle);
+  const title =
+    run.phase === "recent"
+      ? `Getting the last ${HEALTH_RECENT_SYNC_DAYS} days first`
+      : run.phase === "history"
+        ? "Importing older history"
+        : "Checking for new readings";
+  return {
+    ...base,
+    title,
+    syncing: true,
+    runLine: parts.join(" · "),
+    etaLine: formatHealthEtaText(run),
+    nowLine: active.length
+      ? `Now: ${active.slice(0, 3).join(", ")}${active.length > 3 ? ` +${active.length - 3}` : ""}`
+      : null,
+    nextLine: run.next ? `Next: ${healthMeasurementTitle(run.next)}` : null,
+    keepOpenLine:
+      run.phase === "recent" || run.phase === "history"
+        ? "Importing continues in the background while your iPhone charges. If it pauses, open Cubby there."
+        : null,
+  };
+}
+
+function buildHealthSyncNarrative(s: HealthRunState): Narrative {
+  const { flags, paused, run, reportedAt, lastCheckedAt, nowMs } = s;
+  const checkedAt = run?.lastSuccessAt ?? lastCheckedAt;
+  const base: Narrative = {
+    ...NARRATIVE_DEFAULTS,
+    historyDone: flags.checkedTypes,
+    historyTotal: Math.max(0, flags.totalTypes - flags.unavailableTypes),
+    freshnessLine: checkedAt
+      ? `Last checked ${formatRelative(checkedAt, nowMs)}`
+      : null,
+    lastCheckedAt: checkedAt,
+  };
+  if (!flags.connected) return base;
+  if (flags.isStale && run && reportedAt) {
+    return {
+      ...base,
+      title: "Waiting for iPhone",
+      tone: "warning",
+      runLine: `Last progress ${formatRelative(reportedAt, nowMs)}. Open Cubby on your iPhone to continue.`,
+      stalledSince: reportedAt,
+    };
+  }
+  if (run && flags.isSyncing) return buildSyncingNarrative(run, base);
+  const retryAt =
+    run?.nextRetryAt && Date.parse(run.nextRetryAt) > nowMs
+      ? run.nextRetryAt
+      : null;
+  return {
+    ...base,
+    title: idleNarrativeTitle(s),
+    tone: paused || !flags.isAllChecked ? "warning" : "positive",
+    runLine: paused
+      ? (PAUSE_TEXT[run?.pausedReason ?? "deviceLocked"] ?? "Sync is paused.")
+      : null,
+    nextLine: retryAt
+      ? `Retrying at ${formatInstant(retryAt, "clock")}`
+      : paused
+        ? null
+        : "Next check: when Apple Health has new data, or when you open Cubby on iPhone",
+    retryAt,
+  };
+}
+
+/**
+ * Pure server builder for Health archive metadata presentation, unifying Web's
+ * archive sync header and Swift's Health archive summary/narrative/rows.
+ */
+export function buildHealthStatusPresentation(
+  status: Omit<HealthStatus, "presentation">,
+  nowMs = Date.now(),
+): HealthStatusPresentation {
+  const coverageByType = new Map(status.coverage.map((r) => [r.type, r]));
+  const checksByType = new Map(status.checks.map((r) => [r.type, r]));
+  const activeTypes = new Set(status.types);
+  const state = deriveHealthRunState(
+    status,
+    activeTypes,
+    coverageByType,
+    checksByType,
+    nowMs,
+  );
+  const { totalTypes, checkedTypes } = state.flags;
+  const allKnownTypes = [
+    ...new Set([
+      ...status.types,
+      ...status.coverage.map((r) => r.type),
+      ...status.checks.map((r) => r.type),
+    ]),
+  ];
+  return {
+    summary: {
+      ...state.flags,
+      totalSamples: status.coverage.reduce(
+        (sum, r) => sum + Math.max(0, Math.round(r.count)),
+        0,
+      ),
+      measurementsWithSamples: status.coverage.filter((r) => r.count > 0)
+        .length,
+      oldestSample:
+        status.coverage
+          .map((r) => r.earliest)
+          .filter((v): v is string => Boolean(v))
+          .toSorted()[0] ?? null,
+      lastCheckedAt: state.lastCheckedAt,
+      statusBadge: resolveHealthStatusBadge(state),
+      progressFraction:
+        status.connected && totalTypes > 0
+          ? Math.min(
+              checkedTypes / totalTypes,
+              checkedTypes === totalTypes ? 1 : 0.99,
+            )
+          : null,
+      progressHeadline:
+        status.connected && totalTypes > 0
+          ? `History imported · ${formatCount(checkedTypes)} of ${formatCount(totalTypes)} types`
+          : null,
+      attentionSummary: buildHealthAttentionSummary(state),
+    },
+    narrative: buildHealthSyncNarrative(state),
     measurements: allKnownTypes.map((type) =>
-      buildMeasurementState({
+      buildMeasurementState(
         type,
-        connected: status.connected,
-        isActiveType: activeTypes.has(type),
-        coverage: coverageByType.get(type),
-        check: checksByType.get(type),
+        status.connected,
+        activeTypes.has(type),
+        coverageByType.get(type),
+        checksByType.get(type),
         nowMs,
-      }),
+      ),
     ),
   };
 }
@@ -731,208 +624,152 @@ export function readableHealthSource(rawSource: string): string {
   const trimmed = rawSource.trim();
   if (!trimmed) return "Unknown source";
   const lower = trimmed.toLowerCase();
-  if (lower === "com.apple.health" || lower.startsWith("com.apple.health.")) {
-    return "Apple Health";
+  for (const [prefix, label] of Object.entries(APPLE_SOURCE_PREFIXES)) {
+    if (
+      prefix === "com.apple.health"
+        ? lower === prefix || lower.startsWith(`${prefix}.`)
+        : lower.startsWith(prefix)
+    ) {
+      return label;
+    }
   }
-  if (lower.startsWith("com.apple.fitness")) return "Apple Fitness";
-  if (
-    lower.startsWith("com.apple.nanosleep") ||
-    lower.startsWith("com.apple.clock")
-  ) {
-    return "Apple Sleep & Clock";
-  }
-  if (
-    lower.startsWith("com.apple.watch") ||
-    lower.startsWith("com.apple.nano")
-  ) {
-    return "Apple Watch";
-  }
-  if (lower.startsWith("com.apple.mobilesafari")) return "Safari";
-  if (lower.startsWith("com.apple.shortcuts")) return "Shortcuts";
-
-  for (const [needle, name] of KNOWN_SOURCE_NAMES) {
+  for (const [needle, name] of Object.entries(KNOWN_SOURCE_NAMES)) {
     if (lower.includes(needle)) return name;
   }
-
   if (!trimmed.includes(".") || trimmed.includes(" ")) return trimmed;
-  const meaningful = trimmed.split(".").filter((segment) => {
-    const segLower = segment.toLowerCase();
-    if (IGNORED_BUNDLE_SEGMENTS.has(segLower)) return false;
-    if (UUID_PATTERN.test(segment)) return false;
-    if (segment.length >= 16 && /^[0-9a-f-]+$/i.test(segment)) return false;
-    return true;
-  });
-  const candidate = meaningful.at(-1);
+  const candidate = trimmed
+    .split(".")
+    .filter(
+      (s) =>
+        !IGNORED_BUNDLE_SEGMENTS.has(s.toLowerCase()) &&
+        !UUID_RE.test(s) &&
+        !(s.length >= 16 && /^[0-9a-f-]+$/i.test(s)),
+    )
+    .at(-1);
   if (!candidate) return trimmed;
   const words = candidate
     .replace(/[-_]+/g, " ")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .trim();
-  if (!words) return trimmed;
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-function readableHealthProductType(productType: string): string {
-  if (productType.startsWith("Watch")) return `Apple Watch (${productType})`;
-  if (productType.startsWith("iPhone")) return `iPhone (${productType})`;
-  if (productType.startsWith("iPad")) return `iPad (${productType})`;
-  return productType;
-}
-
-function nonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
-}
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : trimmed;
 }
 
 function formatStatNumber(value: number): string {
   const absVal = Math.abs(value);
-  if (absVal >= 1000 || Math.round(value) === value)
-    return formatCount(value, 0);
-  if (absVal >= 10) return formatCount(value, 1);
-  return formatCount(value, 2);
+  return absVal >= 1000 || Math.round(value) === value
+    ? formatCount(value, 0)
+    : formatCount(value, absVal >= 10 ? 1 : 2);
 }
 
-/**
- * Pure server parser replacing Swift's `HealthProvenanceDetail.parse` and
- * `HealthPresentation.readableSource`/`readableProductType`.
- */
 function parseJsonObject(jsonString: string): Record<string, unknown> | null {
   try {
-    return asObject(JSON.parse(jsonString));
+    return asRecord(JSON.parse(jsonString));
   } catch {
     // SILENT: Non-JSON or truncated detail payloads fall back to empty provenance metadata.
     return null;
   }
 }
 
+function buildDeviceSummary(
+  device: Record<string, unknown> | null,
+): string | null {
+  const parts: string[] = [];
+  for (const key of ["manufacturer", "name", "model"] as const) {
+    const part = cleanText(device?.[key]);
+    if (
+      part &&
+      !parts.some((item) => item.toLowerCase() === part.toLowerCase())
+    ) {
+      parts.push(part);
+    }
+  }
+  const hardware = cleanText(device?.hardwareVersion);
+  if (hardware) parts.push(hardware);
+  const software = cleanText(device?.softwareVersion);
+  if (software) parts.push(`v${software}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function buildProvenanceExtraFacts(
+  root: Record<string, unknown>,
+): HealthProvenancePresentation["extraFacts"] {
+  const facts: HealthProvenancePresentation["extraFacts"] = [];
+  const add = (id: string, label: string, value: string | null) => {
+    if (value) facts.push({ id, label, value });
+  };
+  const agg = cleanText(root.aggregationStyle);
+  add(
+    "aggregation",
+    "Aggregation",
+    agg ? agg.charAt(0).toUpperCase() + agg.slice(1) : null,
+  );
+  if (typeof root.count === "number" && root.count > 1) {
+    add("count", "Sub-samples", formatCount(root.count, 0));
+  }
+  const stats = asRecord(root.discreteStatistics);
+  if (stats) {
+    const statParts = (
+      [
+        ["Min", stats.min],
+        ["Avg", stats.average],
+        ["Max", stats.max],
+      ] as const
+    ).flatMap(([label, value]) =>
+      typeof value === "number" ? [`${label} ${formatStatNumber(value)}`] : [],
+    );
+    if (statParts.length > 0)
+      add("stats", "Sample range", statParts.join(" · "));
+  }
+  for (const [id, label, raw] of [
+    ["workout", "Activity", root.workoutActivityName],
+    ["category", "Category", root.categoryLabel],
+    ["classification", "Classification", root.classification],
+  ] as const) {
+    add(id, label, cleanText(raw));
+  }
+  if (asRecord(root.metadata)?.HKWasUserEntered === true) {
+    add("entry", "Entry", "Entered manually");
+  }
+  return facts;
+}
+
+/** Pure server parser replacing Swift's `HealthProvenanceDetail.parse`. */
 export function buildHealthProvenancePresentation(
   jsonString: string,
   fallbackSource = "",
 ): HealthProvenancePresentation {
   const root = parseJsonObject(jsonString);
+  const fallbackBundle = cleanText(fallbackSource);
   if (!root) {
-    const bundleIdentifier = nonEmptyString(fallbackSource);
     return {
-      sourceName: null,
-      readableSource: readableHealthSource(bundleIdentifier ?? ""),
-      bundleIdentifier,
-      appVersion: null,
-      productType: null,
-      operatingSystemVersion: null,
-      deviceSummary: null,
-      timeZone: null,
-      extraFacts: [],
+      ...EMPTY_PROVENANCE,
+      readableSource: readableHealthSource(fallbackBundle ?? ""),
+      bundleIdentifier: fallbackBundle,
     };
   }
-
-  const revision = asObject(root.sourceRevision);
-  const sourceName = nonEmptyString(revision?.name);
+  const revision = asRecord(root.sourceRevision);
+  const sourceName = cleanText(revision?.name);
   const bundleIdentifier =
-    nonEmptyString(revision?.bundleIdentifier) ??
-    nonEmptyString(fallbackSource);
-  const appVersion = nonEmptyString(revision?.version);
-  const rawProductType = nonEmptyString(revision?.productType);
-  const operatingSystemVersion = nonEmptyString(
-    revision?.operatingSystemVersion,
-  );
-
-  const device = asObject(root.device);
-  const deviceParts: string[] = [];
-  const pushUnique = (part: string | null) => {
-    if (
-      part &&
-      !deviceParts.some((item) => item.toLowerCase() === part.toLowerCase())
-    ) {
-      deviceParts.push(part);
-    }
-  };
-  pushUnique(nonEmptyString(device?.manufacturer));
-  pushUnique(nonEmptyString(device?.name));
-  pushUnique(nonEmptyString(device?.model));
-  const hardware = nonEmptyString(device?.hardwareVersion);
-  if (hardware) deviceParts.push(hardware);
-  const software = nonEmptyString(device?.softwareVersion);
-  if (software) deviceParts.push(`v${software}`);
-
-  const extraFacts: HealthProvenancePresentation["extraFacts"] = [];
-  const agg = nonEmptyString(root.aggregationStyle);
-  if (agg) {
-    extraFacts.push({
-      id: "aggregation",
-      label: "Aggregation",
-      value: agg.charAt(0).toUpperCase() + agg.slice(1),
-    });
-  }
-  if (typeof root.count === "number" && root.count > 1) {
-    extraFacts.push({
-      id: "count",
-      label: "Sub-samples",
-      value: formatCount(root.count, 0),
-    });
-  }
-  const stats = asObject(root.discreteStatistics);
-  if (stats) {
-    const statParts: string[] = [];
-    if (typeof stats.min === "number") {
-      statParts.push(`Min ${formatStatNumber(stats.min)}`);
-    }
-    if (typeof stats.average === "number") {
-      statParts.push(`Avg ${formatStatNumber(stats.average)}`);
-    }
-    if (typeof stats.max === "number") {
-      statParts.push(`Max ${formatStatNumber(stats.max)}`);
-    }
-    if (statParts.length > 0) {
-      extraFacts.push({
-        id: "stats",
-        label: "Sample range",
-        value: statParts.join(" · "),
-      });
-    }
-  }
-  const workout = nonEmptyString(root.workoutActivityName);
-  if (workout) {
-    extraFacts.push({ id: "workout", label: "Activity", value: workout });
-  }
-  const category = nonEmptyString(root.categoryLabel);
-  if (category) {
-    extraFacts.push({ id: "category", label: "Category", value: category });
-  }
-  const classification = nonEmptyString(root.classification);
-  if (classification) {
-    extraFacts.push({
-      id: "classification",
-      label: "Classification",
-      value: classification,
-    });
-  }
-  const metadata = asObject(root.metadata);
-  if (metadata?.HKWasUserEntered === true) {
-    extraFacts.push({
-      id: "entry",
-      label: "Entry",
-      value: "Entered manually",
-    });
-  }
-
+    cleanText(revision?.bundleIdentifier) ?? fallbackBundle;
+  const rawProductType = cleanText(revision?.productType);
+  const productMatch = rawProductType
+    ? Object.entries(PRODUCT_TYPE_PREFIXES).find(([p]) =>
+        rawProductType.startsWith(p),
+      )
+    : undefined;
   return {
     sourceName,
     readableSource: readableHealthSource(sourceName ?? bundleIdentifier ?? ""),
     bundleIdentifier,
-    appVersion,
+    appVersion: cleanText(revision?.version),
     productType: rawProductType
-      ? readableHealthProductType(rawProductType)
+      ? productMatch
+        ? `${productMatch[1]} (${rawProductType})`
+        : rawProductType
       : null,
-    operatingSystemVersion,
-    deviceSummary: deviceParts.length > 0 ? deviceParts.join(" · ") : null,
-    timeZone: nonEmptyString(root.timeZone),
-    extraFacts,
+    operatingSystemVersion: cleanText(revision?.operatingSystemVersion),
+    deviceSummary: buildDeviceSummary(asRecord(root.device)),
+    timeZone: cleanText(root.timeZone),
+    extraFacts: buildProvenanceExtraFacts(root),
   };
 }

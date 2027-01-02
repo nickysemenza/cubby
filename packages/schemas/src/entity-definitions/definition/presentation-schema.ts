@@ -403,6 +403,18 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
          */
         defaultGroupBy: listGroupByDimensionsSchema.optional().default([]),
         /**
+         * Quick-slice triage strip shown above the list table with live facet
+         * counts (`All` + one pill per bucket). Omit to infer from the entity's
+         * primary member, state, or bounded enum filter; pass `null` to disable.
+         */
+        triageStrip: z
+          .strictObject({
+            field: fieldKey,
+            secondaryField: fieldKey.optional(),
+          })
+          .nullable()
+          .optional(),
+        /**
          * The filter a fresh list opens with, as column filters (`id` names a
          * declared filter, the value what its control would hold). Applies
          * only while the URL names no filter of its own; clearing it writes
@@ -664,6 +676,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           shelfSubtitleOverride,
           titleSubtitle,
           defaultGroupBy,
+          triageStrip,
           initialFilter,
           savedViews,
           primarySearch,
@@ -688,6 +701,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
               : { subtitle: shelfSubtitleOverride },
           titleSubtitle,
           defaultGroupBy,
+          triageStrip,
           initialFilter,
           primarySearch,
           scope,
@@ -812,9 +826,20 @@ export type CompiledEntityPresentation = Omit<
   // `scope` and `scopes` compile into the server's list fields only.
   list: Omit<
     EntityPresentation["list"],
-    "timeline" | "shelf" | "actions" | "tree" | "scope" | "scopes"
+    | "timeline"
+    | "shelf"
+    | "actions"
+    | "tree"
+    | "scope"
+    | "scopes"
+    | "triageStrip"
   > & {
     actions: readonly string[];
+    /** Resolved quick-slice triage strip above the list table, or null when omitted. */
+    triageStrip: {
+      field: string;
+      secondaryField: string | null;
+    } | null;
     /** `list.tree` resolved against `model.hierarchy`. */
     tree:
       | (NonNullable<EntityPresentation["list"]["tree"]> & {

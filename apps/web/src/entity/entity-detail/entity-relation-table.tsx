@@ -131,9 +131,11 @@ export function relationColumnVisibility(
   queryClient: QueryClient,
   plan: Pick<RelationSectionPlan, "target" | "columns" | "backReferenceColumn">,
   declaredOnly: boolean,
+  widened = false,
 ): Record<string, boolean> {
   const { fields, relatedViews } = entityMetadata(queryClient, plan.target);
   const { titleField } = entityRoster[plan.target];
+  const showBackRef = widened && plan.backReferenceColumn !== null;
   const visibility = Object.fromEntries(
     fields.fields
       .filter((field) => field.display.list && field.key !== titleField)
@@ -143,11 +145,15 @@ export function relationColumnVisibility(
           id === "dataQuality" || field.display.standard
             ? !declaredOnly
             : false;
+        const isWidenedBackRef = showBackRef && id === plan.backReferenceColumn;
         return [
           id,
           plan.columns === null
-            ? id !== plan.backReferenceColumn && !field.display.listHidden
-            : plan.columns.includes(id) || (added && !field.display.listHidden),
+            ? isWidenedBackRef ||
+              (id !== plan.backReferenceColumn && !field.display.listHidden)
+            : isWidenedBackRef ||
+              plan.columns.includes(id) ||
+              (added && !field.display.listHidden),
         ];
       }),
   );
@@ -166,17 +172,100 @@ export function relationColumnVisibility(
 }
 
 const relationReadProjection =
-  (plan: RelationSectionPlan, declaredOnly: boolean): ListReadProjection =>
+  (
+    plan: RelationSectionPlan,
+    declaredOnly: boolean,
+    widened = false,
+  ): ListReadProjection =>
   (queryClient, entity, visibility = DEFAULT_LIST_COLUMN_VISIBILITY) => {
     const fields = declaredListReadProjection(queryClient, entity, {
       ...DEFAULT_LIST_COLUMN_VISIBILITY,
-      ...relationColumnVisibility(queryClient, plan, declaredOnly),
+      ...relationColumnVisibility(queryClient, plan, declaredOnly, widened),
       ...visibility,
     });
     return [
       ...new Set([...fields, ...entityRowActionReadFields(entity)]),
     ].sort();
   };
+
+/** The toggleable back-reference column id when a hierarchical relation table can reveal it. */
+function toggleableBackReferenceColumn(
+  queryClient: QueryClient,
+  plan: Pick<
+    RelationSectionPlan,
+    "target" | "subtree" | "backReferenceColumn" | "columns"
+  >,
+): string | null {
+  const backRef = plan.backReferenceColumn;
+  if (
+    plan.subtree === null ||
+    backRef === null ||
+    plan.columns?.includes(backRef)
+  ) {
+    return null;
+  }
+  const { fields } = entityMetadata(queryClient, plan.target);
+  const { titleField } = entityRoster[plan.target];
+  return fields.fields.some(
+    (field) =>
+      field.display.list &&
+      field.key !== titleField &&
+      (field.display.columnId ?? field.key) === backRef,
+  )
+    ? backRef
+    : null;
+}
+
+/** Column ids to construct for the relation table, including a toggleable back-reference column. */
+function relationDisplayColumnIds(
+  columns: RelationSectionPlan["columns"],
+  toggleableBackRef: string | null,
+): readonly string[] | undefined {
+  if (columns === null) return undefined;
+  return toggleableBackRef !== null ? [toggleableBackRef, ...columns] : columns;
+}
+
+/** Keeps one optional column's visibility aligned with a derived boolean flag. */
+function useSyncColumnVisibility(
+  table: CubbyTable<BaseListRow>,
+  columnId: string | null,
+  visible: boolean,
+) {
+  const column = columnId === null ? undefined : table.getColumn(columnId);
+  useEffect(() => {
+    column?.toggleVisibility(visible);
+  }, [column, visible]);
+}
+
+/** Keeps the table's page size aligned with the active overview/full limit. */
+function useSyncTablePageSize(
+  table: CubbyTable<BaseListRow>,
+  pageSize: number,
+) {
+  const current = table.state.pagination.pageSize;
+  const setPageSize = table.setPageSize;
+  useEffect(() => {
+    if (current !== pageSize) setPageSize(pageSize);
+  }, [current, pageSize, setPageSize]);
+}
+
+/** Wraps a receipt column to clear grouping and pin the cost column at the end. */
+function formatReceiptColumn<TValue>(
+  column: import("~/ui/data-ink/table/table-features").CubbyColumnDef<
+    BaseListRow,
+    TValue
+  >,
+) {
+  return {
+    ...column,
+    meta: attachCubbyColumnMeta({
+      ...column.meta,
+      columnGroup: undefined,
+      // The other columns scroll beside it, never the cost.
+      pinnedEnd: column.id === RECEIPT_COST_COLUMN,
+    }),
+  };
+}
 
 export function planRelationSection(
   queryClient: QueryClient,
@@ -742,17 +831,21 @@ function LiveEntityRelationTable({
   const queryClient = useQueryClient();
   useEntityMetadata(target);
   const readProjection = useMemo(
-    () => relationReadProjection(plan, declaredOnly),
-    [declaredOnly, plan],
+    () => relationReadProjection(plan, declaredOnly, subtree),
+    [declaredOnly, plan, subtree],
+  );
+  const toggleableBackRef = useMemo(
+    () => toggleableBackReferenceColumn(queryClient, plan),
+    [plan, queryClient],
   );
   // Only routes that differ by row earn the "Connected through" column.
   const [varyingRoutes, setVaryingRoutes] = useState(false);
   const initialColumnVisibility = useMemo(
     () => ({
-      ...relationColumnVisibility(queryClient, plan, declaredOnly),
+      ...relationColumnVisibility(queryClient, plan, declaredOnly, subtree),
       connection: varyingRoutes,
     }),
-    [declaredOnly, plan, queryClient, varyingRoutes],
+    [declaredOnly, plan, queryClient, subtree, varyingRoutes],
   );
   const movementSource = relationshipMovementSource(
     plan.source,
@@ -828,30 +921,20 @@ function LiveEntityRelationTable({
           helper,
           undefined,
           {
-            only: plan.columns ?? undefined,
+            only: relationDisplayColumnIds(plan.columns, toggleableBackRef),
             skipSpecialized: true,
             onSaveField,
           },
         )
           .filter(
             (column) =>
-              plan.columns !== null || column.id !== plan.backReferenceColumn,
+              plan.columns !== null ||
+              column.id === toggleableBackRef ||
+              column.id !== plan.backReferenceColumn,
           )
           .visit((column) =>
             // A column group would pull its members out of the receipt's order.
-            add(
-              isReceipt
-                ? {
-                    ...column,
-                    meta: attachCubbyColumnMeta({
-                      ...column.meta,
-                      columnGroup: undefined,
-                      // The other columns scroll beside it, never the cost.
-                      pinnedEnd: column.id === RECEIPT_COST_COLUMN,
-                    }),
-                  }
-                : column,
-            ),
+            add(isReceipt ? formatReceiptColumn(column) : column),
           );
         if (movementSource !== null)
           add(
@@ -893,6 +976,7 @@ function LiveEntityRelationTable({
     [
       helper,
       onSaveField,
+      toggleableBackRef,
       plan.backReferenceColumn,
       plan.columns,
       plan.derived,
@@ -947,13 +1031,7 @@ function LiveEntityRelationTable({
       : undefined,
   });
   // Keep the overview limit separate from the full tab's page size when switching views.
-  const currentPageSize = list.workbench.table.state.pagination.pageSize;
-  const setPageSize = list.workbench.table.setPageSize;
-  useEffect(() => {
-    if (currentPageSize !== effectivePageSize) {
-      setPageSize(effectivePageSize);
-    }
-  }, [currentPageSize, effectivePageSize, setPageSize]);
+  useSyncTablePageSize(list.workbench.table, effectivePageSize);
   const renderedRows = list.workbench.table.getRowModel().rows;
   const targetBatches = useMemo(() => {
     if (!PurchasedCell && plan.derived) return [];
@@ -989,12 +1067,12 @@ function LiveEntityRelationTable({
     evidenceItems.map((item) => connectionRoute(item.paths)),
   );
   if (varyingRoutes !== routes.size > 1) setVaryingRoutes(routes.size > 1);
-  const connectionColumn = plan.derived
-    ? undefined
-    : list.workbench.table.getColumn("connection");
-  useEffect(() => {
-    connectionColumn?.toggleVisibility(varyingRoutes);
-  }, [connectionColumn, varyingRoutes]);
+  useSyncColumnVisibility(
+    list.workbench.table,
+    plan.derived ? null : "connection",
+    varyingRoutes,
+  );
+  useSyncColumnVisibility(list.workbench.table, toggleableBackRef, subtree);
   // Header filters narrow this table for the visit; the section stays the
   // record's relation, so its count, emptiness and table do not follow them.
   const filtered = list.workbench.table.state.columnFilters.length > 0;
@@ -1101,6 +1179,7 @@ function LiveEntityRelationTable({
                     ? descendants
                     : undefined
                 }
+                widened={subtree}
               />
             </ListQueryProvider>
           </EvidenceContext.Provider>
@@ -1137,6 +1216,7 @@ function RelationPhoneRows({
   purchaseReceipt,
   rowAction,
   held,
+  widened,
   onShowTable,
 }: {
   plan: EntityRelationTableProps["plan"];
@@ -1145,6 +1225,7 @@ function RelationPhoneRows({
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
   held: ReactNode;
+  widened: boolean;
   onShowTable: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -1193,7 +1274,7 @@ function RelationPhoneRows({
         ...facts
           .filter(
             ({ key }) =>
-              key !== plan.backReferenceColumn &&
+              (widened || key !== plan.backReferenceColumn) &&
               // The shares beneath the line name its categories.
               !(
                 purchaseReceipt &&
@@ -1282,6 +1363,7 @@ function RelationWorkbench({
   overviewLimit,
   emptyLabel,
   descendants,
+  widened,
 }: {
   plan: EntityRelationTableProps["plan"];
   purchaseReceipt?: object;
@@ -1294,6 +1376,7 @@ function RelationWorkbench({
   overviewLimit: number | null;
   emptyLabel?: string;
   descendants?: EntityRelationTableProps["descendants"];
+  widened: boolean;
 }) {
   const {
     preview,
@@ -1335,6 +1418,7 @@ function RelationWorkbench({
         purchaseReceipt={purchaseReceipt}
         rowAction={rowAction}
         held={held}
+        widened={widened}
         onShowTable={showTable}
       />
     );

@@ -77,6 +77,7 @@ import { DataTableToolbar } from "~/entity/table/data-table-toolbar";
 import { TableEmptyState } from "~/entity/table/entity-empty-states";
 import { ListQueryProvider } from "~/entity/table/list-query-context";
 import { ListWorkbench } from "~/entity/table/list-workbench";
+import { TableTriageStrip } from "~/entity/table/table-triage-strip";
 import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
@@ -96,7 +97,7 @@ import { useGroupAddRows } from "./group-add-row";
 import type { GroupDrillBack } from "./group-drill-down";
 import { GroupLabelsProvider } from "./group-value-label";
 import { useReportListCreation } from "./list-creation";
-import { ListDisplaySections } from "./list-display-sections";
+import { ListDisplaySections, ListGroupButton } from "./list-display-sections";
 import {
   groupBySearchValue,
   PIVOT_VIEW_ID,
@@ -841,14 +842,15 @@ function ServerListBody({
         className="min-w-0"
         data-list-loading={list.workbench.isLoading ? "" : undefined}
       >
-        {/* Active-filter chips, portaled in by the table's query tools; the row
-            collapses when no filter is active. */}
-        <div
-          ref={setChipsTarget}
-          data-workbench-filters=""
-          className="flex min-w-0 border-b border-border px-2 py-1 empty:hidden md:px-4"
+        <ListHeaderBands
+          setChipsTarget={setChipsTarget}
+          view={view}
+          entity={entity}
+          table={list.workbench.table}
+          config={summary.list.triageStrip}
+          filterOptions={filterOptions}
+          drillBack={list.drillBack}
         />
-        <GroupDrillBackBar back={list.drillBack} />
         {/* A phone has no pane footer: the same line sits above its cards. */}
         {(isMobile || !hydrated) && view === "table" ? footerRow(true) : null}
         <Stack gap="sm">
@@ -1038,6 +1040,7 @@ function ServerListBody({
         statusTarget,
         declaresTotals: Boolean(parts.footerTotals) || totals.length > 0,
         displaySections: <ListDisplaySections entity={entity} />,
+        groupControl: <ListGroupButton entity={entity} />,
         actionsMenuItems: sweep.menuItem,
       }
     : null;
@@ -1065,6 +1068,45 @@ function ServerListBody({
           })
         : provided}
     </GroupLabelsProvider>
+  );
+}
+
+function ListHeaderBands({
+  setChipsTarget,
+  view,
+  entity,
+  table,
+  config,
+  filterOptions,
+  drillBack,
+}: {
+  setChipsTarget: (element: HTMLDivElement | null) => void;
+  view: ServerListView;
+  entity: BrowserRoutedEntity;
+  table: UseEntityListReturn<BaseListRow>["workbench"]["table"];
+  config: ComponentProps<typeof TableTriageStrip>["config"] | null;
+  filterOptions: ComponentProps<typeof TableTriageStrip>["filterOptions"];
+  drillBack: GroupDrillBack | undefined;
+}) {
+  return (
+    <>
+      {/* Active-filter chips, portaled in by the table's query tools; the row
+          collapses when no filter is active. */}
+      <div
+        ref={setChipsTarget}
+        data-workbench-filters=""
+        className="flex min-w-0 border-b border-border px-2 py-1 empty:hidden md:px-4"
+      />
+      {(view === "table" || view === "shelf") && config !== null && (
+        <TableTriageStrip
+          entity={entity}
+          table={table}
+          config={config}
+          filterOptions={filterOptions}
+        />
+      )}
+      <GroupDrillBackBar back={drillBack} />
+    </>
   );
 }
 

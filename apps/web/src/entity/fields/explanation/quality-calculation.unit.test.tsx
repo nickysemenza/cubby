@@ -43,7 +43,6 @@ function makeCheck(
     kind,
     weight,
     tier,
-    scoreCap: 100,
     state,
     stateLabel: state === "gap" ? "Missing data" : "Satisfied",
     weightLabel:
@@ -78,8 +77,8 @@ describe("QualityCalculation and ExceptionControls with tiered weights", () => {
         status: "needs_data" as const,
         weightedScore: null,
         scoreCap: null,
-        expectedWeight: 8,
-        satisfiedWeight: 6,
+        totalWeight: 8,
+        earnedWeight: 6,
         summary: "2 unresolved: Itemization, Missing order ID.",
         checks: [
           makeCheck("purchase_itemization", "Itemization", "gap", {
@@ -163,8 +162,8 @@ describe("QualityCalculation and ExceptionControls with tiered weights", () => {
         status: "needs_data" as const,
         weightedScore: null,
         scoreCap: null,
-        expectedWeight: 8,
-        satisfiedWeight: 6,
+        totalWeight: 8,
+        earnedWeight: 6,
         summary: "2 unresolved: Itemization, Missing order ID.",
         checks: [orderIdCheck, lastGapCheck],
       };

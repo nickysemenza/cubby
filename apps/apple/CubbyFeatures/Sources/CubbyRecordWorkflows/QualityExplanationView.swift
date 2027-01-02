@@ -63,42 +63,6 @@ struct QualityExceptionControlsSection: View {
     }
 }
 
-/// Minimal legacy fallback when talking to an older server without `explanation.blocks`.
-struct QualityExplanationView: View {
-    let breakdown: QualityBreakdown
-    let currentControls: [ExplainedQualityCheck]?
-    @Bindable var inspection: FieldInspection
-
-    private var quality: QualityScore { QualityScore(breakdown: breakdown) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                if quality.score != nil {
-                    Text("\(quality.figure)/100").font(.cubbyTitle.monospacedDigit())
-                } else {
-                    Text(breakdown.exempt > 0 ? "All exempt" : "Not assessed").font(.cubbyTitle)
-                }
-                if let status = quality.statusLabel {
-                    Text(status).font(.callout.weight(.medium))
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-                Spacer(minLength: 0)
-            }
-            if !breakdown.summary.isEmpty {
-                Text(breakdown.summary)
-                    .font(.callout.monospacedDigit())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(breakdown.checks, id: \.check) { check in
-                CheckOutcomeRow(label: check.label, outcome: CheckOutcome(check))
-            }
-            QualityExceptionControlsSection(
-                breakdown: breakdown, currentControls: currentControls, inspection: inspection)
-        }
-    }
-}
-
 /// Live exception controls for checks the published breakdown does not list.
 struct CurrentQualityControls: View {
     let checks: [ExplainedQualityCheck]

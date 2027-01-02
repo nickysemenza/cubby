@@ -1,9 +1,11 @@
+import { ensureMemberParty } from "./fixtures/core";
 import { createProduct, gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
 test("Work keeps decisions and other queues reachable across reloads", async ({
   page,
 }) => {
+  await ensureMemberParty(page, "Synthetic work member");
   await gotoAuthenticatedPage(page, "/work");
   await expect(page.getByRole("table", { name: "Work queue" })).toBeVisible();
   await page.getByRole("link", { name: "Capture review and files" }).click();
@@ -30,6 +32,7 @@ test("Work keeps decisions and other queues reachable across reloads", async ({
 test("Retired quality and reconciliation views redirect to Work Checklists and Purchases while keeping system tools", async ({
   page,
 }) => {
+  await ensureMemberParty(page, "Synthetic checklist member");
   await createProduct(page, "Checklist kettle");
   await gotoAuthenticatedPage(page, "/system/quality?view=scorecard");
   await expect(page).toHaveURL(/\/work\?tab=checklists/);

@@ -37,10 +37,13 @@ import {
   descriptorProcessors,
   financialTransactionSourceRefs,
   merchantVendorInference,
+  financialTransactionPurchaserBasis,
+  financialTransactionPurchaserCertainty,
 } from "@cubby/schemas/financial-transaction-fields";
 import {
   financialAccountShortcode,
   financialTransactionShortcode,
+  ledgerPartyShortcode,
   ledgerTransferShortcode,
   purchaseShortcode,
   vendorShortcode,
@@ -245,7 +248,7 @@ const entity = defineEntity(
           provenance: "Live Expense category allocations",
           display: {
             columnGroup: "Booking",
-            listOrder: 5,
+            listOrder: 6,
             columnLabel: "Categories",
             renderer: {
               detail: "spending-category-summary",
@@ -258,6 +261,88 @@ const entity = defineEntity(
               "Category context comes from linked live Expense lines. Settlement allocations identify Purchases; they do not attribute this transaction amount to individual categories.",
           },
         }),
+        readField("likelyPurchaserId", ledgerPartyShortcode.nullable(), {
+          label: "Person",
+          reference: { entity: "ledgerParty" },
+          display: {
+            columnGroup: "Transaction",
+            columnLabel: "Person",
+            listOrder: 2,
+            width: "sm",
+            detailLabelPath: "likelyPurchaserLabel",
+            readFields: [
+              "likelyPurchaserCertainty",
+              "likelyPurchaserBasis",
+              "likelyPurchaserLabel",
+            ],
+            renderer: {
+              list: "likely-purchaser",
+              detail: "likely-purchaser",
+            },
+            mobile: { slot: "meta", priority: 15 },
+          },
+          explanation: {
+            ruleId: "financialTransaction.likely-purchaser",
+            description:
+              "Confirmed from the linked Purchase's effective purchaser or the account's sole cardholder on the charge date. On shared cards with no confirmed purchaser, estimated as Likely from an uncontradicted sole Vendor Account, else unanimous or ≥75% (N≥3) Vendor or merchant order history.",
+            readPath: "likelyPurchaserId",
+            sourceDependencies: [
+              { path: "likelyPurchaserLabel", label: "Attribution basis" },
+              { path: "likelyPurchaserCertainty", label: "Certainty" },
+              { path: "accountId", label: "Financial account" },
+              { path: "allocations", label: "Confirmed allocations" },
+            ],
+          },
+        }),
+        readField(
+          "likelyPurchaserCertainty",
+          financialTransactionPurchaserCertainty.nullable(),
+          {
+            label: "Certainty",
+            display: {
+              columnGroup: "Transaction",
+              columnLabel: "Certainty",
+              listHidden: true,
+              detail: false,
+              width: "sm",
+              valueOptions: [
+                {
+                  value: "confirmed",
+                  label: "Confirmed",
+                  color: "positive",
+                },
+                {
+                  value: "likely",
+                  label: "Likely",
+                  color: "info",
+                },
+              ],
+              optionRole: "status",
+              optionColor: "neutral-status",
+            },
+            provenance: {
+              kind: "derived",
+              sources: [
+                { entity: "purchase", relation: "purchase" },
+                { entity: "financialAccount", relation: "account" },
+              ],
+            },
+            explanation: {
+              ruleId: "financialTransaction.likely-purchaser-certainty",
+              description:
+                "Whether the transaction's Person attribution is confirmed by linked order or sole-cardholder proof, or estimated as Likely from Vendor Account or order-history heuristics.",
+              readPath: "likelyPurchaserCertainty",
+            },
+          },
+        ),
+        hiddenField(
+          "likelyPurchaserBasis",
+          financialTransactionPurchaserBasis,
+          {
+            provenance:
+              "Purchase, cardholder, Vendor Account, and order history",
+          },
+        ),
         hiddenField(
           "spendingCategoryId",
           spendingCategoryShortcode.nullable().default(null),
@@ -332,7 +417,7 @@ const entity = defineEntity(
           control: true,
           display: {
             columnGroup: "Transaction",
-            listOrder: 3,
+            listOrder: 4,
             width: "md",
             mobile: { slot: "subtitle", priority: 10, interactive: true },
           },
@@ -348,7 +433,7 @@ const entity = defineEntity(
           display: {
             columnGroup: "Booking",
             detail: false,
-            listOrder: 4,
+            listOrder: 5,
             width: "md",
           },
           validation: defaultVal(purchaseShortcode.nullable(), null),
@@ -450,7 +535,7 @@ const entity = defineEntity(
           },
           display: {
             columnGroup: "Transaction",
-            listOrder: 6,
+            listOrder: 7,
             width: "sm",
             optionRole: "category",
             optionColor: "domain-finance",
@@ -489,7 +574,7 @@ const entity = defineEntity(
           },
           display: {
             columnGroup: "Transaction",
-            listOrder: 7,
+            listOrder: 8,
             mobile: { slot: "meta", priority: 20 },
             optionRole: "status",
             optionColor: "neutral-status",
@@ -559,17 +644,36 @@ const entity = defineEntity(
           },
           validation: requiredVal(financialTransactionNonZeroAmount),
         },
+        readField("effectiveDate", plainDate.nullable(), {
+          label: "Date",
+          provenance: "Posted date, falling back to transaction date",
+          display: {
+            columnGroup: "Transaction",
+            detail: false,
+            columnLabel: "Date",
+            listOrder: 3,
+            format: "plainDate",
+            mobile: { slot: "meta", priority: 25 },
+          },
+          explanation: {
+            ruleId: "financialTransaction.effective-date",
+            description:
+              "Posted date when recorded, falling back to transaction date for pending or observed charges.",
+            readPath: "effectiveDate",
+            sourceDependencies: [
+              { path: "postedDate", label: "Posted date" },
+              { path: "transactionDate", label: "Transaction date" },
+            ],
+          },
+        }),
         {
           key: "transactionDate",
           column: true,
           control: true,
           display: {
             columnGroup: "Transaction",
-            detail: false,
-            columnLabel: "Date",
-            listOrder: 2,
+            listHidden: true,
             format: "plainDate",
-            mobile: { slot: "meta", priority: 25 },
           },
           validation: defaultVal(plainDate.nullable(), null),
         },
@@ -581,7 +685,6 @@ const entity = defineEntity(
             columnGroup: "Transaction",
             listHidden: true,
             format: "plainDate",
-            mobile: { slot: "meta", priority: 30 },
           },
           validation: defaultVal(plainDate.nullable(), null),
         },
@@ -796,6 +899,7 @@ const entity = defineEntity(
           "Confirmed allocation display rows",
         ),
         labelField("possibleVendorLabel", "Merchant vendor inference"),
+        labelField("likelyPurchaserLabel", "Person attribution basis"),
       ],
 
       rows: {
@@ -815,6 +919,13 @@ const entity = defineEntity(
         merchantExact: { type: "text" },
         // The primary cardholder, when no authorized user could have paid.
         cardholderId: { type: "text" },
+        // Confirmed (linked Purchase purchaser or sole cardholder) or likely
+        // (Vendor Account / history heuristic) household member shortcode.
+        likelyPurchaserId: { type: "text" },
+        likelyPurchaserCertainty: {
+          type: "enum",
+          options: [...financialTransactionPurchaserCertainty.options],
+        },
         // The member LedgerParty owning the transaction's FinancialAccount.
         accountOwnerId: { type: "text" },
         // Live purchase charge (not void/expected) with no live Purchase or booked Expense.
@@ -851,6 +962,8 @@ const entity = defineEntity(
           "transactionDate",
           "postedDate",
           "amount",
+          "likelyPurchaserId",
+          "likelyPurchaserCertainty",
           "merchant",
           "kind",
           "status",
@@ -859,6 +972,13 @@ const entity = defineEntity(
           "updatedAt",
         ],
       },
+      grouping: [
+        "likelyPurchaserId",
+        "likelyPurchaserCertainty",
+        "accountId",
+        "kind",
+        "status",
+      ],
       intents: {
         fields: {
           capture: [...captureFields],

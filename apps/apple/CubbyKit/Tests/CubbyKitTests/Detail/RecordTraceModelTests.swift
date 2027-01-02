@@ -251,37 +251,6 @@ struct RecordTraceModelTests {
         #expect(expanded.count == 5)
     }
 
-    @Test func legacyFallbackHandlesOlderServerWithoutPresentation() throws {
-        let json = """
-            {
-              "root": {"entity": "purchase", "shortcode": "PUR-9A1B", "label": "Synthetic"},
-              "steps": [],
-              "hops": [
-                {
-                  "key": "h1",
-                  "kind": "creation",
-                  "at": "2026-12-02T17:15:00.000Z",
-                  "label": "Mail import",
-                  "actor": "Pi",
-                  "clientName": "Pi",
-                  "route": null,
-                  "reason": null,
-                  "fields": [],
-                  "link": "none",
-                  "run": {"entity": "run", "shortcode": "RUN-3C4D", "label": "RUN-3C4D"}
-                }
-              ],
-              "fieldHops": []
-            }
-            """
-        let trace = try Self.decodeTrace(json)
-        let steps = RecordTracePresentation.steps(from: trace, rootEntity: .purchase)
-        #expect(steps.count == 1)
-        #expect(steps[0].label == "Mail import")
-        #expect(steps[0].metadataLine == "Pi")
-        #expect(steps[0].run?.rawTitle == nil)
-    }
-
     @Test @MainActor func modelHandlesEmptyTraceAndRecoversFromOfflineFailure() async throws {
         struct SyntheticOfflineError: Error, LocalizedError {
             var errorDescription: String? { "The Internet connection appears to be offline." }

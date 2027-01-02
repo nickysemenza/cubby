@@ -103,6 +103,34 @@ export const financialTransactionFilters = defineEntityFilters({
       deriveSchema: true,
     },
     {
+      columnId: "likelyPurchaserId",
+      urlKey: "person",
+      kind: "idMulti",
+      label: "Person",
+      brandRef: { entity: "ledgerParty" },
+      currentMember: true,
+      deriveSchema: true,
+      derived: true,
+      nullable: {
+        field: "likelyPurchaserIdPresenceFilter",
+        label: "person",
+      },
+      schemaDescription:
+        "Confirmed or likely member who made the charge (linked Purchase purchaser, sole cardholder, or Vendor Account / order-history heuristic). Ledger Party codes or @me; values OR together. The presence filter's none matches charges with no confirmed or likely person.",
+    },
+    {
+      columnId: "likelyPurchaserCertainty",
+      urlKey: "certainty",
+      label: "Certainty",
+      deriveSchema: true,
+      derived: true,
+      placeholder: "Filter attribution certainty...",
+      options: [
+        { value: "confirmed", label: "Confirmed" },
+        { value: "likely", label: "Likely" },
+      ],
+    },
+    {
       columnId: "cardholderId",
       urlKey: "cardholder",
       kind: "idMulti",

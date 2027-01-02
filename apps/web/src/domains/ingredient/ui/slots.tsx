@@ -15,8 +15,6 @@ import {
 } from "~/domains/nutrition/ui/nutrient-density-stats";
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import { ProductNutritionLabel } from "~/domains/nutrition/ui/product-nutrition-label";
-import { RecipeUsagesTable } from "~/domains/recipe/ui/recipe-usages-table";
-import { useReparseUsage } from "~/domains/recipe/ui/use-reparse-usage";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { ingredientSources } from "~/lib/ingredient-sources";
@@ -532,23 +530,3 @@ export const IngredientFoodHistory: DetailSlotComponent<"ingredient"> = ({
     />
   </Stack>
 );
-
-/**
- * Every recipe line using this ingredient, with parser drift. A drifted line
- * offers "Update recipe line", which applies the fresh parse to that line.
- */
-export const IngredientRecipeUsages: DetailSlotComponent<"ingredient"> = ({
-  record: ingredient,
-  place,
-}) => {
-  const { reparse } = useReparseUsage();
-  return (
-    <RecipeUsagesTable
-      usages={ingredient.recipeUsages}
-      ingredientName={ingredient.name}
-      aliases={ingredient.aliases}
-      onReparse={reparse}
-      recipeLimit={place.rows}
-    />
-  );
-};

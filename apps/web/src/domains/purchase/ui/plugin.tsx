@@ -86,9 +86,6 @@ export const purchaseMergeEntityActionDefinition = defineEntityAction({
 
 export const plugin = defineEntityWebPlugin("purchase")({
   detailSlots: {
-    "project-allocation": detailSlot<"purchase">(() =>
-      named(import("./project-allocation-table"), "PurchaseProjectAllocation"),
-    ),
     receiving: detailSlot(() =>
       named(import("./receive-purchase-section"), "PurchaseReceiving"),
     ),

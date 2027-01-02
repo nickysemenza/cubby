@@ -35,6 +35,7 @@ import {
   emptySpendingCategorySummary,
   loadTransactionSpendingCategorySummaries,
 } from "~/domains/expense/server/repo/expense-category-summary";
+import { describeLikelyPurchaserBasis } from "~/domains/financial-transaction/server/policy/likely-purchaser";
 import {
   createBankTransactions,
   updateBankTransactions,
@@ -139,6 +140,12 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
+import {
+  EMPTY_LIKELY_PURCHASER_BASIS,
+  likelyPurchaserCertaintyDerivedSql,
+  likelyPurchaserIdDerivedSql,
+  loadFinancialTransactionLikelyPurchasers,
+} from "./likely-purchaser";
 import { moneyPatchSql, rethrowMoneyRefusal } from "./money-patches";
 import { refreshPaidPurchases } from "./spending-predictions";
 import {
@@ -164,7 +171,7 @@ const descriptorProcessorSql = sql`CASE ${sql.join(
 // Partial bindings retain field validators; full reads retain settlement refinements.
 const transactionFields = z.object(rawFinancialTransactionOut.shape);
 
-const effectiveDate = sql`coalesce(${financialTransaction.postedDate}, ${financialTransaction.transactionDate})`;
+const effectiveDate = sql`coalesce(${outer(financialTransaction.postedDate)}, ${outer(financialTransaction.transactionDate)})`;
 
 // A split settlement has no single purchaseId. Use the list's live-allocation
 // predicate so it disappears from unmatched spending on the first link.
@@ -214,6 +221,8 @@ export const financialTransactionScaffold = listScaffold(
         "financialTransaction",
         sql`${financialTransaction.id}`,
       ),
+      likelyPurchaserId: likelyPurchaserIdDerivedSql,
+      likelyPurchaserCertainty: likelyPurchaserCertaintyDerivedSql,
       accountOwnerId: {
         value: financialTransactionAccountOwnerSql("FinancialTransaction"),
         set: financialTransactionAccountOwnerSetSql,
@@ -238,6 +247,7 @@ export const financialTransactionScaffold = listScaffold(
           NULLIF(${trimTextSql(outer(financialTransaction.rawDescription))}, ''),
           upper(left(${outer(financialTransaction.kind)}::text, 1)) || replace(substr(${outer(financialTransaction.kind)}::text, 2), '_', ' ')
         )`,
+        effectiveDate: sql<string | null>`(${effectiveDate})::text`,
         spendingCategoryName: sql<
           string | null
         >`(SELECT name FROM "SpendingCategory" WHERE id = "FinancialTransaction"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
@@ -326,6 +336,12 @@ export const financialTransactionScaffold = listScaffold(
         );
         const categories = bind.batch(({ db, rows }) =>
           loadTransactionSpendingCategorySummaries(
+            db,
+            rows.map((row) => row.id),
+          ),
+        );
+        const likelyPurchasers = bind.batch(({ db, rows }) =>
+          loadFinancialTransactionLikelyPurchasers(
             db,
             rows.map((row) => row.id),
           ),
@@ -456,6 +472,26 @@ export const financialTransactionScaffold = listScaffold(
               return {
                 vendorInference,
                 possibleVendorLabel: possibleVendorLabel(vendorInference),
+              };
+            },
+          ),
+          likelyPurchasers.fields(
+            transactionFields.pick({
+              likelyPurchaserId: true,
+              likelyPurchaserCertainty: true,
+              likelyPurchaserBasis: true,
+              likelyPurchaserLabel: true,
+            }),
+            (row, loaded) => {
+              const resolved = loaded.get(row.id);
+              const basis =
+                resolved?.likelyPurchaserBasis ?? EMPTY_LIKELY_PURCHASER_BASIS;
+              return {
+                likelyPurchaserId: resolved?.likelyPurchaserId ?? null,
+                likelyPurchaserCertainty:
+                  resolved?.likelyPurchaserCertainty ?? null,
+                likelyPurchaserBasis: basis,
+                likelyPurchaserLabel: describeLikelyPurchaserBasis(basis),
               };
             },
           ),
