@@ -2,6 +2,7 @@ import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  effectivePurchaseTotalMinor,
   evaluatePurchaseDuplicateEvidence,
   purchaseDuplicateCause,
   type PurchaseDuplicateCandidate,
@@ -42,7 +43,8 @@ function makeRecord(
     isReplacementOrder: false,
     statedTotalMinor: 5_000n,
     expenseTotalMinor: 5_000n,
-    bankAllocationTotalMinor: 0n,
+    bankOriginalChargeMinor: null,
+    firstRefundDate: null,
     allocationCount: 0,
     hasItemizedLines: false,
     isBankOnly: false,
@@ -58,14 +60,17 @@ function makeBankRecord(
   overrides: Partial<PurchaseDuplicateRecord> = {},
 ): PurchaseDuplicateRecord {
   const total =
-    overrides.bankAllocationTotalMinor ?? overrides.statedTotalMinor ?? 5_000n;
+    "bankOriginalChargeMinor" in overrides
+      ? overrides.bankOriginalChargeMinor
+      : (overrides.statedTotalMinor ?? 5_000n);
   return makeRecord({
     id: PUR_2,
     shortcode: "PUR-SYN2",
     orderId: null,
     statedTotalMinor: null,
     expenseTotalMinor: total,
-    bankAllocationTotalMinor: total,
+    bankOriginalChargeMinor: total,
+    firstRefundDate: null,
     allocationCount: 1,
     hasItemizedLines: false,
     isBankOnly: true,
@@ -393,7 +398,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-15",
-            bankAllocationTotalMinor: 4_200n,
+            bankOriginalChargeMinor: 4_200n,
           }),
         ),
       ).rank,
@@ -404,7 +409,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-05",
-            bankAllocationTotalMinor: 4_200n,
+            bankOriginalChargeMinor: 4_200n,
           }),
         ),
       ).rank,
@@ -415,7 +420,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-16",
-            bankAllocationTotalMinor: 4_200n,
+            bankOriginalChargeMinor: 4_200n,
           }),
         ),
       ).rank,
@@ -426,7 +431,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-04",
-            bankAllocationTotalMinor: 4_200n,
+            bankOriginalChargeMinor: 4_200n,
           }),
         ),
       ).rank,
@@ -444,7 +449,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
       makeBankRecord({
         vendorId: VENDOR_B,
         date,
-        bankAllocationTotalMinor: amountMinor,
+        bankOriginalChargeMinor: amountMinor,
       });
 
     expect(evalRank(pair(order, bankAt("2026-03-10"))).rank).toBe("likely");
@@ -473,7 +478,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-12",
-            bankAllocationTotalMinor: 8_001n,
+            bankOriginalChargeMinor: 8_001n,
           }),
         ),
       ).rank,
@@ -484,7 +489,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-08",
-            bankAllocationTotalMinor: 7_999n,
+            bankOriginalChargeMinor: 7_999n,
           }),
         ),
       ).rank,
@@ -496,7 +501,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-10",
-            bankAllocationTotalMinor: 8_002n,
+            bankOriginalChargeMinor: 8_002n,
           }),
         ),
       ).rank,
@@ -508,7 +513,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-13",
-            bankAllocationTotalMinor: 8_001n,
+            bankOriginalChargeMinor: 8_001n,
           }),
         ),
       ).rank,
@@ -532,7 +537,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-12",
-            bankAllocationTotalMinor: 10_100n,
+            bankOriginalChargeMinor: 10_100n,
           }),
         ),
       ),
@@ -544,7 +549,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-08",
-            bankAllocationTotalMinor: 9_900n,
+            bankOriginalChargeMinor: 9_900n,
           }),
         ),
       ),
@@ -557,7 +562,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-10",
-            bankAllocationTotalMinor: 10_201n,
+            bankOriginalChargeMinor: 10_201n,
           }),
         ),
       ).rank,
@@ -569,7 +574,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-13",
-            bankAllocationTotalMinor: 10_100n,
+            bankOriginalChargeMinor: 10_100n,
           }),
         ),
       ).rank,
@@ -583,7 +588,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_B,
             date: "2026-03-11",
-            bankAllocationTotalMinor: 10_100n,
+            bankOriginalChargeMinor: 10_100n,
           }),
         ),
       ),
@@ -598,7 +603,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_B,
             date: "2026-03-12",
-            bankAllocationTotalMinor: 10_100n,
+            bankOriginalChargeMinor: 10_100n,
           }),
         ),
       ).rank,
@@ -610,7 +615,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_B,
             date: "2026-03-10",
-            bankAllocationTotalMinor: 10_101n,
+            bankOriginalChargeMinor: 10_101n,
           }),
         ),
       ).rank,
@@ -634,7 +639,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-10",
-            bankAllocationTotalMinor: 10_000n,
+            bankOriginalChargeMinor: 10_000n,
           }),
         ),
       ).rank,
@@ -646,7 +651,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-10",
-            bankAllocationTotalMinor: 9_950n,
+            bankOriginalChargeMinor: 9_950n,
           }),
         ),
       ).rank,
@@ -658,7 +663,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-11",
-            bankAllocationTotalMinor: 6_000n,
+            bankOriginalChargeMinor: 6_000n,
           }),
         ),
       ).rank,
@@ -670,7 +675,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_B,
             date: "2026-03-10",
-            bankAllocationTotalMinor: 10_000n,
+            bankOriginalChargeMinor: 10_000n,
           }),
         ),
       ).rank,
@@ -680,13 +685,13 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
     const donorA = makeBankRecord({
       id: PUR_2,
       date: "2026-03-11",
-      bankAllocationTotalMinor: 4_000n,
+      bankOriginalChargeMinor: 4_000n,
     });
     const donorB = makeBankRecord({
       id: PUR_3,
       shortcode: "PUR-SYN3",
       date: "2026-03-12",
-      bankAllocationTotalMinor: 6_000n,
+      bankOriginalChargeMinor: 6_000n,
     });
     expect(
       evalRank({
@@ -716,7 +721,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
       orderId: null,
       statedTotalMinor: 10_000n,
       expenseTotalMinor: 10_000n,
-      bankAllocationTotalMinor: 10_000n,
+      bankOriginalChargeMinor: 10_000n,
       allocationCount: 1,
       hasItemizedLines: true,
       isBankOnly: false,
@@ -745,7 +750,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
             date: "2026-03-10",
             statedTotalMinor: 10_020n,
             expenseTotalMinor: 10_020n,
-            bankAllocationTotalMinor: 10_020n,
+            bankOriginalChargeMinor: 10_020n,
           },
         ),
       ),
@@ -762,7 +767,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
             ...paidItemized,
             statedTotalMinor: 10_100n,
             expenseTotalMinor: 10_100n,
-            bankAllocationTotalMinor: 10_100n,
+            bankOriginalChargeMinor: 10_100n,
           },
         ),
       ),
@@ -781,7 +786,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
             date: "2026-03-10",
             statedTotalMinor: 10_101n,
             expenseTotalMinor: 10_101n,
-            bankAllocationTotalMinor: 10_101n,
+            bankOriginalChargeMinor: 10_101n,
           },
         ),
       ).rank,
@@ -794,7 +799,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           date: "2026-03-10",
           statedTotalMinor: 10_020n,
           expenseTotalMinor: 10_020n,
-          bankAllocationTotalMinor: 10_020n,
+          bankOriginalChargeMinor: 10_020n,
         }),
       ).rank,
     ).toBe("none");
@@ -826,7 +831,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           orderWithGiftCard,
           makeBankRecord({
             date: "2026-03-15",
-            bankAllocationTotalMinor: 7_500n,
+            bankOriginalChargeMinor: 7_500n,
           }),
         ),
       ),
@@ -837,7 +842,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           orderWithGiftCard,
           makeBankRecord({
             date: "2026-03-16",
-            bankAllocationTotalMinor: 7_500n,
+            bankOriginalChargeMinor: 7_500n,
           }),
         ),
       ).rank,
@@ -855,7 +860,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-09",
-            bankAllocationTotalMinor: 6_000n,
+            bankOriginalChargeMinor: 6_000n,
           }),
         ),
       ),
@@ -869,7 +874,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-14",
-            bankAllocationTotalMinor: 6_000n,
+            bankOriginalChargeMinor: 6_000n,
           }),
         ),
       ).rank,
@@ -880,7 +885,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-08",
-            bankAllocationTotalMinor: 6_000n,
+            bankOriginalChargeMinor: 6_000n,
           }),
         ),
       ).rank,
@@ -891,7 +896,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-15",
-            bankAllocationTotalMinor: 6_000n,
+            bankOriginalChargeMinor: 6_000n,
           }),
         ),
       ).rank,
@@ -913,13 +918,13 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
       const donorA = makeBankRecord({
         id: PUR_2,
         date: dateA,
-        bankAllocationTotalMinor: amountA,
+        bankOriginalChargeMinor: amountA,
       });
       const donorB = makeBankRecord({
         id: PUR_3,
         shortcode: "PUR-SYN3",
         date: dateB,
-        bankAllocationTotalMinor: amountB,
+        bankOriginalChargeMinor: amountB,
       });
       return {
         kind: "group",
@@ -960,13 +965,13 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
       const donorA = makeBankRecord({
         id: PUR_2,
         date: "2026-03-11",
-        bankAllocationTotalMinor: amountA,
+        bankOriginalChargeMinor: amountA,
       });
       const donorB = makeBankRecord({
         id: PUR_3,
         shortcode: "PUR-SYN3",
         date: "2026-03-12",
-        bankAllocationTotalMinor: amountB,
+        bankOriginalChargeMinor: amountB,
       });
       return {
         kind: "group",
@@ -1150,7 +1155,7 @@ describe("Issue #6325 examples and acceptance criteria", () => {
       id: PUR_2,
       vendorId: VENDOR_A,
       date: "2026-03-11",
-      bankAllocationTotalMinor: 8_000n,
+      bankOriginalChargeMinor: 8_000n,
     });
     const res = evalRank(pair(order, charge));
     expect(res.rank).toBe("likely");
@@ -1171,7 +1176,7 @@ describe("Issue #6325 examples and acceptance criteria", () => {
       vendorId: VENDOR_B,
       vendorName: "EXAMPLE STORE ONLINE",
       date: "2026-03-11",
-      bankAllocationTotalMinor: 6_400n,
+      bankOriginalChargeMinor: 6_400n,
     });
     const vendorCause = {
       entity: "vendor" as const,
@@ -1220,7 +1225,7 @@ describe("Issue #6325 examples and acceptance criteria", () => {
       vendorId: VENDOR_B,
       vendorName: "Corner Cafe",
       date: "2026-03-19",
-      bankAllocationTotalMinor: 2_500n,
+      bankOriginalChargeMinor: 2_500n,
     });
     const res = evalRank(pair(coffee, cafe));
     expect(res.rank).toBe("none");
@@ -1271,7 +1276,7 @@ describe("Issue #6325 examples and acceptance criteria", () => {
       shortcode: "PUR-SYN3",
       vendorId: VENDOR_A,
       date: "2026-03-11",
-      bankAllocationTotalMinor: 5_000n,
+      bankOriginalChargeMinor: 5_000n,
     });
     const candidates = [pair(order, twinOrder), pair(order, bankTwin)];
     const ranked = applySingleMatchRule(
@@ -1283,5 +1288,560 @@ describe("Issue #6325 examples and acceptance criteria", () => {
     );
     expect(ranked[0]?.rank).toBe("likely");
     expect(ranked[1]?.rank).toBe("likely");
+  });
+});
+
+describe("Purchase duplicate policy — refunded bank-only charges and timing", () => {
+  it("computes effectivePurchaseTotalMinor from original positive charge only, never falling back to expense or stated totals", () => {
+    // Non-bank-only: uses statedTotalMinor ?? expenseTotalMinor.
+    expect(
+      effectivePurchaseTotalMinor(
+        makeRecord({
+          statedTotalMinor: 5_000n,
+          expenseTotalMinor: 4_000n,
+          isBankOnly: false,
+        }),
+      ),
+    ).toBe(5_000n);
+    expect(
+      effectivePurchaseTotalMinor(
+        makeRecord({
+          statedTotalMinor: null,
+          expenseTotalMinor: 5_000n,
+          isBankOnly: false,
+        }),
+      ),
+    ).toBe(5_000n);
+    expect(
+      effectivePurchaseTotalMinor(
+        makeRecord({
+          statedTotalMinor: null,
+          expenseTotalMinor: null,
+          isBankOnly: false,
+        }),
+      ),
+    ).toBeNull();
+
+    // Bank-only with positive charge (whether unrefunded, partly refunded, or fully refunded).
+    expect(
+      effectivePurchaseTotalMinor(
+        makeBankRecord({
+          bankOriginalChargeMinor: 5_000n,
+          firstRefundDate: "2026-03-14",
+          expenseTotalMinor: 3_000n,
+          allocationCount: 2,
+        }),
+      ),
+    ).toBe(5_000n);
+
+    // Credit-only bank purchase (no positive allocation): must return null, never fall back.
+    expect(
+      effectivePurchaseTotalMinor(
+        makeBankRecord({
+          bankOriginalChargeMinor: null,
+          firstRefundDate: "2026-03-14",
+          expenseTotalMinor: 5_000n,
+          statedTotalMinor: 5_000n,
+          allocationCount: 1,
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      effectivePurchaseTotalMinor(
+        makeBankRecord({
+          bankOriginalChargeMinor: 0n,
+          firstRefundDate: "2026-03-14",
+          expenseTotalMinor: 5_000n,
+          statedTotalMinor: 5_000n,
+          allocationCount: 1,
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("compares original charge and gates rank by order date vs first refund date (same-store and cross-store)", () => {
+    const refundedBank = makeBankRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      bankOriginalChargeMinor: 5_000n,
+      firstRefundDate: "2026-03-12",
+      expenseTotalMinor: 3_000n,
+      allocationCount: 2,
+    });
+
+    // Order BEFORE first refund -> normal strength (likely).
+    const orderBefore = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      orderId: "ORD-BEFORE",
+      statedTotalMinor: 5_000n,
+    });
+    expect(evalRank(pair(orderBefore, refundedBank))).toMatchObject({
+      rank: "likely",
+      codes: ["same_store_exact_total_bank_match"],
+    });
+
+    // Order ON SAME DAY as first refund -> possible at most.
+    const orderSameDay = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-12",
+      orderId: "ORD-SAME",
+      statedTotalMinor: 5_000n,
+    });
+    const sameDayRes = evalRank(pair(orderSameDay, refundedBank));
+    expect(sameDayRes).toMatchObject({
+      rank: "possible",
+      codes: ["same_store_exact_total_bank_match"],
+    });
+    expect(sameDayRes.evidence[0]?.weight).toBe("weak");
+
+    // Order AFTER first refund -> nothing (none).
+    const orderAfter = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-13",
+      orderId: "ORD-AFTER",
+      statedTotalMinor: 5_000n,
+    });
+    expect(evalRank(pair(orderAfter, refundedBank))).toMatchObject({
+      rank: "none",
+      codes: [],
+    });
+
+    // Leftover $30 order after $20 back ($50 charge, -$20 refund) -> nothing regardless of date.
+    for (const date of ["2026-03-11", "2026-03-12", "2026-03-13"]) {
+      const leftoverOrder30 = makeRecord({
+        id: PUR_1,
+        vendorId: VENDOR_A,
+        date,
+        orderId: `ORD-30-${date}`,
+        statedTotalMinor: 3_000n,
+      });
+      expect(evalRank(pair(leftoverOrder30, refundedBank))).toMatchObject({
+        rank: "none",
+        codes: [],
+      });
+    }
+
+    // Cross-store exact close date (<=1d): before -> likely, same day -> possible, after -> none.
+    const crossBefore = makeRecord({
+      ...orderBefore,
+      vendorId: VENDOR_B,
+      date: "2026-03-11",
+    });
+    const crossSameDay = makeRecord({
+      ...orderSameDay,
+      vendorId: VENDOR_B,
+      date: "2026-03-12",
+    });
+    const crossAfter = makeRecord({
+      ...orderAfter,
+      vendorId: VENDOR_B,
+      date: "2026-03-12",
+    });
+    const crossBankRefunded11 = makeBankRecord({
+      ...refundedBank,
+      date: "2026-03-11",
+      firstRefundDate: "2026-03-11",
+    });
+    expect(evalRank(pair(crossBefore, refundedBank))).toMatchObject({
+      rank: "likely",
+      codes: ["cross_store_exact_total_close_date"],
+    });
+    expect(evalRank(pair(crossSameDay, refundedBank))).toMatchObject({
+      rank: "possible",
+      codes: ["cross_store_exact_total_close_date"],
+    });
+    expect(evalRank(pair(crossAfter, crossBankRefunded11))).toMatchObject({
+      rank: "none",
+      codes: [],
+    });
+
+    // Cross-store near date (2-5d): before -> possible, same day -> possible, after -> none.
+    const crossNearBank = makeBankRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-10",
+      bankOriginalChargeMinor: 5_000n,
+      firstRefundDate: "2026-03-13",
+      allocationCount: 2,
+    });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_B,
+            date: "2026-03-12",
+            statedTotalMinor: 5_000n,
+          }),
+          crossNearBank,
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["cross_store_exact_total_near_date"],
+    });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_B,
+            date: "2026-03-13",
+            statedTotalMinor: 5_000n,
+          }),
+          crossNearBank,
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["cross_store_exact_total_near_date"],
+    });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_B,
+            date: "2026-03-14",
+            statedTotalMinor: 5_000n,
+          }),
+          crossNearBank,
+        ),
+      ),
+    ).toMatchObject({
+      rank: "none",
+      codes: [],
+    });
+
+    // Credit-only bank purchase never matches by amount (same-store, cross-store, or empty stub).
+    const creditOnlyBank = makeBankRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      bankOriginalChargeMinor: null,
+      firstRefundDate: "2026-03-11",
+      expenseTotalMinor: 5_000n,
+      allocationCount: 1,
+    });
+    expect(evalRank(pair(orderBefore, creditOnlyBank))).toMatchObject({
+      rank: "none",
+      codes: [],
+    });
+    expect(evalRank(pair(crossBefore, creditOnlyBank))).toMatchObject({
+      rank: "none",
+      codes: [],
+    });
+  });
+
+  it("applies original-charge and refund-date timing to near-total, stored-value, smaller-charge, empty-order, and split-charge matches", () => {
+    const refundedBank = makeBankRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      bankOriginalChargeMinor: 5_000n,
+      firstRefundDate: "2026-03-12",
+      allocationCount: 2,
+    });
+
+    // Near total ($50.01 vs $50.00): before -> likely, same day -> possible, after -> none.
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-11",
+            statedTotalMinor: 5_001n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({ rank: "likely", codes: ["same_store_near_total"] });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-12",
+            statedTotalMinor: 5_001n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({ rank: "possible", codes: ["same_store_near_total"] });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-13",
+            statedTotalMinor: 5_001n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({ rank: "none", codes: [] });
+
+    // Stored-value gap ($75 order with $25 gift card vs $50 original charge): before -> likely, same day -> possible, after -> none.
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-11",
+            statedTotalMinor: 7_500n,
+            storedValueMinor: 2_500n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({
+      rank: "likely",
+      codes: ["same_store_stored_value_gap"],
+    });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-12",
+            statedTotalMinor: 7_500n,
+            storedValueMinor: 2_500n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["same_store_stored_value_gap"],
+    });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-13",
+            statedTotalMinor: 7_500n,
+            storedValueMinor: 2_500n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({ rank: "none", codes: [] });
+
+    // Smaller-charge unexplained ($60 order vs $50 original charge): before/same day -> possible, after -> none.
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-11",
+            statedTotalMinor: 6_000n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["same_store_smaller_charge_unexplained"],
+    });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-12",
+            statedTotalMinor: 6_000n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["same_store_smaller_charge_unexplained"],
+    });
+    expect(
+      evalRank(
+        pair(
+          makeRecord({
+            id: PUR_1,
+            vendorId: VENDOR_A,
+            date: "2026-03-13",
+            statedTotalMinor: 6_000n,
+          }),
+          refundedBank,
+        ),
+      ),
+    ).toMatchObject({ rank: "none", codes: [] });
+
+    // Empty numbered order near refunded bank charge: before/same day -> possible, after -> none.
+    for (const [date, expectedRank] of [
+      ["2026-03-11", "possible"],
+      ["2026-03-12", "possible"],
+      ["2026-03-13", "none"],
+    ] as const) {
+      expect(
+        evalRank(
+          pair(
+            makeRecord({
+              id: PUR_1,
+              vendorId: VENDOR_A,
+              date,
+              orderId: "EMPTY-1",
+              statedTotalMinor: null,
+              expenseTotalMinor: null,
+            }),
+            refundedBank,
+          ),
+        ),
+      ).toMatchObject({ rank: expectedRank });
+    }
+
+    // Split charges: uses original positive charges; before -> likely, same day -> possible, after -> none.
+    const donorA = makeBankRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      bankOriginalChargeMinor: 4_000n,
+      firstRefundDate: "2026-03-12",
+      allocationCount: 2,
+    });
+    const donorB = makeBankRecord({
+      id: PUR_3,
+      shortcode: "PUR-SYN3",
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      bankOriginalChargeMinor: 6_000n,
+      firstRefundDate: null,
+      allocationCount: 1,
+    });
+    for (const [date, expectedRank] of [
+      ["2026-03-11", "likely"],
+      ["2026-03-12", "possible"],
+      ["2026-03-13", "none"],
+    ] as const) {
+      const group: PurchaseSplitGroupCandidate = {
+        kind: "group",
+        targetId: PUR_1,
+        donorIds: [donorA.id, donorB.id],
+        target: makeRecord({
+          id: PUR_1,
+          vendorId: VENDOR_A,
+          date,
+          orderId: "SPLIT-100",
+          statedTotalMinor: 10_000n,
+        }),
+        donors: [donorA, donorB],
+        markedDistinct: false,
+      };
+      expect(evalRank(group)).toMatchObject({ rank: expectedRank });
+    }
+
+    // One-cent boundary: a full-amount donor ($50.00) plus a $0.01 donor must NOT form a split for a $50.00 order.
+    const fullDonor = makeBankRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      bankOriginalChargeMinor: 5_000n,
+      allocationCount: 1,
+    });
+    const pennyDonor = makeBankRecord({
+      id: PUR_3,
+      shortcode: "PUR-SYN3",
+      vendorId: VENDOR_A,
+      date: "2026-03-11",
+      bankOriginalChargeMinor: 1n,
+      allocationCount: 1,
+    });
+    expect(
+      evalRank({
+        kind: "group",
+        targetId: PUR_1,
+        donorIds: [fullDonor.id, pennyDonor.id],
+        target: makeRecord({
+          id: PUR_1,
+          vendorId: VENDOR_A,
+          date: "2026-03-10",
+          orderId: "SPLIT-50-BOUNDARY",
+          statedTotalMinor: 5_000n,
+        }),
+        donors: [fullDonor, pennyDonor],
+        markedDistinct: false,
+      }),
+    ).toMatchObject({ rank: "none", codes: [] });
+  });
+
+  it("preserves order number, linked mail, and tracking evidence strength even after a refund", () => {
+    const orderAfterRefund = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-20",
+      orderId: "ORD-REF-1",
+      statedTotalMinor: 5_000n,
+      trackingNumbers: ["1Z999AA10123456784"],
+    });
+    const refundedNumbered = makeRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-10",
+      orderId: "ORD-REF-1",
+      statedTotalMinor: 5_000n,
+      bankOriginalChargeMinor: 5_000n,
+      firstRefundDate: "2026-03-12",
+      allocationCount: 2,
+      isBankOnly: false,
+    });
+    expect(evalRank(pair(orderAfterRefund, refundedNumbered))).toMatchObject({
+      rank: "proof",
+      codes: ["same_order_number_same_store"],
+    });
+
+    const refundedWithMailKey = makeRecord({
+      id: PUR_2,
+      vendorId: VENDOR_B,
+      date: "2026-03-10",
+      orderId: null,
+      statedTotalMinor: null,
+      expenseTotalMinor: 5_000n,
+      bankOriginalChargeMinor: 5_000n,
+      firstRefundDate: "2026-03-12",
+      allocationCount: 2,
+      isBankOnly: false,
+      linkedMailOrderKeys: ["ORD-REF-1"],
+    });
+    expect(evalRank(pair(orderAfterRefund, refundedWithMailKey))).toMatchObject(
+      {
+        rank: "proof",
+        codes: ["own_order_number_in_other_linked_mail"],
+      },
+    );
+
+    const refundedBankWithTracking = makeBankRecord({
+      id: PUR_2,
+      vendorId: VENDOR_A,
+      date: "2026-03-10",
+      bankOriginalChargeMinor: 5_000n,
+      firstRefundDate: "2026-03-12",
+      allocationCount: 2,
+      trackingNumbers: ["1Z999AA10123456784"],
+    });
+    expect(
+      evalRank(pair(orderAfterRefund, refundedBankWithTracking)),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["shared_tracking_number"],
+    });
   });
 });

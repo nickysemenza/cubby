@@ -82,7 +82,10 @@ export type PurchaseDuplicateRecord = {
   readonly isReplacementOrder: boolean;
   readonly statedTotalMinor: bigint | null;
   readonly expenseTotalMinor: bigint | null;
-  readonly bankAllocationTotalMinor: bigint;
+  /** Sum of positive bank allocations (original charge) in USD minor units, or null when none exist. */
+  readonly bankOriginalChargeMinor: bigint | null;
+  /** Earliest refund date (`transactionDate ?? postedDate`) on a bank-only Purchase, or null when none exist. */
+  readonly firstRefundDate: string | null;
   readonly allocationCount: number;
   readonly hasItemizedLines: boolean;
   /** True when the Purchase is a bank-only record with no order evidence or itemization. */
@@ -168,12 +171,36 @@ export function effectivePurchaseTotalMinor(
   record: PurchaseDuplicateRecord,
 ): bigint | null {
   if (record.isBankOnly) {
-    if (record.bankAllocationTotalMinor > 0n) {
-      return record.bankAllocationTotalMinor;
-    }
-    return record.expenseTotalMinor ?? record.statedTotalMinor;
+    return record.bankOriginalChargeMinor !== null &&
+      record.bankOriginalChargeMinor > 0n
+      ? record.bankOriginalChargeMinor
+      : null;
   }
   return record.statedTotalMinor ?? record.expenseTotalMinor;
+}
+
+type RefundTimingDisposition = "allow" | "cap_possible" | "block";
+
+/** Compare an unpaid order date against a bank-only Purchase's first refund date. */
+function bankRefundTiming(
+  orderDate: string,
+  bank: PurchaseDuplicateRecord,
+): RefundTimingDisposition {
+  if (!bank.isBankOnly || bank.firstRefundDate === null) return "allow";
+  if (orderDate > bank.firstRefundDate) return "block";
+  if (orderDate === bank.firstRefundDate) return "cap_possible";
+  return "allow";
+}
+
+function applyRefundTimingCap<T extends PurchaseDuplicateEvidence>(
+  item: T | null,
+  timing: RefundTimingDisposition,
+): T | null {
+  if (item === null || timing === "block") return null;
+  if (timing === "cap_possible" && item.weight === "strong") {
+    return { ...item, weight: "weak" };
+  }
+  return item;
 }
 
 const ownOrderKey = (record: PurchaseDuplicateRecord): string =>
@@ -328,12 +355,22 @@ function evaluateSplitGroupEvidence(
     totalB === null ||
     targetTotal <= 0n ||
     totalA <= 0n ||
-    totalB <= 0n
+    totalB <= 0n ||
+    totalA >= targetTotal ||
+    totalB >= targetTotal
   ) {
     return items;
   }
   // Orders covered entirely by store credit expect no card charges.
   if (target.storedValueMinor >= targetTotal) return items;
+
+  const timingA = bankRefundTiming(target.date, donorA);
+  const timingB = bankRefundTiming(target.date, donorB);
+  if (timingA === "block" || timingB === "block") return items;
+  const combinedTiming: RefundTimingDisposition =
+    timingA === "cap_possible" || timingB === "cap_possible"
+      ? "cap_possible"
+      : "allow";
 
   const offsetA = plainDateDaysBetween(target.date, donorA.date);
   const offsetB = plainDateDaysBetween(target.date, donorB.date);
@@ -356,16 +393,20 @@ function evaluateSplitGroupEvidence(
         : null;
 
   if (matchedDiff !== null) {
-    items.push({
-      code: "same_store_split_charges",
-      weight: "strong",
-      facts: {
-        orderTotalMinor: targetTotal,
-        donorTotalsMinor: [totalA, totalB],
-        differenceMinor: matchedDiff,
-        dayOffsets: [offsetA, offsetB],
+    const splitEvidence = applyRefundTimingCap(
+      {
+        code: "same_store_split_charges",
+        weight: "strong",
+        facts: {
+          orderTotalMinor: targetTotal,
+          donorTotalsMinor: [totalA, totalB],
+          differenceMinor: matchedDiff,
+          dayOffsets: [offsetA, offsetB],
+        },
       },
-    });
+      combinedTiming,
+    );
+    if (splitEvidence) items.push(splitEvidence);
   }
   return items;
 }
@@ -486,6 +527,9 @@ function evaluateUnpaidVsBankEvidence(
   // Fully covered by store credit -> no card charge is expected.
   if (order.storedValueMinor >= orderTotal) return null;
 
+  const timing = bankRefundTiming(order.date!, bank);
+  if (timing === "block") return null;
+
   const dayOffset = plainDateDaysBetween(order.date!, bank.date!);
   const signedDiff = orderTotal - bankTotal;
   const absDiff = absBigInt(signedDiff);
@@ -493,19 +537,25 @@ function evaluateUnpaidVsBankEvidence(
   if (absDiff === 0n) {
     if (sameStore) {
       return daysApart <= PURCHASE_SAME_STORE_EXACT_WINDOW_DAYS
-        ? {
-            code: "same_store_exact_total_bank_match",
-            weight: "strong",
-            facts: { amountMinor: orderTotal, daysApart },
-          }
+        ? applyRefundTimingCap(
+            {
+              code: "same_store_exact_total_bank_match",
+              weight: "strong",
+              facts: { amountMinor: orderTotal, daysApart },
+            },
+            timing,
+          )
         : null;
     }
     if (daysApart <= PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS) {
-      return {
-        code: "cross_store_exact_total_close_date",
-        weight: "strong",
-        facts: { amountMinor: orderTotal, daysApart },
-      };
+      return applyRefundTimingCap(
+        {
+          code: "cross_store_exact_total_close_date",
+          weight: "strong",
+          facts: { amountMinor: orderTotal, daysApart },
+        },
+        timing,
+      );
     }
     if (daysApart <= PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS) {
       return {
@@ -545,16 +595,19 @@ function evaluateUnpaidVsBankEvidence(
     withinSameStoreNearTotal &&
     daysApart <= PURCHASE_SAME_STORE_NEAR_TOTAL_WINDOW_DAYS
   ) {
-    return {
-      code: "same_store_near_total",
-      weight: "strong",
-      facts: {
-        orderTotalMinor: orderTotal,
-        chargeTotalMinor: bankTotal,
-        differenceMinor: absDiff,
-        daysApart,
+    return applyRefundTimingCap(
+      {
+        code: "same_store_near_total",
+        weight: "strong",
+        facts: {
+          orderTotalMinor: orderTotal,
+          chargeTotalMinor: bankTotal,
+          differenceMinor: absDiff,
+          daysApart,
+        },
       },
-    };
+      timing,
+    );
   }
   if (
     signedDiff > PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR &&
@@ -563,16 +616,19 @@ function evaluateUnpaidVsBankEvidence(
       PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR &&
     daysApart <= PURCHASE_SAME_STORE_STORED_VALUE_WINDOW_DAYS
   ) {
-    return {
-      code: "same_store_stored_value_gap",
-      weight: "strong",
-      facts: {
-        orderTotalMinor: orderTotal,
-        chargeTotalMinor: bankTotal,
-        storedValueMinor: order.storedValueMinor,
-        daysApart,
+    return applyRefundTimingCap(
+      {
+        code: "same_store_stored_value_gap",
+        weight: "strong",
+        facts: {
+          orderTotalMinor: orderTotal,
+          chargeTotalMinor: bankTotal,
+          storedValueMinor: order.storedValueMinor,
+          daysApart,
+        },
       },
-    };
+      timing,
+    );
   }
   if (
     signedDiff > 0n &&
@@ -695,16 +751,19 @@ function evaluateAmountAndDateEvidence(
   ) {
     const emptyOrder =
       isEmptyNumberedOrder(left) && rightTotal !== null && rightTotal > 0n
-        ? left
+        ? { empty: left, other: right }
         : isEmptyNumberedOrder(right) && leftTotal !== null && leftTotal > 0n
-          ? right
+          ? { empty: right, other: left }
           : null;
-    if (emptyOrder) {
+    if (
+      emptyOrder &&
+      bankRefundTiming(emptyOrder.empty.date!, emptyOrder.other) !== "block"
+    ) {
       items.push({
         code: "empty_order_near_full_order",
         weight: "weak",
         facts: {
-          orderNumber: ownOrderKey(emptyOrder),
+          orderNumber: ownOrderKey(emptyOrder.empty),
           daysApart,
         },
       });

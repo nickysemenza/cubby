@@ -14,6 +14,7 @@ import { PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS } from "~/domains/purchas
 import {
   countLikelyCrossStorePurchasePairs,
   effectivePurchaseTotalSql,
+  firstBankRefundDateSql,
 } from "~/domains/purchase/server/repo/duplicates";
 import {
   areStoreNamesRelated,
@@ -81,6 +82,7 @@ export function buildVendorCrossPurchaseCandidatePairsSql(
   const activePurchase = (alias: string) =>
     sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
   const effBp = effectivePurchaseTotalSql("bp");
+  const refundDateBp = firstBankRefundDateSql("bp");
 
   return sql`
     WITH live_vendors AS MATERIALIZED (
@@ -99,6 +101,7 @@ export function buildVendorCrossPurchaseCandidatePairsSql(
         p.date,
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
         ${effectivePurchaseTotalSql("p")} AS eff_total,
+        ${firstBankRefundDateSql("p")} AS first_refund_date,
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" fa
           WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
@@ -130,14 +133,24 @@ export function buildVendorCrossPurchaseCandidatePairsSql(
           )
         )
         AND (
-          bp."statedTotalMinor" = ap.eff_total
-          OR (
-            (bp."statedTotalMinor" IS NULL OR EXISTS (
+          ap.has_alloc
+          OR ${refundDateBp} IS NULL
+          OR ap.date < ${refundDateBp}
+        )
+        AND (
+          NOT ap.has_alloc
+          OR ap.first_refund_date IS NULL
+          OR bp.date < ap.first_refund_date
+        )
+        AND (
+          (
+            bp."statedTotalMinor" = ap.eff_total
+            AND NOT EXISTS (
               SELECT 1 FROM "FinancialTransactionAllocation" fa
               WHERE fa."purchaseId" = bp.id AND ${notDeleted("fa")}
-            ))
-            AND ${effBp} = ap.eff_total
+            )
           )
+          OR ${effBp} = ap.eff_total
         )
     ),
     cross_purchase_same_order AS (
