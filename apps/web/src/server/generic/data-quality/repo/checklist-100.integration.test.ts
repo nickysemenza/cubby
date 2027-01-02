@@ -11,8 +11,9 @@ import {
   parseShortcodeFor,
   type EntityId,
 } from "@cubby/schemas/identifiers";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -39,7 +40,9 @@ import {
   qualitySnapshot,
   run,
   runOperation,
+  shipment,
   shipmentObservation,
+  shipmentObservationCapture,
   shipmentSourceCapture,
   shipmentSourcePackage,
   sourceOrderObservation,
@@ -530,6 +533,97 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       });
     }
     expect(breakdownPartial.summary).toBe("Failed · 4 of 5 saved");
+
+    // Missing or outdated QualitySnapshot on a partly-saved failed Run must still
+    // preserve the computed lifecycle blankReason and saved-count blankSummary.
+    await db
+      .delete(qualitySnapshot)
+      .where(eq(qualitySnapshot.entityId, partialFailedRunId));
+    const missingSnapshotPartial = (
+      await loadDataQualities(ctx.db, "run", [brandedPartialId], "stored")
+    ).get(brandedPartialId)!;
+    expect(missingSnapshotPartial).toMatchObject({
+      score: null,
+      status: "not_assessed",
+      blankReason: "failed",
+      blankSummary: "Failed · 4 of 5 saved",
+    });
+
+    await db.insert(qualitySnapshot).values({
+      entityId: partialFailedRunId,
+      kind: "run",
+      rulesVersion: storedEntryFor("run").rulesVersion - 1,
+      checks: {
+        run_attribution: "pass",
+        run_timeline: "pass",
+        run_target_outcomes: "pass",
+      },
+      computedAt: new Date("2026-12-01T00:00:00Z"),
+    });
+    const outdatedSnapshotPartial = (
+      await loadDataQualities(ctx.db, "run", [brandedPartialId], "stored")
+    ).get(brandedPartialId)!;
+    expect(outdatedSnapshotPartial).toMatchObject({
+      score: null,
+      status: "not_assessed",
+      blankReason: "failed",
+      blankSummary: "Failed · 4 of 5 saved",
+    });
+
+    // A photo_inventory Run with an old heartbeat but active cloud describe_image
+    // work is progressing, NOT stalled (matches runStalledSql in run-rollup.ts).
+    const activePhotoHash = "7".repeat(64);
+    const activePhotoImg = await insertWithShortcode(ctx.db, "image", {
+      key: "syn/active-photo-progress.jpg",
+      filename: "syn-active-photo-progress.jpg",
+      status: "UPLOADED",
+      sha256: activePhotoHash,
+      contentType: "image/jpeg",
+      size: 1024,
+    });
+    const activePhotoRunId = await makeRun({
+      purpose: "photo_inventory",
+      status: "running",
+      endedAt: null,
+      heartbeatAt: new Date("2026-11-01T00:00:00Z"),
+    });
+    await db.insert(photoRunImage).values({
+      runId: activePhotoRunId,
+      imageId: activePhotoImg.id,
+      workKey: "photo-active-1",
+      state: "pending",
+      targetFingerprint: activePhotoHash,
+    });
+    await insertWithShortcode(ctx.db, "imageJob", {
+      imageId: activePhotoImg.id,
+      kind: "describe_image",
+      lane: "cloud",
+      state: "pending",
+      sourceContentHash: activePhotoHash,
+      processorRevision: 1,
+      leaseUntil: new Date(Date.now() + 10 * 60_000),
+    });
+    expect(await readParity("run", activePhotoRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "not_assessed",
+        band: null,
+        blankReason: "waiting",
+      }),
+    );
+    const activePhotoRow = (
+      await db
+        .select({ shortcode: run.shortcode })
+        .from(run)
+        .where(eq(run.id, activePhotoRunId))
+    )[0]!;
+    const activePhotoBreakdown = await loadQualityBreakdown(
+      ctx.db,
+      "run",
+      activePhotoRow.shortcode,
+    );
+    expect(activePhotoBreakdown.blankReason).toBe("waiting");
+    expect(activePhotoBreakdown.blankSummary).not.toContain("Stalled");
   });
 
   it("never lets an older rulesVersion snapshot promote a queued ImageJob or old Run to 100", async () => {
@@ -884,14 +978,28 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         blankReason: "failed",
       }),
     );
-    // Restore the Expense, then delete the exact imported Purchase while an unrelated Purchase link survives.
+    // Restore Expense, then mutate the original Purchase's orderId while expenses
+    // still match -> must fail verification (Blocker #3a).
     await db
       .update(expense)
       .set({ cost: 4000n })
       .where(eq(expense.id, mailExpense.id));
     await db
       .update(purchase)
-      .set({ deletedAt: now })
+      .set({ orderId: "SYN-MAIL-CHANGED" })
+      .where(eq(purchase.id, mailPurchaseId));
+    expect(await readParity("run", mailRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "defect",
+        band: "defect",
+        blankReason: "failed",
+      }),
+    );
+    // Restore orderId, then delete the exact imported Purchase while an unrelated Purchase link survives.
+    await db
+      .update(purchase)
+      .set({ orderId: "SYN-MAIL-1", deletedAt: now })
       .where(eq(purchase.id, mailPurchaseId));
     expect(await readParity("run", mailRunId)).toEqual(
       parityOf({
@@ -1002,7 +1110,153 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       }),
     );
 
-    // 2. file_import: commit_purchase_import requires live Purchase + live Expense lines + SourceOrderObservation.
+    // 1c. mail_import linked shipment: requires live mail/Shipment relationship,
+    // not merely that the Shipment row still exists (Blocker #3b).
+    const shipMailChecksum = "8".repeat(64);
+    const [shipOrderMail] = await db
+      .insert(orderMail)
+      .values({ ledgerPartyId: member.id, rawChecksum: shipMailChecksum })
+      .returning({ id: orderMail.id });
+    const shipMailRunId = await makeCompletedRun("mail_import");
+    await db
+      .update(run)
+      .set({
+        input: {
+          kind: "mail_research",
+          sources: [
+            { orderMailId: shipOrderMail!.id, checksum: shipMailChecksum },
+          ],
+        },
+      })
+      .where(eq(run.id, shipMailRunId));
+    const shipMailRow = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: member.id,
+      orderMailId: shipOrderMail!.id,
+      mailboxId: "syn-mailbox",
+      checksum: shipMailChecksum,
+      messageId: "<syn-mail-ship@example.test>",
+      subject: "Synthetic Carrier Notice",
+      sender: "carrier@example.test",
+      receivedAt: started,
+      status: "completed",
+    });
+    const linkedShipRow = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic Linked Parcel",
+      purpose: "incoming",
+      purchaseAssociationReviewed: true,
+    });
+    const [shipCapture] = await db
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: `email:${shipMailRow.id}`,
+        checksum: shipMailChecksum,
+        emailId: shipMailRow.id,
+        actorUserId: ctx.actor.userId,
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", shipMailRow.shortcode),
+          checksum: shipMailChecksum,
+        },
+      })
+      .returning();
+    const [shipPkg] = await db
+      .insert(shipmentSourcePackage)
+      .values({
+        sourceKey: `email:${shipMailRow.id}`,
+        packageKey: `pkg-${linkedShipRow.id}`,
+        shipmentId: linkedShipRow.id,
+      })
+      .returning();
+    const [shipObs] = await db
+      .insert(shipmentObservation)
+      .values({
+        shipmentId: linkedShipRow.id,
+        sourceCaptureId: shipCapture!.id,
+        sourceKey: `email:${shipMailRow.id}`,
+        sourcePackageId: shipPkg!.id,
+        occurrenceKey: "occ-linked-ship-1",
+        fingerprint: `fp-${linkedShipRow.id}-1`,
+        firstSeenAt: started,
+        lastSeenAt: now,
+        event: {
+          sourceEventKey: null,
+          kind: "in_transit",
+          time: { kind: "date", value: "2026-12-03" },
+          timeBasis: "stated_event",
+          rawStatus: "in_transit",
+          location: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: null,
+        },
+      })
+      .returning();
+    await db.insert(shipmentObservationCapture).values({
+      observationId: shipObs!.id,
+      captureId: shipCapture!.id,
+      firstSeenAt: started,
+      lastSeenAt: now,
+    });
+    await db.insert(runOperation).values({
+      runId: shipMailRunId,
+      operationId: `mail-outcome:${shipMailRow.id}`,
+      kind: "target_outcome",
+      state: "completed",
+      inputFingerprint: shipMailChecksum,
+      startedAt: started,
+      completedAt: now,
+      result: {
+        mailOutcome: {
+          id: crypto.randomUUID(),
+          judgment: {
+            kind: "linked",
+            event: "shipment",
+            shipmentId: linkedShipRow.shortcode,
+            purchases: [],
+          },
+          producer: null,
+          checksum: shipMailChecksum,
+          fingerprint: null,
+          createdAt: now.toISOString(),
+        },
+        ...runTargetOutcomeReceipt.parse({
+          target: {
+            entityKind: "email",
+            entityId: shipMailRow.id,
+            workKey: "msg-ship-1",
+            state: "completed",
+            outcome: "verified",
+            warning: null,
+            diff: null,
+            completedAt: now.toISOString(),
+            targetFingerprint: shipMailChecksum,
+          },
+        }),
+      },
+    });
+    expect(await readParity("run", shipMailRunId)).toEqual(
+      parityOf({
+        score: 100,
+        status: "complete",
+        band: "complete",
+        blankReason: null,
+      }),
+    );
+    // Removing the mail/Shipment link while the Shipment row still exists drops from 100 to blank.
+    await db
+      .update(shipmentSourceCapture)
+      .set({ emailId: null })
+      .where(eq(shipmentSourceCapture.id, shipCapture!.id));
+    expect(await readParity("run", shipMailRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "defect",
+        band: "defect",
+        blankReason: "failed",
+      }),
+    );
+
+    // 2. file_import: commit_purchase_import verifies exact imported lines/costs/orderId + SourceOrderObservation (Blocker #4a).
     const fileRunId = await makeCompletedRun("file_import");
     const filePurchase = await makePurchase("SYN-FILE-1");
     const filePurchaseId = parseEntityId("purchase", filePurchase.entityId);
@@ -1026,7 +1280,24 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         vendorId: parseEntityId("vendor", vendorId),
         runId: fileRunId,
         checksum: "c".repeat(64),
-        extraction: { status: "extracted" } as never,
+        extraction: importExtractionOutcome.parse({
+          status: "ready",
+          candidate: {
+            orderId: "SYN-FILE-1",
+            orderedAt: "2026-12-01",
+            merchant: v.name,
+            currency: "USD",
+            printedGrandTotal: 40,
+            lines: [
+              {
+                title: "Synthetic File Item",
+                amount: 40,
+                lineKind: "principal",
+              },
+            ],
+            payments: [],
+          },
+        }),
         productBindings: [],
         contentFingerprint: "c".repeat(64),
       })
@@ -1058,10 +1329,36 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         blankReason: null,
       }),
     );
-    // Deleting imported Expense lines turns file_import blank even while Purchase survives.
+    // Editing the imported Expense cost must NOT keep 100.
     await db
       .update(expense)
-      .set({ deletedAt: now })
+      .set({ cost: 2500n })
+      .where(eq(expense.id, fileExpense.id));
+    expect(await readParity("run", fileRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "defect",
+        band: "defect",
+        blankReason: "failed",
+      }),
+    );
+    // Replacing the imported Expense with an unrelated Expense at the same cost must NOT keep 100.
+    await db
+      .update(expense)
+      .set({ cost: 4000n, name: "Unrelated Replacement Item" })
+      .where(eq(expense.id, fileExpense.id));
+    expect(await readParity("run", fileRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "defect",
+        band: "defect",
+        blankReason: "failed",
+      }),
+    );
+    // Restore name, then delete imported Expense -> fails.
+    await db
+      .update(expense)
+      .set({ name: "Synthetic File Item", deletedAt: now })
       .where(eq(expense.id, fileExpense.id));
     expect(await readParity("run", fileRunId)).toEqual(
       parityOf({
@@ -1195,6 +1492,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
             orderId: "SYN-ORDER-PAGE-1",
             locatorDetailUrl:
               "https://shop.example.test/orders/SYN-ORDER-PAGE-1",
+            locatorVerifiedAt: now.toISOString(),
             locatorOrderId: "SYN-ORDER-PAGE-1",
             locatorPurchaseId: orderPagePurchase.entityId,
           },
@@ -1212,7 +1510,24 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         blankReason: null,
       }),
     );
-    // Changing orderId to another populated string fails verification.
+    // Changing locator verifiedAt to another non-null timestamp must NOT keep 100 (Blocker #4c).
+    await db
+      .update(browserOrderLocator)
+      .set({ verifiedAt: new Date("2026-12-11T00:00:00Z") })
+      .where(eq(browserOrderLocator.id, locatorRow!.id));
+    expect(await readParity("run", orderPageRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "defect",
+        band: "defect",
+        blankReason: "failed",
+      }),
+    );
+    // Restore verifiedAt, then change orderId to another populated string -> fails verification.
+    await db
+      .update(browserOrderLocator)
+      .set({ verifiedAt: now })
+      .where(eq(browserOrderLocator.id, locatorRow!.id));
     await db
       .update(purchase)
       .set({ orderId: "SYN-ORDER-PAGE-OTHER" })
@@ -1234,6 +1549,74 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       .delete(browserOrderLocator)
       .where(eq(browserOrderLocator.id, locatorRow!.id));
     expect(await readParity("run", orderPageRunId)).toEqual(
+      parityOf({
+        score: null,
+        status: "defect",
+        band: "defect",
+        blankReason: "failed",
+      }),
+    );
+
+    // 3d. purchase_repair save_product_cover: verifies attached Image purpose still matches (Blocker #4b).
+    const coverRunId = await makeCompletedRun("purchase_repair");
+    const coverPurchase = await makePurchase("SYN-COVER-1");
+    const coverProduct = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Cover Product" }),
+      TEST_ACTOR,
+    );
+    const coverImg = await insertWithShortcode(ctx.db, "image", {
+      key: "syn/cover-repair.jpg",
+      filename: "syn-cover-repair.jpg",
+      status: "UPLOADED",
+      sha256: "6".repeat(64),
+      contentType: "image/jpeg",
+      size: 1024,
+    });
+    const [coverAtt] = await db
+      .insert(entityAttachment)
+      .values({
+        entityKind: "product",
+        entityId: parseEntityId("product", coverProduct.entityId),
+        imageId: coverImg.id,
+        role: "attachment",
+        purpose: "item",
+      })
+      .returning({ id: entityAttachment.id });
+    await db.insert(decision).values({
+      channel: "assignment",
+      subject: `repairWrite:${coverRunId}`,
+      slot: `req-cover:${coverProduct.entityId}`,
+      field: "repairWrite",
+      kind: "set",
+      value: {
+        receiptRef: "repair_syn_cover",
+        kind: "save_product_cover",
+        runId: coverRunId,
+        purchaseId: coverPurchase.entityId,
+        undo: {
+          productShortcode: coverProduct.id,
+          attachedImageShortcode: coverImg.shortcode,
+        },
+      },
+      actorKind: "agent",
+      actorId: ctx.actor.userId,
+      at: now,
+    });
+    expect(await readParity("run", coverRunId)).toEqual(
+      parityOf({
+        score: 100,
+        status: "complete",
+        band: "complete",
+        blankReason: null,
+      }),
+    );
+    // Changing attachment purpose from "item" to "label" must NOT keep 100.
+    await db
+      .update(entityAttachment)
+      .set({ purpose: "label" })
+      .where(eq(entityAttachment.id, coverAtt!.id));
+    expect(await readParity("run", coverRunId)).toEqual(
       parityOf({
         score: null,
         status: "defect",
@@ -1689,6 +2072,17 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       statedTotal: 55,
     });
     const targetPurchaseId = parseEntityId("purchase", targetPurchase.entityId);
+    const unrelatedPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: v.id,
+      defaultProjectId: project.id,
+      date: "2026-12-01",
+      orderId: "SYN-INVALIDATE-UNRELATED",
+      statedTotal: 30,
+    });
+    const unrelatedPurchaseId = parseEntityId(
+      "purchase",
+      unrelatedPurchase.entityId,
+    );
 
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "purchase_validation",
@@ -1697,38 +2091,205 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       ledgerPartyId: member.id,
       clientKey: `syn-invalidate:${crypto.randomUUID()}`,
     });
+    const unrelatedRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "purchase_validation",
+      trigger: "manual",
+      status: "completed",
+      ledgerPartyId: member.id,
+      clientKey: `syn-invalidate-unrelated:${crypto.randomUUID()}`,
+    });
     await db
       .update(run)
       .set({ startedAt: started, endedAt: ended, status: "completed" })
-      .where(eq(run.id, runId));
+      .where(sql`${run.id} IN (${runId}, ${unrelatedRunId})`);
+    await db.insert(runOperation).values([
+      {
+        runId,
+        operationId: `validate:${targetPurchaseId}`,
+        kind: "target_outcome",
+        state: "completed",
+        inputFingerprint: "f".repeat(64),
+        startedAt: started,
+        completedAt: ended,
+        result: runTargetOutcomeReceipt.parse({
+          target: {
+            entityKind: "purchase",
+            entityId: targetPurchaseId,
+            workKey: "validate-invalidate",
+            state: "completed",
+            outcome: "updated",
+            warning: null,
+            diff: { orderId: { to: "SYN-INVALIDATE-ORIG" } },
+            completedAt: ended.toISOString(),
+            targetFingerprint: "f".repeat(64),
+          },
+        }),
+      },
+      {
+        runId: unrelatedRunId,
+        operationId: `validate:${unrelatedPurchaseId}`,
+        kind: "target_outcome",
+        state: "completed",
+        inputFingerprint: "a".repeat(64),
+        startedAt: started,
+        completedAt: ended,
+        result: runTargetOutcomeReceipt.parse({
+          target: {
+            entityKind: "purchase",
+            entityId: unrelatedPurchaseId,
+            workKey: "validate-unrelated",
+            state: "completed",
+            outcome: "updated",
+            warning: null,
+            diff: { orderId: { to: "SYN-INVALIDATE-UNRELATED" } },
+            completedAt: ended.toISOString(),
+            targetFingerprint: "a".repeat(64),
+          },
+        }),
+      },
+    ]);
+
+    // Also create a completed mail_import Run linked to a Shipment so we prove
+    // Shipment mutation invalidates ONLY that Run (Blocker #2b).
+    const shipChecksum = "5".repeat(64);
+    const [shipOm] = await db
+      .insert(orderMail)
+      .values({ ledgerPartyId: member.id, rawChecksum: shipChecksum })
+      .returning({ id: orderMail.id });
+    const shipMail = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: member.id,
+      orderMailId: shipOm!.id,
+      mailboxId: "syn-inv-ship",
+      checksum: shipChecksum,
+      messageId: "<syn-inv-ship@example.test>",
+      subject: "Synthetic Shipment Invalidation",
+      sender: "carrier@example.test",
+      receivedAt: started,
+      status: "completed",
+    });
+    const shipRow = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic Invalidation Parcel",
+      purpose: "incoming",
+      purchaseAssociationReviewed: true,
+    });
+    const [shipCap] = await db
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: `email:${shipMail.id}`,
+        checksum: shipChecksum,
+        emailId: shipMail.id,
+        actorUserId: ctx.actor.userId,
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", shipMail.shortcode),
+          checksum: shipChecksum,
+        },
+      })
+      .returning();
+    const [shipPkg] = await db
+      .insert(shipmentSourcePackage)
+      .values({
+        sourceKey: `email:${shipMail.id}`,
+        packageKey: `pkg-inv-${shipRow.id}`,
+        shipmentId: shipRow.id,
+      })
+      .returning();
+    await db.insert(shipmentObservation).values({
+      shipmentId: shipRow.id,
+      sourceCaptureId: shipCap!.id,
+      sourceKey: `email:${shipMail.id}`,
+      sourcePackageId: shipPkg!.id,
+      occurrenceKey: "occ-inv-1",
+      fingerprint: `fp-inv-${shipRow.id}`,
+      firstSeenAt: started,
+      lastSeenAt: ended,
+      event: {
+        sourceEventKey: null,
+        kind: "delivered",
+        time: { kind: "date", value: "2026-12-05" },
+        timeBasis: "stated_event",
+        rawStatus: "delivered",
+        location: null,
+        carrierId: null,
+        carrierName: null,
+        trackingNumber: null,
+      },
+    });
+    const shipRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+      status: "completed",
+      ledgerPartyId: member.id,
+      clientKey: `syn-invalidate-ship:${crypto.randomUUID()}`,
+    });
+    await db
+      .update(run)
+      .set({
+        startedAt: started,
+        endedAt: ended,
+        status: "completed",
+        input: {
+          kind: "mail_research",
+          sources: [{ orderMailId: shipOm!.id, checksum: shipChecksum }],
+        },
+      })
+      .where(eq(run.id, shipRunId));
     await db.insert(runOperation).values({
-      runId,
-      operationId: `validate:${targetPurchaseId}`,
+      runId: shipRunId,
+      operationId: `mail-outcome:${shipMail.id}`,
       kind: "target_outcome",
       state: "completed",
-      inputFingerprint: "f".repeat(64),
+      inputFingerprint: shipChecksum,
       startedAt: started,
       completedAt: ended,
-      result: runTargetOutcomeReceipt.parse({
-        target: {
-          entityKind: "purchase",
-          entityId: targetPurchaseId,
-          workKey: "validate-invalidate",
-          state: "completed",
-          outcome: "updated",
-          warning: null,
-          diff: { orderId: { to: "SYN-INVALIDATE-ORIG" } },
-          completedAt: ended.toISOString(),
-          targetFingerprint: "f".repeat(64),
+      result: {
+        mailOutcome: {
+          id: crypto.randomUUID(),
+          judgment: {
+            kind: "linked",
+            event: "shipment",
+            shipmentId: shipRow.shortcode,
+            purchases: [],
+          },
+          producer: null,
+          checksum: shipChecksum,
+          fingerprint: null,
+          createdAt: ended.toISOString(),
         },
-      }),
+        ...runTargetOutcomeReceipt.parse({
+          target: {
+            entityKind: "email",
+            entityId: shipMail.id,
+            workKey: "inv-ship-1",
+            state: "completed",
+            outcome: "verified",
+            warning: null,
+            diff: null,
+            completedAt: ended.toISOString(),
+            targetFingerprint: shipChecksum,
+          },
+        }),
+      },
     });
 
-    // Publish initial clean snapshot and clear dirty targets so snapshot fast-path is clean.
+    // Publish initial clean snapshots, stamp unrelatedRun with a sentinel computedAt,
+    // and clear dirty targets so snapshot fast-path is clean.
+    const sentinelTime = new Date("2026-12-01T00:00:00.000Z");
     await publishQualityFixtures(ctx.db, "run");
+    await db
+      .update(qualitySnapshot)
+      .set({ computedAt: sentinelTime })
+      .where(
+        and(
+          eq(qualitySnapshot.kind, "run"),
+          eq(qualitySnapshot.entityId, unrelatedRunId),
+        ),
+      );
     await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
 
     const brandedRunId = parseEntityId("run", runId);
+    const brandedUnrelatedId = parseEntityId("run", unrelatedRunId);
+    const brandedShipRunId = parseEntityId("run", shipRunId);
     const beforeClean = await db.execute<{ stale: boolean }>(
       sql`SELECT ${qualityDirtyExistsSql("run")} AS stale`,
     );
@@ -1736,6 +2297,11 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
     expect(
       (await loadDataQualities(ctx.db, "run", [brandedRunId], "live")).get(
         brandedRunId,
+      ),
+    ).toMatchObject({ score: 100, status: "complete" });
+    expect(
+      (await loadDataQualities(ctx.db, "run", [brandedShipRunId], "live")).get(
+        brandedShipRunId,
       ),
     ).toMatchObject({ score: 100, status: "complete" });
 
@@ -1760,7 +2326,8 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       blankReason: "failed",
     });
 
-    // Draining captured derived writes refreshes the stored Run snapshot automatically.
+    // Draining captured derived writes refreshes ONLY the affected Run's stored snapshot
+    // and leaves the unrelated completed Run's snapshot untouched (no full sweep!).
     await drainFixtureDerivedWrites(ctx.db);
     expect(
       (await loadDataQualities(ctx.db, "run", [brandedRunId], "stored")).get(
@@ -1771,5 +2338,69 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       status: "defect",
       blankReason: "failed",
     });
+    const unrelatedAfterPurchaseDrain = (
+      await db
+        .select({ computedAt: qualitySnapshot.computedAt })
+        .from(qualitySnapshot)
+        .where(
+          and(
+            eq(qualitySnapshot.kind, "run"),
+            eq(qualitySnapshot.entityId, unrelatedRunId),
+          ),
+        )
+    )[0]!;
+    expect(unrelatedAfterPurchaseDrain.computedAt.toISOString()).toBe(
+      sentinelTime.toISOString(),
+    );
+    expect(
+      (
+        await loadDataQualities(ctx.db, "run", [brandedUnrelatedId], "stored")
+      ).get(brandedUnrelatedId),
+    ).toMatchObject({ score: 100, status: "complete" });
+
+    // Soft-deleting the linked Shipment invalidates ONLY the Shipment's Run,
+    // not the unrelated completed Run (Blocker #2b).
+    await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+    await db
+      .update(shipment)
+      .set({ deletedAt: ended })
+      .where(eq(shipment.id, shipRow.id));
+    const afterShipmentMutate = await db.execute<{ stale: boolean }>(
+      sql`SELECT ${qualityDirtyExistsSql("run")} AS stale`,
+    );
+    expect(afterShipmentMutate.rows[0]?.stale).toBe(true);
+    expect(
+      (await loadDataQualities(ctx.db, "run", [brandedShipRunId], "live")).get(
+        brandedShipRunId,
+      ),
+    ).toMatchObject({
+      score: null,
+      status: "defect",
+      blankReason: "failed",
+    });
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(
+      (
+        await loadDataQualities(ctx.db, "run", [brandedShipRunId], "stored")
+      ).get(brandedShipRunId),
+    ).toMatchObject({
+      score: null,
+      status: "defect",
+      blankReason: "failed",
+    });
+    const unrelatedAfterShipDrain = (
+      await db
+        .select({ computedAt: qualitySnapshot.computedAt })
+        .from(qualitySnapshot)
+        .where(
+          and(
+            eq(qualitySnapshot.kind, "run"),
+            eq(qualitySnapshot.entityId, unrelatedRunId),
+          ),
+        )
+    )[0]!;
+    expect(unrelatedAfterShipDrain.computedAt.toISOString()).toBe(
+      sentinelTime.toISOString(),
+    );
   });
 });

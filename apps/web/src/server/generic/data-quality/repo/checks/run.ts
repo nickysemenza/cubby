@@ -1,23 +1,19 @@
+import { browserRepairUndoRecord } from "@cubby/schemas/browser-repair";
 import {
   runBlankReasonOf,
   runBlankSummaryOf,
   type DataQualityBlankReason,
 } from "@cubby/schemas/data-quality";
-import { runTargetState } from "@cubby/schemas/purchase-import";
-import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import {
-  QUIET_HOURS_END,
-  STALE_RUN_GRACE_MINUTES,
-} from "@cubby/schemas/values/client-constants";
+  importExtractionOutcome,
+  runTargetState,
+} from "@cubby/schemas/purchase-import";
+import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
+import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
-import {
-  householdDateTime,
-  householdLocalDate,
-  quietHoursEnd,
-} from "~/lib/household-date";
 import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -44,6 +40,7 @@ import {
   purchase,
   run,
   runOperation,
+  shipment,
   sourceOrderObservation,
   vendor,
 } from "~/server/db/schema";
@@ -194,14 +191,43 @@ const mailTransferResultSchema = z.object({
   sources: z.array(z.object({ orderMailId: z.uuid() })),
 });
 
+const commitItemLineSchema = z.object({
+  name: z.string().nullable(),
+  cost: z.number().nullable(),
+});
+
 const commitItemSchema = z.object({
   outcome: z.string(),
   purchaseId: z.string().nullable().optional(),
+  lines: z.array(commitItemLineSchema).optional(),
+  total: z.number().nullable().optional(),
+  expenseIds: z.array(z.string()).optional(),
 });
 
 const commitResultSchema = z.object({
   items: z.array(commitItemSchema),
 });
+
+const repairWriteUndoAfterSchema = browserRepairUndoRecord.shape.after
+  .unwrap()
+  .extend({
+    name: z.string().nullable().optional(),
+    lineBasis: z.string().nullable().optional(),
+    productQuantityUnit: z.string().nullable().optional(),
+  });
+
+const repairWriteUndoSchema = browserRepairUndoRecord
+  .pick({
+    expenseShortcode: true,
+    productShortcode: true,
+    attachedImageShortcode: true,
+    vendorId: true,
+    orderKey: true,
+  })
+  .extend({
+    purpose: z.string().optional(),
+    after: repairWriteUndoAfterSchema.optional(),
+  });
 
 const repairWriteValueSchema = z.object({
   kind: z.enum([
@@ -211,29 +237,7 @@ const repairWriteValueSchema = z.object({
     "save_product_cover",
   ]),
   purchaseId: z.string(),
-  undo: z
-    .object({
-      expenseShortcode: z.string().optional(),
-      productShortcode: z.string().optional(),
-      attachedImageShortcode: z.string().optional(),
-      vendorId: z.string().optional(),
-      orderKey: z.string().optional(),
-      after: z
-        .object({
-          orderId: z.string().nullable().optional(),
-          name: z.string().nullable().optional(),
-          lineBasis: z.string().nullable().optional(),
-          productId: z.string().nullable().optional(),
-          productQuantity: z.number().nullable().optional(),
-          productQuantityUnit: z.string().nullable().optional(),
-          locatorDetailUrl: z.string().nullable().optional(),
-          locatorVerifiedAt: z.string().nullable().optional(),
-          locatorPurchaseId: z.string().nullable().optional(),
-          locatorOrderId: z.string().nullable().optional(),
-        })
-        .optional(),
-    })
-    .optional(),
+  undo: repairWriteUndoSchema.optional(),
   line: z
     .object({
       expenseId: z.string(),
@@ -367,58 +371,48 @@ export const runChecks = defineStoredEntityChecks({
   },
 });
 
-const STALE_RUN_GRACE_MS = STALE_RUN_GRACE_MINUTES * 60_000;
+const liveRunsByIdsWhere = (ids: readonly string[]) =>
+  and(notDeleted(run), sql`${run.id} = ANY(${uuidArrayParam(ids)})`);
 
-function isFutureTimestamp(value: unknown, nowMs: number): boolean {
-  if (typeof value !== "string" || !value.trim()) return false;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) && parsed > nowMs;
-}
-
-function hasScheduledWait(progress: unknown, nowMs: number): boolean {
-  if (!isPlainRecord(progress)) return false;
-  const dbRetry = isPlainRecord(progress.databaseRetry)
-    ? progress.databaseRetry.until
-    : null;
-  return (
-    isFutureTimestamp(progress.waitingUntil, nowMs) ||
-    isFutureTimestamp(dbRetry, nowMs) ||
-    isFutureTimestamp(progress.fundingWaitUntil, nowMs) ||
-    isFutureTimestamp(progress.deferredUntil, nowMs)
-  );
-}
-
-function isRunStalled(
-  row: {
-    status: string;
-    purpose: string;
-    routine: boolean;
-    failureCode: string | null;
-    heartbeatAt: Date | null;
-    updatedAt: Date;
-    progress: unknown;
+function newestOutcomesByTarget<
+  T extends {
+    id: string;
+    completedAt: Date | null;
+    targetEntityId: string | null;
   },
-  now: Date,
-): boolean {
-  if (row.status !== "running" || row.purpose === "agent_work") return false;
-  if (
-    row.purpose === "mail_discovery" &&
-    row.failureCode === "quota_exhausted"
-  ) {
-    return false;
+>(rows: readonly T[]): Map<string, T> {
+  const newest = new Map<string, T>();
+  const sorted = [...rows].sort((a, b) => {
+    const diff =
+      (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0);
+    return diff !== 0 ? diff : b.id.localeCompare(a.id);
+  });
+  for (const entry of sorted) {
+    if (entry.targetEntityId && !newest.has(entry.targetEntityId)) {
+      newest.set(entry.targetEntityId, entry);
+    }
   }
-  const nowMs = now.getTime();
-  if (hasScheduledWait(row.progress, nowMs)) return false;
-  const cutoff = new Date(nowMs - STALE_RUN_GRACE_MS);
-  if (row.routine) {
-    const morning = householdDateTime(
-      householdLocalDate(now),
-      QUIET_HOURS_END * 60,
+  return newest;
+}
+
+function loadMailSourceTransfers(
+  database: ReturnType<typeof unwrapDb>,
+  mailRunIds: readonly string[],
+) {
+  if (!mailRunIds.length) return Promise.resolve([]);
+  return database
+    .select({
+      runId: runOperation.runId,
+      result: runOperation.result,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        sql`${runOperation.runId} = ANY(${uuidArrayParam(mailRunIds)})`,
+        eq(runOperation.kind, "mail_source_transfer"),
+        eq(runOperation.state, "completed"),
+      ),
     );
-    if (quietHoursEnd(now) || cutoff < morning) return false;
-  }
-  const lastActivity = row.heartbeatAt ?? row.updatedAt;
-  return lastActivity.getTime() <= cutoff.getTime();
 }
 
 function transferredOrderMailIdsFor(
@@ -443,20 +437,12 @@ function mailProgressCountsFor(
   }[],
   transfers: readonly { result: unknown }[],
 ): { savedCount: number | null; totalCount: number | null } {
-  const newest = new Map<string, string | null>();
-  const sorted = [...outcomes].sort((a, b) => {
-    const diff =
-      (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0);
-    return diff !== 0 ? diff : b.id.localeCompare(a.id);
-  });
-  for (const entry of sorted) {
-    if (entry.targetEntityId && !newest.has(entry.targetEntityId)) {
-      newest.set(entry.targetEntityId, entry.judgmentKind);
-    }
-  }
+  const newest = newestOutcomesByTarget(outcomes);
   let savedCount = 0;
-  for (const kind of newest.values()) {
-    if (kind && SETTLED_MAIL_JUDGMENTS.has(kind)) savedCount += 1;
+  for (const entry of newest.values()) {
+    if (entry.judgmentKind && SETTLED_MAIL_JUDGMENTS.has(entry.judgmentKind)) {
+      savedCount += 1;
+    }
   }
   const transferred = transferredOrderMailIdsFor(transfers);
   const parsedInput = mailInputSourcesSchema.safeParse(row.input);
@@ -488,24 +474,21 @@ export async function loadRunBlankContexts(
 ): Promise<Map<string, RunBlankContext>> {
   if (!ids.length) return new Map();
   const database = unwrapDb(db);
+  const { runStalledSql } = await loadRunQualityCheckHooks();
   const rows = await database
     .select({
       id: run.id,
       status: run.status,
       purpose: run.purpose,
-      routine: run.routine,
-      failureCode: run.failureCode,
-      heartbeatAt: run.heartbeatAt,
-      updatedAt: run.updatedAt,
-      progress: run.progress,
       input: run.input,
       ordersSeen: run.ordersSeen,
       imported: run.imported,
       updated: run.updated,
       skipped: run.skipped,
+      stalled: runStalledSql({ now }),
     })
     .from(run)
-    .where(and(notDeleted(run), sql`${run.id} = ANY(${uuidArrayParam(ids)})`));
+    .where(liveRunsByIdsWhere(ids));
 
   const mailRunIds = rows
     .filter((r) => r.purpose === "mail_import")
@@ -536,21 +519,7 @@ export async function loadRunBlankContexts(
             ),
           )
       : Promise.resolve([]),
-    mailRunIds.length
-      ? database
-          .select({
-            runId: runOperation.runId,
-            result: runOperation.result,
-          })
-          .from(runOperation)
-          .where(
-            and(
-              sql`${runOperation.runId} = ANY(${uuidArrayParam(mailRunIds)})`,
-              eq(runOperation.kind, "mail_source_transfer"),
-              eq(runOperation.state, "completed"),
-            ),
-          )
-      : Promise.resolve([]),
+    loadMailSourceTransfers(database, mailRunIds),
     photoRunIds.length
       ? database
           .select({
@@ -572,7 +541,7 @@ export async function loadRunBlankContexts(
 
   const contexts = new Map<string, RunBlankContext>();
   for (const row of rows) {
-    const stalled = isRunStalled(row, now);
+    const stalled = Boolean(row.stalled);
     const blankReason = runBlankReasonOf({ status: row.status, stalled });
     let savedCount: number | null = null;
     let totalCount: number | null = null;
@@ -783,21 +752,7 @@ async function loadRunReceipts(
             ),
           )
       : Promise.resolve([]),
-    mailRunIds.length
-      ? database
-          .select({
-            runId: runOperation.runId,
-            result: runOperation.result,
-          })
-          .from(runOperation)
-          .where(
-            and(
-              sql`${runOperation.runId} = ANY(${uuidArrayParam(mailRunIds)})`,
-              eq(runOperation.kind, "mail_source_transfer"),
-              eq(runOperation.state, "completed"),
-            ),
-          )
-      : Promise.resolve([]),
+    loadMailSourceTransfers(database, mailRunIds),
     commitRunIds.length
       ? database
           .select({
@@ -1144,6 +1099,7 @@ type LiveExpenseRow = {
 type LiveAttachmentRow = {
   entityId: string;
   imageId: string;
+  role: string;
   purpose: string | null;
 };
 
@@ -1151,6 +1107,22 @@ type LiveObservationRow = {
   runId: string | null;
   emailId: string | null;
   purchaseId: string | null;
+  vendorId: string;
+  orderKey: string;
+  extractedOrderId: string | null;
+  extractedLines: readonly { name: string | null; cost: number | null }[];
+  extractedTotal: number | null;
+};
+
+type LiveShipmentRow = {
+  id: string;
+  purchaseId: string | null;
+};
+
+type LiveShipmentMailLink = {
+  shipmentId: string;
+  emailId: string;
+  checksum: string;
 };
 
 type LiveOrderLocatorRow = {
@@ -1170,9 +1142,11 @@ type RunVerificationContext = {
   liveProductById: ReadonlyMap<string, LiveProductRow>;
   liveEmailById: ReadonlyMap<string, LiveEmailRow>;
   liveEmailByOrderMailId: ReadonlyMap<string, LiveEmailRow>;
+  liveShipmentById: ReadonlyMap<string, LiveShipmentRow>;
+  shipmentMailLinks: ReadonlyMap<string, readonly LiveShipmentMailLink[]>;
   acceptedLinksByEmail: ReadonlyMap<string, readonly string[]>;
   observationsByEmail: ReadonlyMap<string, readonly LiveObservationRow[]>;
-  observationsByPurchase: ReadonlySet<string>;
+  observationsByPurchase: ReadonlyMap<string, readonly LiveObservationRow[]>;
   liveImageIds: ReadonlySet<string>;
   attachmentsByProduct: ReadonlyMap<string, readonly LiveAttachmentRow[]>;
   liveInventoryByShortcode: ReadonlyMap<
@@ -1300,10 +1274,34 @@ function collectProductAttachmentIds(
   return ids;
 }
 
-function addToListMap<K, V>(map: Map<K, V[]>, key: K, value: V) {
-  const list = map.get(key);
-  if (list) list.push(value);
-  else map.set(key, [value]);
+function appendGrouped<K, V>(map: Map<K, V[]>, key: K, value: V) {
+  map.set(key, [...(map.get(key) ?? []), value]);
+}
+
+function parseObservationRow(row: {
+  runId: string | null;
+  emailId: string | null;
+  purchaseId: string | null;
+  vendorId: string;
+  orderKey: string;
+  extraction: unknown;
+}): LiveObservationRow {
+  const parsed = importExtractionOutcome.safeParse(row.extraction);
+  const candidate = parsed.success ? parsed.data.candidate : undefined;
+  return {
+    runId: row.runId,
+    emailId: row.emailId,
+    purchaseId: row.purchaseId,
+    vendorId: row.vendorId,
+    orderKey: row.orderKey,
+    extractedOrderId: candidate?.orderId ?? null,
+    extractedLines:
+      candidate?.lines.map((line) => ({
+        name: line.title,
+        cost: line.amount,
+      })) ?? [],
+    extractedTotal: candidate?.printedGrandTotal ?? null,
+  };
 }
 
 async function loadMailLinksAndObservations(
@@ -1340,6 +1338,9 @@ async function loadMailLinksAndObservations(
             runId: sourceOrderObservation.runId,
             emailId: sourceOrderObservation.emailId,
             purchaseId: sourceOrderObservation.purchaseId,
+            vendorId: sourceOrderObservation.vendorId,
+            orderKey: sourceOrderObservation.orderKey,
+            extraction: sourceOrderObservation.extraction,
           })
           .from(sourceOrderObservation)
           .where(
@@ -1355,8 +1356,13 @@ async function loadMailLinksAndObservations(
   for (const link of rawEmailLinks) refs.entityIds.add(link.purchaseId);
   for (const obs of rawEmailObservations) {
     if (obs.purchaseId) refs.entityIds.add(obs.purchaseId);
+    refs.entityIds.add(obs.vendorId);
   }
-  return { liveEmails, rawEmailLinks, rawEmailObservations };
+  return {
+    liveEmails,
+    rawEmailLinks,
+    rawEmailObservations: rawEmailObservations.map(parseObservationRow),
+  };
 }
 
 function classifyCanonicalIds(
@@ -1366,6 +1372,7 @@ function classifyCanonicalIds(
   const purchaseIds = new Set<string>();
   const productIds = new Set<string>();
   const imageIds = new Set<string>(photoImageIds);
+  const shipmentIds = new Set<string>();
   for (const row of identityById.values()) {
     const canonical = resolveLiveCanonicalId(row.id, identityById);
     const target = canonical ? identityById.get(canonical) : undefined;
@@ -1373,8 +1380,53 @@ function classifyCanonicalIds(
     if (target.kind === "purchase") purchaseIds.add(target.id);
     else if (target.kind === "product") productIds.add(target.id);
     else if (target.kind === "image") imageIds.add(target.id);
+    else if (target.kind === "shipment") shipmentIds.add(target.id);
   }
-  return { purchaseIds, productIds, imageIds };
+  return { purchaseIds, productIds, imageIds, shipmentIds };
+}
+
+async function loadShipmentVerificationData(
+  database: ReturnType<typeof unwrapDb>,
+  shipmentIds: ReadonlySet<string>,
+) {
+  if (!shipmentIds.size) {
+    return {
+      liveShipments: [] as LiveShipmentRow[],
+      liveShipmentMailLinks: [] as LiveShipmentMailLink[],
+    };
+  }
+  const shipmentIdList = [...shipmentIds];
+  const [liveShipments, mailLinksResult] = await Promise.all([
+    database
+      .select({
+        id: shipment.id,
+        purchaseId: shipment.purchaseId,
+      })
+      .from(shipment)
+      .where(
+        and(
+          notDeleted(shipment),
+          sql`${shipment.id} = ANY(${uuidArrayParam(shipmentIdList)})`,
+        ),
+      ),
+    database.execute<LiveShipmentMailLink>(sql`
+      SELECT DISTINCT
+        o."shipmentId" AS "shipmentId",
+        c."emailId" AS "emailId",
+        c.checksum AS checksum
+      FROM "ShipmentObservation" o
+      LEFT JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
+      JOIN "ShipmentSourceCapture" c
+        ON c.id IN (o."sourceCaptureId", oc."captureId")
+      WHERE o."shipmentId" = ANY(${uuidArrayParam(shipmentIdList)})
+        AND o."supersededById" IS NULL
+        AND c."emailId" IS NOT NULL
+    `),
+  ]);
+  return {
+    liveShipments,
+    liveShipmentMailLinks: mailLinksResult.rows,
+  };
 }
 
 async function loadLiveDomainTables(
@@ -1383,6 +1435,7 @@ async function loadLiveDomainTables(
     purchaseIds: ReadonlySet<string>;
     productIds: ReadonlySet<string>;
     imageIds: ReadonlySet<string>;
+    shipmentIds: ReadonlySet<string>;
     attachmentProductIds: ReadonlySet<string>;
   },
   refs: CollectedReferences,
@@ -1397,6 +1450,7 @@ async function loadLiveDomainTables(
     liveExternalIds,
     purchaseObservations,
     liveLocators,
+    shipmentData,
   ] = await Promise.all([
     ids.purchaseIds.size
       ? database
@@ -1454,6 +1508,7 @@ async function loadLiveDomainTables(
           .select({
             entityId: entityAttachment.entityId,
             imageId: entityAttachment.imageId,
+            role: entityAttachment.role,
             purpose: entityAttachment.purpose,
           })
           .from(entityAttachment)
@@ -1505,7 +1560,14 @@ async function loadLiveDomainTables(
       : Promise.resolve([]),
     ids.purchaseIds.size
       ? database
-          .selectDistinct({ purchaseId: sourceOrderObservation.purchaseId })
+          .select({
+            runId: sourceOrderObservation.runId,
+            emailId: sourceOrderObservation.emailId,
+            purchaseId: sourceOrderObservation.purchaseId,
+            vendorId: sourceOrderObservation.vendorId,
+            orderKey: sourceOrderObservation.orderKey,
+            extraction: sourceOrderObservation.extraction,
+          })
           .from(sourceOrderObservation)
           .where(
             sql`${sourceOrderObservation.purchaseId} = ANY(${uuidArrayParam([...ids.purchaseIds])})`,
@@ -1527,6 +1589,7 @@ async function loadLiveDomainTables(
             sql`${browserOrderLocator.orderKey} = ANY(${textArrayParam([...refs.locatorOrderKeys])})`,
           )
       : Promise.resolve([]),
+    loadShipmentVerificationData(database, ids.shipmentIds),
   ]);
 
   return {
@@ -1537,8 +1600,10 @@ async function loadLiveDomainTables(
     liveInventories,
     liveExpenses,
     liveExternalIds,
-    purchaseObservations,
+    purchaseObservations: purchaseObservations.map(parseObservationRow),
     liveLocators,
+    liveShipments: shipmentData.liveShipments,
+    liveShipmentMailLinks: shipmentData.liveShipmentMailLinks,
   };
 }
 
@@ -1549,23 +1614,17 @@ async function supplementReferencedIdentities(
   identityByShortcode: Map<string, EntityIdentityRow>,
 ) {
   const extraIds = new Set<string>();
-  for (const exp of domain.liveExpenses) {
-    if (exp.productId && !identityById.has(exp.productId)) {
-      extraIds.add(exp.productId);
-    }
-  }
-  for (const prod of domain.liveProducts) {
-    if (prod.brandId && !identityById.has(prod.brandId)) {
-      extraIds.add(prod.brandId);
-    }
-  }
+  const addIfMissing = (id: string | null | undefined) => {
+    if (id && !identityById.has(id)) extraIds.add(id);
+  };
+  for (const exp of domain.liveExpenses) addIfMissing(exp.productId);
+  for (const prod of domain.liveProducts) addIfMissing(prod.brandId);
+  for (const p of domain.livePurchases) addIfMissing(p.vendorId);
+  for (const obs of domain.purchaseObservations) addIfMissing(obs.vendorId);
+  for (const sh of domain.liveShipments) addIfMissing(sh.purchaseId);
   for (const loc of domain.liveLocators) {
-    if (loc.purchaseId && !identityById.has(loc.purchaseId)) {
-      extraIds.add(loc.purchaseId);
-    }
-    if (!identityById.has(loc.vendorId)) {
-      extraIds.add(loc.vendorId);
-    }
+    addIfMissing(loc.purchaseId);
+    addIfMissing(loc.vendorId);
   }
   if (!extraIds.size) return;
   const extra = await loadCanonicalEntities(database, [...extraIds], []);
@@ -1596,28 +1655,31 @@ function buildVerificationLookups(
       "purchase",
     );
     if (canonical && livePurchaseById.has(canonical)) {
-      addToListMap(acceptedLinksByEmail, link.emailId, canonical);
+      appendGrouped(acceptedLinksByEmail, link.emailId, canonical);
     }
   }
 
   const observationsByEmail = new Map<string, LiveObservationRow[]>();
-  const observationsByPurchase = new Set<string>();
-  for (const obs of mailData.rawEmailObservations) {
-    if (obs.emailId) addToListMap(observationsByEmail, obs.emailId, obs);
+  const observationsByPurchase = new Map<string, LiveObservationRow[]>();
+  const seenPurchaseObs = new Set<string>();
+  const recordPurchaseObs = (obs: LiveObservationRow) => {
     const canonical = resolveLiveCanonicalId(
       obs.purchaseId,
       identityById,
       "purchase",
     );
-    if (canonical) observationsByPurchase.add(canonical);
+    if (!canonical) return;
+    const dedupKey = `${canonical}:${obs.runId ?? ""}:${obs.emailId ?? ""}:${obs.orderKey}`;
+    if (seenPurchaseObs.has(dedupKey)) return;
+    seenPurchaseObs.add(dedupKey);
+    appendGrouped(observationsByPurchase, canonical, obs);
+  };
+  for (const obs of mailData.rawEmailObservations) {
+    if (obs.emailId) appendGrouped(observationsByEmail, obs.emailId, obs);
+    recordPurchaseObs(obs);
   }
   for (const obs of domain.purchaseObservations) {
-    const canonical = resolveLiveCanonicalId(
-      obs.purchaseId,
-      identityById,
-      "purchase",
-    );
-    if (canonical) observationsByPurchase.add(canonical);
+    recordPurchaseObs(obs);
   }
 
   const liveExpensesByPurchase = new Map<string, LiveExpenseRow[]>();
@@ -1627,12 +1689,12 @@ function buildVerificationLookups(
       identityById,
       "purchase",
     );
-    if (canonical) addToListMap(liveExpensesByPurchase, canonical, exp);
+    if (canonical) appendGrouped(liveExpensesByPurchase, canonical, exp);
   }
 
   const attachmentsByProduct = new Map<string, LiveAttachmentRow[]>();
   for (const att of domain.liveAttachments) {
-    addToListMap(attachmentsByProduct, att.entityId, att);
+    appendGrouped(attachmentsByProduct, att.entityId, att);
   }
 
   const externalIdsByProduct = new Map<
@@ -1640,12 +1702,17 @@ function buildVerificationLookups(
     Array<{ source: string; kind: string; externalId: string }>
   >();
   for (const ext of domain.liveExternalIds) {
-    addToListMap(externalIdsByProduct, ext.entityId, ext);
+    appendGrouped(externalIdsByProduct, ext.entityId, ext);
   }
 
   const locatorsByKey = new Map<string, LiveOrderLocatorRow[]>();
   for (const loc of domain.liveLocators) {
-    addToListMap(locatorsByKey, loc.orderKey, loc);
+    appendGrouped(locatorsByKey, loc.orderKey, loc);
+  }
+
+  const shipmentMailLinks = new Map<string, LiveShipmentMailLink[]>();
+  for (const link of domain.liveShipmentMailLinks) {
+    appendGrouped(shipmentMailLinks, link.shipmentId, link);
   }
 
   return {
@@ -1657,6 +1724,10 @@ function buildVerificationLookups(
       mailData.liveEmails.map((e) => [e.id, e]),
     ),
     liveEmailByOrderMailId,
+    liveShipmentById: new Map<string, LiveShipmentRow>(
+      domain.liveShipments.map((s) => [s.id, s]),
+    ),
+    shipmentMailLinks,
     acceptedLinksByEmail,
     observationsByEmail,
     observationsByPurchase,
@@ -1753,10 +1824,96 @@ async function loadLiveVerificationContext(
   };
 }
 
+function expectedObservationOrderKey(obs: LiveObservationRow): string | null {
+  if (isNonEmptyText(obs.extractedOrderId)) {
+    const normalized = normalizeOrderKey(obs.extractedOrderId);
+    return normalized || null;
+  }
+  if (obs.orderKey.startsWith("order:")) {
+    const normalized = normalizeOrderKey(obs.orderKey.slice("order:".length));
+    return normalized || null;
+  }
+  return null;
+}
+
+function verifyObservationPurchaseIdentity(
+  obs: LiveObservationRow,
+  livePurchase: LivePurchaseRow,
+  ctx: RunVerificationContext,
+): boolean {
+  const expectedVendor = resolveLiveCanonicalId(
+    obs.vendorId,
+    ctx.identityById,
+    "vendor",
+  );
+  const liveVendor = resolveLiveCanonicalId(
+    livePurchase.vendorId,
+    ctx.identityById,
+    "vendor",
+  );
+  if (expectedVendor && liveVendor !== expectedVendor) return false;
+  const expectedOrderKey = expectedObservationOrderKey(obs);
+  if (expectedOrderKey !== null) {
+    const liveOrderKey = isNonEmptyText(livePurchase.orderId)
+      ? normalizeOrderKey(livePurchase.orderId)
+      : "";
+    if (liveOrderKey !== expectedOrderKey) return false;
+  }
+  return true;
+}
+
+function verifyCommittedPurchaseExact(
+  runId: string,
+  item: z.output<typeof commitItemSchema>,
+  canonicalId: string,
+  livePurchase: LivePurchaseRow,
+  ctx: RunVerificationContext,
+  requireExactLines: boolean,
+): boolean {
+  const liveExpenses = ctx.liveExpensesByPurchase.get(canonicalId) ?? [];
+  if (liveExpenses.length === 0) return false;
+  const purchaseObs = ctx.observationsByPurchase.get(canonicalId) ?? [];
+  const runObs = purchaseObs.filter((obs) => obs.runId === runId);
+  const matchingObs =
+    runObs.length > 0
+      ? runObs
+      : item.outcome === "replayed" || !requireExactLines
+        ? purchaseObs
+        : [];
+  if (matchingObs.length === 0) return false;
+  const identityMatched = matchingObs.filter((obs) =>
+    verifyObservationPurchaseIdentity(obs, livePurchase, ctx),
+  );
+  if (identityMatched.length === 0) return false;
+  if (!requireExactLines) return true;
+  if (item.expenseIds && item.expenseIds.length > 0) {
+    const liveIds = new Set(liveExpenses.map((e) => e.id));
+    if (
+      liveIds.size !== item.expenseIds.length ||
+      !item.expenseIds.every((id) => liveIds.has(id))
+    ) {
+      return false;
+    }
+  }
+  if (item.lines && item.lines.length > 0) {
+    return importedLinesMatchLive(item.lines, item.total ?? null, liveExpenses);
+  }
+  return identityMatched.some(
+    (obs) =>
+      obs.extractedLines.length > 0 &&
+      importedLinesMatchLive(
+        obs.extractedLines,
+        obs.extractedTotal,
+        liveExpenses,
+      ),
+  );
+}
+
 function verifyCommitOps(
+  runId: string,
   ops: readonly { state: string; result: unknown }[],
   ctx: RunVerificationContext,
-  options: { requireLinesAndSource: boolean },
+  options: { requireLinesAndSource: boolean; requireExactLines?: boolean },
 ): { targets: RunVerificationTarget[]; purchaseIds: Set<string> } {
   const targets: RunVerificationTarget[] = [];
   const purchaseIds = new Set<string>();
@@ -1784,11 +1941,20 @@ function verifyCommitOps(
         SETTLED_COMMIT_OUTCOMES.has(item.outcome) &&
         canonicalId !== null &&
         livePurchase !== undefined;
-      if (verified && canonicalId && options.requireLinesAndSource) {
-        const hasLines =
-          (ctx.liveExpensesByPurchase.get(canonicalId)?.length ?? 0) > 0;
-        const hasSource = ctx.observationsByPurchase.has(canonicalId);
-        verified = hasLines && hasSource;
+      if (
+        verified &&
+        canonicalId &&
+        livePurchase &&
+        options.requireLinesAndSource
+      ) {
+        verified = verifyCommittedPurchaseExact(
+          runId,
+          item,
+          canonicalId,
+          livePurchase,
+          ctx,
+          Boolean(options.requireExactLines),
+        );
       }
       if (verified && canonicalId) purchaseIds.add(canonicalId);
       targets.push({ kind: "commit_purchase_import", verified });
@@ -1816,30 +1982,32 @@ function verifyGenericOutcome(
   );
   if (!canonicalId) return { kind: "target_outcome", verified: false };
 
+  const targetSpec =
+    row.targetEntityKind === "purchase"
+      ? {
+          live: ctx.livePurchaseById.get(canonicalId),
+          fields: PURCHASE_DIFF_FIELDS,
+        }
+      : row.targetEntityKind === "product"
+        ? {
+            live: ctx.liveProductById.get(canonicalId),
+            fields: PRODUCT_DIFF_FIELDS,
+          }
+        : null;
+  if (!targetSpec) return { kind: "target_outcome", verified: true };
+  if (!targetSpec.live) return { kind: "target_outcome", verified: false };
   const isSkip = row.state !== "completed";
-  if (row.targetEntityKind === "purchase") {
-    const live = ctx.livePurchaseById.get(canonicalId);
-    if (!live) return { kind: "target_outcome", verified: false };
-    if (isSkip && (row.diff === null || row.diff === undefined)) {
-      return { kind: "target_outcome", verified: true };
-    }
-    return {
-      kind: "target_outcome",
-      verified: diffMatchesLiveRecord(row.diff, live, PURCHASE_DIFF_FIELDS),
-    };
+  if (isSkip && (row.diff === null || row.diff === undefined)) {
+    return { kind: "target_outcome", verified: true };
   }
-  if (row.targetEntityKind === "product") {
-    const live = ctx.liveProductById.get(canonicalId);
-    if (!live) return { kind: "target_outcome", verified: false };
-    if (isSkip && (row.diff === null || row.diff === undefined)) {
-      return { kind: "target_outcome", verified: true };
-    }
-    return {
-      kind: "target_outcome",
-      verified: diffMatchesLiveRecord(row.diff, live, PRODUCT_DIFF_FIELDS),
-    };
-  }
-  return { kind: "target_outcome", verified: true };
+  return {
+    kind: "target_outcome",
+    verified: diffMatchesLiveRecord(
+      row.diff,
+      targetSpec.live,
+      targetSpec.fields,
+    ),
+  };
 }
 
 function verifyProductFact(
@@ -2008,34 +2176,101 @@ function resolveImportedMailPurchases(
         ctx.identityById,
         "purchase",
       );
-      if (!canonical || !ctx.livePurchaseById.has(canonical)) return null;
+      const livePurchase = canonical
+        ? ctx.livePurchaseById.get(canonical)
+        : undefined;
+      if (
+        !canonical ||
+        !livePurchase ||
+        !verifyObservationPurchaseIdentity(obs, livePurchase, ctx)
+      ) {
+        return null;
+      }
+      if (runObs.length > 1 && obs.extractedLines.length > 0) {
+        const purchaseExpenses =
+          ctx.liveExpensesByPurchase.get(canonical) ?? [];
+        if (
+          !importedLinesMatchLive(
+            obs.extractedLines,
+            obs.extractedTotal,
+            purchaseExpenses,
+          )
+        ) {
+          return null;
+        }
+      }
       resolved.add(canonical);
     }
     return [...resolved];
   }
   const accepted = [...new Set(ctx.acceptedLinksByEmail.get(emailId) ?? [])];
-  if (committedPurchaseIds.size > 0) {
-    const intersection = accepted.filter((id) => committedPurchaseIds.has(id));
-    return intersection.length > 0 ? intersection : null;
+  const candidates =
+    committedPurchaseIds.size > 0
+      ? accepted.filter((id) => committedPurchaseIds.has(id))
+      : accepted;
+  if (!candidates.length) return null;
+  for (const purchaseId of candidates) {
+    const livePurchase = ctx.livePurchaseById.get(purchaseId);
+    if (!livePurchase) return null;
+    const obsList = (ctx.observationsByPurchase.get(purchaseId) ?? []).filter(
+      (obs) => obs.emailId === emailId || obs.runId === runId,
+    );
+    if (
+      obsList.length > 0 &&
+      !obsList.some((obs) =>
+        verifyObservationPurchaseIdentity(obs, livePurchase, ctx),
+      )
+    ) {
+      return null;
+    }
   }
-  return accepted.length > 0 ? accepted : null;
+  return candidates;
+}
+
+function verifyLinkedShipmentRelationship(
+  emailId: string,
+  liveMailChecksum: string,
+  shipmentCode: string,
+  linkedIds: ReadonlySet<string>,
+  matchedPurchaseIds: ReadonlySet<string>,
+  hasSavedPurchases: boolean,
+  ctx: RunVerificationContext,
+): boolean {
+  const canonicalShipmentId = resolveCanonicalShortcode(
+    shipmentCode,
+    ctx.identityByShortcode,
+    ctx.identityById,
+    "shipment",
+  );
+  const liveShipment = canonicalShipmentId
+    ? ctx.liveShipmentById.get(canonicalShipmentId)
+    : undefined;
+  if (!canonicalShipmentId || !liveShipment) return false;
+
+  const mailLinks = ctx.shipmentMailLinks.get(canonicalShipmentId) ?? [];
+  const linkedToMail = mailLinks.some(
+    (link) => link.emailId === emailId && link.checksum === liveMailChecksum,
+  );
+  const shipmentPurchaseId = resolveLiveCanonicalId(
+    liveShipment.purchaseId,
+    ctx.identityById,
+    "purchase",
+  );
+  const linkedToPurchase =
+    shipmentPurchaseId !== null &&
+    (hasSavedPurchases
+      ? matchedPurchaseIds.has(shipmentPurchaseId)
+      : linkedIds.has(shipmentPurchaseId));
+  return linkedToMail || linkedToPurchase;
 }
 
 function verifyLinkedMailPurchases(
   emailId: string,
+  liveMailChecksum: string,
   savedPurchases: readonly { orderId: string | null; vendor: string | null }[],
   shipmentCode: string | undefined,
   ctx: RunVerificationContext,
 ): boolean {
-  if (shipmentCode) {
-    const liveShipment = resolveCanonicalShortcode(
-      shipmentCode,
-      ctx.identityByShortcode,
-      ctx.identityById,
-      "shipment",
-    );
-    if (!liveShipment) return false;
-  }
   const linkedIds = new Set<string>(
     ctx.acceptedLinksByEmail.get(emailId) ?? [],
   );
@@ -2049,24 +2284,40 @@ function verifyLinkedMailPurchases(
       linkedIds.add(canonical);
     }
   }
-  if (savedPurchases.length === 0) {
-    return linkedIds.size > 0 || Boolean(shipmentCode);
+  const matchedPurchaseIds = new Set<string>();
+  if (savedPurchases.length > 0) {
+    const liveLinked = [...linkedIds]
+      .map((id) => ctx.livePurchaseById.get(id))
+      .filter((p): p is LivePurchaseRow => p !== undefined);
+    for (const expected of savedPurchases) {
+      const match = liveLinked.find(
+        (candidate) =>
+          !matchedPurchaseIds.has(candidate.id) &&
+          valuesMatch(candidate.orderId, expected.orderId) &&
+          valuesMatch(candidate.vendorName, expected.vendor),
+      );
+      if (!match) return false;
+      matchedPurchaseIds.add(match.id);
+    }
   }
-  const liveLinked = [...linkedIds]
-    .map((id) => ctx.livePurchaseById.get(id))
-    .filter((p): p is LivePurchaseRow => p !== undefined);
-  const used = new Set<string>();
-  for (const expected of savedPurchases) {
-    const match = liveLinked.find(
-      (candidate) =>
-        !used.has(candidate.id) &&
-        valuesMatch(candidate.orderId, expected.orderId) &&
-        valuesMatch(candidate.vendorName, expected.vendor),
-    );
-    if (!match) return false;
-    used.add(match.id);
+  if (shipmentCode) {
+    if (
+      !verifyLinkedShipmentRelationship(
+        emailId,
+        liveMailChecksum,
+        shipmentCode,
+        linkedIds,
+        matchedPurchaseIds,
+        savedPurchases.length > 0,
+        ctx,
+      )
+    ) {
+      return false;
+    }
   }
-  return true;
+  return (
+    savedPurchases.length > 0 || linkedIds.size > 0 || Boolean(shipmentCode)
+  );
 }
 
 function verifyMailOutcomeReceipt(
@@ -2127,6 +2378,7 @@ function verifyMailOutcomeReceipt(
     kind: "target_outcome",
     verified: verifyLinkedMailPurchases(
       emailId,
+      liveMail.checksum,
       judgment.purchases,
       judgment.shipmentId,
       ctx,
@@ -2139,28 +2391,24 @@ function verifyMailImportRun(
   ctx: RunVerificationContext,
 ): RunVerificationTarget[] {
   const outcomes: RunVerificationTarget[] = [];
-  const commitCheck = verifyCommitOps(ctx.commitsByRun[row.id] ?? [], ctx, {
-    requireLinesAndSource: true,
-  });
+  const commitCheck = verifyCommitOps(
+    row.id,
+    ctx.commitsByRun[row.id] ?? [],
+    ctx,
+    { requireLinesAndSource: true },
+  );
   outcomes.push(...commitCheck.targets);
 
-  const newestByEmail = new Map<string, TargetOutcomeRow>();
-  const rawOutcomes = [...(ctx.targetOutcomesByRun[row.id] ?? [])].sort(
-    (a, b) => {
-      const diff =
-        (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0);
-      return diff !== 0 ? diff : b.id.localeCompare(a.id);
-    },
-  );
+  const rawOutcomes = ctx.targetOutcomesByRun[row.id] ?? [];
+  const emailOutcomes: TargetOutcomeRow[] = [];
   for (const receipt of rawOutcomes) {
     if (receipt.targetEntityKind !== "email" || !receipt.targetEntityId) {
       outcomes.push(verifyGenericOutcome(receipt, ctx));
-      continue;
-    }
-    if (!newestByEmail.has(receipt.targetEntityId)) {
-      newestByEmail.set(receipt.targetEntityId, receipt);
+    } else {
+      emailOutcomes.push(receipt);
     }
   }
+  const newestByEmail = newestOutcomesByTarget(emailOutcomes);
 
   // Admitted roster uses `Email.orderMailId`; map each admitted source to its live `Email.id`.
   const transferred = transferredOrderMailIdsFor(
@@ -2197,9 +2445,12 @@ function verifyFileImportRun(
   row: LoadedRunRow,
   ctx: RunVerificationContext,
 ): RunVerificationTarget[] {
-  const commitCheck = verifyCommitOps(ctx.commitsByRun[row.id] ?? [], ctx, {
-    requireLinesAndSource: true,
-  });
+  const commitCheck = verifyCommitOps(
+    row.id,
+    ctx.commitsByRun[row.id] ?? [],
+    ctx,
+    { requireLinesAndSource: true, requireExactLines: true },
+  );
   return [
     ...commitCheck.targets,
     ...(ctx.targetOutcomesByRun[row.id] ?? []).map((receipt) =>
@@ -2302,6 +2553,12 @@ function verifySaveOrderPage(
     return false;
   }
   const expectedLocatorOrderId = after.locatorOrderId;
+  const expectedVerifiedAtMs = isNonEmptyText(after.locatorVerifiedAt)
+    ? Date.parse(after.locatorVerifiedAt)
+    : null;
+  if (expectedVerifiedAtMs !== null && !Number.isFinite(expectedVerifiedAtMs)) {
+    return false;
+  }
 
   const candidates = ctx.locatorsByKey.get(orderKey) ?? [];
   return candidates.some((loc) => {
@@ -2315,6 +2572,12 @@ function verifySaveOrderPage(
     );
     if (expectedVendor && locVendor !== expectedVendor) return false;
     if (loc.detailUrl !== expectedUrl || loc.verifiedAt === null) return false;
+    if (
+      expectedVerifiedAtMs !== null &&
+      loc.verifiedAt.getTime() !== expectedVerifiedAtMs
+    ) {
+      return false;
+    }
     if (
       hasText(expectedLocatorOrderId) &&
       loc.orderId !== expectedLocatorOrderId
@@ -2387,8 +2650,15 @@ function verifySaveProductCover(
   if (!canonicalImageId || !ctx.liveImageIds.has(canonicalImageId)) {
     return false;
   }
+  const savedPurpose = write.undo?.purpose;
+  const expectedPurpose = isNonEmptyText(savedPurpose) ? savedPurpose : "item";
   const attachments = ctx.attachmentsByProduct.get(canonicalProdId) ?? [];
-  return attachments.some((att) => att.imageId === canonicalImageId);
+  return attachments.some(
+    (att) =>
+      att.imageId === canonicalImageId &&
+      att.role === "attachment" &&
+      att.purpose === expectedPurpose,
+  );
 }
 
 function verifyRepairWrite(
@@ -2465,6 +2735,7 @@ function verifyPurchaseRepairRun(
     outcomes.push(verifyProductFact(fact, ctx));
   }
   const childCommitCheck = verifyCommitOps(
+    row.id,
     ctx.childCommitsByParent[row.id] ?? [],
     ctx,
     { requireLinesAndSource: true },
@@ -2550,7 +2821,7 @@ async function loadRunQualityRecords(
       input: run.input,
     })
     .from(run)
-    .where(and(notDeleted(run), sql`${run.id} = ANY(${uuidArrayParam(ids)})`));
+    .where(liveRunsByIdsWhere(ids));
 
   const checkedRuns = runs.filter(
     (row) =>

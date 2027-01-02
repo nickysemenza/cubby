@@ -1,4 +1,8 @@
-import { dataCheck, scoredEntities } from "@cubby/schemas/data-quality";
+import {
+  dataCheck,
+  scoredEntities,
+  type ScoredEntity,
+} from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import type { Entity } from "@cubby/schemas/entity";
 import {
@@ -46,6 +50,7 @@ import {
   preloadEntityRuntime,
 } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   buildQualityBreakdown,
   loadQualityBreakdown,
@@ -606,6 +611,97 @@ function matchesDisplayedPublication(
   );
 }
 
+const storedQualityVersionSchema = z.object({ rulesVersion: z.number().int() });
+const storedQualityPayloadSchema = z.object({
+  rulesVersion: z.number().int().optional(),
+  checks: z.record(z.string(), entityQualityCheckState),
+});
+
+function qualitySnapshotMatchesRulesVersion(
+  entity: ScoredEntity,
+  value: unknown,
+): boolean {
+  const parsed = storedQualityVersionSchema.safeParse(value);
+  return (
+    parsed.success &&
+    parsed.data.rulesVersion === storedEntryFor(entity).rulesVersion
+  );
+}
+
+function resolveExplanationEnvelope({
+  projection,
+  rawDetail,
+  path,
+  readKey,
+  fieldKey,
+  entity,
+  displayedResult,
+}: {
+  projection: JsonRecord;
+  rawDetail: JsonRecord | null;
+  path: string;
+  readKey: string;
+  fieldKey: string;
+  entity: Entity;
+  displayedResult: ExplainFieldInput["displayedResult"];
+}) {
+  const rawEnvelope = resolveFieldEnvelope(projection, path, readKey);
+  const useLiveRunQuality =
+    fieldKey === "dataQuality" &&
+    entity === "run" &&
+    !displayedResult &&
+    rawEnvelope?.result.kind === "cached" &&
+    rawDetail !== null &&
+    "dataQuality" in rawDetail &&
+    rawDetail.dataQuality !== undefined;
+  if (!useLiveRunQuality) return rawEnvelope;
+  return fieldEnvelope(z.json(), z.json()).parse({
+    ...rawEnvelope,
+    result: {
+      kind: "live",
+      decision: {
+        outcome:
+          rawDetail.dataQuality === null
+            ? { kind: "empty", reason: "unset" }
+            : { kind: "value", value: rawDetail.dataQuality },
+        provenance: { kind: "computed" },
+      },
+    },
+  });
+}
+
+async function resolveQualityBreakdownForSnapshot({
+  db,
+  entity,
+  entityId,
+  fieldKey,
+  publicationOnly,
+  currentEnvelope,
+  storedResult,
+}: {
+  db: Parameters<typeof loadQualityBreakdown>[0];
+  entity: Entity;
+  entityId: string;
+  fieldKey: string;
+  publicationOnly: boolean;
+  currentEnvelope: ReadableFieldEnvelope | undefined;
+  storedResult: { resultExists: boolean; value: unknown } | undefined;
+}) {
+  if (fieldKey !== "dataQuality") return undefined;
+  const scoredEntity = z.enum(scoredEntities).safeParse(entity);
+  if (!scoredEntity.success) return undefined;
+  const versionMatches =
+    storedResult?.resultExists === true &&
+    qualitySnapshotMatchesRulesVersion(scoredEntity.data, storedResult.value);
+  const staleCached =
+    currentEnvelope?.result.kind === "cached" &&
+    currentEnvelope.result.freshness === "stale";
+  if (publicationOnly && entity !== "run" && versionMatches && !staleCached) {
+    return undefined;
+  }
+  return loadQualityBreakdown(db, scoredEntity.data, entityId);
+}
+
 /** Exception actions follow durable decisions, independently of cached check states. */
 async function loadCurrentQualityControls(
   db: EntityKernelContext["db"],
@@ -807,7 +903,15 @@ async function loadExplanationSnapshot(
             input.scope,
             explanation.scopeFilters?.[input.scope?.entityKind ?? ""],
           );
-    const currentEnvelope = resolveFieldEnvelope(projection, path, readKey);
+    const currentEnvelope = resolveExplanationEnvelope({
+      projection,
+      rawDetail,
+      path,
+      readKey,
+      fieldKey,
+      entity,
+      displayedResult: input.displayedResult,
+    });
     const publicationOnly =
       (currentEnvelope !== undefined &&
         currentEnvelope.result.kind !== "live") ||
@@ -869,6 +973,15 @@ async function loadExplanationSnapshot(
       publicationOnly && fieldKey === "dataQuality" && internalId
         ? await loadCurrentQualityControls(snapshotDb, entity, internalId)
         : undefined;
+    const qualityBreakdown = await resolveQualityBreakdownForSnapshot({
+      db: snapshotDb,
+      entity,
+      entityId: input.entityId,
+      fieldKey,
+      publicationOnly,
+      currentEnvelope,
+      storedResult,
+    });
     return {
       projection,
       currentEnvelope,
@@ -880,16 +993,7 @@ async function loadExplanationSnapshot(
         fieldKey === "dataQuality"
           ? await loadCurrentQualityValues(snapshotContext, input, projection)
           : undefined,
-      qualityBreakdown:
-        !publicationOnly &&
-        fieldKey === "dataQuality" &&
-        z.enum(scoredEntities).safeParse(entity).success
-          ? await loadQualityBreakdown(
-              snapshotDb,
-              z.enum(scoredEntities).parse(entity),
-              input.entityId,
-            )
-          : undefined,
+      qualityBreakdown,
       sourceProjection:
         storedResult?.resultExists &&
         currentEnvelope?.result.kind === "cached" &&
@@ -1001,6 +1105,7 @@ function explainPublication({
   label,
   currentQualityControls,
   currentQualityValues,
+  liveQualityBreakdown,
 }: {
   input: ExplainFieldInput;
   envelope: z.output<typeof fieldExplanationOutput>["envelope"];
@@ -1014,6 +1119,9 @@ function explainPublication({
   currentQualityValues: z.output<
     typeof fieldExplanationOutput
   >["currentQualityValues"];
+  liveQualityBreakdown?: z.output<
+    typeof fieldExplanationOutput
+  >["qualityBreakdown"];
 }) {
   const subject = { entityKind: input.entityKind, entityId: input.entityId };
   const displayed = input.displayedResult;
@@ -1064,41 +1172,55 @@ function explainPublication({
         ]
       : []),
   ]);
-  const checks =
-    input.field === "dataQuality"
-      ? z
-          .object({ checks: z.record(z.string(), entityQualityCheckState) })
-          .safeParse(publishedFacts)
+  const scoredEntity = z.enum(scoredEntities).safeParse(input.entityKind);
+  const parsedPublishedQuality =
+    input.field === "dataQuality" &&
+    !liveQualityBreakdown &&
+    scoredEntity.success &&
+    input.entityKind !== "run"
+      ? storedQualityPayloadSchema.safeParse(publishedFacts)
       : null;
-  const checkEntries = checks?.success
-    ? Object.entries(checks.data.checks).flatMap(([check, state]) => {
-        const parsed = dataCheck.safeParse(check);
-        return parsed.success ? ([[parsed.data, state]] as const) : [];
-      })
-    : null;
-  const qualityBreakdown = checkEntries
-    ? buildQualityBreakdown(
-        checkEntries
-          .filter(([, state]) => state !== "not_applicable")
-          .map(([check]) => check),
-        checkEntries
-          .filter(
-            ([key, state]) =>
-              state === "gap" ||
-              (state === "waived" &&
-                currentQualityControls?.some(
-                  (control) =>
-                    control.check === key &&
-                    control.state === "gap" &&
-                    control.exception?.state === "active",
-                )),
-          )
-          .map(([check]) => check),
-        checkEntries
-          .filter(([, state]) => state === "waived")
-          .map(([check]) => check),
-      )
-    : undefined;
+  const publishedQualityVersionMatches =
+    parsedPublishedQuality?.success === true &&
+    scoredEntity.success &&
+    parsedPublishedQuality.data.rulesVersion ===
+      storedEntryFor(scoredEntity.data).rulesVersion;
+  const checkEntries =
+    publishedQualityVersionMatches && parsedPublishedQuality?.success
+      ? Object.entries(parsedPublishedQuality.data.checks).flatMap(
+          ([check, state]) => {
+            const parsed = dataCheck.safeParse(check);
+            return parsed.success ? ([[parsed.data, state]] as const) : [];
+          },
+        )
+      : null;
+  const qualityBreakdown =
+    liveQualityBreakdown ??
+    (checkEntries && scoredEntity.success
+      ? buildQualityBreakdown(
+          checkEntries
+            .filter(([, state]) => state !== "not_applicable")
+            .map(([check]) => check),
+          checkEntries
+            .filter(
+              ([key, state]) =>
+                state === "gap" ||
+                (state === "waived" &&
+                  currentQualityControls?.some(
+                    (control) =>
+                      control.check === key &&
+                      control.state === "gap" &&
+                      control.exception?.state === "active",
+                  )),
+            )
+            .map(([check]) => check),
+          checkEntries
+            .filter(([, state]) => state === "waived")
+            .map(([check]) => check),
+          [],
+          scoredEntity.data,
+        )
+      : undefined);
   return fieldExplanationOutput.parse({
     subject,
     field: input.field,
@@ -1111,11 +1233,11 @@ function explainPublication({
           reason:
             "The displayed value has been replaced. Refresh the value and its explanation together.",
         }
-      : (publishedFacts != null || publishedEvidence != null) &&
-          ((capturedDependencies.length > 0 &&
+      : qualityBreakdown ||
+          ((publishedFacts != null || publishedEvidence != null) &&
+            capturedDependencies.length > 0 &&
             foundCapturedDependencies.length ===
-              explanation.sourceDependencies?.length) ||
-            qualityBreakdown)
+              explanation.sourceDependencies?.length)
         ? { kind: "current" }
         : {
             kind: "unavailable",
@@ -1245,6 +1367,7 @@ export async function explainField(
       label: field.label,
       currentQualityControls: snapshot.currentQualityControls,
       currentQualityValues: snapshot.currentQualityValues,
+      liveQualityBreakdown: snapshot.qualityBreakdown,
       publishedFacts: sourceProjection.storedResult,
       publishedEvidence:
         "storedEvidence" in sourceProjection

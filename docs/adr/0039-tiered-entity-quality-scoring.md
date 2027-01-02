@@ -39,6 +39,6 @@ Every declared quality check has an integer weight (`0–3`) derived from its ki
 ## Consequences
 
 - Formula, tier, unpadding, problem-only 100, and waiver-cap changes take effect immediately on read from existing `QualitySnapshot.checks` JSONB without republishing snapshots for unchanged check sets.
-- Check logic changes that alter published `QualitySnapshot.checks` bump each changed entity's `rulesVersion` (`run` → v3, `imageJob` → v4, `shipment` → v7; and each entity whose retired/added checks land in the manifest update) so stale snapshots are phased out under bounded background recalculation without flooding the queue.
+- Check logic changes that alter published `QualitySnapshot.checks` bump each changed entity's `rulesVersion` (`run` → v3, `imageJob` → v4, `shipment` → v8; and each entity whose retired/added checks land in the manifest update) so stale snapshots are phased out under bounded background recalculation without flooding the queue.
 - Removing `*_display_image` from abstract/financial entities and promoting it to `polish` on visual entities eliminates the `100/100 · Needs data` contradiction.
 - Retiring the dead `QualitySnapshotCohort` table happens in two deploys: remove all readers and UI first, then drop the table in a follow-up migration.

@@ -1440,7 +1440,10 @@ export default defineEntity(
           { table: "RunOperation", match: { runId: "id" } },
           // Verified target tables read by `checks/run.ts` (Decision also
           // drives its synchronous trigger-maintained DecisionCurrentState
-          // projection, which has no standalone UUID `id` column).
+          // projection, which has no standalone UUID `id` column). Every target
+          // table uses `peers: true` so `runQualityPeers` narrows invalidation
+          // to only the completed Runs referencing the written rows instead of
+          // sweeping every completed Run.
           {
             table: "Purchase",
             match: { id: "id" },
@@ -1453,6 +1456,7 @@ export default defineEntity(
               "deletedAt",
             ],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "Expense",
@@ -1468,6 +1472,7 @@ export default defineEntity(
               "deletedAt",
             ],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "Product",
@@ -1482,24 +1487,56 @@ export default defineEntity(
               "deletedAt",
             ],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "Email",
             match: { id: "id" },
             columns: ["orderMailId", "checksum", "status", "deletedAt"],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "EmailPurchaseLink",
             match: { id: "id" },
             columns: ["emailId", "purchaseId", "kind"],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "SourceOrderObservation",
             match: { id: "id" },
-            columns: ["runId", "emailId", "purchaseId"],
+            columns: ["runId", "emailId", "purchaseId", "vendorId", "orderKey"],
             targetWhere: completedUnretiredRun,
+            peers: true,
+          },
+          {
+            table: "Shipment",
+            match: { id: "id" },
+            columns: ["purchaseId", "deletedAt"],
+            targetWhere: completedUnretiredRun,
+            peers: true,
+          },
+          {
+            table: "ShipmentObservation",
+            match: { id: "id" },
+            columns: ["shipmentId", "sourceCaptureId", "supersededById"],
+            targetWhere: completedUnretiredRun,
+            peers: true,
+          },
+          {
+            table: "ShipmentObservationCapture",
+            match: { id: "id" },
+            columns: ["observationId", "captureId"],
+            targetWhere: completedUnretiredRun,
+            peers: true,
+          },
+          {
+            table: "ShipmentSourceCapture",
+            match: { id: "id" },
+            columns: ["emailId", "checksum"],
+            targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "EntityAttachment",
@@ -1512,6 +1549,7 @@ export default defineEntity(
               "deletedAt",
             ],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "EntityExternalId",
@@ -1525,18 +1563,21 @@ export default defineEntity(
               "deletedAt",
             ],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "InventoryEntry",
             match: { id: "id" },
             columns: ["shortcode", "productId", "deletedAt"],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "Image",
             match: { id: "id" },
             columns: ["deletedAt"],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "BrowserOrderLocator",
@@ -1551,6 +1592,7 @@ export default defineEntity(
               "verifiedAt",
             ],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
           {
             table: "BrowserRepairProposal",
@@ -1562,6 +1604,7 @@ export default defineEntity(
             match: { id: "id" },
             columns: ["channel", "subject", "slot", "field", "kind", "value"],
             targetWhere: completedUnretiredRun,
+            peers: true,
           },
         ],
         checks: [

@@ -109,6 +109,15 @@ const runBlankRowOptions = (
       }
     : undefined;
 
+const loadOptionalRunBlankContexts = (
+  db: Database | DrizzleTransaction,
+  entity: ScoredEntity,
+  ids: readonly string[],
+) =>
+  entity === "run"
+    ? loadRunBlankContexts(db, ids)
+    : Promise.resolve(new Map<string, RunBlankContext>());
+
 /** What is missing, for a client to show verbatim. */
 const missingSummary = (
   terms: ReadonlyArray<QualityTerm & { check: DataCheck }>,
@@ -311,9 +320,7 @@ const breakdownOf = async (
 ) => {
   const [[row], runContexts] = await Promise.all([
     evaluateLiveQuality(db, storedEntryFor(entity), [id]),
-    entity === "run"
-      ? loadRunBlankContexts(db, [id])
-      : Promise.resolve(new Map<string, RunBlankContext>()),
+    loadOptionalRunBlankContexts(db, entity, [id]),
   ]);
   if (!row) throw new Error("Quality evaluation was not loaded");
   const options =
@@ -916,9 +923,7 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
 
   const [[probeRaw], runContexts] = await Promise.all([
     unwrapDb(db).execute(probeSql, "objects"),
-    entity === "run"
-      ? loadRunBlankContexts(db, ids)
-      : Promise.resolve(new Map<string, RunBlankContext>()),
+    loadOptionalRunBlankContexts(db, entity, ids),
   ]);
   const probe = storedQualityRelatedProbeSchema.parse(probeRaw);
   if (!probe.owners.length) return new Map();
@@ -934,13 +939,24 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
   const optionsById = new Map<string, EvaluateRowOptions>();
   for (const row of probe.owners) {
     if (entity === "run") {
-      if (row.hasSnapshot === false) {
+      const opts = runBlankRowOptions(runContexts.get(row.id));
+      if (opts) {
+        optionsById.set(
+          row.id,
+          row.hasSnapshot === false
+            ? {
+                ...opts,
+                scoring: {
+                  unscoredBlankReason:
+                    opts.scoring?.unscoredBlankReason ?? "not_checked",
+                },
+              }
+            : opts,
+        );
+      } else if (row.hasSnapshot === false) {
         optionsById.set(row.id, {
           scoring: { unscoredBlankReason: "not_checked" },
         });
-      } else {
-        const opts = runBlankRowOptions(runContexts.get(row.id));
-        if (opts) optionsById.set(row.id, opts);
       }
     } else if (row.hasSnapshot === false) {
       optionsById.set(row.id, {
@@ -1099,9 +1115,7 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
         ),
         "objects",
       ),
-      entity === "run"
-        ? loadRunBlankContexts(reader, ids)
-        : Promise.resolve(new Map<string, RunBlankContext>()),
+      loadOptionalRunBlankContexts(reader, entity, ids),
     ]);
     const probe = ownerAndRelatedProbeSchema.parse(probeRaw);
     if (!probe.owners.length) return new Map();
