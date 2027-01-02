@@ -283,6 +283,144 @@ test("open and navigate verify post-redirect origin before waitForContent", asyn
   }
 });
 
+test("open, navigate, and wait_for reject delayed redirects on later polls and wait through empty/about:blank URLs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cubby-cdp-poll-origin-"));
+  const socketPath = join(root, "private", "bridge.sock");
+  let scenario = "delayed-redirect";
+  let getTargetsCount = 0;
+  let evalCount = 0;
+  let bridge;
+  try {
+    bridge = await createBridgeServer({
+      socketPath,
+      cdpUrl: "ws://127.0.0.1:9222/devtools/browser",
+      allowedOrigins: ["https://orders.example.test"],
+      logger: {},
+      createWebSocket: () =>
+        new FakeCdpSocket((method, params) => {
+          if (method === "Target.createTarget") return { targetId: "t1" };
+          if (method === "Target.attachToTarget") return { sessionId: "s1" };
+          if (method === "Page.enable") return {};
+          if (method === "Page.navigate") return { frameId: "f1" };
+          if (method === "Target.getTargets") {
+            getTargetsCount += 1;
+            if (scenario === "delayed-redirect") {
+              // First poll sees approved URL; second poll sees redirected unapproved URL.
+              const url =
+                getTargetsCount === 1
+                  ? "https://orders.example.test/start"
+                  : "https://unapproved.example.test/login";
+              return { targetInfos: [{ targetId: "t1", type: "page", url }] };
+            }
+            if (scenario === "probe-toctou") {
+              // Target.getTargets lags behind, but in-page probe sees redirected location.href.
+              return {
+                targetInfos: [
+                  {
+                    targetId: "t1",
+                    type: "page",
+                    url: "https://orders.example.test/start",
+                  },
+                ],
+              };
+            }
+            // pending-empty: first poll has empty URL, second has about:blank, third commits approved URL.
+            const url =
+              getTargetsCount === 1
+                ? ""
+                : getTargetsCount === 2
+                  ? "about:blank"
+                  : "https://orders.example.test/orders";
+            return { targetInfos: [{ targetId: "t1", type: "page", url }] };
+          }
+          if (method === "Runtime.evaluate") {
+            if (params.expression === "document.readyState") {
+              return { result: { value: "complete" } };
+            }
+            evalCount += 1;
+            if (scenario === "delayed-redirect") {
+              return {
+                result: {
+                  value: {
+                    matched: false,
+                    url: "https://orders.example.test/start",
+                  },
+                },
+              };
+            }
+            if (scenario === "probe-toctou") {
+              return {
+                result: {
+                  value: {
+                    matched: false,
+                    unapprovedUrl: "https://unapproved.example.test/secret",
+                  },
+                },
+              };
+            }
+            return {
+              result: {
+                value: {
+                  matched: true,
+                  url: "https://orders.example.test/orders",
+                },
+              },
+            };
+          }
+          if (method === "Target.closeTarget") return { success: true };
+          return {};
+        }),
+    });
+
+    // 1. Delayed redirect during open polling must be rejected on poll #2.
+    scenario = "delayed-redirect";
+    getTargetsCount = 0;
+    evalCount = 0;
+    const delayedOpen = await callSocket(socketPath, {
+      action: "open",
+      url: "https://orders.example.test/start",
+      waitFor: { text: "Order total" },
+      timeoutMs: 2_000,
+    });
+    assert.equal(delayedOpen.ok, false);
+    assert.match(delayedOpen.error, /not in allowedOrigins/);
+    assert.equal(evalCount, 1);
+
+    // 2. Atomic in-page origin guard rejects TOCTOU redirect during wait_for.
+    scenario = "probe-toctou";
+    getTargetsCount = 0;
+    evalCount = 0;
+    const toctouWait = await callSocket(socketPath, {
+      action: "wait_for",
+      targetId: "t1",
+      text: "Order total",
+      timeoutMs: 2_000,
+    });
+    assert.equal(toctouWait.ok, false);
+    assert.match(toctouWait.error, /not in allowedOrigins/);
+
+    // 3. navigate --no-wait (waitReady: false) with empty / about:blank URL polls until committed.
+    scenario = "pending-empty";
+    getTargetsCount = 0;
+    evalCount = 0;
+    const navPending = await callSocket(socketPath, {
+      action: "navigate",
+      targetId: "t1",
+      url: "https://orders.example.test/orders",
+      waitReady: false,
+      waitFor: { selector: ".order-row" },
+      timeoutMs: 2_000,
+    });
+    assert.equal(navPending.ok, true);
+    assert.equal(navPending.result.waited.matched, true);
+    assert.equal(getTargetsCount, 3);
+    assert.equal(evalCount, 1);
+  } finally {
+    await bridge?.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("WebSocket closing immediately after open does not throw TDZ ReferenceError", async () => {
   const root = await mkdtemp(join(tmpdir(), "cubby-cdp-tdz-"));
   const socketPath = join(root, "private", "bridge.sock");

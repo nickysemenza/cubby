@@ -145,9 +145,36 @@ export function normalizeWaitCondition({ selector, text } = {}) {
  * Build the read-only in-page probe for a wait condition. Every given
  * condition must hold: the selector matches an element, and the page's
  * rendered text (falling back to textContent) contains the substring.
+ * When `allowedOrigins` is passed (even as `[]`), the probe also enforces the
+ * origin policy atomically against `location.href` before reading the DOM.
  */
-export function buildWaitForExpression({ selector, text }) {
-  return `(() => {
+export function buildWaitForExpression(
+  { selector, text },
+  allowedOrigins = null,
+) {
+  const originGuard =
+    allowedOrigins === null
+      ? ""
+      : (() => {
+          const normalizedAllowed = (allowedOrigins || [])
+            .filter(Boolean)
+            .map((entry) => new URL(entry).origin);
+          return `
+    const href = String(location.href || "");
+    if (!href || href === "about:blank") {
+      return { matched: false, pendingNavigation: true, url: href };
+    }
+    let parsed;
+    try { parsed = new URL(href); }
+    catch { return { matched: false, unapprovedUrl: href }; }
+    const allowed = ${JSON.stringify(normalizedAllowed)};
+    const isHttps = parsed.protocol === "https:";
+    const isExplicitHttp = parsed.protocol === "http:" && allowed.includes(parsed.origin);
+    if ((!isHttps && !isExplicitHttp) || (allowed.length > 0 && !allowed.includes(parsed.origin))) {
+      return { matched: false, unapprovedUrl: href };
+    }`;
+        })();
+  return `(() => {${originGuard}
     const selector = ${JSON.stringify(selector ?? null)};
     const text = ${JSON.stringify(text ?? null)};
     if (selector !== null) {
@@ -602,41 +629,83 @@ export async function createBridgeServer({
 
   /**
    * Poll a read-only probe until the wait condition holds or the bounded
-   * timeout elapses. Transient evaluation errors (for example a context torn
-   * down mid-navigation) are retried until the deadline.
+   * timeout elapses. Origin policy is enforced on every poll via both
+   * `Target.getTargets` and the in-page probe itself so redirects to unapproved
+   * origins cannot be probed, while empty / `about:blank` URLs are treated as
+   * pending navigation until committed or the deadline elapses. Transient
+   * evaluation errors (for example a context torn down mid-navigation) are
+   * retried until the deadline.
    */
-  async function waitForContent(sessionId, condition, timeoutMs) {
+  async function waitForContent(
+    targetId,
+    sessionId,
+    condition,
+    timeoutMs,
+    allowedOrigins = [],
+  ) {
     const bounded = clampTimeoutMs(timeoutMs, defaultTimeout);
     const started = Date.now();
     const deadline = started + bounded;
-    const expression = buildWaitForExpression(condition);
+    const expression = buildWaitForExpression(condition, allowedOrigins);
     let lastError = null;
     while (true) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
+      const currentUrl = await getTargetUrl(targetId, Math.max(25, remaining));
+      if (!currentUrl || currentUrl === "about:blank") {
+        const sleepMs = Math.min(
+          READY_POLL_INTERVAL_MS,
+          Math.max(0, deadline - Date.now()),
+        );
+        if (sleepMs <= 0) break;
+        await new Promise((resolve) => setTimeout(resolve, sleepMs));
+        continue;
+      }
+      const targetOrigin = assertApprovedOrigin(currentUrl, allowedOrigins);
+      const evalRemaining = deadline - Date.now();
+      if (evalRemaining <= 0) break;
       try {
         const res = await send(
           "Runtime.evaluate",
           { expression, returnByValue: true },
           sessionId,
-          Math.max(25, remaining),
+          Math.max(25, evalRemaining),
         );
         const value = res?.result?.value;
-        if (value?.invalidSelector) {
+        if (value?.unapprovedUrl !== undefined) {
+          assertApprovedOrigin(value.unapprovedUrl, allowedOrigins);
+        }
+        if (value?.pendingNavigation) {
+          lastError = null;
+        } else if (value?.invalidSelector) {
           throw new Error(
             `Invalid wait selector ${JSON.stringify(condition.selector)}: ${value.invalidSelector}`,
           );
-        }
-        if (value?.matched) {
+        } else if (value?.matched) {
+          const matchedOrigin = value.url
+            ? assertApprovedOrigin(value.url, allowedOrigins)
+            : targetOrigin;
           return {
-            ...condition,
-            matched: true,
-            elapsedMs: Date.now() - started,
+            origin: matchedOrigin,
+            waited: {
+              ...condition,
+              matched: true,
+              elapsedMs: Date.now() - started,
+            },
           };
+        } else {
+          lastError = null;
         }
-        lastError = null;
       } catch (err) {
-        if (String(err?.message).startsWith("Invalid wait selector")) throw err;
+        const msg = String(err?.message || "");
+        if (
+          msg.startsWith("Invalid wait selector") ||
+          msg.startsWith("Invalid URL for origin check") ||
+          msg.startsWith("Refused unapproved protocol") ||
+          msg.includes("not in allowedOrigins")
+        ) {
+          throw err;
+        }
         if (!ws || ws.readyState !== 1) throw err;
         lastError = err;
       }
@@ -848,20 +917,17 @@ export async function createBridgeServer({
       }
       let waited = null;
       if (waitCondition) {
-        const currentUrl = await getTargetUrl(
-          targetId,
-          remainingMs(deadline, timeoutMs),
-        );
-        assertApprovedOrigin(currentUrl, origins);
         const sid = await ensureSession(
           targetId,
           remainingMs(deadline, timeoutMs),
         );
-        waited = await waitForContent(
+        ({ waited } = await waitForContent(
+          targetId,
           sid,
           waitCondition,
           remainingMs(deadline, timeoutMs),
-        );
+          origins,
+        ));
       }
       return { targetId, owned: true, readyState, waited };
     },
@@ -906,16 +972,13 @@ export async function createBridgeServer({
             });
       let waited = null;
       if (waitCondition) {
-        const currentUrl = await getTargetUrl(
+        ({ waited } = await waitForContent(
           req.targetId,
-          remainingMs(deadline, timeoutMs),
-        );
-        assertApprovedOrigin(currentUrl, origins);
-        waited = await waitForContent(
           sid,
           waitCondition,
           remainingMs(deadline, timeoutMs),
-        );
+          origins,
+        ));
       }
       return {
         ok: true,
@@ -936,15 +999,19 @@ export async function createBridgeServer({
         targetId,
         remainingMs(deadline, timeoutMs),
       );
-      const origin = assertApprovedOrigin(currentUrl, origins);
+      if (currentUrl && currentUrl !== "about:blank") {
+        assertApprovedOrigin(currentUrl, origins);
+      }
       const sid = await ensureSession(
         targetId,
         remainingMs(deadline, timeoutMs),
       );
-      const waited = await waitForContent(
+      const { origin, waited } = await waitForContent(
+        targetId,
         sid,
         waitCondition,
         remainingMs(deadline, timeoutMs),
+        origins,
       );
       return { targetId, origin, ...waited };
     },
