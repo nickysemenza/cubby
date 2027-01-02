@@ -11,11 +11,11 @@ struct PurchaseReceiptTests {
     func pendingEvidenceStaysSeparateFromPurchaseQuality() {
         let purchase = row([
             "dataQuality": ["status": "complete", "score": 100, "passed": 5, "missing": 0],
-            "financialReconciliation": ["status": "pending"],
+            "financialReconciliation": ["status": "pending", "transactionCount": 0],
             "effectiveDeliveryStatus": "pending",
         ])
 
-        #expect(PurchaseReceipt.paymentStatus(in: purchase) == "Pending bank match")
+        #expect(PurchaseReceipt.paymentStatus(in: purchase) == "No payment found")
         #expect(
             PurchaseReceipt.shippingStatus(in: purchase, shipments: nil, shopOrders: nil)
                 == "Shipment pending")
@@ -185,6 +185,75 @@ struct PurchaseReceiptTests {
             """)
         #expect(PurchaseReceipt.quantity(in: linked) == ValueFormat.displayQuantity(value: -1.5, unit: "kg"))
         #expect(PurchaseReceipt.quantity(in: unlinked) == "2")
+    }
+
+    @Test(arguments: ["pending", "unknown"])
+    func noLinkedBankPaymentUsesExplicitWording(status: String) throws {
+        let purchase = try readRow(
+            .purchase,
+            """
+            {
+              "id": "PUR-TEST1", "displayName": "Stationery order",
+              "financialReconciliation": {
+                "status": "\(status)", "transactionCount": 0, "postedTransactionCount": 0,
+                "outstandingTransactionCount": 0, "postedTotal": 0, "projectedTotal": 0,
+                "expectedRemainder": null, "postedRefundTotal": 0, "delta": null
+              }
+            }
+            """)
+        #expect(PurchaseReceipt.hasNoPaymentFound(in: purchase))
+        #expect(PurchaseReceipt.paymentStatus(in: purchase) == "No payment found")
+        #expect(PurchaseReceipt.matchedBankPayments(in: purchase) == nil)
+    }
+
+    @Test
+    func bankTransactionCountAndPendingShipmentMatchWebNoPaymentRule() throws {
+        let nonBankOnly = try readRow(
+            .purchase,
+            """
+            {
+              "id": "PUR-TEST1", "displayName": "Expected projection",
+              "financialReconciliation": {
+                "status": "pending", "transactionCount": 1, "bankTransactionCount": 0,
+                "postedTransactionCount": 0, "outstandingTransactionCount": 0,
+                "postedTotal": 0, "projectedTotal": 25, "expectedRemainder": 25,
+                "postedRefundTotal": 0, "delta": null
+              }
+            }
+            """)
+        #expect(PurchaseReceipt.hasNoPaymentFound(in: nonBankOnly))
+        #expect(PurchaseReceipt.paymentStatus(in: nonBankOnly) == "No payment found")
+
+        let pendingShipment = try readRow(
+            .purchase,
+            """
+            {
+              "id": "PUR-TEST2", "displayName": "Awaiting shipment charge",
+              "financialReconciliation": {
+                "status": "pending", "transactionCount": 0, "bankTransactionCount": 0,
+                "pendingShipmentAmount": 19.5, "postedTransactionCount": 0,
+                "outstandingTransactionCount": 0, "postedTotal": 0, "projectedTotal": 0,
+                "expectedRemainder": 19.5, "postedRefundTotal": 0, "delta": null
+              }
+            }
+            """)
+        #expect(!PurchaseReceipt.hasNoPaymentFound(in: pendingShipment))
+        #expect(PurchaseReceipt.paymentStatus(in: pendingShipment) == "Payment unconfirmed")
+
+        let partlyVerified = try readRow(
+            .purchase,
+            """
+            {
+              "id": "PUR-TEST3", "displayName": "Partially verified charge",
+              "financialReconciliation": {
+                "status": "mismatch", "transactionCount": 2, "bankTransactionCount": 2,
+                "postedTransactionCount": 2, "outstandingTransactionCount": 0,
+                "postedTotal": 40, "unverifiedPostedTotal": 12.5, "projectedTotal": 40,
+                "expectedRemainder": 0, "postedRefundTotal": 0, "delta": 12.5
+              }
+            }
+            """)
+        #expect(PurchaseReceipt.matchedBankPayments(in: partlyVerified) == 27.5)
     }
 
     @Test

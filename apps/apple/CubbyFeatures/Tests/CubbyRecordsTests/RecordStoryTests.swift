@@ -1,0 +1,212 @@
+import CubbyKit
+import CubbyRecordUI
+import Foundation
+import Testing
+
+@testable import CubbyRecords
+
+@MainActor
+struct RecordStoryTests {
+    @Test
+    func everyRecordHasAnExplicitHeaderWhenUnchecked() {
+        for descriptor in EntityCatalog.all {
+            let header = RecordHeaderScore(descriptor: descriptor, raw: [:])
+            #expect(header.score == nil)
+            #expect(["Not checked", "Nothing to check"].contains(header.label))
+        }
+    }
+
+    @Test
+    func everyRecordCanPresentItsPublishedScore() {
+        let raw: JSONValue = [
+            "status": "completed", "state": "ready", "dataQuality": ["status": "complete", "score": 100],
+        ]
+        for descriptor in EntityCatalog.all {
+            let header = RecordHeaderScore(descriptor: descriptor, raw: raw)
+            #expect(header.label == "Quality 100/100")
+        }
+    }
+
+    @Test(
+        arguments: [
+            ("not_checked", "Not checked"),
+            ("failed", "Failed"),
+            ("waiting", "Waiting"),
+            ("nothing_to_check", "Nothing to check"),
+            ("all_exempt", "All exempt"),
+        ]
+    )
+    func qualityScoreReadsServerBlankReasonCodes(code: String, expectedLabel: String) throws {
+        let raw: JSONValue = [
+            "dataQuality": [
+                "status": "not_assessed", "score": nil, "blankReason": .string(code),
+            ]
+        ]
+        let score = try #require(QualityScore(row: raw))
+        #expect(score.score == nil)
+        #expect(score.blankReasonCode == code)
+        #expect(score.blankReason == expectedLabel)
+        let header = RecordHeaderScore(descriptor: EntityCatalog[.purchase], raw: raw)
+        #expect(header.label == expectedLabel)
+    }
+
+    @Test
+    func qualityScoreFallsBackCleanlyWhenBlankReasonIsAbsent() throws {
+        let defect = try #require(
+            QualityScore(row: ["dataQuality": ["status": "defect", "score": nil]]))
+        #expect(defect.blankReason == "Failed")
+
+        let exempt = try #require(
+            QualityScore(row: ["dataQuality": ["status": "not_assessed", "score": nil, "exempt": 2]]))
+        #expect(exempt.blankReason == "All exempt")
+
+        let notAssessed = try #require(
+            QualityScore(row: ["dataQuality": ["status": "not_assessed", "score": nil]]))
+        #expect(notAssessed.blankReason == "Nothing to check")
+    }
+
+    @Test
+    func zeroWeightSystemChecksCanPublishOneHundred() throws {
+        let breakdown = try JSONDecoder().decode(
+            QualityBreakdown.self,
+            from: Data(
+                """
+                {
+                  "passed":0,"missing":0,"exempt":0,"score":100,"status":"complete",
+                  "weightedScore":null,"scoreCap":null,"expectedWeight":0,"satisfiedWeight":0,
+                  "summary":"Verified","checks":[]
+                }
+                """.utf8))
+        let score = QualityScore(breakdown: breakdown)
+        #expect(score.totalWeight == 0)
+        #expect(score.counted == 0)
+        #expect(score.score == 100)
+        let header = RecordHeaderScore(
+            descriptor: EntityCatalog[.imageJob],
+            raw: ["state": "ready", "dataQuality": ["score": 100, "totalWeight": 0]])
+        #expect(header.label == "Quality 100/100")
+
+        let deviceHeader = RecordHeaderScore(
+            descriptor: EntityCatalog[.device],
+            raw: ["dataQuality": ["status": "complete", "score": 100, "totalWeight": 0]])
+        #expect(deviceHeader.label == "Quality 100/100")
+
+        let waiting = RecordHeaderScore(
+            descriptor: EntityCatalog[.imageJob],
+            raw: ["state": "waiting_for_device", "dataQuality": ["score": 100]])
+        #expect(waiting.score == nil)
+        #expect(waiting.label == "Waiting")
+        #expect(waiting.progress == "Waiting for Apple")
+    }
+
+    @Test
+    func runsShowTheirStateAndProgressWhenTheResultIsUnverified() {
+        let descriptor = EntityCatalog[.run]
+        let failed = RecordHeaderScore(
+            descriptor: descriptor,
+            raw: ["status": "failed", "outcomeLine": "4 of 5 saved", "dataQuality": ["score": 100]])
+        #expect(failed.score == nil)
+        #expect(failed.label == "Failed")
+        #expect(failed.progress == "4 of 5 saved")
+
+        let stuck = RecordHeaderScore(
+            descriptor: descriptor, raw: ["status": "running", "stalled": true])
+        #expect(stuck.score == nil)
+        #expect(stuck.label == "Run is stuck")
+        #expect(stuck.progress != nil)
+
+        let completed = RecordHeaderScore(descriptor: descriptor, raw: ["status": "completed"])
+        #expect(completed.label == "Not checked")
+
+        let failedCheck = RecordHeaderScore(
+            descriptor: descriptor,
+            raw: [
+                "status": "completed",
+                "dataQuality": ["status": "defect", "score": nil, "blankReason": "failed"],
+            ])
+        #expect(failedCheck.score == nil)
+        #expect(failedCheck.label == "Failed")
+    }
+
+    @Test
+    func purchaseStoryHasSevenStableTabs() {
+        typealias Purchase = RecordPageTabs.Purchase
+        #expect(
+            Purchase.allCases.map(\.label) == [
+                "Overview", "Lines and payment", "Evidence", "Checklist", "Work and receipts", "Changes",
+                "Stored record",
+            ])
+        #expect(Purchase.destination(for: "financial-settlement", from: .overview) == .payment)
+        #expect(Purchase.destination(for: "financial-settlement", from: .evidence) == .evidence)
+        #expect(Purchase.destination(for: "runs", from: .overview) == .evidence)
+        #expect(Purchase.destination(for: "activity", from: .overview) == .changes)
+    }
+
+    @Test
+    func purchaseTabsReuseThePlannedSectionsAndKeepReceivingMounted() {
+        typealias Purchase = RecordPageTabs.Purchase
+        let page = EntityCatalog[.purchase].presentation.page
+        let plan = DetailPagePlanner.plan(
+            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true })
+        let overview = Purchase.drawn(plan, page: page, tab: .overview)
+        let payment = Purchase.drawn(plan, page: page, tab: .payment)
+        let evidence = Purchase.drawn(plan, page: page, tab: .evidence)
+        let changes = Purchase.drawn(plan, page: page, tab: .changes)
+        #expect(overview.first { $0.id == "receiving" }?.hidden == false)
+        #expect(payment.first { $0.id == "receiving" }?.hidden == true)
+        #expect(payment.first { $0.id == "expenses" }?.full == true)
+        #expect(evidence.first { $0.id == "emails" }?.full == true)
+        #expect(evidence.first { $0.id == "expenses" } == nil)
+        #expect(changes.first { $0.id == "activity" }?.hidden == false)
+
+        let emptyActivityPlan = DetailPagePlanner.plan(
+            page: page, actions: [], loadOf: { $0 == "activity" ? .empty : .ready() }, can: { _ in true })
+        let emptyChanges = Purchase.drawn(emptyActivityPlan, page: page, tab: .changes)
+        #expect(emptyChanges.first { $0.id == "activity" }?.hidden == false)
+    }
+
+    @Test
+    func storedRecordProjectsOnlyNormalReadAndMasksSecrets() {
+        let raw: JSONValue = [
+            "id": "SYNTHETIC-1",
+            "orderStatusToken": "synthetic-secret",
+            "statedTotal": nil,
+            "rawPayload": ["payload": "omitted"],
+            "fields": [
+                "cost": ["result": ["value": 12.5]]
+            ],
+            "note":
+                "Order page https://shop.example/orders/synthetic-order-tok and /order-status/synthetic-path-tok",
+            "links": [
+                [
+                    "url":
+                        "https://example.test/order?key=synthetic-secret&foo=keep&%54oken=synthetic-secret&sig=synthetic-secret&auth=synthetic-secret",
+                    "orderLink": "https://shop.example/orders/synthetic-order-tok",
+                    "pushRegistration": ["token": "synthetic-secret"],
+                ]
+            ],
+        ]
+        let projection = StoredRecordProjection(entity: .shopOrder, raw: raw)
+        #expect(projection.omittedKeys == ["rawPayload"])
+        #expect(projection.value["id"] == raw["id"])
+        #expect(projection.value["statedTotal"] == .null)
+        #expect(projection.value["fields"]?["cost"]?["result"]?["value"] == 12.5)
+        #expect(projection.value["orderStatusToken"] == "Recorded")
+        #expect(projection.value["links"]?[0]?["pushRegistration"] == "Recorded")
+        #expect(projection.value["links"]?[0]?["url"]?.stringValue?.contains("foo=keep") == true)
+        #expect(projection.value["links"]?[0]?["orderLink"] == "[Redacted]")
+        let json = RawEvidence.json(projection.value)
+        #expect(!json.contains("synthetic-secret"))
+        #expect(!json.contains("synthetic-order-tok"))
+        #expect(!json.contains("synthetic-path-tok"))
+        #expect(
+            Set(projection.value.objectValue?.keys.map { $0 } ?? []).isSubset(
+                of: raw.objectValue?.keys ?? [:].keys))
+
+        let imageProjection = StoredRecordProjection(
+            entity: .image,
+            raw: ["id": "IMG-TEST1", "embeddedMetadata": ["exif": 1], "images": ["raw"]])
+        #expect(imageProjection.omittedKeys == ["embeddedMetadata", "images"])
+        #expect(imageProjection.value["id"] == "IMG-TEST1")
+    }
+}

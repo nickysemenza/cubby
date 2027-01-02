@@ -69,6 +69,7 @@ package struct QualityScore: Hashable {
     package let halved: Bool
     package let scoreCap: Double?
     package let status: String?
+    package let blankReasonCode: String?
     package let segments: [ScoreSegment]
 
     /// The denominator count: exempt checks and defect gates are outside it.
@@ -81,7 +82,7 @@ package struct QualityScore: Hashable {
 
     package var statusLabel: String? { status.map(FieldEnvelopePresentation.dataQualityLabel) }
 
-    /// `83`, or a dash while nothing is counted.
+    /// `83`, or a dash when the server leaves the score blank.
     package var figure: String { score.map { ValueFormat.count($0.rounded()) } ?? "—" }
 
     /// `5 of 6`, nil for a record with no counted check.
@@ -91,9 +92,39 @@ package struct QualityScore: Hashable {
 
     package var exemptText: String? { exempt > 0 ? "\(ValueFormat.count(exempt)) exempt" : nil }
 
+    /// Canonical labels matching `dataQualityBlankReasonLabel` on web and server.
+    package static func blankReasonLabel(for code: String) -> String? {
+        switch code {
+        case "not_checked": "Not checked"
+        case "failed": "Failed"
+        case "waiting": "Waiting"
+        case "nothing_to_check": "Nothing to check"
+        case "all_exempt": "All exempt"
+        default: nil
+        }
+    }
+
+    package var blankReason: String {
+        if let blankReasonCode, let label = Self.blankReasonLabel(for: blankReasonCode) {
+            return label
+        }
+        switch status {
+        case "defect": return "Failed"
+        case "complete_with_exceptions": return "All exempt"
+        default:
+            if exempt > 0 && counted == 0 {
+                return "All exempt"
+            }
+            if status == "not_assessed" {
+                return "Nothing to check"
+            }
+            return "Not checked"
+        }
+    }
+
     /// The score in words for VoiceOver and a tooltip.
     package var spoken: String {
-        let lead = score == nil ? (exempt > 0 ? "All exempt" : "Not assessed") : "Quality \(figure) of 100"
+        let lead = score == nil ? blankReason : "Quality \(figure) of 100"
         return [
             lead, statusLabel, fraction.map { "\($0) checks passed" },
             halved ? "halved by essential check" : nil, exemptText,
@@ -101,19 +132,17 @@ package struct QualityScore: Hashable {
         .compactMap { $0 }.joined(separator: ", ")
     }
 
-    package init(breakdown: QualityBreakdown) {
+    package init(breakdown: QualityBreakdown, blankReasonCode: String? = nil) {
         score = breakdown.score.map(Double.init)
         passed = breakdown.passed
         missing = breakdown.missing
         exempt = breakdown.exempt
-        earnedWeight =
-            breakdown.expectedWeight > 0 ? breakdown.satisfiedWeight : Double(breakdown.passed)
-        totalWeight =
-            breakdown.expectedWeight > 0
-            ? breakdown.expectedWeight : Double(breakdown.passed + breakdown.missing)
+        earnedWeight = breakdown.earnedWeight.map(Double.init) ?? breakdown.satisfiedWeight
+        totalWeight = breakdown.totalWeight.map(Double.init) ?? breakdown.expectedWeight
         halved = breakdown.scoreHalved == true
         scoreCap = breakdown.scoreCap
         status = breakdown.status.rawValue
+        self.blankReasonCode = blankReasonCode
         segments = breakdown.checks.compactMap { check in
             check.scoreState.map {
                 ScoreSegment(
@@ -131,6 +160,7 @@ package struct QualityScore: Hashable {
         let count = { (key: String) in value[key]?.doubleValue.map { Int($0) } ?? 0 }
         score = value["score"]?.doubleValue
         status = value["status"]?.stringValue
+        blankReasonCode = value["blankReason"]?.stringValue
         passed = count("passed")
         missing = count("missing")
         exempt = count("exempt")

@@ -6,14 +6,6 @@ import CubbyRecordWorkflows
 import SwiftUI
 
 enum PurchaseReceipt {
-    static func orderedSections(_ sections: [RecordPageTabs.Drawn]) -> [RecordPageTabs.Drawn] {
-        let order = [
-            "expenses", "financial-settlement", "shipments", "shop-orders", "receiving", "inventory",
-        ]
-        return order.compactMap { id in sections.first { $0.id == id } }
-            + sections.filter { !order.contains($0.id) }
-    }
-
     /// Whether an expense line is a tax, fee, discount or other adjustment, not a thing bought,
     /// matching web's `isPurchaseAdjustmentExpense`. An unclassified line stays with the items.
     static func isAdjustment(_ expense: EntityRow) -> Bool {
@@ -173,15 +165,42 @@ enum PurchaseReceipt {
         return "Priced lines subtotal"
     }
 
+    /// Matches web's `hasNoPaymentFound`: zero linked bank transactions and no pending shipment bill.
+    static func hasNoPaymentFound(in row: EntityRow) -> Bool {
+        guard let settlement = row.raw.recordValue("financialReconciliation"),
+            settlement.objectValue != nil
+        else { return false }
+        let bankCount =
+            settlement["bankTransactionCount"]?.doubleValue
+            ?? settlement["transactionCount"]?.doubleValue
+        let hasPendingShipment = settlement["pendingShipmentAmount"]?.doubleValue != nil
+        return bankCount == 0 && !hasPendingShipment
+    }
+
+    /// Verified posted bank payments matched to this purchase, matching web's `PurchasePaymentFacts`.
+    static func matchedBankPayments(in row: EntityRow) -> Double? {
+        guard !hasNoPaymentFound(in: row),
+            let settlement = row.raw.recordValue("financialReconciliation"),
+            (settlement["postedTransactionCount"]?.doubleValue ?? 0) > 0,
+            let posted = settlement["postedTotal"]?.doubleValue
+        else { return nil }
+        let unverified = settlement["unverifiedPostedTotal"]?.doubleValue ?? 0
+        return posted - unverified
+    }
+
     static func paymentStatus(in row: EntityRow) -> String? {
         let settlement = row.raw.recordValue("financialReconciliation")
-        guard let status = settlement?["status"]?.stringValue else {
-            return nil
+        let outstanding = settlement?["outstandingTransactionCount"]?.doubleValue ?? 0
+        if outstanding > 0 && (settlement?["postedTransactionCount"]?.doubleValue ?? 0) == 0 {
+            return "Awaiting bank posting"
         }
+        if hasNoPaymentFound(in: row) {
+            return "No payment found"
+        }
+        guard let status = settlement?["status"]?.stringValue else { return nil }
         switch status {
         case "pending":
-            return (settlement?["outstandingTransactionCount"]?.doubleValue ?? 0) > 0
-                ? "Awaiting bank posting" : "Pending bank match"
+            return outstanding > 0 ? "Awaiting bank posting" : "Payment unconfirmed"
         case "partly_settled": return "Partly settled"
         case "match": return "Settled"
         case "mismatch": return "Payment mismatch"
