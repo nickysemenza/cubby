@@ -23,7 +23,7 @@ Use supplied `PRD-` IDs regardless of stock. Enrichment never turns import lines
 
 ### Product quality rules
 
-Brand, Identifier, and Category checks flag active (≤1 year, non-consumable), stocked/stock-tracked, recurring (>1 acquisition), or durable goods, skipping one-off consumables, non-stocked items >1 year old, `commodity: true`, `misc:` collections, and `software`/`subscriptions`/`services` (for brand/ID). `product_image` (`tier: "polish"`) applies to all researched non-commodity, non-service Products, including durables, software, and subscriptions — only pure `services` stay exempt.
+Brand, Identifier, and Category checks flag active (≤1 year, non-consumable), stocked/stock-tracked, recurring (>1 acquisition), or durable goods, skipping one-off consumables, non-stocked items >1 year old, `commodity: true`, `misc:` collections, and `software`/`services` (for brand/ID). `product_image` (`tier: "polish"`) applies to all researched non-commodity, non-service Products, including durables, software, and subscriptions — only pure `services` stay exempt.
 
 Read a candidate immediately before every write. `imageCount` is the complete
 attachment count used by upload preconditions; `itemImageCount` and

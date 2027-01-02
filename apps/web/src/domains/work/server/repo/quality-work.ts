@@ -100,12 +100,7 @@ const visibility = {
 const sharedCatalogDetails: Partial<
   Record<ScoredEntity, readonly DataCheck[]>
 > = {
-  product: [
-    "product_name",
-    "product_image",
-    "product_cutout",
-    "product_display_image",
-  ],
+  product: ["product_name", "product_cutout", "product_display_image"],
   vendor: ["vendor_display_image", "vendor_order_evidence_conflict"],
 };
 

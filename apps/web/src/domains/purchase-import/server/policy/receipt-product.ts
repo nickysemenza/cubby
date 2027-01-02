@@ -60,9 +60,10 @@ const UNRESOLVED_TEMPLATE_TOKEN =
   /@@[^@\n]+@@|\{\{[^}\n]+\}\}|\$\{[^}\n]+\}|%\([^)\n]+\)[sd]/u;
 /**
  * Bare subscription tier words with no service/product name (e.g.
- * `"Individual (Automatic Renewal)"`, `"Premium Family (Monthly)"`, `"Individual (12 Months)"`).
+ * `"Individual (Automatic Renewal)"`, `"Premium Family (Monthly)"`, `"Individual (12 Months)"`,
+ * `"Annual Plan"`, `"Automatic Renewal"`).
  */
-const BILLING_QUALIFIER_WORDS = new Set([
+const BILLING_WORDS = new Set([
   "renewal",
   "renew",
   "renewing",
@@ -77,6 +78,9 @@ const BILLING_QUALIFIER_WORDS = new Set([
   "billing",
   "subscription",
   "membership",
+  "trial",
+]);
+const DURATION_UNIT_WORDS = new Set([
   "month",
   "months",
   "year",
@@ -86,7 +90,7 @@ const BILLING_QUALIFIER_WORDS = new Set([
   "day",
   "days",
 ]);
-const RENEWAL_MODIFIER_WORDS = new Set(["automatic", "auto"]);
+const RENEWAL_MODIFIER_WORDS = new Set(["automatic", "auto", "recurring"]);
 const BARE_TIER_WORDS = new Set([
   "individual",
   "family",
@@ -116,22 +120,22 @@ export function isBareGenericTierTitle(title: string): boolean {
     .replace(/[()[\]{}]/g, " ")
     .match(/[\p{L}\p{N}]+/gu);
   if (!tokens?.length) return false;
-  const hasBillingContext = tokens.some((token) =>
-    BILLING_QUALIFIER_WORDS.has(token),
+  const hasBillingWord = tokens.some((token) => BILLING_WORDS.has(token));
+  const hasDurationUnit = tokens.some((token) =>
+    DURATION_UNIT_WORDS.has(token),
   );
-  if (!hasBillingContext) {
+  if (!hasBillingWord && !hasDurationUnit) {
     return tokens.length === 1 && BARE_TIER_WORDS.has(tokens[0]);
   }
   const substantive = tokens.filter(
     (token) =>
-      !BILLING_QUALIFIER_WORDS.has(token) &&
+      !BILLING_WORDS.has(token) &&
+      !DURATION_UNIT_WORDS.has(token) &&
       !RENEWAL_MODIFIER_WORDS.has(token) &&
       !/^\d+$/u.test(token),
   );
-  return (
-    substantive.length >= 1 &&
-    substantive.every((token) => BARE_TIER_WORDS.has(token))
-  );
+  if (!hasBillingWord && substantive.length === 0) return false;
+  return substantive.every((token) => BARE_TIER_WORDS.has(token));
 }
 
 /**

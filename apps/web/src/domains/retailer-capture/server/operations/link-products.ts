@@ -308,6 +308,15 @@ async function linkAcceptedReceiptLine(
   const accepted = await acceptedReceiptLine(tx, scope, item.id);
   if (!accepted || !scope.target.vendorId)
     return refuse("held", "No verified receipt line matches this booked item.");
+  if (
+    "create" in choice &&
+    !scope.confirmed &&
+    isAmbiguousReceiptTitle(accepted.line.title)
+  )
+    return refuse(
+      "held",
+      "The accepted receipt prints an ambiguous or unresolved product title, so no Product was made.",
+    );
   const resolution =
     "create" in choice
       ? { kind: "new" as const }
@@ -443,17 +452,20 @@ async function linkLine(
     "create" in choice &&
     !more.length &&
     !scope.confirmed &&
-    found.unlisted &&
-    !(
-      evidence.standsAlone &&
-      isFullName(item.name) &&
-      namesStock(item.name) &&
-      Number(item.cost) > 0
-    )
+    (isAmbiguousReceiptTitle(item.name) ||
+      (found.unlisted &&
+        !(
+          evidence.standsAlone &&
+          isFullName(item.name) &&
+          namesStock(item.name) &&
+          Number(item.cost) > 0
+        )))
   )
     refuse(
       "held",
-      "The page links no listing for this item and prints no full product name for it, so no Product was made.",
+      isAmbiguousReceiptTitle(item.name)
+        ? "The line prints an ambiguous or unresolved product title, so no Product was made."
+        : "The page links no listing for this item and prints no full product name for it, so no Product was made.",
     );
   const doubts = [
     item.doubt ?? [],

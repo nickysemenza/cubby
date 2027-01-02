@@ -85,7 +85,6 @@ describe("checks decided in both SQL and TypeScript agree", () => {
       await under("food"),
       await under("tools", { commodity: true }),
       await under("software"),
-      await under("subscriptions"),
       await under("services"),
       await under("tools", { deletedAt: new Date() }),
     ];

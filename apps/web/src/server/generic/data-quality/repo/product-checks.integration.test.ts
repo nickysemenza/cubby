@@ -777,7 +777,7 @@ describe("stored Product quality", () => {
     });
   });
 
-  it("flags product_image for unstocked durables, software, and subscriptions while exempting pure services", async () => {
+  it("flags product_image for unstocked durables and software/subscriptions while exempting pure services", async () => {
     const gapsOf = async (id: ProductId) => {
       await refresh();
       const map = await loadDataQualities(ctx.db, "product", [id]);
@@ -796,16 +796,8 @@ describe("stored Product quality", () => {
     const activeSoftware = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
-        name: "Synthetic active desktop app",
+        name: "Synthetic active desktop app or subscription",
         categoryId: taxonomyShortcode("software"),
-      }),
-      ctx.actor,
-    );
-    const activeSubscription = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic recurring bundle subscription",
-        categoryId: taxonomyShortcode("subscriptions"),
       }),
       ctx.actor,
     );
@@ -820,9 +812,6 @@ describe("stored Product quality", () => {
 
     expect(await gapsOf(durableNoInv.entityId)).toContain("product_image");
     expect(await gapsOf(activeSoftware.entityId)).toContain("product_image");
-    expect(await gapsOf(activeSubscription.entityId)).toContain(
-      "product_image",
-    );
     expect(await gapsOf(pureService.entityId)).not.toContain("product_image");
   });
 });

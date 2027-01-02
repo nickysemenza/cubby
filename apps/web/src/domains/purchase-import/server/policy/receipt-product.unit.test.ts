@@ -92,6 +92,11 @@ describe("verified receipt goods", () => {
       "Premier (Monthly)",
       "Standard Plan (Annual)",
       "Pro Monthly Subscription",
+      "Annual Plan",
+      "Monthly Plan",
+      "12-Month Plan",
+      "Automatic Renewal",
+      "12 Months (Automatic Renewal)",
     ]) {
       expect(isBareGenericTierTitle(bare)).toBe(true);
       expect(isAmbiguousReceiptTitle(bare)).toBe(true);
@@ -105,6 +110,8 @@ describe("verified receipt goods", () => {
       "Auto Plus",
       "Family Size Rolled Oats",
       "Stainless Steel Whisk",
+      "28 Days",
+      "365 Days",
     ]) {
       expect(isBareGenericTierTitle(specific)).toBe(false);
       expect(isAmbiguousReceiptTitle(specific)).toBe(false);

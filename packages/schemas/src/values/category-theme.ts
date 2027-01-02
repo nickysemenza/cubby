@@ -26,7 +26,6 @@ const featureColors = {
   hardware: "var(--chart-5)",
   electronics: "var(--chart-7)",
   software: "var(--chart-5)",
-  subscriptions: "var(--chart-2)",
   apparel: "var(--chart-4)",
   household: "var(--chart-8)",
   supplies: "var(--chart-6)",

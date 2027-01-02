@@ -21,7 +21,6 @@ export const productCategoryFeatureValues = [
   "hardware",
   "electronics",
   "software",
-  "subscriptions",
   "services",
   "household",
   "supplies",
@@ -42,7 +41,6 @@ export const inventoryTagPresetList = z
 /** Service charges buy access or usage; their quantities never accumulate stock. */
 export const SERVICE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [
   "software",
-  "subscriptions",
   "services",
 ];
 

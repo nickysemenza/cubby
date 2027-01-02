@@ -50,6 +50,7 @@ import {
   bookConnectedOrder,
   prepareProductCandidates,
 } from "~/domains/purchase-import/server/operations/import-orders";
+import { isAmbiguousReceiptTitle } from "~/domains/purchase-import/server/policy/receipt-product";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
   findPurchaseForShopOrderViaShipment,
@@ -339,6 +340,7 @@ async function healUnlinkedShopLines(
       // another source is a reason to hold, even if ranking omitted it.
       if (
         owner ||
+        isAmbiguousReceiptTitle(line.title) ||
         candidates.some(
           (hit) =>
             hit.exactIdentifierMatch ||

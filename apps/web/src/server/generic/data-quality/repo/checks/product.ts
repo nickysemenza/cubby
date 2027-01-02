@@ -339,10 +339,13 @@ const liveChecksOverlay = (t: Product): SQL => {
     SERVICE_PRODUCT_FEATURES.map(categoryFeatureLiteral),
     sql`, `,
   );
-  const imageExemptList = sql.join(
-    IMAGE_EXEMPT_PRODUCT_FEATURES.map(categoryFeatureLiteral),
-    sql`, `,
-  );
+  const imageExemptMatch =
+    IMAGE_EXEMPT_PRODUCT_FEATURES.length > 0
+      ? sql`COALESCE(cat.eff_feature IN (${sql.join(
+          IMAGE_EXEMPT_PRODUCT_FEATURES.map(categoryFeatureLiteral),
+          sql`, `,
+        )}), false)`
+      : sql`false`;
   const durableList = sql.join(
     DURABLE_PRODUCT_FEATURES.map(categoryFeatureLiteral),
     sql`, `,
@@ -379,7 +382,7 @@ const liveChecksOverlay = (t: Product): SQL => {
           ${t.commodity}
           OR COALESCE(cat.is_commodity, false)
           OR ${isMiscCollection(t)}
-          OR COALESCE(cat.eff_feature IN (${imageExemptList}), false)
+          OR ${imageExemptMatch}
         ) AS img_skip,
         COALESCE(
           inv.has_inv

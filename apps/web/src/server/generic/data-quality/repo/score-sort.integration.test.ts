@@ -135,12 +135,12 @@ describe("data quality: numeric score sort and score bands", () => {
     // Published snapshots: the same integers tiered `completenessScore` returns.
     expect(byId.get(rows.half.entityId)).toBe(completenessScore(2, 2));
     expect(byId.get(rows.half.entityId)).toBe(50);
-    // 14 earned / 18 total weight -> 78
-    expect(byId.get(rows.mostly.entityId)).toBe(completenessScore(14, 4));
-    expect(byId.get(rows.mostly.entityId)).toBe(78);
+    // 13 earned / 17 total weight -> 76
+    expect(byId.get(rows.mostly.entityId)).toBe(completenessScore(13, 4));
+    expect(byId.get(rows.mostly.entityId)).toBe(76);
     // Open defect caps numeric score at 99 (never 100/100 Defect).
     expect(byId.get(rows.defect.entityId)).toBe(99);
-    expect(byId.get(rows.complete.entityId)).toBe(completenessScore(18, 0));
+    expect(byId.get(rows.complete.entityId)).toBe(completenessScore(17, 0));
     expect(byId.get(rows.unassessed.entityId)).toBeNull();
   });
 

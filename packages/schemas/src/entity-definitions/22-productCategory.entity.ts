@@ -471,14 +471,7 @@ const entity = defineEntity(
                 glyph: "services",
                 label: "Services",
                 description:
-                  "Repairs, utilities, insurance, and obligations: track charges without physical stock, unit valuation, or product photo",
-              },
-              {
-                value: "subscriptions",
-                glyph: "subscriptions",
-                label: "Subscriptions",
-                description:
-                  "Memberships, media, cloud, and protection plans: tracked without physical stock, with product or service artwork",
+                  "Repairs, cleaning, utilities, insurance, and obligations: track charges without physical stock, unit valuation, or product photo",
               },
               {
                 value: "food",
@@ -542,7 +535,8 @@ const entity = defineEntity(
                 value: "software",
                 glyph: "software",
                 label: "Software",
-                description: "Software, licenses, and digital subscriptions",
+                description:
+                  "Software, licenses, memberships, and subscriptions: tracked without physical stock, with product or service artwork",
               },
               {
                 value: "household",
@@ -583,7 +577,7 @@ Rules:
 1. Match the category's own subject, not an ancestor's — a feature binds to the nearest category that carries one and descendants inherit it, so only assign a feature this category itself should own.
 2. Prefer the most specific feature that fits over "household", the catch-all — reserve "household" for a genuinely general-purpose category with no more specific behavior.
 3. A consumable used alongside a tool (blades, bits, abrasives) is "tool-consumables"; a durable attachment for one is "tool-accessories"; the tool itself is "tools".
-4. Recurring memberships and subscription bundles are "subscriptions"; apps, operating systems, and digital licenses are "software"; one-off repairs, utilities, insurance, and obligations are "services".`,
+4. Apps, OS, licenses, memberships, and subscriptions that carry product/service artwork are "software"; repairs, cleaning, utilities, insurance, and obligations are "services".`,
               ],
             },
           },
