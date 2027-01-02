@@ -850,7 +850,12 @@ function buildChargedEvidence({
         : {}),
     };
   }
-  if (billing.charged) return billing.charged;
+  if (
+    billing.charged &&
+    !(free && billing.charged.source === "provider_reported")
+  ) {
+    return billing.charged;
+  }
   return {
     source: "estimate",
     pricingSource:
