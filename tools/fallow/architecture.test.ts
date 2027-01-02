@@ -489,7 +489,12 @@ test("enforces banned imports with the same owner exceptions as the source tree"
       [
         `${web}/server/pool.ts`,
         'import { Pool } from "pg";\nimport type { Pool as PoolType } from "pg";\nimport pg from "pg";\nexport const p = new pg.Pool();',
-        ["1:pool", "3:pool", "4:pool-call"],
+        ["1:pool", "3:pool-default", "4:pool-call"],
+      ],
+      [
+        `${web}/server/db/db-pg-client.ts`,
+        'import pg from "pg";\nimport { Pool } from "pg";\nexport const p = [pg, Pool];',
+        ["2:pool"],
       ],
       [
         `${web}/server/db.ts`,

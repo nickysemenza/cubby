@@ -269,6 +269,7 @@ const entity = defineEntity(
             columnLabel: "Person",
             listOrder: 2,
             width: "sm",
+            labelPath: "likelyPurchaserBasis.partyName",
             detailLabelPath: "likelyPurchaserLabel",
             readFields: [
               "likelyPurchaserCertainty",

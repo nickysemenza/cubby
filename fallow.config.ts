@@ -294,8 +294,10 @@ function profile(
   });
 }
 
-// Boundary profiles covering all constrained zones (test-helpers, packages, and other are unrestricted).
+// Boundary profiles covering all constrained zones (test-helpers and other are unrestricted).
 const BOUNDARY_RULES: readonly BoundaryRule[] = [
+  // Workspace packages never import test helpers or fixtures.
+  ...profile("packages", {}),
   // Pure AI policy imports only itself and workspace packages, types included.
   ...profile("ai-policy", { allow: ["packages"] }),
   // Pure domain policy stays off DB runtimes, repos, services, operations, HTTP, platform, and client UI.
@@ -722,14 +724,29 @@ const config: FallowConfig = {
           exclude: [
             "**/*.{test,spec}.{ts,tsx}",
             "apps/web/src/server/db.ts",
+            "apps/web/tooling/db/postgres-pool.ts",
+          ],
+          denyNames: ["Pool"],
+          ignoreTypeOnly: true,
+          message:
+            "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.",
+        },
+        {
+          id: "pool-default",
+          kind: "banned-import",
+          specifiers: ["pg"],
+          files: [],
+          exclude: [
+            "**/*.{test,spec}.{ts,tsx}",
+            "apps/web/src/server/db.ts",
             "apps/web/src/server/db/db-pg-client.ts",
             "apps/web/src/server/db/db-pg-tracing.ts",
             "apps/web/tooling/db/postgres-pool.ts",
           ],
-          denyNames: ["Pool", "default"],
+          denyNames: ["default"],
           ignoreTypeOnly: true,
           message:
-            "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.",
+            "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of importing pg's default export.",
         },
         {
           id: "pool-call",

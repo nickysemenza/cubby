@@ -37,6 +37,13 @@ const DEEP_RELATIVE_IMPORTS: ImportPattern[] = [
       "Avoid 3+ level relative imports (../../../*); use a workspace package (@cubby/*, cubby/*), subpath import (#web/*), or ~/ alias instead.",
   },
 ];
+const FIXTURE_JSON_IMPORTS: ImportPattern[] = [
+  {
+    regex: "\\.fixtures\\.json$",
+    message:
+      "Keep test fixtures out of production code. Move shared runtime data out of `.fixtures.json`.",
+  },
+];
 const OVERLAY_MESSAGE =
   "Use Overlay for ordinary dialogs/panels. DialogTrigger remains available. Specialized low-level surfaces require an exact-path exception in tools/vite/lint.ts.";
 const DIALOG_IMPORTS: ImportPattern[] = [
@@ -66,7 +73,8 @@ const LIST_QUERY_IMPORTS: ImportPattern[] = [
 
 // Overrides replace the rule options. Spread the patterns each scope inherits.
 const SOURCE_IMPORTS = [...DEEP_RELATIVE_IMPORTS, ...DIALOG_IMPORTS];
-const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, ...WEB_IMPORTS];
+const PROD_SOURCE_IMPORTS = [...SOURCE_IMPORTS, ...FIXTURE_JSON_IMPORTS];
+const WEB_SOURCE_IMPORTS = [...PROD_SOURCE_IMPORTS, ...WEB_IMPORTS];
 const SERVER_IMPORTS = [...WEB_SOURCE_IMPORTS, ...LIST_QUERY_IMPORTS];
 
 const QUERY_INVALIDATION: PropertyBan = {
@@ -457,6 +465,13 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       },
     },
     {
+      files: ["packages/*/src/**/*.ts"],
+      excludeFiles: TEST_FILES,
+      rules: {
+        "no-restricted-imports": ["error", { patterns: PROD_SOURCE_IMPORTS }],
+      },
+    },
+    {
       files: WEB_SOURCE,
       excludeFiles: TEST_FILES,
       rules: {
@@ -534,7 +549,11 @@ export const lint: NonNullable<UserConfig["lint"]> = {
         "no-restricted-imports": [
           "error",
           {
-            patterns: [...DEEP_RELATIVE_IMPORTS, ...WEB_IMPORTS],
+            patterns: [
+              ...DEEP_RELATIVE_IMPORTS,
+              ...FIXTURE_JSON_IMPORTS,
+              ...WEB_IMPORTS,
+            ],
           },
         ],
       },
