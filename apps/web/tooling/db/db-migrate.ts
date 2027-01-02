@@ -393,6 +393,31 @@ async function lockPendingTables(
   }
 }
 
+async function setLocalTimeouts(
+  tx: Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0],
+  lockCapMs: number,
+  remainingMs: number,
+) {
+  await tx.execute(
+    sql.raw(`SET LOCAL lock_timeout = '${Math.min(lockCapMs, remainingMs)}ms'`),
+  );
+  await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${remainingMs}ms'`));
+  await tx.execute(
+    sql.raw(`SET LOCAL transaction_timeout = '${remainingMs + 250}ms'`),
+  );
+}
+
+const DIRTY_TARGET_MERGE_ON_CONFLICT = sql`ON CONFLICT (compute, "entityId") DO UPDATE SET
+      version = DEFAULT,
+      columns = CASE
+        WHEN "DerivedDirtyTarget".columns IS NULL THEN NULL
+        ELSE ARRAY(
+          SELECT DISTINCT c
+          FROM unnest("DerivedDirtyTarget".columns || EXCLUDED.columns) AS c
+        )
+      END,
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`;
+
 // PostgreSQL removes the wait edge when it raises 55P03. Sample it from a
 // second connection while the transaction is waiting, then report on failure.
 async function withLockDiagnostics(
@@ -447,20 +472,7 @@ async function withLockDiagnostics(
         `Migration timed out after ${options.timeoutMs}ms overall budget.`,
       );
     }
-    const initialRemainingMs = options.remainingBudgetMs();
-    await tx.execute(
-      sql.raw(
-        `SET LOCAL lock_timeout = '${Math.min(2_000, initialRemainingMs)}ms'`,
-      ),
-    );
-    await tx.execute(
-      sql.raw(`SET LOCAL statement_timeout = '${initialRemainingMs}ms'`),
-    );
-    await tx.execute(
-      sql.raw(
-        `SET LOCAL transaction_timeout = '${initialRemainingMs + 250}ms'`,
-      ),
-    );
+    await setLocalTimeouts(tx, 2_000, options.remainingBudgetMs());
     const { rows } = await tx.execute<{ pid: number }>(
       sql`SELECT pg_backend_pid() AS pid`,
     );
@@ -654,19 +666,10 @@ export async function migrateDatabase(
           // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
           // new lockers and is granted once the in-flight statements finish.
           // Tighten timeouts to the remaining monotonic budget before pending DDL.
-          const pendingRemainingMs = remainingBudgetMs();
-          await tx.execute(
-            sql.raw(
-              `SET LOCAL lock_timeout = '${Math.min(PENDING_LOCK_TIMEOUT_MS, pendingRemainingMs)}ms'`,
-            ),
-          );
-          await tx.execute(
-            sql.raw(`SET LOCAL statement_timeout = '${pendingRemainingMs}ms'`),
-          );
-          await tx.execute(
-            sql.raw(
-              `SET LOCAL transaction_timeout = '${pendingRemainingMs + 250}ms'`,
-            ),
+          await setLocalTimeouts(
+            tx,
+            PENDING_LOCK_TIMEOUT_MS,
+            remainingBudgetMs(),
           );
           await lockPendingTables(
             tx,
@@ -995,16 +998,7 @@ export async function refreshNegativeAdjustmentShares(
           )
         )
       )
-    ON CONFLICT (compute, "entityId") DO UPDATE SET
-      version = DEFAULT,
-      columns = CASE
-        WHEN "DerivedDirtyTarget".columns IS NULL THEN NULL
-        ELSE ARRAY(
-          SELECT DISTINCT c
-          FROM unnest("DerivedDirtyTarget".columns || EXCLUDED.columns) AS c
-        )
-      END,
-      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
+    ${DIRTY_TARGET_MERGE_ON_CONFLICT}`);
 }
 
 // Saved AI suggestions became the last source of an Expense's category without
@@ -1035,16 +1029,7 @@ export async function refreshSuggestedCategoryShares(
         FROM mapping m JOIN "ProductCategory" c ON c.id = m."parentId" AND c."deletedAt" IS NULL
         WHERE m.mode = ${mode.inherit} AND m.depth < 3
       ) SELECT mode FROM mapping WHERE mode <> ${mode.inherit} ORDER BY depth LIMIT 1)
-    ON CONFLICT (compute, "entityId") DO UPDATE SET
-      version = DEFAULT,
-      columns = CASE
-        WHEN "DerivedDirtyTarget".columns IS NULL THEN NULL
-        ELSE ARRAY(
-          SELECT DISTINCT c
-          FROM unnest("DerivedDirtyTarget".columns || EXCLUDED.columns) AS c
-        )
-      END,
-      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
+    ${DIRTY_TARGET_MERGE_ON_CONFLICT}`);
 }
 
 // Purchase totals stopped counting planned lines without any row changing.

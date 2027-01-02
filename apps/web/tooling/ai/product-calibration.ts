@@ -41,7 +41,8 @@ function score(input: z.infer<typeof batch>) {
   const seen = new Set<string>();
   const excluded = new Set(input.excludedVariants);
   const sellers = new Map<string, number>();
-  const groups = new Map<string, typeof input.examples>();
+  type Example = z.infer<typeof batch>["examples"][number];
+  const groups = new Map<string, [Example, ...Example[]]>();
   for (const row of input.examples) {
     const id = JSON.stringify([row.variant, row.field]);
     if (excluded.has(row.variant) || seen.has(id))
@@ -50,13 +51,12 @@ function score(input: z.infer<typeof batch>) {
     if (!sellers.has(row.seller)) sellers.set(row.seller, sellers.size + 1);
     const band = confidenceBand(row.confidence);
     const group = JSON.stringify([row.seller, row.field, row.difficulty, band]);
-    const rows = groups.get(group) ?? [];
-    rows.push(row);
-    groups.set(group, rows);
+    const rows = groups.get(group);
+    if (rows) rows.push(row);
+    else groups.set(group, [row]);
   }
   return Array.from(groups.values(), (rows) => {
     const first = rows[0];
-    if (!first) throw new Error("Empty cohort");
     const picks = rows.filter((row) => !row.blocked && row.predicted !== null);
     const corrections = picks.filter(
       (row) => row.predicted !== row.reviewed,

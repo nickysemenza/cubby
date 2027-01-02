@@ -16,6 +16,7 @@ import { z } from "zod";
 import { imageDescriptionResult } from "@cubby/schemas/image-processing";
 
 import { isModelPricingRead } from "#web/tooling/ai/model-pricing-transport.ts";
+import { anthropicSseStream, responsesSseStream } from "./sse-streams.ts";
 
 const decisionFixture = z.object({
   feature: z.string().min(1),
@@ -54,91 +55,37 @@ function requestFeature(request: Request) {
  */
 function respondWithToolCall(output: unknown) {
   callSequence += 1;
-  const callId = `call_${callSequence}`;
-  const itemId = `fc_${callSequence}`;
-  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2 };
   const item = {
     type: "function_call",
-    id: itemId,
-    call_id: callId,
+    id: `fc_${callSequence}`,
+    call_id: `call_${callSequence}`,
     name: "respond",
     arguments: JSON.stringify(output),
     status: "completed",
   };
   // pi-ai only finishes a tool call on its `output_item.done`; without it the
   // stream ends with an "unfinished tool call" error.
-  const events = [
-    { type: "response.created", response: { id: "gateway-response" } },
-    {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: { ...item, arguments: "", status: "in_progress" },
-    },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: "gateway-response",
-        status: "completed",
-        output: [item],
-        usage,
-      },
-    },
-  ];
-  return new Response(
-    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
-    { headers: { "content-type": "text/event-stream" } },
-  );
+  return responsesSseStream({
+    responseId: "gateway-response",
+    addedItem: { ...item, arguments: "", status: "in_progress" },
+    item,
+  });
 }
 
 /** The funding ladder starts structured calls on Claude's Messages wire. */
 function respondWithMessages(output: unknown) {
   callSequence += 1;
-  const events = [
-    {
-      type: "message_start",
-      message: {
-        id: `gateway-message-${callSequence}`,
-        type: "message",
-        role: "assistant",
-        model: "scripted",
-        content: [],
-        stop_reason: null,
-        stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 0 },
-      },
+  return anthropicSseStream({
+    messageId: `gateway-message-${callSequence}`,
+    block: {
+      type: "tool_use",
+      id: `call_${callSequence}`,
+      name: "respond",
+      input: {},
     },
-    {
-      type: "content_block_start",
-      index: 0,
-      content_block: {
-        type: "tool_use",
-        id: `call_${callSequence}`,
-        name: "respond",
-        input: {},
-      },
-    },
-    {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify(output) },
-    },
-    { type: "content_block_stop", index: 0 },
-    {
-      type: "message_delta",
-      delta: { stop_reason: "tool_use", stop_sequence: null },
-      usage: { output_tokens: 1 },
-    },
-    { type: "message_stop" },
-  ];
-  return new Response(
-    events
-      .map(
-        (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
-      )
-      .join(""),
-    { headers: { "content-type": "text/event-stream" } },
-  );
+    delta: { type: "input_json_delta", partial_json: JSON.stringify(output) },
+    tool: true,
+  });
 }
 
 /** Known synthetic defaults for the closed-set features exercised by the harness. */

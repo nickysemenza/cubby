@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "vite-plus/test";
 
-import {
-  PREBUILT_DEPLOY_WORKERS,
-  buildDeployMessage,
-  planPrebuiltDeploy,
-} from "./deploy-prebuilt.ts";
+import { buildDeployMessage, planPrebuiltDeploy } from "./deploy-prebuilt.ts";
 
 describe("planPrebuiltDeploy", () => {
   const identity = {
@@ -16,7 +12,6 @@ describe("planPrebuiltDeploy", () => {
   };
 
   test("deploys cubby and uploads Sentry sourcemaps last", () => {
-    assert.deepEqual(PREBUILT_DEPLOY_WORKERS, ["cubby"]);
     const steps = planPrebuiltDeploy({
       identity,
       commitSubject: "Consolidate single worker",

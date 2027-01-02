@@ -14,8 +14,6 @@ test("assigned expense explores multiple levels", async ({ page }) => {
   const name = `e2e relationship review ${Date.now()}`;
   const { seedRelationshipReviewPrerequisite } = await financeFixtures();
   const fixture = await seedRelationshipReviewPrerequisite(page, name);
-  await gotoAuthenticatedPage(page, `/finance/expenses/${fixture.expense.id}`);
-
   await gotoAuthenticatedPage(
     page,
     `/graph?source=expense&id=${fixture.expense.id}`,

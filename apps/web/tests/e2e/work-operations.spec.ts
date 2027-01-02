@@ -3,7 +3,10 @@ import { ingredientShortcode } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { entityApi } from "./support/entity-api";
-import { gotoAuthenticatedPage } from "./support/e2e-helpers";
+import {
+  expectViewportBounded,
+  gotoAuthenticatedPage,
+} from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
 const createdIdentity = z.object({ item: z.object({ id: z.string() }) });
@@ -83,12 +86,6 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   ).toBeVisible();
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
-  await gotoAuthenticatedPage(page, "/system/background");
-  await expect(page).toHaveURL(/\/work(?:\?|$)/);
-  await gotoAuthenticatedPage(page, "/system/background?view=providers");
-  await expect(
-    page.getByRole("button", { name: "Sources", pressed: true }),
-  ).toBeVisible();
 
   await page.goto("/JOB-SYNTH12345");
   await expect(page).toHaveURL(/\/work\?from=jobs/);
@@ -161,21 +158,11 @@ test("redirect retired System consoles to Work and navigate kept System tools, I
   await expect(
     page.getByRole("button", { name: "Sources", pressed: true }),
   ).toBeVisible();
-  const mobilePageOverflow = await page.evaluate(
-    () =>
-      document.documentElement.scrollWidth >
-      document.documentElement.clientWidth,
-  );
-  expect(mobilePageOverflow).toBe(false);
+  await expectViewportBounded(page);
 
   await gotoAuthenticatedPage(page, "/system/background?view=jobs");
   await expect(
     page.getByRole("button", { name: "Scheduled jobs", pressed: true }),
   ).toBeVisible();
-  const hasHorizontalOverflow = await page.evaluate(
-    () =>
-      document.documentElement.scrollWidth >
-      document.documentElement.clientWidth,
-  );
-  expect(hasHorizontalOverflow).toBe(false);
+  await expectViewportBounded(page);
 });

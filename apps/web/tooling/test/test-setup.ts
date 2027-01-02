@@ -40,14 +40,29 @@ import {
   setOwnedWriteGuard,
   tracePool,
 } from "../../src/server/db/db-pg-tracing";
+import { getDb } from "../../src/server/db/helpers/core";
+import { guardOwnedWrites } from "../../src/server/db/owned-columns";
 import { drizzleSchema as schema } from "../../src/server/db/drizzle-schema";
-import type {
-  EntityCreateInput,
-  EntityKernelContext,
-  EntityPublicOutput,
+import {
+  parseEntityPublicOutput,
+  type EntityCreateInput,
+  type EntityKernelContext,
+  type EntityPublicOutput,
 } from "../../src/server/entity-kernel/adapter";
 import type { EntityKernelEntity } from "../../src/server/entity-kernel/contracts";
-import type { CreatableEntity, EntityOverrides } from "../factories/build";
+import {
+  loadEntityBinding,
+  loadEntityOperations,
+} from "../../src/server/entity-kernel/plugins";
+import { generatedEntityMutationCreateResultSchema } from "../../src/server/generated/entity-bindings.gen";
+import { setTestBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
+import { requireActor } from "../../src/server/http/request-context";
+import { createTestRequestContext } from "../../src/server/testing/request-context";
+import {
+  buildEntity,
+  type CreatableEntity,
+  type EntityOverrides,
+} from "../factories/build";
 
 let ownedWriteGuardInstalled = false;
 let testMailContentInstalled = false;
@@ -55,8 +70,6 @@ let testMailContentInstalled = false;
 async function ensureTestMailContentStorage() {
   if (testMailContentInstalled) return;
   testMailContentInstalled = true;
-  const { setTestBlobStorage } =
-    await import("~/server/generic/blob-storage/repo/blob-storage");
   const dir = fixtureMailContentDirectory();
   const pathFor = (key: string) =>
     join(dir, Buffer.from(key, "utf8").toString("base64url"));
@@ -86,12 +99,9 @@ async function ensureTestMailContentStorage() {
   });
 }
 
-// Lazy, like the other server imports here (see the note above `seedEntity`).
-async function ensureOwnedWriteGuard() {
+function ensureOwnedWriteGuard() {
   if (!ownedWriteGuardInstalled) {
     ownedWriteGuardInstalled = true;
-    const { guardOwnedWrites } =
-      await import("../../src/server/db/owned-columns");
     setOwnedWriteGuard(guardOwnedWrites);
   }
 }
@@ -104,7 +114,7 @@ const toTestDatabase = (
   const runtime: DatabaseRuntime = {
     client: value,
     withConnection: async (fn) => {
-      await ensureOwnedWriteGuard();
+      ensureOwnedWriteGuard();
       const connection = await pool.connect();
       try {
         return await fn(
@@ -235,7 +245,7 @@ async function getFileDb() {
     }
   });
   resetSql = reset;
-  await ensureOwnedWriteGuard();
+  ensureOwnedWriteGuard();
   const rawDb = drizzle({
     client: pool,
     paramsInErrors: true,
@@ -389,7 +399,7 @@ function fixtureTemplate<T extends FixtureJson>(
     await ensureTestMailContentStorage();
     const pool = openTestPool(databaseUrl);
     try {
-      await ensureOwnedWriteGuard();
+      ensureOwnedWriteGuard();
       const rawDb = drizzle({
         client: pool,
         paramsInErrors: true,
@@ -436,7 +446,7 @@ async function leaseFixtureDb<T extends FixtureJson>(
       }
     },
   );
-  await ensureOwnedWriteGuard();
+  ensureOwnedWriteGuard();
   const rawDb = drizzle({
     client: prepared.pool,
     paramsInErrors: true,
@@ -566,8 +576,6 @@ const LOCK_POLL_TIMEOUT_MS = 5_000;
  * fast with a clear message instead of hanging the test.
  */
 async function waitForLockWaiter(db: Database): Promise<void> {
-  // Lazy, like the other server imports here (see the note above `seedEntity`).
-  const { getDb } = await import("../../src/server/db/helpers/core");
   await pollUntil(
     async () => {
       const result = await getDb(db).execute<{ count: string }>(sql`
@@ -652,11 +660,6 @@ export async function raceUniqueInsert<TWinner, TLoser>(
   }
 }
 
-// NOTE: Server modules load through import(), a holdover from when this file
-// was Vitest's globalSetup and ran before test.env applied. That role moved to
-// integration-global-setup.ts; every importer here runs after test.env, so
-// these can become static imports.
-
 type SeedOverrides<E extends EntityKernelEntity> = Partial<
   EntityCreateInput<E>
 >;
@@ -665,22 +668,6 @@ export async function seedEntity<E extends EntityKernelEntity>(
   entity: E,
   overrides?: SeedOverrides<E>,
 ): Promise<EntityPublicOutput<E>> {
-  const [
-    { buildEntity },
-    { parseEntityPublicOutput },
-    { createTestRequestContext },
-    { requireActor },
-    { generatedEntityMutationCreateResultSchema },
-    { loadEntityBinding, loadEntityOperations },
-  ] = await Promise.all([
-    import("../factories/build"),
-    import("../../src/server/entity-kernel/adapter"),
-    import("../../src/server/testing/request-context"),
-    import("../../src/server/http/request-context"),
-    import("../../src/server/generated/entity-bindings.gen"),
-    import("../../src/server/entity-kernel/plugins"),
-  ]);
-
   const [binding, operations] = await Promise.all([
     loadEntityBinding(entity),
     loadEntityOperations(entity),

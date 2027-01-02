@@ -320,7 +320,7 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
     const dir = mkdtempSync(join(tmpdir(), "cubby-migrate-pool-timeout-"));
     try {
       writeCustomMigration(dir, "20261218000040_noop", [`SELECT 1;`]);
-      await withMigrationDatabase(async (client) => {
+      await withMigrationDatabase(async () => {
         const fakeBusyPoolDb = {
           transaction: () => new Promise(() => {}),
         } as unknown as Parameters<typeof migrateDatabase>[0];
@@ -333,8 +333,6 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
           }),
         ).rejects.toThrow(/timed out/i);
         expect(performance.now() - started).toBeLessThan(1000);
-        // Keep client referenced cleanly.
-        expect(client).toBeDefined();
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -1,4 +1,5 @@
 import lockfile from "proper-lockfile";
+import { processAlive } from "../dev/lifecycle.ts";
 
 interface HarnessLock {
   /** `proper-lockfile` target; the held lock is the `<path>.lock` directory. */
@@ -29,7 +30,7 @@ export async function holdLock(
 ): Promise<() => Promise<void>> {
   const ownerVariable = lock.ownerVariable;
   const priorOwner = ownerVariable ? process.env[ownerVariable] : undefined;
-  if (ownerIsAlive(Number(priorOwner))) return async () => {};
+  if (processAlive(Number(priorOwner))) return async () => {};
   const stale = lock.staleMs ?? 10 * 60_000;
   const options = {
     realpath: false,
@@ -68,14 +69,4 @@ export async function holdLock(
     if (priorOwner === undefined) delete process.env[ownerVariable];
     else process.env[ownerVariable] = priorOwner;
   };
-}
-
-function ownerIsAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "EPERM";
-  }
 }

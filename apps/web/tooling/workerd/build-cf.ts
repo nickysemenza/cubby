@@ -5,7 +5,7 @@ import {
   writeWorkerConfig,
 } from "@cloudflare/build-output-utils";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -17,19 +17,12 @@ import { walkFiles } from "cubby/tooling/tree-digest";
 import { checkClientBundle } from "../checks/check-client-bundle.ts";
 import { checkServerClosure } from "../checks/check-server-closure.ts";
 import { resolveSentryCliPath } from "./sentry-cli-path.ts";
+import { resolveBin } from "./deploy-prebuilt.ts";
 
 const execFileAsync = promisify(execFile);
 
 const webRoot = path.resolve(import.meta.dirname, "../..");
 const repoRoot = path.resolve(webRoot, "../..");
-
-function resolveCfBin(): string {
-  const localBin = path.join(webRoot, "node_modules/.bin/cf");
-  if (existsSync(localBin)) return localBin;
-  const rootBin = path.join(repoRoot, "node_modules/.bin/cf");
-  if (existsSync(rootBin)) return rootBin;
-  return "cf";
-}
 
 async function rewriteMapSources(mapFile: string): Promise<string[] | null> {
   const mapDir = path.dirname(mapFile);
@@ -304,7 +297,7 @@ async function buildCloudflare() {
       force: true,
     });
   }
-  execFileSync(resolveCfBin(), ["build"], {
+  execFileSync(resolveBin("cf"), ["build"], {
     cwd: webRoot,
     stdio: "inherit",
     env: {

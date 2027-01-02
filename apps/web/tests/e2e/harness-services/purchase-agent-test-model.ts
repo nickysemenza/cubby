@@ -4,6 +4,7 @@ import type {
 } from "#web/tooling/e2e/purchase-agent-script.ts";
 import { parseSignal } from "#web/src/domains/purchase-agent/server/service/signals.ts";
 import { MAIL_YIELD_CONTINUATION } from "#web/src/domains/purchase-agent/server/service/work-item-context.ts";
+import { anthropicSseStream, responsesSseStream } from "./sse-streams.ts";
 
 type ResponsesFunctionCall = {
   type: "function_call";
@@ -35,90 +36,41 @@ let released = new Set<string>();
 /** Each handoff text, keyed to the scripted claim call that produced it. */
 let handoffClaims = new Map<string, string>();
 
-function sse(event: object) {
-  return `data: ${JSON.stringify(event)}\n\n`;
-}
-
-function streamed(item: object, id: string) {
-  const response = {
-    id,
-    status: "completed",
-    output: [item],
-    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-  };
-  return new Response(
-    [
-      sse({ type: "response.created", response: { id: response.id } }),
-      sse({ type: "response.output_item.added", output_index: 0, item }),
-      sse({ type: "response.output_item.done", output_index: 0, item }),
-      sse({ type: "response.completed", response }),
-    ].join(""),
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
-
 type Wire = "responses" | "messages";
-
-/** Messages consumers require native event names, block deltas and stop reasons. */
-function anthropicStream(block: object, delta: object, tool: boolean) {
-  const event = (type: string, fields: object) =>
-    `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
-  return new Response(
-    [
-      event("message_start", {
-        message: {
-          id: "workerd-message",
-          type: "message",
-          role: "assistant",
-          model: "scripted",
-          content: [],
-          stop_reason: null,
-          stop_sequence: null,
-          usage: { input_tokens: 1, output_tokens: 0 },
-        },
-      }),
-      event("content_block_start", { index: 0, content_block: block }),
-      event("content_block_delta", { index: 0, delta }),
-      event("content_block_stop", { index: 0 }),
-      event("message_delta", {
-        delta: {
-          stop_reason: tool ? "tool_use" : "end_turn",
-          stop_sequence: null,
-        },
-        usage: { output_tokens: 1 },
-      }),
-      event("message_stop", {}),
-    ].join(""),
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
 
 const toolResponse = (call: ResponsesFunctionCall, wire: Wire) =>
   wire === "messages"
-    ? anthropicStream(
-        { type: "tool_use", id: call.call_id, name: call.name, input: {} },
-        { type: "input_json_delta", partial_json: call.arguments },
-        true,
-      )
-    : streamed(call, `workerd-${call.id}`);
+    ? anthropicSseStream({
+        messageId: "workerd-message",
+        block: {
+          type: "tool_use",
+          id: call.call_id,
+          name: call.name,
+          input: {},
+        },
+        delta: { type: "input_json_delta", partial_json: call.arguments },
+        tool: true,
+      })
+    : responsesSseStream({ responseId: `workerd-${call.id}`, item: call });
 
 const textResponse = (text: string, wire: Wire) =>
   wire === "messages"
-    ? anthropicStream(
-        { type: "text", text: "" },
-        { type: "text_delta", text },
-        false,
-      )
-    : streamed(
-        {
+    ? anthropicSseStream({
+        messageId: "workerd-message",
+        block: { type: "text", text: "" },
+        delta: { type: "text_delta", text },
+        tool: false,
+      })
+    : responsesSseStream({
+        responseId: "workerd-text",
+        item: {
           type: "message",
           id: "workerd-text",
           role: "assistant",
           status: "completed",
           content: [{ type: "output_text", text, annotations: [] }],
         },
-        "workerd-text",
-      );
+      });
 
 type InputItem = {
   type?: string;

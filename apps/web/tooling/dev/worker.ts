@@ -179,24 +179,14 @@ export default {
     // Production handlers discriminate on their deployed queue names. Local
     // queues retain checkout isolation at transport and normalize at delivery.
     const queues = localQueueNames(env.CUBBY_DEV_ID);
-    if (batch.queue === queues.telemetry)
-      return worker.queue(
-        { queue: QUEUE_NAMES.telemetry, messages: batch.messages },
-        env,
-        ctx,
-      );
-    if (batch.queue === queues.background)
-      return worker.queue(
-        { queue: QUEUE_NAMES.background, messages: batch.messages },
-        env,
-        ctx,
-      );
-    if (batch.queue === queues.backgroundDlq)
-      return worker.queue(
-        { queue: QUEUE_NAMES.backgroundDlq, messages: batch.messages },
-        env,
-        ctx,
-      );
+    for (const key of ["telemetry", "background", "backgroundDlq"] as const) {
+      if (batch.queue === queues[key])
+        return worker.queue(
+          { queue: QUEUE_NAMES[key], messages: batch.messages },
+          env,
+          ctx,
+        );
+    }
     throw new Error(`Unexpected local queue: ${batch.queue}`);
   },
   async fetch(request: Request, env: LocalDevEnv, ctx: ExecutionContext) {

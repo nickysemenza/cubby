@@ -32,20 +32,33 @@ import {
 } from "./core";
 
 /** A verified Image record over real, servable synthetic bytes. */
-const uploadSyntheticImage = async (name: string, objectStorageUrl: string) => {
+const uploadSyntheticImage = async (
+  objectStorageUrl: string,
+  options: {
+    db?: ReturnType<typeof getFixtureDb>;
+    key: string;
+    filename: string;
+    asset?: "shirt" | "label" | "boots";
+    errorLabel?: string;
+  },
+) => {
   const bytes = readFileSync(
-    new URL("./synthetic-wardrobe-shirt.png", import.meta.url),
+    new URL(
+      `./synthetic-wardrobe-${options.asset ?? "shirt"}.png`,
+      import.meta.url,
+    ),
   );
-  const key = `e2e/images/${name}-${crypto.randomUUID()}`;
   const upload = await fetch(
-    `${objectStorageUrl}/e2e-bucket/${encodeURIComponent(key)}`,
+    `${objectStorageUrl}/e2e-bucket/${encodeURIComponent(options.key)}`,
     { method: "PUT", headers: { "Content-Type": "image/png" }, body: bytes },
   );
   if (!upload.ok)
-    throw new Error(`Synthetic image upload failed: ${upload.status}`);
-  const created = await createUploadedImageRecord(getFixtureDb(), {
-    key,
-    filename: `${name}.png`,
+    throw new Error(
+      `${options.errorLabel ?? "Synthetic image"} upload failed: ${upload.status}`,
+    );
+  return createUploadedImageRecord(options.db ?? getFixtureDb(), {
+    key: options.key,
+    filename: options.filename,
     contentType: "image/png",
     size: bytes.length,
     width: 640,
@@ -56,14 +69,16 @@ const uploadSyntheticImage = async (name: string, objectStorageUrl: string) => {
     storageStatus: "available",
     verifiedAt: new Date(),
   });
-  return created;
 };
 
 export const seedImagePrerequisite = async (
   name: string,
   objectStorageUrl: string,
 ) => {
-  const created = await uploadSyntheticImage(name, objectStorageUrl);
+  const created = await uploadSyntheticImage(objectStorageUrl, {
+    key: `e2e/images/${name}-${crypto.randomUUID()}`,
+    filename: `${name}.png`,
+  });
   return { id: parseShortcodeFor("image", created.shortcode) };
 };
 
@@ -174,7 +189,10 @@ export async function seedActivityHistory(
   const db = getFixtureDb();
   await ensureMemberParty(page, name);
   const { actor } = await createEvidenceHarnessContext(page);
-  const source = await uploadSyntheticImage(name, objectStorageUrl);
+  const source = await uploadSyntheticImage(objectStorageUrl, {
+    key: `e2e/images/${name}-${crypto.randomUUID()}`,
+    filename: `${name}.png`,
+  });
   const database = getDb(db);
   const parentId = await ensureRun(db, actor, {
     purpose: "background",
@@ -398,28 +416,12 @@ export async function seedPhotoGroupReviewRun(
   );
 
   const seedRunImage = async (label: "shirt" | "label" | "boots") => {
-    const bytes = readFileSync(
-      new URL(`./synthetic-wardrobe-${label}.png`, import.meta.url),
-    );
-    const key = `e2e/photos/${name}-${label}-${crypto.randomUUID()}`;
-    const upload = await fetch(
-      `${objectStorageUrl}/e2e-bucket/${encodeURIComponent(key)}`,
-      { method: "PUT", headers: { "Content-Type": "image/png" }, body: bytes },
-    );
-    if (!upload.ok)
-      throw new Error(`Synthetic photo upload failed: ${upload.status}`);
-    const row = await createUploadedImageRecord(db, {
-      key,
+    const row = await uploadSyntheticImage(objectStorageUrl, {
+      db,
+      key: `e2e/photos/${name}-${label}-${crypto.randomUUID()}`,
       filename: `4K7M-${label}.png`,
-      contentType: "image/png",
-      size: bytes.length,
-      width: 640,
-      height: 640,
-      detectedContentType: "image/png",
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-      renderStatus: "verified",
-      storageStatus: "available",
-      verifiedAt: new Date(),
+      asset: label,
+      errorLabel: "Synthetic photo",
     });
     return {
       uuid: parseEntityId("image", row.id),

@@ -1,6 +1,6 @@
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 
-function processAlive(pid: number): boolean {
+export function processAlive(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
