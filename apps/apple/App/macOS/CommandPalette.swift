@@ -146,10 +146,12 @@ struct CommandPalette: View {
             case .designSystem:
                 Label("Design System", icon: .appearance)
             case .hit(let record, let hit):
-                SearchHitRow(hit: hit, fallbackContext: EntityCatalog[record.key].singular)
+                SearchHitRow(
+                    hit: hit, fallbackContext: EntityCatalog[record.key].singular, entityBadge: true)
             case .recent(let record, let recent):
                 EntityRowView(
-                    key: record.key, row: recent, note: .init(EntityCatalog[record.key].singular))
+                    key: record.key, row: recent, entityBadge: true,
+                    note: .init(EntityCatalog[record.key].singular))
             }
         }
         .tag(item.id)

@@ -78,7 +78,8 @@ private struct ConnectedRecordRow: View {
                 CompactEntityRow(
                     title: item.target.label,
                     imageURL: item.target.imageURL,
-                    symbol: EntityCatalog[item.target.entityKind].icon
+                    symbol: EntityCatalog[item.target.entityKind].icon,
+                    entityBadge: item.target.entityKind
                 ) {
                     Text(EntityCatalog[item.target.entityKind].singular)
                 } rail: {

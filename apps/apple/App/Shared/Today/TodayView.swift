@@ -237,7 +237,8 @@ struct AuditEntryRow: View {
                 id: entry.entityId,
                 title: entry.entityName ?? "",
                 imageURL: imageURL
-                    ?? (key == .ledgerParty ? appModel.memberPhotos.photoURL(for: entry.entityId) : nil))
+                    ?? (key == .ledgerParty ? appModel.memberPhotos.photoURL(for: entry.entityId) : nil)),
+            entityBadge: key
         ) {
             let kind = key.map { EntityCatalog[$0].singular } ?? entry.entityKind.rawValue
             HStack(spacing: CubbyTokens.Space.xs) {

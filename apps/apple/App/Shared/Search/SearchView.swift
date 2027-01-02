@@ -211,6 +211,7 @@ struct SearchContent: View {
                         } label: {
                             EntityRowView(
                                 key: recent.key, row: recent.row,
+                                entityBadge: true,
                                 note: .init(EntityCatalog[recent.key].singular)
                             )
                             .frame(
@@ -612,12 +613,15 @@ struct SearchHitRow: View {
     let hit: SearchHit
     /// What line 2 says when the hit carries no context, for a list that mixes kinds.
     var fallbackContext: String? = nil
+    /// Layer the entity-type corner badge over custom record imagery in mixed-entity lists.
+    var entityBadge: Bool = false
 
     var body: some View {
         CompactEntityRow(
             title: hit.title, imageURL: hit.imageURL,
             symbol: hit.key.map(entitySymbol(for:)) ?? .unknown,
-            emoji: hit.emoji.valueIfPresent.flatMap { $0 }
+            emoji: hit.emoji.valueIfPresent.flatMap { $0 },
+            entityBadge: entityBadge ? hit.key : nil
         ) {
             if let context = hit.context ?? fallbackContext { Text(context) }
         }

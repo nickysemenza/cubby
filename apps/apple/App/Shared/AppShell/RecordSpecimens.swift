@@ -14,7 +14,7 @@ enum RecordSpecimens {
             "recordMark", layer: .entityChrome,
             title: "EntityIdentityMark",
             files: ["CubbyRecordUI/Reference/EntityIdentityMark.swift"],
-            summary: "Leading emoji, cover image, and fallback entity glyph."
+            summary: "Leading emoji, cover image, entity corner badge, and fallback entity glyph."
         ) { RecordMarkSpecimen(config: $0) },
         .rendered(
             "recordPeek", layer: .entityChrome,
@@ -53,15 +53,34 @@ private struct RecordMarkSpecimen: View {
                     entity: .product, id: "PRD-7M4P", title: "Loose-leaf tea", imageURL: Self.coverURL)
             )
             sample(
+                "Cover + badge",
+                ref: RecordReference(
+                    entity: .purchase, id: "PUR-7M4P", title: "Corner market", imageURL: Self.coverURL),
+                entityBadge: true
+            )
+            sample(
+                "Emoji + badge",
+                ref: RecordReference(entity: .project, id: "PRJ-4K2M", title: "Pantry", emoji: "🏠"),
+                entityBadge: true
+            )
+            sample(
+                "Person + badge",
+                ref: RecordReference(entity: .ledgerParty, id: "LPY-2D9F", title: "Alex Morgan"),
+                entityBadge: true
+            )
+            sample(
                 "Entity glyph",
-                ref: RecordReference(entity: .task, id: "TSK-3K8P", title: "Sand the bench")
+                ref: RecordReference(entity: .task, id: "TSK-3K8P", title: "Sand the bench"),
+                entityBadge: true
             )
         }
     }
 
-    private func sample(_ label: String, ref: RecordReference) -> some View {
-        HStack(spacing: CubbyTokens.Space.xs) {
-            EntityIdentityMark(ref: ref, size: config.pick(16, 28))
+    private func sample(
+        _ label: String, ref: RecordReference, entityBadge: Bool = false
+    ) -> some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            EntityIdentityMark(ref: ref, size: config.pick(16, 28), entityBadge: entityBadge)
             Text(label)
         }
     }
