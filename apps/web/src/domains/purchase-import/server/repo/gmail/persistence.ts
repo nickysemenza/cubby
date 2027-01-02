@@ -300,16 +300,7 @@ type PromoteMailboxMessageInput = {
   orderMailId?: string | null;
 };
 
-async function promoteLockedMailboxMessageToEmail(
-  tx: DrizzleTransaction,
-  input: PromoteMailboxMessageInput,
-  existingIdentity: typeof mailboxMessage.$inferSelect | undefined,
-  lockedEmail: typeof emailTable.$inferSelect | undefined,
-): Promise<{
-  email: typeof emailTable.$inferSelect;
-  mailboxMessage: typeof mailboxMessage.$inferSelect;
-  created: boolean;
-}> {
+function resolvePromotionEmailTarget(input: PromoteMailboxMessageInput) {
   const provider = input.provider ?? "gmail";
   const partyId = parseEntityId("ledgerParty", input.ledgerPartyId);
   const emailMatchWhere = and(
@@ -318,93 +309,109 @@ async function promoteLockedMailboxMessageToEmail(
     eq(emailTable.mailboxId, input.mailboxId),
     eq(emailTable.messageId, input.messageId),
   );
-  const resolvedChecksum =
-    input.checksum ?? existingIdentity?.checksum ?? "promoted";
-  const resolvedSender =
-    input.sender !== undefined
-      ? input.sender
-      : (existingIdentity?.senderAddress ?? null);
-  const resolvedSubject =
-    input.subject !== undefined
-      ? input.subject
-      : (existingIdentity?.subject ?? null);
-  const resolvedReceivedAt =
-    input.receivedAt !== undefined
-      ? input.receivedAt
-      : (existingIdentity?.internalDate ?? null);
-  const resolvedThreadId =
-    input.threadId !== undefined
-      ? input.threadId
-      : (existingIdentity?.threadId ?? null);
+  return { provider, partyId, emailMatchWhere };
+}
+
+function buildPromotedEmailInsertValues(
+  target: ReturnType<typeof resolvePromotionEmailTarget>,
+  input: PromoteMailboxMessageInput,
+  existingIdentity: typeof mailboxMessage.$inferSelect | undefined,
+): Omit<typeof emailTable.$inferInsert, "shortcode"> {
   const resolvedStatus: EmailStatus =
     input.status ??
     (input.classification === "unrelated" ? "completed" : "pending");
+  const values: Omit<typeof emailTable.$inferInsert, "shortcode"> = {
+    ledgerPartyId: target.partyId,
+    provider: target.provider,
+    mailboxId: input.mailboxId,
+    messageId: input.messageId,
+    checksum: input.checksum ?? existingIdentity?.checksum ?? "promoted",
+    sender:
+      input.sender !== undefined
+        ? input.sender
+        : (existingIdentity?.senderAddress ?? null),
+    subject:
+      input.subject !== undefined
+        ? input.subject
+        : (existingIdentity?.subject ?? null),
+    receivedAt:
+      input.receivedAt !== undefined
+        ? input.receivedAt
+        : (existingIdentity?.internalDate ?? null),
+    threadId:
+      input.threadId !== undefined
+        ? input.threadId
+        : (existingIdentity?.threadId ?? null),
+    historyId: input.historyId ?? null,
+    status: resolvedStatus,
+  };
+  if (input.labelIds) values.labelIds = [...input.labelIds];
+  if (input.executionPolicy) values.executionPolicy = input.executionPolicy;
+  if (input.searchOrigin !== undefined)
+    values.searchOrigin = input.searchOrigin;
+  if (input.searchExpiresAt !== undefined) {
+    values.searchExpiresAt = input.searchExpiresAt;
+  }
+  if (input.orderMailId !== undefined) values.orderMailId = input.orderMailId;
+  return values;
+}
+
+function buildPromotedEmailStateUpdates(
+  input: PromoteMailboxMessageInput,
+  created: boolean,
+): Partial<typeof emailTable.$inferInsert> {
+  const updates: Partial<typeof emailTable.$inferInsert> = {};
+  const copyKeys = [
+    "classification",
+    "classificationStage",
+    "classificationReason",
+    "status",
+    "orderMailId",
+    "executionPolicy",
+  ] as const;
+  for (const key of copyKeys) {
+    const value = input[key];
+    if (value !== undefined) Object.assign(updates, { [key]: value });
+  }
+  if (input.classificationVersion !== undefined) {
+    updates.classificationVersion = input.classificationVersion;
+  } else if (input.classification !== undefined) {
+    updates.classificationVersion = MAILBOX_RESEARCH_VERSION;
+  }
+  if (!created) {
+    if (input.historyId !== undefined) updates.historyId = input.historyId;
+    if (input.labelIds !== undefined) updates.labelIds = [...input.labelIds];
+    if (input.searchOrigin !== undefined) {
+      updates.searchOrigin = input.searchOrigin;
+    }
+    if (input.searchExpiresAt !== undefined) {
+      updates.searchExpiresAt = input.searchExpiresAt;
+    }
+  }
+  return updates;
+}
+
+async function promoteLockedMailboxMessageToEmail(
+  tx: DrizzleTransaction,
+  input: PromoteMailboxMessageInput,
+  existingIdentity: typeof mailboxMessage.$inferSelect | undefined,
+  lockedEmail: typeof emailTable.$inferSelect | undefined,
+  target: ReturnType<
+    typeof resolvePromotionEmailTarget
+  > = resolvePromotionEmailTarget(input),
+): Promise<{
+  email: typeof emailTable.$inferSelect;
+  mailboxMessage: typeof mailboxMessage.$inferSelect;
+  created: boolean;
+}> {
   const { row, created } = lockedEmail
     ? { row: lockedEmail, created: false }
     : await appendEmailIdentity(databaseForTransaction(tx), {
-        where: emailMatchWhere,
-        values: () => ({
-          ledgerPartyId: partyId,
-          provider,
-          mailboxId: input.mailboxId,
-          messageId: input.messageId,
-          checksum: resolvedChecksum,
-          sender: resolvedSender,
-          subject: resolvedSubject,
-          receivedAt: resolvedReceivedAt,
-          threadId: resolvedThreadId,
-          historyId: input.historyId ?? null,
-          ...(input.labelIds ? { labelIds: [...input.labelIds] } : {}),
-          ...(input.executionPolicy
-            ? { executionPolicy: input.executionPolicy }
-            : {}),
-          ...(input.searchOrigin !== undefined
-            ? { searchOrigin: input.searchOrigin }
-            : {}),
-          ...(input.searchExpiresAt !== undefined
-            ? { searchExpiresAt: input.searchExpiresAt }
-            : {}),
-          status: resolvedStatus,
-          ...(input.orderMailId !== undefined
-            ? { orderMailId: input.orderMailId }
-            : {}),
-        }),
+        where: target.emailMatchWhere,
+        values: () =>
+          buildPromotedEmailInsertValues(target, input, existingIdentity),
       });
-  const stateUpdates: Partial<typeof emailTable.$inferInsert> = {
-    ...(input.classification !== undefined
-      ? { classification: input.classification }
-      : {}),
-    ...(input.classificationStage !== undefined
-      ? { classificationStage: input.classificationStage }
-      : {}),
-    ...(input.classificationReason !== undefined
-      ? { classificationReason: input.classificationReason }
-      : {}),
-    ...(input.classificationVersion !== undefined
-      ? { classificationVersion: input.classificationVersion }
-      : input.classification !== undefined
-        ? { classificationVersion: MAILBOX_RESEARCH_VERSION }
-        : {}),
-    ...(input.status !== undefined ? { status: input.status } : {}),
-    ...(input.orderMailId !== undefined
-      ? { orderMailId: input.orderMailId }
-      : {}),
-    ...(input.executionPolicy !== undefined
-      ? { executionPolicy: input.executionPolicy }
-      : {}),
-    ...(!created && input.historyId !== undefined
-      ? { historyId: input.historyId }
-      : {}),
-    ...(!created && input.labelIds !== undefined
-      ? { labelIds: [...input.labelIds] }
-      : {}),
-    ...(!created && input.searchOrigin !== undefined
-      ? { searchOrigin: input.searchOrigin }
-      : {}),
-    ...(!created && input.searchExpiresAt !== undefined
-      ? { searchExpiresAt: input.searchExpiresAt }
-      : {}),
-  };
+  const stateUpdates = buildPromotedEmailStateUpdates(input, created);
   if (Object.keys(stateUpdates).length > 0) {
     await writeEmailStateWhere(tx, stateUpdates, eq(emailTable.id, row.id));
   }
@@ -416,7 +423,7 @@ async function promoteLockedMailboxMessageToEmail(
   const finalEmail = freshEmail ?? row;
   const identityRow = await recordMailboxMessage(tx, {
     ledgerPartyId: input.ledgerPartyId,
-    provider,
+    provider: target.provider,
     mailboxId: input.mailboxId,
     messageId: input.messageId,
     threadId: finalEmail.threadId,
@@ -449,21 +456,14 @@ export async function promoteMailboxMessageToEmail(
   mailboxMessage: typeof mailboxMessage.$inferSelect;
   created: boolean;
 }> {
-  const provider = input.provider ?? "gmail";
-  const partyId = parseEntityId("ledgerParty", input.ledgerPartyId);
-  const emailMatchWhere = and(
-    eq(emailTable.ledgerPartyId, partyId),
-    eq(emailTable.provider, provider),
-    eq(emailTable.mailboxId, input.mailboxId),
-    eq(emailTable.messageId, input.messageId),
-  );
+  const target = resolvePromotionEmailTarget(input);
   return runInMailEvidenceWrite(db, async (tx) => {
     // Level 1: if an Email row already exists, take the email-reconcile lock
     // before locking MailboxMessage / Email to match reconcileEmail & compaction.
     const [preExistingEmail] = await tx
       .select({ id: emailTable.id })
       .from(emailTable)
-      .where(emailMatchWhere)
+      .where(target.emailMatchWhere)
       .limit(1);
     if (preExistingEmail) {
       await advisoryXactLock(tx, "email-reconcile", preExistingEmail.id);
@@ -473,7 +473,7 @@ export async function promoteMailboxMessageToEmail(
     const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(tx, [
       {
         ledgerPartyId: input.ledgerPartyId,
-        provider,
+        provider: target.provider,
         mailboxId: input.mailboxId,
         messageId: input.messageId,
       },
@@ -483,7 +483,7 @@ export async function promoteMailboxMessageToEmail(
     const [lockedEmail] = await tx
       .select()
       .from(emailTable)
-      .where(emailMatchWhere)
+      .where(target.emailMatchWhere)
       .orderBy(asc(emailTable.id))
       .for("update")
       .limit(1);
@@ -493,6 +493,7 @@ export async function promoteMailboxMessageToEmail(
       input,
       existingIdentity,
       lockedEmail,
+      target,
     );
   });
 }

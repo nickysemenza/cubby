@@ -69,19 +69,61 @@ interface PreparedCashFlow {
   }>;
 }
 
-/**
- * Collapses 20+ baseline categories into 1–2 calm Baseline bands, promotes the
- * highest-value project envelopes to distinct chromatic slots, folds remaining projects
- * into `Other projects (n)`, and splits signed commitments into `Committed`
- * (above $0) vs `Committed credits` (below $0) while preserving every exact
- * category and project for the Rows view.
- */
-function prepareCashFlowData(
-  data: CashFlowProjectionOut,
-  showNet: boolean,
-): PreparedCashFlow {
-  const baselineByKey = new Map(data.baseline.map((b) => [b.key, b]));
+type CashFlowBaselineMeta = CashFlowProjectionOut["baseline"][number];
 
+interface CashFlowActivitySummary {
+  baselineMonthlyActive: Map<string, boolean>;
+  baselineTotals: Map<string, number>;
+  envelopeMonthlyActive: Map<string, boolean>;
+  envelopeTotals: Map<string, number>;
+  hasRegularBaseline: boolean;
+  hasIrregularBaseline: boolean;
+  hasCommittedOutflow: boolean;
+  hasCommittedCredit: boolean;
+  hasScenarioOutflow: boolean;
+  hasScenarioInflow: boolean;
+}
+
+function accumulateMonthBaseline(
+  entries: CashFlowProjectionOut["months"][number]["baseline"],
+  baselineByKey: Map<string, CashFlowBaselineMeta>,
+  baselineMonthlyActive: Map<string, boolean>,
+  baselineTotals: Map<string, number>,
+): { regular: boolean; irregular: boolean } {
+  let regular = false;
+  let irregular = false;
+  for (const entry of entries) {
+    if (entry.amount !== 0) {
+      baselineMonthlyActive.set(entry.key, true);
+      if (baselineByKey.get(entry.key)?.irregular) irregular = true;
+      else regular = true;
+    }
+    baselineTotals.set(
+      entry.key,
+      (baselineTotals.get(entry.key) ?? 0) + entry.amount,
+    );
+  }
+  return { regular, irregular };
+}
+
+function accumulateMonthEnvelopes(
+  entries: CashFlowProjectionOut["months"][number]["envelopes"],
+  envelopeMonthlyActive: Map<string, boolean>,
+  envelopeTotals: Map<string, number>,
+): void {
+  for (const entry of entries) {
+    if (entry.amount !== 0) envelopeMonthlyActive.set(entry.id, true);
+    envelopeTotals.set(
+      entry.id,
+      (envelopeTotals.get(entry.id) ?? 0) + entry.amount,
+    );
+  }
+}
+
+function summarizeCashFlowActivity(
+  data: CashFlowProjectionOut,
+  baselineByKey: Map<string, CashFlowBaselineMeta>,
+): CashFlowActivitySummary {
   // Track both total and whether any single month had nonzero activity
   // (so offsetting months never vanish from Rows).
   const baselineMonthlyActive = new Map<string, boolean>();
@@ -97,60 +139,68 @@ function prepareCashFlowData(
   let hasScenarioInflow = false;
 
   for (const month of data.months) {
-    for (const entry of month.baseline) {
-      if (entry.amount !== 0) {
-        baselineMonthlyActive.set(entry.key, true);
-        const meta = baselineByKey.get(entry.key);
-        if (meta?.irregular) hasIrregularBaseline = true;
-        else hasRegularBaseline = true;
-      }
-      baselineTotals.set(
-        entry.key,
-        (baselineTotals.get(entry.key) ?? 0) + entry.amount,
-      );
-    }
-    for (const entry of month.envelopes) {
-      if (entry.amount !== 0) envelopeMonthlyActive.set(entry.id, true);
-      envelopeTotals.set(
-        entry.id,
-        (envelopeTotals.get(entry.id) ?? 0) + entry.amount,
-      );
-    }
-    if (month.committed > 0) hasCommittedOutflow = true;
-    if (month.committed < 0) hasCommittedCredit = true;
-    if (month.scenarioOutflow !== 0) hasScenarioOutflow = true;
-    if (month.scenarioInflow !== 0) hasScenarioInflow = true;
+    const baselineFlags = accumulateMonthBaseline(
+      month.baseline,
+      baselineByKey,
+      baselineMonthlyActive,
+      baselineTotals,
+    );
+    hasRegularBaseline ||= baselineFlags.regular;
+    hasIrregularBaseline ||= baselineFlags.irregular;
+    accumulateMonthEnvelopes(
+      month.envelopes,
+      envelopeMonthlyActive,
+      envelopeTotals,
+    );
+    hasCommittedOutflow ||= month.committed > 0;
+    hasCommittedCredit ||= month.committed < 0;
+    hasScenarioOutflow ||= month.scenarioOutflow !== 0;
+    hasScenarioInflow ||= month.scenarioInflow !== 0;
   }
 
-  // Rank active project envelopes by magnitude across the horizon.
-  const activeEnvelopes = data.envelopes
-    .filter((env) => envelopeMonthlyActive.get(env.id))
-    .sort(
-      (a, b) =>
-        Math.abs(envelopeTotals.get(b.id) ?? 0) -
-        Math.abs(envelopeTotals.get(a.id) ?? 0),
-    );
-  const topEnvelopes = activeEnvelopes.slice(0, TOP_ENVELOPE_COLORS.length);
-  const otherEnvelopes = activeEnvelopes.slice(TOP_ENVELOPE_COLORS.length);
-  const topEnvelopeColorById = new Map(
-    topEnvelopes.map((env, idx) => [env.id, TOP_ENVELOPE_COLORS[idx]!]),
-  );
+  return {
+    baselineMonthlyActive,
+    baselineTotals,
+    envelopeMonthlyActive,
+    envelopeTotals,
+    hasRegularBaseline,
+    hasIrregularBaseline,
+    hasCommittedOutflow,
+    hasCommittedCredit,
+    hasScenarioOutflow,
+    hasScenarioInflow,
+  };
+}
 
+function buildCashFlowChartSegments(params: {
+  activity: CashFlowActivitySummary;
+  topEnvelopes: CashFlowProjectionOut["envelopes"];
+  otherEnvelopes: CashFlowProjectionOut["envelopes"];
+  topEnvelopeColorById: Map<string, string>;
+  showNet: boolean;
+}) {
+  const {
+    activity,
+    topEnvelopes,
+    otherEnvelopes,
+    topEnvelopeColorById,
+    showNet,
+  } = params;
   const chartSegments: CashFlowPlotSegment[] = [];
-  if (hasRegularBaseline) {
+  if (activity.hasRegularBaseline) {
     chartSegments.push({
       key: "baseline:regular",
-      label: hasIrregularBaseline ? "Baseline · regular" : "Baseline",
+      label: activity.hasIrregularBaseline ? "Baseline · regular" : "Baseline",
       provenance: "Trailing 12-month mean (regular categories)",
       mark: null,
       color: BASELINE_REGULAR_COLOR,
       target: null,
     });
   }
-  if (hasIrregularBaseline) {
+  if (activity.hasIrregularBaseline) {
     chartSegments.push({
       key: "baseline:irregular",
-      label: hasRegularBaseline ? "Baseline · irregular" : "Baseline",
+      label: activity.hasRegularBaseline ? "Baseline · irregular" : "Baseline",
       provenance: "Trailing 12-month mean (<3 active months)",
       mark: null,
       color: BASELINE_IRREGULAR_COLOR,
@@ -178,96 +228,133 @@ function prepareCashFlowData(
     });
   }
   const firstMovement = chartSegments.length;
-  if (hasCommittedOutflow) {
-    chartSegments.push({
-      key: "committed",
-      label: "Committed",
-      provenance: "Recorded future expenses (hatched)",
-      mark: null,
-      color: COMMITTED_COLOR,
-      pattern: "hatch",
-      target: null,
-    });
+  const movementCandidates: Array<[boolean, CashFlowPlotSegment]> = [
+    [
+      activity.hasCommittedOutflow,
+      {
+        key: "committed",
+        label: "Committed",
+        provenance: "Recorded future expenses (hatched)",
+        mark: null,
+        color: COMMITTED_COLOR,
+        pattern: "hatch",
+        target: null,
+      },
+    ],
+    [
+      activity.hasCommittedCredit,
+      {
+        key: "committedCredit",
+        label: "Committed credits",
+        provenance: "Recorded future refunds/credits (hatched)",
+        mark: null,
+        color: COMMITTED_CREDIT_COLOR,
+        pattern: "hatch",
+        target: null,
+      },
+    ],
+    [
+      showNet && activity.hasScenarioOutflow,
+      {
+        key: "scenarioOutflow",
+        label: "Scenario outflow",
+        provenance: "Hypothetical URL-only outflow (dotted)",
+        mark: null,
+        color: SCENARIO_OUT_COLOR,
+        pattern: "dots",
+        target: null,
+      },
+    ],
+    [
+      showNet && activity.hasScenarioInflow,
+      {
+        key: "scenarioInflow",
+        label: "Scenario inflow",
+        provenance: "Hypothetical URL-only inflow (dotted)",
+        mark: null,
+        color: SCENARIO_IN_COLOR,
+        pattern: "dots",
+        target: null,
+      },
+    ],
+  ];
+  for (const [include, segment] of movementCandidates) {
+    if (include) chartSegments.push(segment);
   }
-  if (hasCommittedCredit) {
-    chartSegments.push({
-      key: "committedCredit",
-      label: "Committed credits",
-      provenance: "Recorded future refunds/credits (hatched)",
-      mark: null,
-      color: COMMITTED_CREDIT_COLOR,
-      pattern: "hatch",
-      target: null,
-    });
+  return { chartSegments, firstMovement };
+}
+
+function buildCashFlowMonthPoint(params: {
+  month: CashFlowProjectionOut["months"][number];
+  baselineByKey: Map<string, CashFlowBaselineMeta>;
+  activity: CashFlowActivitySummary;
+  topEnvelopeColorById: Map<string, string>;
+  hasOtherEnvelopes: boolean;
+  showNet: boolean;
+}) {
+  const {
+    month,
+    baselineByKey,
+    activity,
+    topEnvelopeColorById,
+    hasOtherEnvelopes,
+    showNet,
+  } = params;
+  const values: Record<string, number> = {};
+  let regularSum = 0;
+  let irregularSum = 0;
+  for (const entry of month.baseline) {
+    if (baselineByKey.get(entry.key)?.irregular) irregularSum += entry.amount;
+    else regularSum += entry.amount;
   }
-  if (showNet && hasScenarioOutflow) {
-    chartSegments.push({
-      key: "scenarioOutflow",
-      label: "Scenario outflow",
-      provenance: "Hypothetical URL-only outflow (dotted)",
-      mark: null,
-      color: SCENARIO_OUT_COLOR,
-      pattern: "dots",
-      target: null,
-    });
-  }
-  if (showNet && hasScenarioInflow) {
-    chartSegments.push({
-      key: "scenarioInflow",
-      label: "Scenario inflow",
-      provenance: "Hypothetical URL-only inflow (dotted)",
-      mark: null,
-      color: SCENARIO_IN_COLOR,
-      pattern: "dots",
-      target: null,
-    });
+  if (activity.hasRegularBaseline) values["baseline:regular"] = regularSum;
+  if (activity.hasIrregularBaseline) {
+    values["baseline:irregular"] = irregularSum;
   }
 
-  // Monthly values keyed by chart segment key.
-  const months = data.months.map((month) => {
-    const values: Record<string, number> = {};
-    let regularSum = 0;
-    let irregularSum = 0;
-    for (const entry of month.baseline) {
-      const meta = baselineByKey.get(entry.key);
-      if (meta?.irregular) irregularSum += entry.amount;
-      else regularSum += entry.amount;
+  let otherEnvSum = 0;
+  for (const entry of month.envelopes) {
+    if (topEnvelopeColorById.has(entry.id)) {
+      values[`envelope:${entry.id}`] = entry.amount;
+    } else {
+      otherEnvSum += entry.amount;
     }
-    if (hasRegularBaseline) values["baseline:regular"] = regularSum;
-    if (hasIrregularBaseline) values["baseline:irregular"] = irregularSum;
+  }
+  if (hasOtherEnvelopes) values["envelope:other"] = otherEnvSum;
+  if (activity.hasCommittedOutflow) {
+    values.committed = month.committed > 0 ? month.committed : 0;
+  }
+  if (activity.hasCommittedCredit) {
+    values.committedCredit = month.committed < 0 ? month.committed : 0;
+  }
+  if (showNet && activity.hasScenarioOutflow) {
+    values.scenarioOutflow = month.scenarioOutflow;
+  }
+  if (showNet && activity.hasScenarioInflow) {
+    values.scenarioInflow = -month.scenarioInflow;
+  }
+  return { net: month.net, values };
+}
 
-    let otherEnvSum = 0;
-    for (const entry of month.envelopes) {
-      if (topEnvelopeColorById.has(entry.id)) {
-        values[`envelope:${entry.id}`] = entry.amount;
-      } else {
-        otherEnvSum += entry.amount;
-      }
-    }
-    if (otherEnvelopes.length > 0) values["envelope:other"] = otherEnvSum;
-    if (hasCommittedOutflow) {
-      values.committed = month.committed > 0 ? month.committed : 0;
-    }
-    if (hasCommittedCredit) {
-      values.committedCredit = month.committed < 0 ? month.committed : 0;
-    }
-    if (showNet && hasScenarioOutflow) {
-      values.scenarioOutflow = month.scenarioOutflow;
-    }
-    if (showNet && hasScenarioInflow) {
-      values.scenarioInflow = -month.scenarioInflow;
-    }
-
-    return {
-      net: month.net,
-      values,
-    };
-  });
-
-  // Exact detail rows for the Rows toggle (filtered by nonzero monthly activity).
-  const detailRows: Array<{ segment: CashFlowPlotSegment; value: number }> = [];
+function buildCashFlowDetailRows(params: {
+  data: CashFlowProjectionOut;
+  activity: CashFlowActivitySummary;
+  activeEnvelopes: CashFlowProjectionOut["envelopes"];
+  topEnvelopeColorById: Map<string, string>;
+  movementSegments: readonly CashFlowPlotSegment[];
+  months: PreparedCashFlow["months"];
+}): PreparedCashFlow["detailRows"] {
+  const {
+    data,
+    activity,
+    activeEnvelopes,
+    topEnvelopeColorById,
+    movementSegments,
+    months,
+  } = params;
+  const detailRows: PreparedCashFlow["detailRows"] = [];
   for (const row of data.baseline) {
-    if (!baselineMonthlyActive.get(row.key)) continue;
+    if (!activity.baselineMonthlyActive.get(row.key)) continue;
     detailRows.push({
       segment: {
         key: `baseline:${row.key}`,
@@ -287,7 +374,7 @@ function prepareCashFlowData(
           ? { kind: "ledger", filter: row.ledgerFilter }
           : null,
       },
-      value: baselineTotals.get(row.key) ?? 0,
+      value: activity.baselineTotals.get(row.key) ?? 0,
     });
   }
   for (const env of activeEnvelopes) {
@@ -300,10 +387,10 @@ function prepareCashFlowData(
         color: topEnvelopeColorById.get(env.id) ?? OTHER_ENVELOPES_COLOR,
         target: { kind: "project", id: env.id },
       },
-      value: envelopeTotals.get(env.id) ?? 0,
+      value: activity.envelopeTotals.get(env.id) ?? 0,
     });
   }
-  for (const segment of chartSegments.slice(firstMovement)) {
+  for (const segment of movementSegments) {
     const rawTotal = months.reduce(
       (sum, month) => sum + (month.values[segment.key] ?? 0),
       0,
@@ -316,6 +403,64 @@ function prepareCashFlowData(
       value: segment.key === "scenarioInflow" ? Math.abs(rawTotal) : rawTotal,
     });
   }
+  return detailRows;
+}
+
+/**
+ * Collapses 20+ baseline categories into 1–2 calm Baseline bands, promotes the
+ * highest-value project envelopes to distinct chromatic slots, folds remaining projects
+ * into `Other projects (n)`, and splits signed commitments into `Committed`
+ * (above $0) vs `Committed credits` (below $0) while preserving every exact
+ * category and project for the Rows view.
+ */
+function prepareCashFlowData(
+  data: CashFlowProjectionOut,
+  showNet: boolean,
+): PreparedCashFlow {
+  const baselineByKey = new Map(data.baseline.map((b) => [b.key, b]));
+  const activity = summarizeCashFlowActivity(data, baselineByKey);
+
+  // Rank active project envelopes by magnitude across the horizon.
+  const activeEnvelopes = data.envelopes
+    .filter((env) => activity.envelopeMonthlyActive.get(env.id))
+    .sort(
+      (a, b) =>
+        Math.abs(activity.envelopeTotals.get(b.id) ?? 0) -
+        Math.abs(activity.envelopeTotals.get(a.id) ?? 0),
+    );
+  const topEnvelopes = activeEnvelopes.slice(0, TOP_ENVELOPE_COLORS.length);
+  const otherEnvelopes = activeEnvelopes.slice(TOP_ENVELOPE_COLORS.length);
+  const topEnvelopeColorById = new Map(
+    topEnvelopes.map((env, idx) => [env.id, TOP_ENVELOPE_COLORS[idx]!]),
+  );
+
+  const { chartSegments, firstMovement } = buildCashFlowChartSegments({
+    activity,
+    topEnvelopes,
+    otherEnvelopes,
+    topEnvelopeColorById,
+    showNet,
+  });
+
+  const months = data.months.map((month) =>
+    buildCashFlowMonthPoint({
+      month,
+      baselineByKey,
+      activity,
+      topEnvelopeColorById,
+      hasOtherEnvelopes: otherEnvelopes.length > 0,
+      showNet,
+    }),
+  );
+
+  const detailRows = buildCashFlowDetailRows({
+    data,
+    activity,
+    activeEnvelopes,
+    topEnvelopeColorById,
+    movementSegments: chartSegments.slice(firstMovement),
+    months,
+  });
 
   return { chartSegments, detailRows, months };
 }

@@ -27,6 +27,7 @@ import { z } from "zod";
 import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
 import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import {
+  compareMailboxMessageKey,
   lockMailboxMessagesInCanonicalOrder,
   mailboxChecksumUpsertSql,
 } from "~/domains/purchase-import/server/repo/gmail/mailbox-message";
@@ -1489,13 +1490,7 @@ export async function compactOldUnrelatedEmails(
     // 1. Backfill / upsert canonical MailboxMessage identities in canonical key
     //    order before removing Email rows, preserving canonical checksums and
     //    discoveryRunId/providerRemovedAt metadata.
-    const orderedTargets = [...targets].sort(
-      (a, b) =>
-        a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
-        a.provider.localeCompare(b.provider) ||
-        a.mailboxId.localeCompare(b.mailboxId) ||
-        a.messageId.localeCompare(b.messageId),
-    );
+    const orderedTargets = [...targets].sort(compareMailboxMessageKey);
     await tx
       .insert(mailboxMessage)
       .values(
@@ -2095,6 +2090,75 @@ export function nextMachineryRetentionPhase(
   return RETENTION_PHASES[index + 1]?.phase ?? null;
 }
 
+function buildRetentionCursor(
+  phase: MachineryRetentionPhase,
+  imageEventsAfter: ImageEventPruneCursor | null,
+): MachineryRetentionCursor {
+  return {
+    phase,
+    ...(phase === "imageProcessingEvents" && imageEventsAfter
+      ? { imageEventsAfter }
+      : {}),
+  };
+}
+
+type RetentionStepResult =
+  | {
+      kind: "ok";
+      outcome: RetentionBatchOutcome & {
+        nextAfter?: ImageEventPruneCursor | null;
+      };
+    }
+  | { kind: "pause"; page: MachineryRetentionPage }
+  | { kind: "skip" };
+
+async function runRetentionBatchStep(params: {
+  db: Database;
+  entry: (typeof RETENTION_PHASES)[number];
+  now: Date;
+  imageEventsAfter: ImageEventPruneCursor | null;
+  batchOptions: RetentionBatchOptions;
+  madeProgress: boolean;
+  continueOnError: boolean;
+  counts: RetentionCounts;
+  failures: Array<{ phase: MachineryRetentionPhase; error: string }>;
+}): Promise<RetentionStepResult> {
+  const {
+    db,
+    entry,
+    now,
+    imageEventsAfter,
+    batchOptions,
+    madeProgress,
+    continueOnError,
+    counts,
+    failures,
+  } = params;
+  try {
+    const outcome = await entry.batch(db, now, imageEventsAfter, batchOptions);
+    return { kind: "ok", outcome };
+  } catch (error) {
+    if (isHouseholdGateRefusal(error)) {
+      if (!madeProgress) throw error;
+      return {
+        kind: "pause",
+        page: {
+          ...counts,
+          cursor: buildRetentionCursor(entry.phase, imageEventsAfter),
+          more: true,
+          failures,
+        },
+      };
+    }
+    if (!continueOnError) throw error;
+    failures.push({
+      phase: entry.phase,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { kind: "skip" };
+  }
+}
+
 /**
  * Run one bounded retention page across Answer, AiUsage, Run, RunOperation,
  * MailHandlingReceipt, EmailClassificationObservation, ImageProcessingEvent
@@ -2135,66 +2199,52 @@ export async function runMachineryRetentionPage(
   const batchOptions: RetentionBatchOptions = {
     archiveBucket: options.archiveBucket,
   };
+  const continueOnError = Boolean(options.continueOnError);
+
   do {
     const entry = RETENTION_PHASES[index]!;
-    let outcome: RetentionBatchOutcome & {
-      nextAfter?: ImageEventPruneCursor | null;
-    };
-    try {
-      outcome = await entry.batch(db, now, imageEventsAfter, batchOptions);
-    } catch (error) {
-      if (isHouseholdGateRefusal(error)) {
-        const madeProgress =
-          index > startIndex ||
-          totalAffected > 0 ||
-          imageEventsAfter !== startImageEventsAfter;
-        if (madeProgress) {
-          return {
-            ...counts,
-            cursor: {
-              phase: entry.phase,
-              ...(entry.phase === "imageProcessingEvents" && imageEventsAfter
-                ? { imageEventsAfter }
-                : {}),
-            },
-            more: true,
-            failures,
-          };
-        }
-        throw error;
-      }
-      if (!options.continueOnError) throw error;
-      failures.push({
-        phase: entry.phase,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    const madeProgress =
+      index > startIndex ||
+      totalAffected > 0 ||
+      imageEventsAfter !== startImageEventsAfter;
+    const step = await runRetentionBatchStep({
+      db,
+      entry,
+      now,
+      imageEventsAfter,
+      batchOptions,
+      madeProgress,
+      continueOnError,
+      counts,
+      failures,
+    });
+    if (step.kind === "pause") return step.page;
+    if (step.kind === "skip") {
       imageEventsAfter = null;
       index += 1;
-      if (index >= RETENTION_PHASES.length)
+      if (index >= RETENTION_PHASES.length) {
         return { ...counts, cursor: null, more: false, failures };
+      }
       continue;
     }
-    counts[entry.count] += outcome.affected;
-    totalAffected += outcome.affected;
+    counts[entry.count] += step.outcome.affected;
+    totalAffected += step.outcome.affected;
     if (entry.phase === "imageProcessingEvents") {
-      imageEventsAfter = outcome.nextAfter ?? null;
+      imageEventsAfter = step.outcome.nextAfter ?? null;
     }
-    if (!outcome.more) {
+    if (!step.outcome.more) {
       imageEventsAfter = null;
       index += 1;
-      if (index >= RETENTION_PHASES.length)
+      if (index >= RETENTION_PHASES.length) {
         return { ...counts, cursor: null, more: false, failures };
+      }
     }
   } while (performance.now() < deadline);
+
   const nextPhase = RETENTION_PHASES[index]!.phase;
   return {
     ...counts,
-    cursor: {
-      phase: nextPhase,
-      ...(nextPhase === "imageProcessingEvents" && imageEventsAfter
-        ? { imageEventsAfter }
-        : {}),
-    },
+    cursor: buildRetentionCursor(nextPhase, imageEventsAfter),
     more: true,
     failures,
   };

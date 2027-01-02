@@ -44,40 +44,56 @@ const KEYWORDS = new Set(
 );
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+function skipQuotedSqlLiteral(text: string, openIndex: number): number {
+  const quote = text[openIndex];
+  for (let index = openIndex + 1; index < text.length; index++) {
+    if (text[index] !== quote) continue;
+    if (text[index + 1] === quote) {
+      index++;
+      continue;
+    }
+    return index;
+  }
+  return -1;
+}
+
+function skipNestedBlockComment(text: string, openIndex: number): number {
+  let depth = 1;
+  for (let index = openIndex + 2; index < text.length && depth > 0; index++) {
+    const pair = text.slice(index, index + 2);
+    if (pair === "/*") {
+      depth++;
+      index++;
+    } else if (pair === "*/") {
+      depth--;
+      if (depth === 0) return index + 1;
+      index++;
+    }
+  }
+  return -1;
+}
+
 /** The text inside the parenthesis at `open`, skipping quoted strings and SQL comments. */
 function balanced(text: string, open: number): string | undefined {
   let depth = 0;
   for (let index = open; index < text.length; index++) {
     const char = text[index];
     if (char === "'" || char === '"') {
-      for (index++; index < text.length; index++) {
-        if (text[index] === char) {
-          if (text[index + 1] === char) {
-            index++;
-            continue;
-          }
-          break;
-        }
-      }
-      if (index >= text.length) return;
-    } else if (char === "-" && text[index + 1] === "-") {
-      const nl = text.indexOf("\n", index + 2);
-      if (nl < 0) return;
-      index = nl;
-    } else if (char === "/" && text[index + 1] === "*") {
-      let commentDepth = 1;
-      for (index += 2; index < text.length && commentDepth > 0; index++) {
-        if (text[index] === "/" && text[index + 1] === "*") {
-          commentDepth++;
-          index++;
-        } else if (text[index] === "*" && text[index + 1] === "/") {
-          commentDepth--;
-          index++;
-        }
-      }
-      if (commentDepth > 0) return;
-      index--;
-    } else if (char === "(") depth++;
+      index = skipQuotedSqlLiteral(text, index);
+      if (index < 0) return;
+      continue;
+    }
+    if (char === "-" && text[index + 1] === "-") {
+      index = text.indexOf("\n", index + 2);
+      if (index < 0) return;
+      continue;
+    }
+    if (char === "/" && text[index + 1] === "*") {
+      index = skipNestedBlockComment(text, index);
+      if (index < 0) return;
+      continue;
+    }
+    if (char === "(") depth++;
     else if (char === ")" && --depth === 0) return text.slice(open + 1, index);
   }
 }

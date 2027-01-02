@@ -11,6 +11,7 @@ import { financialTransactionStatus } from "@cubby/schemas/financial-transaction
 import {
   type LedgerPartyId,
   parseShortcodeFor,
+  type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -828,43 +829,12 @@ async function bookingAccountProofs(
   }));
 }
 
-/**
- * Preview several bookings against the same state so each preview equals its
- * own single preview. Bookings that share state must not be previewed together
- * for one commit (see `commitFinancialBookingBatch`).
- */
-export async function previewFinancialBookings(
+async function resolveBookingCategories(
   db: Database,
-  raws: readonly FinancialBookingInput[],
-  projections: readonly (BookingProjection | undefined)[] = [],
-  loanEscrowIds: ReadonlySet<string> = new Set(),
+  inputs: readonly FinancialBookingInput[],
+  rows: Awaited<ReturnType<typeof transactionsForBooking>>,
+  graphs: readonly ReturnType<typeof selectBookingGraph>[],
 ) {
-  if (!raws.length) return [];
-  const inputs = raws.map((raw) => financialBookingInput.parse(raw));
-  const rows = await transactionsForBooking(db, inputs, projections);
-  const names = rows.map((row, index) => {
-    const fallback = row.merchant || row.rawDescription || "Reviewed spending";
-    return inputs[index]!.economicRole === "reimbursement"
-      ? (reimbursementDescriptor(row)?.name ?? fallback)
-      : fallback;
-  });
-  const merchantHistories = [];
-  for (const [index, input] of inputs.entries())
-    merchantHistories.push(
-      await resolveBookingVendor(db, input, rows[index]!.merchant),
-    );
-  const purchaseIds = await resolveOptional(
-    db,
-    "purchase",
-    inputs.map((input) => input.purchaseId),
-  );
-  const loadedGraphs = await bookingGraphs(
-    db,
-    purchaseIds.filter((id) => id !== null),
-  );
-  const graphs = purchaseIds.map((purchaseId) =>
-    selectBookingGraph(loadedGraphs, purchaseId),
-  );
   const overrideIds = await resolveOptional(
     db,
     "spendingCategory",
@@ -884,25 +854,22 @@ export async function previewFinancialBookings(
     const categoryId = categoryIds[index];
     if (!categoryId) return null;
     const category = liveCategories.get(categoryId);
-    if (!category && input.spendingCategoryId)
+    if (!category && input.spendingCategoryId) {
       return constraintViolation("The spending category is no longer live.");
+    }
     // Retired inherited defaults leave display unclassified; only explicit intent refuses.
     return category ?? null;
   });
-  const vendorIds = await resolveOptional(
-    db,
-    "vendor",
-    inputs.map((input) => input.vendorId),
-  );
-  const { purchaserIds, purchasers } = await bookingPurchasers(
-    db,
-    inputs.map((input) => input.purchaserId),
-  );
-  for (const purchaserId of purchaserIds)
-    if (purchaserId && purchasers.get(purchaserId)?.kind !== "member")
-      return constraintViolation(
-        "A purchaser override must name a live member LedgerParty.",
-      );
+  return { overrideIds, categories };
+}
+
+async function resolveBookingAllocationsAndCapacities(
+  db: Database,
+  inputs: readonly FinancialBookingInput[],
+  rows: Awaited<ReturnType<typeof transactionsForBooking>>,
+  purchaseIds: readonly (PurchaseId | null)[],
+  graphs: readonly ReturnType<typeof selectBookingGraph>[],
+) {
   const storedAllocations = groupBy(
     (
       await getDb(db)
@@ -929,18 +896,20 @@ export async function previewFinancialBookings(
     if (
       held.length &&
       !held.every((allocation) => allocation.purchaseId === purchaseId)
-    )
+    ) {
       return constraintViolation(
         "This transaction already settles another Purchase. Review that allocation before booking.",
       );
+    }
     if (
       held.length &&
       cents(held.reduce((sum, allocation) => sum + allocation.amount, 0)) !==
         cents(rows[index]!.amount)
-    )
+    ) {
       return constraintViolation(
         "Existing partial allocations require reconciliation before booking.",
       );
+    }
     const capacity = await bookingAction(
       db,
       input,
@@ -950,36 +919,23 @@ export async function previewFinancialBookings(
     if (
       input.beneficiaries !== undefined &&
       capacity.action !== "create_aggregate"
-    )
+    ) {
       return constraintViolation(
         "Beneficiaries apply only to a new aggregate Expense; preserve existing spending attribution.",
       );
+    }
     capacities.push(capacity);
   }
-  const beneficiaries = [];
-  for (const input of inputs)
-    beneficiaries.push(
-      await readExpenseAttributionParties(db, input.beneficiaries),
-    );
-  const aggregates = inputs.flatMap((_, index) =>
-    capacities[index]!.action === "create_aggregate" ? [index] : [],
-  );
-  const resolvedCategories = await resolveAggregateExpenseCategories(
-    db,
-    aggregates.map((index) => {
-      return {
-        purchaseId: purchaseIds[index] ?? null,
-        vendorId: vendorIds[index] ?? null,
-        spendingCategoryId: overrideIds[index] ?? null,
-        name: names[index]!,
-      };
-    }),
-  );
-  const effectiveCategories = new Map(
-    aggregates.map((index, position) => [index, resolvedCategories[position]!]),
-  );
+  return { allocations, capacities };
+}
+
+async function loadExistingBookingExpenseCategories(
+  db: Database,
+  purchaseIds: readonly (PurchaseId | null)[],
+  graphs: readonly ReturnType<typeof selectBookingGraph>[],
+) {
   const existingCategories = [];
-  for (const [index, graph] of graphs.entries())
+  for (const [index, graph] of graphs.entries()) {
     existingCategories.push(
       graph.lines.length
         ? (
@@ -1006,28 +962,47 @@ export async function previewFinancialBookings(
           }))
         : [],
     );
-  const dated = await bookingAccountProofs(db, rows);
-  const purchaserProofs = dated.map(({ purchaserProof }) => purchaserProof);
-  const escrowIds = await withProvenLoanEscrow(
+  }
+  return existingCategories;
+}
+
+async function resolveBookingOpenOrders(params: {
+  db: Database;
+  inputs: readonly FinancialBookingInput[];
+  rows: Awaited<ReturnType<typeof transactionsForBooking>>;
+  purchaseIds: readonly (PurchaseId | null)[];
+  vendorIds: readonly (VendorId | null)[];
+  purchaserIds: readonly (LedgerPartyId | null)[];
+  dated: Awaited<ReturnType<typeof bookingAccountProofs>>;
+  escrowIds: ReadonlySet<string>;
+}) {
+  const {
     db,
     inputs,
     rows,
-    dated.map(({ account }) => account),
-    loanEscrowIds,
-  );
+    purchaseIds,
+    vendorIds,
+    purchaserIds,
+    dated,
+    escrowIds,
+  } = params;
   const openOrders: Awaited<ReturnType<typeof openOrdersBeside>>[] = [];
   for (const [index, input] of inputs.entries()) {
+    const { account, purchaserProof } = dated[index]!;
     const refusal = assignBookingPurchaser(
       input,
-      dated[index]!.account,
+      account,
       rows[index]!,
       Boolean(purchaseIds[index]),
-      purchaserProofs[index],
+      purchaserProof,
       escrowIds,
     );
     if (refusal) return constraintViolation(refusal);
     const vendorId = vendorIds[index];
-    const { account } = dated[index]!;
+    const resolvedPurchaserId =
+      purchaserIds[index] ??
+      (account && financialAccountPurchaser(account, purchaserProof)?.id) ??
+      null;
     openOrders.push(
       vendorId && !purchaseIds[index]
         ? await openOrdersBeside(
@@ -1035,15 +1010,210 @@ export async function previewFinancialBookings(
             input,
             rows[index]!,
             vendorId,
-            purchaserIds[index] ??
-              (account &&
-                financialAccountPurchaser(account, purchaserProofs[index])
-                  ?.id) ??
-              null,
+            resolvedPurchaserId,
           )
         : [],
     );
   }
+  return openOrders;
+}
+
+function buildFinancialBookingPreviewEntry(params: {
+  input: FinancialBookingInput;
+  row: Awaited<ReturnType<typeof transactionsForBooking>>[number];
+  name: string;
+  graph: ReturnType<typeof selectBookingGraph>;
+  allocations: readonly ReturnType<typeof allocationDollars>[];
+  category: Awaited<
+    ReturnType<typeof resolveBookingCategories>
+  >["categories"][number];
+  capacity: Awaited<ReturnType<typeof bookingAction>>;
+  effectiveCategory:
+    | Awaited<ReturnType<typeof resolveAggregateExpenseCategories>>[number]
+    | undefined;
+  existingCategories: Awaited<
+    ReturnType<typeof loadExistingBookingExpenseCategories>
+  >[number];
+  account: Awaited<ReturnType<typeof bookingAccountProofs>>[number]["account"];
+  purchaserProof: Awaited<
+    ReturnType<typeof bookingAccountProofs>
+  >[number]["purchaserProof"];
+  merchantHistory: Awaited<ReturnType<typeof resolveBookingVendor>>;
+  classificationRevision: string;
+  beneficiaries: Awaited<ReturnType<typeof readExpenseAttributionParties>>;
+  openOrders: Awaited<ReturnType<typeof openOrdersBeside>>;
+}) {
+  const {
+    input,
+    row,
+    name,
+    graph,
+    allocations,
+    category,
+    capacity,
+    effectiveCategory,
+    existingCategories,
+    account,
+    purchaserProof,
+    merchantHistory,
+    classificationRevision,
+    beneficiaries,
+    openOrders,
+  } = params;
+  const categoryCode = category
+    ? parseShortcodeFor("spendingCategory", category.shortcode)
+    : null;
+  const decision = {
+    // Reparse after inference so optional keys have the same order on commit replay.
+    ...financialBookingInput.parse(input),
+    categoryOverride: input.spendingCategoryId,
+    spendingCategoryId: categoryCode,
+    candidateCategoryId: categoryCode,
+    existingCategories,
+    action: capacity.action,
+    ...(effectiveCategory ? { effectiveCategory } : {}),
+  };
+  const snapshot = digestValue({
+    decision,
+    row,
+    graph,
+    allocations,
+    account,
+    purchaserProof,
+    category,
+    merchantHistory: input.confirmsMerchant === false ? merchantHistory : null,
+    classificationRevision,
+    ...(input.beneficiaries === undefined ? {} : { beneficiaries }),
+  });
+  return financialBookingPreview.parse({
+    ...decision,
+    purchaserSnapshot: digestValue({ account, purchaserProof }),
+    snapshot,
+    accountName: account?.name ?? "Account",
+    funderName: account?.ledgerParty?.name ?? null,
+    ...capacity,
+    amount: row.amount,
+    date: row.transactionDate ?? row.postedDate,
+    name,
+    ...(openOrders.length ? { openOrders } : {}),
+  });
+}
+
+/**
+ * Preview several bookings against the same state so each preview equals its
+ * own single preview. Bookings that share state must not be previewed together
+ * for one commit (see `commitFinancialBookingBatch`).
+ */
+export async function previewFinancialBookings(
+  db: Database,
+  raws: readonly FinancialBookingInput[],
+  projections: readonly (BookingProjection | undefined)[] = [],
+  loanEscrowIds: ReadonlySet<string> = new Set(),
+) {
+  if (!raws.length) return [];
+  const inputs = raws.map((raw) => financialBookingInput.parse(raw));
+  const rows = await transactionsForBooking(db, inputs, projections);
+  const names = rows.map((row, index) => {
+    const fallback = row.merchant || row.rawDescription || "Reviewed spending";
+    return inputs[index]!.economicRole === "reimbursement"
+      ? (reimbursementDescriptor(row)?.name ?? fallback)
+      : fallback;
+  });
+  const merchantHistories: Awaited<ReturnType<typeof resolveBookingVendor>>[] =
+    [];
+  for (const [index, input] of inputs.entries()) {
+    merchantHistories.push(
+      await resolveBookingVendor(db, input, rows[index]!.merchant),
+    );
+  }
+  const purchaseIds = await resolveOptional(
+    db,
+    "purchase",
+    inputs.map((input) => input.purchaseId),
+  );
+  const loadedGraphs = await bookingGraphs(
+    db,
+    purchaseIds.filter((id) => id !== null),
+  );
+  const graphs = purchaseIds.map((purchaseId) =>
+    selectBookingGraph(loadedGraphs, purchaseId),
+  );
+  const { overrideIds, categories } = await resolveBookingCategories(
+    db,
+    inputs,
+    rows,
+    graphs,
+  );
+  const vendorIds = await resolveOptional(
+    db,
+    "vendor",
+    inputs.map((input) => input.vendorId),
+  );
+  const { purchaserIds, purchasers } = await bookingPurchasers(
+    db,
+    inputs.map((input) => input.purchaserId),
+  );
+  for (const purchaserId of purchaserIds) {
+    if (purchaserId && purchasers.get(purchaserId)?.kind !== "member") {
+      return constraintViolation(
+        "A purchaser override must name a live member LedgerParty.",
+      );
+    }
+  }
+  const { allocations, capacities } =
+    await resolveBookingAllocationsAndCapacities(
+      db,
+      inputs,
+      rows,
+      purchaseIds,
+      graphs,
+    );
+  const beneficiaries: Awaited<
+    ReturnType<typeof readExpenseAttributionParties>
+  >[] = [];
+  for (const input of inputs) {
+    beneficiaries.push(
+      await readExpenseAttributionParties(db, input.beneficiaries),
+    );
+  }
+  const aggregates = inputs.flatMap((_, index) =>
+    capacities[index]!.action === "create_aggregate" ? [index] : [],
+  );
+  const resolvedCategories = await resolveAggregateExpenseCategories(
+    db,
+    aggregates.map((index) => ({
+      purchaseId: purchaseIds[index] ?? null,
+      vendorId: vendorIds[index] ?? null,
+      spendingCategoryId: overrideIds[index] ?? null,
+      name: names[index]!,
+    })),
+  );
+  const effectiveCategories = new Map(
+    aggregates.map((index, position) => [index, resolvedCategories[position]!]),
+  );
+  const existingCategories = await loadExistingBookingExpenseCategories(
+    db,
+    purchaseIds,
+    graphs,
+  );
+  const dated = await bookingAccountProofs(db, rows);
+  const escrowIds = await withProvenLoanEscrow(
+    db,
+    inputs,
+    rows,
+    dated.map(({ account }) => account),
+    loanEscrowIds,
+  );
+  const openOrders = await resolveBookingOpenOrders({
+    db,
+    inputs,
+    rows,
+    purchaseIds,
+    vendorIds,
+    purchaserIds,
+    dated,
+    escrowIds,
+  });
   const classificationRevisions = await bookingClassificationRevisions(
     db,
     inputs.map((_, index) =>
@@ -1052,58 +1222,25 @@ export async function previewFinancialBookings(
       ),
     ),
   );
-  const previews = [];
-  for (const [index, input] of inputs.entries()) {
-    const row = rows[index]!;
-    const category = categories[index]!;
-    const capacity = capacities[index]!;
-    const effectiveCategory = effectiveCategories.get(index);
-    const { account } = dated[index]!;
-    const purchaserProof = purchaserProofs[index];
-    const categoryCode = category
-      ? parseShortcodeFor("spendingCategory", category.shortcode)
-      : null;
-    const decision = {
-      // Reparse after inference so optional keys have the same order on commit replay.
-      ...financialBookingInput.parse(input),
-      categoryOverride: input.spendingCategoryId,
-      spendingCategoryId: categoryCode,
-      candidateCategoryId: categoryCode,
-      existingCategories: existingCategories[index]!,
-      action: capacity.action,
-      ...(effectiveCategory ? { effectiveCategory } : {}),
-    };
-    const snapshot = digestValue({
-      decision,
-      row,
+  return inputs.map((input, index) =>
+    buildFinancialBookingPreviewEntry({
+      input,
+      row: rows[index]!,
+      name: names[index]!,
       graph: graphs[index]!,
       allocations: allocations[index]!,
-      account,
-      purchaserProof,
-      category,
-      merchantHistory:
-        input.confirmsMerchant === false ? merchantHistories[index] : null,
+      category: categories[index]!,
+      capacity: capacities[index]!,
+      effectiveCategory: effectiveCategories.get(index),
+      existingCategories: existingCategories[index]!,
+      account: dated[index]!.account,
+      purchaserProof: dated[index]!.purchaserProof,
+      merchantHistory: merchantHistories[index]!,
       classificationRevision: classificationRevisions[index]!,
-      ...(input.beneficiaries === undefined
-        ? {}
-        : { beneficiaries: beneficiaries[index] }),
-    });
-    previews.push(
-      financialBookingPreview.parse({
-        ...decision,
-        purchaserSnapshot: digestValue({ account, purchaserProof }),
-        snapshot,
-        accountName: account?.name ?? "Account",
-        funderName: account?.ledgerParty?.name ?? null,
-        ...capacity,
-        amount: row.amount,
-        date: row.transactionDate ?? row.postedDate,
-        name: names[index]!,
-        ...(openOrders[index]!.length ? { openOrders: openOrders[index] } : {}),
-      }),
-    );
-  }
-  return previews;
+      beneficiaries: beneficiaries[index]!,
+      openOrders: openOrders[index]!,
+    }),
+  );
 }
 
 /**

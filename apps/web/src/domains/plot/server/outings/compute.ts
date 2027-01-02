@@ -2613,11 +2613,8 @@ function computeEntertainmentSpending(
 
 // ─── Report 9: Collection overlap ────────────────────────────────────────────
 
-function computeCollectionOverlap(
-  args: OutingsContext,
-): CollectionOverlapReport {
+function collectSeenCountsByArtist(args: OutingsContext) {
   const { input, selectedPartyId } = args;
-
   const seenDirectByArtist = new Map<ArtistId, number>();
   const seenGroupByArtist = new Map<ArtistId, number>();
 
@@ -2633,27 +2630,22 @@ function computeCollectionOverlap(
       args.creditGraph,
     );
     for (const [artistId, creditType] of credits) {
-      if (creditType === "direct") {
-        seenDirectByArtist.set(
-          artistId,
-          (seenDirectByArtist.get(artistId) ?? 0) + 1,
-        );
-      } else {
-        seenGroupByArtist.set(
-          artistId,
-          (seenGroupByArtist.get(artistId) ?? 0) + 1,
-        );
-      }
+      const target =
+        creditType === "direct" ? seenDirectByArtist : seenGroupByArtist;
+      target.set(artistId, (target.get(artistId) ?? 0) + 1);
     }
   }
+  return { seenDirectByArtist, seenGroupByArtist };
+}
 
+function indexOwnedMediaByArtist(args: OutingsContext) {
   // Deduplicate owned physical media products by productId
   const uniqueOwnedProducts = new Map<ProductId, RawOwnedArtistProduct>();
   for (const prod of args.dataset.ownedArtistProducts) {
-    if (prod.ownedQuantity <= 0) continue;
-    if (!uniqueOwnedProducts.has(prod.productId)) {
-      uniqueOwnedProducts.set(prod.productId, prod);
+    if (prod.ownedQuantity <= 0 || uniqueOwnedProducts.has(prod.productId)) {
+      continue;
     }
+    uniqueOwnedProducts.set(prod.productId, prod);
   }
 
   const ownedProductsByArtist = new Map<ArtistId, RawOwnedArtistProduct[]>();
@@ -2665,9 +2657,7 @@ function computeCollectionOverlap(
       args.artistById.has(id),
     );
     liveArtistCountByProductId.set(prod.productId, distinctArtistIds.length);
-    if (distinctArtistIds.length > 1) {
-      compilationProductCount += 1;
-    }
+    if (distinctArtistIds.length > 1) compilationProductCount += 1;
     for (const artistId of distinctArtistIds) {
       const list = ownedProductsByArtist.get(artistId) ?? [];
       list.push(prod);
@@ -2675,6 +2665,28 @@ function computeCollectionOverlap(
     }
   }
 
+  return {
+    uniqueOwnedProducts,
+    ownedProductsByArtist,
+    liveArtistCountByProductId,
+    compilationProductCount,
+  };
+}
+
+function buildCollectionOverlapRows(params: {
+  args: OutingsContext;
+  seenDirectByArtist: Map<ArtistId, number>;
+  seenGroupByArtist: Map<ArtistId, number>;
+  ownedProductsByArtist: Map<ArtistId, RawOwnedArtistProduct[]>;
+  liveArtistCountByProductId: Map<ProductId, number>;
+}) {
+  const {
+    args,
+    seenDirectByArtist,
+    seenGroupByArtist,
+    ownedProductsByArtist,
+    liveArtistCountByProductId,
+  } = params;
   const allArtistIds = new Set<ArtistId>([
     ...seenDirectByArtist.keys(),
     ...seenGroupByArtist.keys(),
@@ -2682,9 +2694,11 @@ function computeCollectionOverlap(
   ]);
 
   const rows: CollectionOverlapReport["rows"] = [];
-  let bothCount = 0;
-  let seenOnlyCount = 0;
-  let ownedOnlyCount = 0;
+  const counts: Record<CollectionOverlapStatus, number> = {
+    both: 0,
+    seen_only: 0,
+    owned_only: 0,
+  };
 
   for (const artistId of allArtistIds) {
     const ref = args.artistRef(artistId);
@@ -2694,18 +2708,13 @@ function computeCollectionOverlap(
     const seenSetCount = directSeen + groupSeen;
     const ownedProds = ownedProductsByArtist.get(artistId) ?? [];
     const ownedProductCount = ownedProds.length;
-
-    let status: CollectionOverlapStatus;
-    if (seenSetCount > 0 && ownedProductCount > 0) {
-      status = "both";
-      bothCount += 1;
-    } else if (seenSetCount > 0) {
-      status = "seen_only";
-      seenOnlyCount += 1;
-    } else {
-      status = "owned_only";
-      ownedOnlyCount += 1;
-    }
+    const status: CollectionOverlapStatus =
+      seenSetCount > 0 && ownedProductCount > 0
+        ? "both"
+        : seenSetCount > 0
+          ? "seen_only"
+          : "owned_only";
+    counts[status] += 1;
 
     rows.push({
       artist: ref,
@@ -2743,6 +2752,35 @@ function computeCollectionOverlap(
       b.ownedProductCount - a.ownedProductCount ||
       a.artist.name.localeCompare(b.artist.name),
   );
+
+  return {
+    rows,
+    bothCount: counts.both,
+    seenOnlyCount: counts.seen_only,
+    ownedOnlyCount: counts.owned_only,
+  };
+}
+
+function computeCollectionOverlap(
+  args: OutingsContext,
+): CollectionOverlapReport {
+  const { input } = args;
+  const { seenDirectByArtist, seenGroupByArtist } =
+    collectSeenCountsByArtist(args);
+  const {
+    uniqueOwnedProducts,
+    ownedProductsByArtist,
+    liveArtistCountByProductId,
+    compilationProductCount,
+  } = indexOwnedMediaByArtist(args);
+  const { rows, bothCount, seenOnlyCount, ownedOnlyCount } =
+    buildCollectionOverlapRows({
+      args,
+      seenDirectByArtist,
+      seenGroupByArtist,
+      ownedProductsByArtist,
+      liveArtistCountByProductId,
+    });
 
   const unionCount = bothCount + seenOnlyCount + ownedOnlyCount;
   const overlapRate = unionCount > 0 ? round2(bothCount / unionCount) : null;

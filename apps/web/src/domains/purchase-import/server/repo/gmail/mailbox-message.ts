@@ -113,13 +113,7 @@ export async function lockMailboxMessagesInCanonicalOrder(
       item,
     );
   }
-  const payload = [...unique.values()].sort(
-    (a, b) =>
-      a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
-      a.provider.localeCompare(b.provider) ||
-      a.mailboxId.localeCompare(b.mailboxId) ||
-      a.messageId.localeCompare(b.messageId),
-  );
+  const payload = [...unique.values()].sort(compareMailboxMessageKey);
   const { rows } = await tx.execute<typeof mailboxMessage.$inferSelect>(sql`
     SELECT mm.*
     FROM "MailboxMessage" mm
@@ -137,6 +131,28 @@ export async function lockMailboxMessagesInCanonicalOrder(
     FOR UPDATE OF mm
   `);
   return rows;
+}
+
+export function compareMailboxMessageKey(
+  a: {
+    ledgerPartyId: string;
+    provider: string;
+    mailboxId: string;
+    messageId: string;
+  },
+  b: {
+    ledgerPartyId: string;
+    provider: string;
+    mailboxId: string;
+    messageId: string;
+  },
+): number {
+  return (
+    a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
+    a.provider.localeCompare(b.provider) ||
+    a.mailboxId.localeCompare(b.mailboxId) ||
+    a.messageId.localeCompare(b.messageId)
+  );
 }
 
 /**
@@ -292,13 +308,7 @@ export async function recordMailboxMessagesBatch(
       providerRemovedAt: prev.providerRemovedAt ?? next.providerRemovedAt,
     });
   }
-  const sorted = [...deduped.values()].sort(
-    (a, b) =>
-      a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
-      a.provider.localeCompare(b.provider) ||
-      a.mailboxId.localeCompare(b.mailboxId) ||
-      a.messageId.localeCompare(b.messageId),
-  );
+  const sorted = [...deduped.values()].sort(compareMailboxMessageKey);
   await unwrapDb(db)
     .insert(mailboxMessage)
     .values(sorted)

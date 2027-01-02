@@ -418,6 +418,73 @@ const mailSourceCount = (input: unknown) => {
   return orders.success ? orderMailImportRunOrders(orders.data).length : null;
 };
 
+function mailImportRunTitle(
+  mailCount: number | null,
+  context: WorkIdentityContext,
+): string {
+  const subjects = context.emailSubjects ?? [];
+  if (subjects.length > 0) {
+    const shown = subjects.slice(0, 2).join(", ");
+    const more = (mailCount ?? subjects.length) - Math.min(subjects.length, 2);
+    return `${countLabel(mailCount ?? subjects.length, "email", { formatted: true })}: ${shown}${more > 0 ? `, +${more}` : ""}`;
+  }
+  const emails =
+    mailCount === null
+      ? "order email"
+      : countLabel(mailCount, "order email", { formatted: true });
+  return `Import ${emails}${context.vendorName ? ` from ${context.vendorName}` : ""}`;
+}
+
+function mailDiscoveryRunTitle(
+  row: WorkIdentityRow,
+  context: WorkIdentityContext,
+): string {
+  const input = mailboxDiscoveryInput.safeParse(row.input);
+  const mailbox = input.success
+    ? (context.mailboxLabel ?? input.data.mailboxId)
+    : null;
+  const scoped = z
+    .object({ discoveryScope: z.object({ kind: z.literal("query") }) })
+    .safeParse(row.progress).success;
+  return mailbox
+    ? `${scoped ? "Search" : "Scan"} inbox ${mailbox}`
+    : "Scan inbox";
+}
+
+function sweepRunTitle(
+  input: unknown,
+  total: number | null,
+  unit: string | null,
+): string {
+  const scope = sweepTargets(input);
+  const counted =
+    total !== null && unit
+      ? ` for ${countLabel(total, unit, { formatted: true })}`
+      : "";
+  if (scope?.reconciliation && !scope.targets) {
+    return "Reconcile selected records";
+  }
+  if (scope?.statement && !scope.targets) {
+    return total !== null
+      ? `Categorize ${countLabel(total, "statement line", { formatted: true })}`
+      : "Categorize statement lines";
+  }
+  const [target] = scope?.targets ?? [];
+  if (scope?.targets?.length === 1 && target && target.fields.length === 1) {
+    return `Sweep ${fieldWords(target.entity)} ${fieldWords(target.fields[0]!)}${counted}`;
+  }
+  return total !== null && unit
+    ? `Sweep ${countLabel(total, unit, { formatted: true })}`
+    : "Sweep suggestions";
+}
+
+function photoInventoryRunTitle(input: unknown): string {
+  const photos = photoBatches(input)?.photos ?? null;
+  return photos
+    ? `Review ${countLabel(photos, "photo", { formatted: true })}`
+    : "Review photos";
+}
+
 /** "{Verb} {object}": what the Run does, never who ran it. */
 function runTitle(row: WorkIdentityRow, context: WorkIdentityContext): string {
   const purpose = purposeOf(row);
@@ -425,56 +492,11 @@ function runTitle(row: WorkIdentityRow, context: WorkIdentityContext): string {
   const unit = context.workProgress?.current.unit ?? null;
   const mailCount = mailSourceCount(row.input);
   if (purpose === "mail_import" || mailCount !== null) {
-    const subjects = context.emailSubjects ?? [];
-    if (subjects.length > 0) {
-      const shown = subjects.slice(0, 2).join(", ");
-      const more =
-        (mailCount ?? subjects.length) - Math.min(subjects.length, 2);
-      return `${countLabel(mailCount ?? subjects.length, "email", { formatted: true })}: ${shown}${more > 0 ? `, +${more}` : ""}`;
-    }
-    const emails =
-      mailCount === null
-        ? "order email"
-        : countLabel(mailCount, "order email", { formatted: true });
-    return `Import ${emails}${context.vendorName ? ` from ${context.vendorName}` : ""}`;
+    return mailImportRunTitle(mailCount, context);
   }
-  if (purpose === "mail_discovery") {
-    const input = mailboxDiscoveryInput.safeParse(row.input);
-    const mailbox = input.success
-      ? (context.mailboxLabel ?? input.data.mailboxId)
-      : null;
-    const scoped = z
-      .object({ discoveryScope: z.object({ kind: z.literal("query") }) })
-      .safeParse(row.progress).success;
-    return mailbox
-      ? `${scoped ? "Search" : "Scan"} inbox ${mailbox}`
-      : "Scan inbox";
-  }
-  if (purpose === "sweep") {
-    const scope = sweepTargets(row.input);
-    const counted =
-      total !== null && unit
-        ? ` for ${countLabel(total, unit, { formatted: true })}`
-        : "";
-    if (scope?.reconciliation && !scope.targets)
-      return "Reconcile selected records";
-    if (scope?.statement && !scope.targets)
-      return total !== null
-        ? `Categorize ${countLabel(total, "statement line", { formatted: true })}`
-        : "Categorize statement lines";
-    const [target] = scope?.targets ?? [];
-    if (scope?.targets?.length === 1 && target && target.fields.length === 1)
-      return `Sweep ${fieldWords(target.entity)} ${fieldWords(target.fields[0]!)}${counted}`;
-    return total !== null && unit
-      ? `Sweep ${countLabel(total, unit, { formatted: true })}`
-      : "Sweep suggestions";
-  }
-  if (purpose === "photo_inventory") {
-    const photos = photoBatches(row.input)?.photos ?? null;
-    return photos
-      ? `Review ${countLabel(photos, "photo", { formatted: true })}`
-      : "Review photos";
-  }
+  if (purpose === "mail_discovery") return mailDiscoveryRunTitle(row, context);
+  if (purpose === "sweep") return sweepRunTitle(row.input, total, unit);
+  if (purpose === "photo_inventory") return photoInventoryRunTitle(row.input);
   return `${runWorkLabel(row)} · ${context.vendorName ?? context.partyName ?? row.actorName}`;
 }
 

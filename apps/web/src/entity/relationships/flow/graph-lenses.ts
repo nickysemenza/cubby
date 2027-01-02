@@ -402,6 +402,82 @@ function parseNumericToken(value: string): number | undefined {
   return Number.isFinite(num) && num >= 0 ? num : undefined;
 }
 
+const SPEND_AMOUNT_PATTERN = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`;
+const NL_SPEND_PATTERN_SPECS: ReadonlyArray<{
+  source: string;
+  operator: GraphSpotlightSpendPredicate["operator"];
+}> = [
+  {
+    source: String.raw`\b(?:at\s+least|min(?:imum)?)\s*\$?\s*${SPEND_AMOUNT_PATTERN}`,
+    operator: ">=",
+  },
+  {
+    source: String.raw`\b(?:at\s+most|max(?:imum)?)\s*\$?\s*${SPEND_AMOUNT_PATTERN}`,
+    operator: "<=",
+  },
+  {
+    source: String.raw`\b(?:over|above|more\s+than|greater\s+than)\s*\$?\s*${SPEND_AMOUNT_PATTERN}`,
+    operator: ">",
+  },
+  {
+    source: String.raw`\b(?:under|below|less\s+than)\s*\$?\s*${SPEND_AMOUNT_PATTERN}`,
+    operator: "<",
+  },
+];
+const SYMBOLIC_SPEND_SOURCE = String.raw`(>=|<=|>|<)\s*\$?\s*${SPEND_AMOUNT_PATTERN}`;
+
+function stripSpendPredicatesFromSegment(
+  segment: string,
+  spendPredicates: GraphSpotlightSpendPredicate[],
+): string {
+  let remainder = segment;
+  for (const { source, operator } of NL_SPEND_PATTERN_SPECS) {
+    remainder = remainder.replace(
+      new RegExp(source, "gi"),
+      (_match, amountStr: string) => {
+        const amount = parseNumericToken(amountStr);
+        if (amount !== undefined) spendPredicates.push({ operator, amount });
+        return " ";
+      },
+    );
+  }
+  return remainder.replace(
+    new RegExp(SYMBOLIC_SPEND_SOURCE, "g"),
+    (
+      _match,
+      operator: GraphSpotlightSpendPredicate["operator"],
+      amountStr: string,
+    ) => {
+      const amount = parseNumericToken(amountStr);
+      if (amount !== undefined) spendPredicates.push({ operator, amount });
+      return " ";
+    },
+  );
+}
+
+function classifyStructuredToken(
+  token: string,
+  entityKinds: string[],
+  flags: GraphSpotlightFlag[],
+): boolean {
+  const colonIdx = token.indexOf(":");
+  if (colonIdx <= 0 || colonIdx >= token.length - 1) return false;
+  const prefix = token.slice(0, colonIdx).toLowerCase();
+  const value = token.slice(colonIdx + 1).toLowerCase();
+  if (prefix === "type" || prefix === "kind") {
+    entityKinds.push(value);
+    return true;
+  }
+  if (prefix === "is") {
+    const flag = parseFlagName(value);
+    if (flag) {
+      if (!flags.includes(flag)) flags.push(flag);
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Parses a natural-language or structured spotlight query into spend
  * predicates, entity kind filters, boolean flags, and free-text terms.
@@ -420,105 +496,21 @@ function parseGraphSpotlightQuery(
     return { terms, entityKinds, flags, spendPredicates };
   }
 
-  // Extract natural-language spend predicates first ("over $50", "under $20", "at least $100")
-  const amountPattern = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`;
-  const nlSpendPatterns: Array<{
-    regex: RegExp;
-    operator: GraphSpotlightSpendPredicate["operator"];
-  }> = [
-    {
-      regex: new RegExp(
-        String.raw`\b(?:at\s+least|min(?:imum)?)\s*\$?\s*${amountPattern}`,
-        "gi",
-      ),
-      operator: ">=",
-    },
-    {
-      regex: new RegExp(
-        String.raw`\b(?:at\s+most|max(?:imum)?)\s*\$?\s*${amountPattern}`,
-        "gi",
-      ),
-      operator: "<=",
-    },
-    {
-      regex: new RegExp(
-        String.raw`\b(?:over|above|more\s+than|greater\s+than)\s*\$?\s*${amountPattern}`,
-        "gi",
-      ),
-      operator: ">",
-    },
-    {
-      regex: new RegExp(
-        String.raw`\b(?:under|below|less\s+than)\s*\$?\s*${amountPattern}`,
-        "gi",
-      ),
-      operator: "<",
-    },
-  ];
-  const symbolicSpendPattern = new RegExp(
-    String.raw`(>=|<=|>|<)\s*\$?\s*${amountPattern}`,
-    "g",
-  );
-
   const remainder = raw
     .split(/("[^"]+")/g)
-    .map((part, index) => {
-      if (index % 2 === 1) return part;
-      let remainder = part;
-      for (const { regex, operator } of nlSpendPatterns) {
-        remainder = remainder.replace(regex, (_match, amountStr: string) => {
-          const amount = parseNumericToken(amountStr);
-          if (amount !== undefined) {
-            spendPredicates.push({ operator, amount });
-          }
-          return " ";
-        });
-      }
-
-      // Extract symbolic spend predicates (>$100, >= 50, <$20, <=100)
-      remainder = remainder.replace(
-        symbolicSpendPattern,
-        (
-          _match,
-          operator: GraphSpotlightSpendPredicate["operator"],
-          amountStr: string,
-        ) => {
-          const amount = parseNumericToken(amountStr);
-          if (amount !== undefined) spendPredicates.push({ operator, amount });
-          return " ";
-        },
-      );
-
-      return remainder;
-    })
+    .map((part, index) =>
+      index % 2 === 1
+        ? part
+        : stripSpendPredicatesFromSegment(part, spendPredicates),
+    )
     .join("");
 
   // Tokenize quoted phrases and individual words
-  const tokenRegex = /"([^"]+)"|(\S+)/g;
-  for (const match of remainder.matchAll(tokenRegex)) {
+  for (const match of remainder.matchAll(/"([^"]+)"|(\S+)/g)) {
     const quoted = match[1];
-    const bare = match[2];
-    const token = (quoted ?? bare ?? "").trim();
+    const token = (quoted ?? match[2] ?? "").trim();
     if (!token) continue;
-
-    if (!quoted) {
-      const colonIdx = token.indexOf(":");
-      if (colonIdx > 0 && colonIdx < token.length - 1) {
-        const prefix = token.slice(0, colonIdx).toLowerCase();
-        const value = token.slice(colonIdx + 1).toLowerCase();
-        if (prefix === "type" || prefix === "kind") {
-          entityKinds.push(value);
-          continue;
-        }
-        if (prefix === "is") {
-          const flag = parseFlagName(value);
-          if (flag) {
-            if (!flags.includes(flag)) flags.push(flag);
-            continue;
-          }
-        }
-      }
-    }
+    if (!quoted && classifyStructuredToken(token, entityKinds, flags)) continue;
 
     const normalized = token.toLowerCase();
     if (quoted || !omitQuestionFiller || !QUESTION_STOP_WORDS.has(normalized)) {
@@ -720,6 +712,264 @@ const QUESTION_STOP_WORDS = new Set([
   "an",
 ]);
 
+function compareOptionalSpend(
+  a: number | undefined,
+  b: number | undefined,
+): number {
+  if (a !== undefined && b !== undefined) return b - a;
+  if (a !== undefined) return -1;
+  if (b !== undefined) return 1;
+  return 0;
+}
+
+function answerStructuredSubgraphQuery(
+  trimmed: string,
+  nodes: readonly GraphNodeViewModel[],
+  rollup: ReturnType<typeof computeSubgraphRollup>,
+  matchesQuestion: (node: GraphNodeViewModel) => boolean,
+): GraphSubgraphAnswer {
+  const matches = nodes.filter(matchesQuestion);
+  if (matches.length === 0) {
+    return {
+      headline: `No records match "${trimmed}".`,
+      bullets: [
+        `Visible map contains ${countLabel(rollup.nodeCount, "record")} across ${countLabel(rollup.byEntityKind.length, "type")}.`,
+      ],
+      matchingNodeKeys: [],
+    };
+  }
+
+  const matchRollup = computeSubgraphRollup(matches, []);
+  const spendSuffix =
+    matchRollup.spendNodeCount > 0
+      ? ` totaling ${formatCurrency(matchRollup.spendTotal)}`
+      : "";
+  const sortedMatches = matches
+    .map((node) => ({ node, spend: extractNodeSpend(node.record) }))
+    .sort(
+      (a, b) =>
+        compareOptionalSpend(a.spend, b.spend) ||
+        b.node.totalConnections - a.node.totalConnections ||
+        a.node.record.label.localeCompare(b.node.record.label),
+    );
+
+  const bullets = sortedMatches.slice(0, 5).map(({ node, spend }) => {
+    const detail =
+      spend !== undefined
+        ? formatCurrency(spend)
+        : countLabel(node.totalConnections, "connection");
+    return `${node.record.label} (${node.record.entityId}) — ${detail}`;
+  });
+
+  return {
+    headline: `Found ${countLabel(matches.length, "matching record")}${spendSuffix}`,
+    bullets,
+    matchingNodeKeys: sortedMatches.map(({ node }) => node.key),
+  };
+}
+
+function answerHealthSubgraphQuery(
+  lower: string,
+  nodes: readonly GraphNodeViewModel[],
+  rollup: ReturnType<typeof computeSubgraphRollup>,
+): GraphSubgraphAnswer {
+  const overdue = /\boverdue\b/.test(lower);
+  const outOfStock = /\bout of stock\b/.test(lower);
+  const lowStock = /\blow stock\b/.test(lower);
+  const blocked = /\bblocked\b/.test(lower);
+  const specific = overdue || outOfStock || lowStock || blocked;
+  const flagged = nodes
+    .map((node) => ({ node, health: nodeHealth(node) }))
+    .filter(({ node, health }) => {
+      if (!specific) return health.status !== "ok";
+      return (
+        (overdue && isOverdue(node.record)) ||
+        (outOfStock && health.label === "Out of stock") ||
+        (lowStock && health.label === "Low stock") ||
+        (blocked && normalizedNodeStatus(node.record) === "blocked")
+      );
+    })
+    .sort((a, b) => {
+      const rankA = a.health.status === "critical" ? 0 : 1;
+      const rankB = b.health.status === "critical" ? 0 : 1;
+      return (
+        rankA - rankB || a.node.record.label.localeCompare(b.node.record.label)
+      );
+    });
+
+  if (flagged.length === 0) {
+    return {
+      headline: specific
+        ? "No records match that health condition"
+        : `All ${countLabel(rollup.nodeCount, "record")} look healthy`,
+      bullets: [],
+      matchingNodeKeys: [],
+    };
+  }
+
+  return {
+    headline: `${countLabel(flagged.length, "record")} need attention`,
+    bullets: flagged
+      .slice(0, 5)
+      .map(
+        ({ node, health }) =>
+          `${node.record.label} (${node.record.entityId}) — ${health.label ?? capitalizeWord(health.status)}`,
+      ),
+    matchingNodeKeys: flagged.map(({ node }) => node.key),
+  };
+}
+
+function answerPriceSubgraphQuery(
+  nodes: readonly GraphNodeViewModel[],
+): GraphSubgraphAnswer {
+  const priced = nodes.flatMap((node) => {
+    const price = getNodePrice(node.record);
+    return price === undefined ? [] : [{ node, price }];
+  });
+  return {
+    headline: priced.length
+      ? `Prices for ${countLabel(priced.length, "record")}`
+      : "No prices found",
+    bullets: priced
+      .slice(0, 5)
+      .map(
+        ({ node, price }) =>
+          `${node.record.label} (${node.record.entityId}) — ${formatCurrency(price)}`,
+      ),
+    matchingNodeKeys: priced.map(({ node }) => node.key),
+  };
+}
+
+function answerSpendSubgraphQuery(
+  nodes: readonly GraphNodeViewModel[],
+  rollup: ReturnType<typeof computeSubgraphRollup>,
+): GraphSubgraphAnswer {
+  const spendNodes = nodes
+    .map((node) => ({
+      node,
+      spend: extractNodeSpend(node.record),
+    }))
+    .filter(
+      (entry): entry is { node: GraphNodeViewModel; spend: number } =>
+        entry.spend !== undefined,
+    )
+    .sort(
+      (a, b) =>
+        b.spend - a.spend ||
+        a.node.record.label.localeCompare(b.node.record.label),
+    );
+
+  if (spendNodes.length === 0) {
+    return {
+      headline: `No spend amounts found across ${countLabel(rollup.nodeCount, "record")}`,
+      bullets: [],
+      matchingNodeKeys: [],
+    };
+  }
+
+  const bullets = spendNodes
+    .slice(0, 5)
+    .map(
+      ({ node, spend }) =>
+        `${node.record.label} (${node.record.entityId}) — ${formatCurrency(spend)}`,
+    );
+  if (spendNodes.length > 5) {
+    bullets.push(
+      `Plus ${countLabel(spendNodes.length - 5, "more record")} with spend recorded`,
+    );
+  }
+
+  return {
+    headline: `${formatCurrency(rollup.spendTotal)} across ${countLabel(spendNodes.length, "record")}`,
+    bullets,
+    matchingNodeKeys: spendNodes.map(({ node }) => node.key),
+  };
+}
+
+function answerHubsSubgraphQuery(
+  nodes: readonly GraphNodeViewModel[],
+): GraphSubgraphAnswer {
+  const byConnections = nodes
+    .filter((node) => node.totalConnections > 0)
+    .sort(
+      (a, b) =>
+        b.totalConnections - a.totalConnections ||
+        a.record.label.localeCompare(b.record.label),
+    );
+  const hubs = byConnections.filter(
+    (node) => node.totalConnections >= HUB_CONNECTION_THRESHOLD,
+  );
+  const featured = hubs.length > 0 ? hubs : byConnections.slice(0, 5);
+  const top = featured[0];
+
+  return {
+    headline: top
+      ? `Most connected: ${top.record.label} (${countLabel(top.totalConnections, "connection")})`
+      : "No connections found on this map",
+    bullets: featured
+      .slice(0, 5)
+      .map(
+        (node) =>
+          `${node.record.label} (${node.record.entityId}) — ${countLabel(node.totalConnections, "connection")}`,
+      ),
+    matchingNodeKeys: featured.map((node) => node.key),
+  };
+}
+
+function answerSummarySubgraphQuery(
+  nodes: readonly GraphNodeViewModel[],
+  rollup: ReturnType<typeof computeSubgraphRollup>,
+): GraphSubgraphAnswer {
+  const bullets = rollup.byEntityKind
+    .slice(0, 5)
+    .map((entry) => entityKindCountLabel(entry.count, entry.entityKind));
+  if (rollup.spendNodeCount > 0) {
+    bullets.push(
+      `${formatCurrency(rollup.spendTotal)} total spend across ${countLabel(rollup.spendNodeCount, "record")}`,
+    );
+  }
+  if (rollup.warningCount > 0) {
+    bullets.push(
+      `${countLabel(rollup.warningCount, "record")} with health warnings`,
+    );
+  }
+
+  return {
+    headline: `${countLabel(rollup.nodeCount, "record")} and ${countLabel(rollup.edgeCount, "connection")} across ${countLabel(rollup.byEntityKind.length, "type")}`,
+    bullets,
+    matchingNodeKeys: nodes.map((node) => node.key),
+  };
+}
+
+function answerFallbackSubgraphQuery(
+  trimmed: string,
+  nodes: readonly GraphNodeViewModel[],
+  rollup: ReturnType<typeof computeSubgraphRollup>,
+  matchesQuestion: (node: GraphNodeViewModel) => boolean,
+): GraphSubgraphAnswer {
+  const matches = nodes.filter(matchesQuestion);
+  if (matches.length > 0) {
+    return {
+      headline: `${countLabel(matches.length, "record")} match "${trimmed}"`,
+      bullets: matches.slice(0, 5).map((node) => {
+        const spend = extractNodeSpend(node.record);
+        return spend !== undefined
+          ? `${node.record.label} (${node.record.entityId}) — ${formatCurrency(spend)}`
+          : `${node.record.label} (${node.record.entityId})`;
+      }),
+      matchingNodeKeys: matches.map((node) => node.key),
+    };
+  }
+
+  return {
+    headline: `No records matched "${trimmed}"`,
+    bullets: rollup.byEntityKind
+      .slice(0, 4)
+      .map((entry) => entityKindCountLabel(entry.count, entry.entityKind)),
+    matchingNodeKeys: [],
+  };
+}
+
 /**
  * Deterministic instant local graph intelligence engine for the "Ask this map"
  * drawer. Answers spend totals, top hubs, entity breakdowns, overdue/warning
@@ -743,7 +993,6 @@ export function summarizeSubgraphAnswer(
   const lower = trimmed.replace(/"[^"]+"/g, " ").toLowerCase();
   const rollup = computeSubgraphRollup(nodes, edges);
 
-  // 1. Structured or spend-filtered queries (e.g. "expenses over $50", "type:product", "is:hub")
   const parsedQuery = parseGraphSpotlightQuery(
     trimmed.replace(/[?!.]+$/g, ""),
     true,
@@ -756,255 +1005,44 @@ export function summarizeSubgraphAnswer(
     parsedQuery.flags.length > 0;
 
   if (hasStructuredFilter) {
-    const matches = nodes.filter(matchesQuestion);
-    if (matches.length === 0) {
-      return {
-        headline: `No records match "${trimmed}".`,
-        bullets: [
-          `Visible map contains ${countLabel(rollup.nodeCount, "record")} across ${countLabel(rollup.byEntityKind.length, "type")}.`,
-        ],
-        matchingNodeKeys: [],
-      };
-    }
-
-    const matchRollup = computeSubgraphRollup(matches, []);
-    const spendSuffix =
-      matchRollup.spendNodeCount > 0
-        ? ` totaling ${formatCurrency(matchRollup.spendTotal)}`
-        : "";
-    const sortedMatches = matches
-      .map((node) => ({ node, spend: extractNodeSpend(node.record) }))
-      .sort((a, b) => {
-        if (a.spend !== undefined && b.spend !== undefined) {
-          if (b.spend !== a.spend) return b.spend - a.spend;
-        } else if (a.spend !== undefined) {
-          return -1;
-        } else if (b.spend !== undefined) {
-          return 1;
-        }
-        return (
-          b.node.totalConnections - a.node.totalConnections ||
-          a.node.record.label.localeCompare(b.node.record.label)
-        );
-      });
-
-    const bullets = sortedMatches.slice(0, 5).map(({ node, spend }) => {
-      const detail =
-        spend !== undefined
-          ? formatCurrency(spend)
-          : countLabel(node.totalConnections, "connection");
-      return `${node.record.label} (${node.record.entityId}) — ${detail}`;
-    });
-
-    return {
-      headline: `Found ${countLabel(matches.length, "matching record")}${spendSuffix}`,
-      bullets,
-      matchingNodeKeys: sortedMatches.map(({ node }) => node.key),
-    };
+    return answerStructuredSubgraphQuery(
+      trimmed,
+      nodes,
+      rollup,
+      matchesQuestion,
+    );
   }
-
-  // 2. Overdue / health / warnings intent
   if (
     /\b(overdue|warning|warnings|health|alert|alerts|problem|problems|issue|issues|blocked|low stock|out of stock|attention)\b/.test(
       lower,
     )
   ) {
-    const overdue = /\boverdue\b/.test(lower);
-    const outOfStock = /\bout of stock\b/.test(lower);
-    const lowStock = /\blow stock\b/.test(lower);
-    const blocked = /\bblocked\b/.test(lower);
-    const specific = overdue || outOfStock || lowStock || blocked;
-    const flagged = nodes
-      .map((node) => ({ node, health: nodeHealth(node) }))
-      .filter(({ node, health }) => {
-        if (!specific) return health.status !== "ok";
-        return (
-          (overdue && isOverdue(node.record)) ||
-          (outOfStock && health.label === "Out of stock") ||
-          (lowStock && health.label === "Low stock") ||
-          (blocked && normalizedNodeStatus(node.record) === "blocked")
-        );
-      })
-      .sort((a, b) => {
-        const rankA = a.health.status === "critical" ? 0 : 1;
-        const rankB = b.health.status === "critical" ? 0 : 1;
-        return (
-          rankA - rankB ||
-          a.node.record.label.localeCompare(b.node.record.label)
-        );
-      });
-
-    if (flagged.length === 0) {
-      return {
-        headline: specific
-          ? "No records match that health condition"
-          : `All ${countLabel(rollup.nodeCount, "record")} look healthy`,
-        bullets: [],
-        matchingNodeKeys: [],
-      };
-    }
-
-    return {
-      headline: `${countLabel(flagged.length, "record")} need attention`,
-      bullets: flagged
-        .slice(0, 5)
-        .map(
-          ({ node, health }) =>
-            `${node.record.label} (${node.record.entityId}) — ${health.label ?? capitalizeWord(health.status)}`,
-        ),
-      matchingNodeKeys: flagged.map(({ node }) => node.key),
-    };
+    return answerHealthSubgraphQuery(lower, nodes, rollup);
   }
-
   if (/\bprices?\b/.test(lower) && !/\b(?:spend|spent)\b/.test(lower)) {
-    const priced = nodes.flatMap((node) => {
-      const price = getNodePrice(node.record);
-      return price === undefined ? [] : [{ node, price }];
-    });
-    return {
-      headline: priced.length
-        ? `Prices for ${countLabel(priced.length, "record")}`
-        : "No prices found",
-      bullets: priced
-        .slice(0, 5)
-        .map(
-          ({ node, price }) =>
-            `${node.record.label} (${node.record.entityId}) — ${formatCurrency(price)}`,
-        ),
-      matchingNodeKeys: priced.map(({ node }) => node.key),
-    };
+    return answerPriceSubgraphQuery(nodes);
   }
-
-  // 3. Spend / totals intent
   if (
     /\b(spend|spent|cost|costs|total|money|expensive|budget|dollar|dollars)\b/.test(
       lower,
     )
   ) {
-    const spendNodes = nodes
-      .map((node) => ({
-        node,
-        spend: extractNodeSpend(node.record),
-      }))
-      .filter(
-        (entry): entry is { node: GraphNodeViewModel; spend: number } =>
-          entry.spend !== undefined,
-      )
-      .sort(
-        (a, b) =>
-          b.spend - a.spend ||
-          a.node.record.label.localeCompare(b.node.record.label),
-      );
-
-    if (spendNodes.length === 0) {
-      return {
-        headline: `No spend amounts found across ${countLabel(rollup.nodeCount, "record")}`,
-        bullets: [],
-        matchingNodeKeys: [],
-      };
-    }
-
-    const bullets = spendNodes
-      .slice(0, 5)
-      .map(
-        ({ node, spend }) =>
-          `${node.record.label} (${node.record.entityId}) — ${formatCurrency(spend)}`,
-      );
-    if (spendNodes.length > 5) {
-      bullets.push(
-        `Plus ${countLabel(spendNodes.length - 5, "more record")} with spend recorded`,
-      );
-    }
-
-    return {
-      headline: `${formatCurrency(rollup.spendTotal)} across ${countLabel(spendNodes.length, "record")}`,
-      bullets,
-      matchingNodeKeys: spendNodes.map(({ node }) => node.key),
-    };
+    return answerSpendSubgraphQuery(nodes, rollup);
   }
-
-  // 4. Top hubs / most connected intent
   if (
     /\b(hub|hubs|connected|connections|central|busiest|links|edges|degree)\b/.test(
       lower,
     )
   ) {
-    const byConnections = nodes
-      .filter((node) => node.totalConnections > 0)
-      .sort(
-        (a, b) =>
-          b.totalConnections - a.totalConnections ||
-          a.record.label.localeCompare(b.record.label),
-      );
-    const hubs = byConnections.filter(
-      (node) => node.totalConnections >= HUB_CONNECTION_THRESHOLD,
-    );
-    const featured = hubs.length > 0 ? hubs : byConnections.slice(0, 5);
-    const top = featured[0];
-
-    return {
-      headline: top
-        ? `Most connected: ${top.record.label} (${countLabel(top.totalConnections, "connection")})`
-        : "No connections found on this map",
-      bullets: featured
-        .slice(0, 5)
-        .map(
-          (node) =>
-            `${node.record.label} (${node.record.entityId}) — ${countLabel(node.totalConnections, "connection")}`,
-        ),
-      matchingNodeKeys: featured.map((node) => node.key),
-    };
+    return answerHubsSubgraphQuery(nodes);
   }
-
-  // 5. Breakdown / summary / empty query intent
   const isSummaryIntent =
     trimmed.length === 0 ||
     /\b(breakdown|summary|overview|kinds|types|categories|how many|count|explain|describe)\b/.test(
       lower,
     );
-
   if (isSummaryIntent || parsedQuery.terms.length === 0) {
-    const bullets = rollup.byEntityKind
-      .slice(0, 5)
-      .map((entry) => entityKindCountLabel(entry.count, entry.entityKind));
-    if (rollup.spendNodeCount > 0) {
-      bullets.push(
-        `${formatCurrency(rollup.spendTotal)} total spend across ${countLabel(rollup.spendNodeCount, "record")}`,
-      );
-    }
-    if (rollup.warningCount > 0) {
-      bullets.push(
-        `${countLabel(rollup.warningCount, "record")} with health warnings`,
-      );
-    }
-
-    return {
-      headline: `${countLabel(rollup.nodeCount, "record")} and ${countLabel(rollup.edgeCount, "connection")} across ${countLabel(rollup.byEntityKind.length, "type")}`,
-      bullets,
-      matchingNodeKeys: nodes.map((node) => node.key),
-    };
+    return answerSummarySubgraphQuery(nodes, rollup);
   }
-
-  // 6. Free-text spotlight fallback
-  const matches = nodes.filter(matchesQuestion);
-  if (matches.length > 0) {
-    return {
-      headline: `${countLabel(matches.length, "record")} match "${trimmed}"`,
-      bullets: matches.slice(0, 5).map((node) => {
-        const spend = extractNodeSpend(node.record);
-        return spend !== undefined
-          ? `${node.record.label} (${node.record.entityId}) — ${formatCurrency(spend)}`
-          : `${node.record.label} (${node.record.entityId})`;
-      }),
-      matchingNodeKeys: matches.map((node) => node.key),
-    };
-  }
-
-  return {
-    headline: `No records matched "${trimmed}"`,
-    bullets: rollup.byEntityKind
-      .slice(0, 4)
-      .map((entry) => entityKindCountLabel(entry.count, entry.entityKind)),
-    matchingNodeKeys: [],
-  };
+  return answerFallbackSubgraphQuery(trimmed, nodes, rollup, matchesQuestion);
 }

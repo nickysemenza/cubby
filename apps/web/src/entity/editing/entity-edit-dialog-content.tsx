@@ -743,6 +743,84 @@ function AnchoredEditorPopover({
   );
 }
 
+function getChangedFieldDetails<E extends EditableEntity>(
+  queryClient: ReturnType<typeof useQueryClient>,
+  request: EntityEditDialogProps<E>["request"],
+  dirty: boolean,
+  changedFields: readonly string[],
+) {
+  if (!dirty || request.operation !== "update") return [];
+  return entityMetadata(queryClient, request.entity)
+    .fields.fields.filter((field) => changedFields.includes(field.key))
+    .map((field) => ({
+      key: field.key,
+      label: field.label,
+      consequence: fieldEditConsequence(request.entity, field),
+    }));
+}
+
+function resolveEditorDialogSize<E extends EditableEntity>(
+  request: EntityEditDialogProps<E>["request"],
+  presentation: ReturnType<typeof getEntityEditorPresentation<E>>,
+  spread: boolean,
+  intentFieldCount: number,
+) {
+  if (request.fieldScope) return "md";
+  if (spread) return "2xl";
+  return presentation.size ?? (intentFieldCount > 6 ? "lg" : "md");
+}
+
+function EntityEditFieldsBody<E extends EditableEntity>({
+  request,
+  presentation,
+  session,
+  context,
+  record,
+  renderedFields,
+  ledger,
+  spread,
+  media,
+  onConflictResolved,
+  onSaveBlockedChange,
+}: {
+  request: EntityEditDialogProps<E>["request"];
+  presentation: ReturnType<typeof getEntityEditorPresentation<E>>;
+  session: ReturnType<typeof useDialogEditDraft<E>>["session"];
+  context: NonNullable<EntityEditDialogProps<E>["request"]["context"]>;
+  record: EntityEditRecord | undefined;
+  renderedFields: ReturnType<typeof useDialogEditDraft<E>>["renderedFields"];
+  ledger: boolean;
+  spread: boolean;
+  media: ReactNode;
+  onConflictResolved: () => void;
+  onSaveBlockedChange: (blocked: boolean) => void;
+}) {
+  return (
+    <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
+      {request.fieldScope || !presentation.Fields ? (
+        <EntityIntentFields
+          columns={ledger ? { spread, media } : undefined}
+          entity={request.entity}
+          intent={request.intent}
+          resolvedFieldIds={renderedFields}
+          mode={request.operation === "create" ? "create" : "edit"}
+          record={record}
+        />
+      ) : (
+        <presentation.Fields
+          form={session.form}
+          context={context}
+          record={record}
+          error={session.error}
+          onConflictResolved={onConflictResolved}
+          onSaveBlockedChange={onSaveBlockedChange}
+        />
+      )}
+      {ledger ? null : media}
+    </EntityEditFieldScopeProvider>
+  );
+}
+
 export function EntityEditDialogContent<E extends EditableEntity>({
   open,
   onOpenChange,
@@ -773,30 +851,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const formHostRef = useRef<HTMLDivElement>(null);
   const recoverFailureFocusRef = useRef<() => void>(() => {});
   const recoverFailureFocus = () => recoverFailureFocusRef.current();
-  const {
-    session,
-    record,
-    draftKey,
-    changedFields,
-    dirty,
-    pending,
-    saveBlocked,
-    reviewPanel,
-    mediaReview,
-    photoIdOwners,
-    photoReset,
-    showPhotoControls,
-    fieldsInert,
-    intentFields,
-    renderedFields,
-    unsupported,
-    needsSuggestions,
-    suggestionEntity,
-    showPendingImageUpload,
-    showImageRemoval,
-    showImageReorder,
-    showImagePurposes,
-  } = useDialogEditDraft<E>({
+  const draft = useDialogEditDraft<E>({
     queryClient,
     request,
     baseline,
@@ -811,6 +866,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     onReviewApplied: () => setShellError(null),
     onReviewDismissed: recoverFailureFocus,
   });
+  const { session, record, draftKey, dirty, pending } = draft;
   recoverFailureFocusRef.current = useFailureFocusRecovery(
     formHostRef,
     pending,
@@ -823,15 +879,15 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     form: session.form,
     sessionError: session.error,
   });
-  const reviewRequired = Boolean(reviewPanel ?? mediaReview);
+  const reviewRequired = Boolean(draft.reviewPanel ?? draft.mediaReview);
   const effectiveSaveBlocked =
-    saveBlocked || customSaveBlocked || purchaseGuard.blocked;
+    draft.saveBlocked || customSaveBlocked || purchaseGuard.blocked;
   const context = request.context ?? {};
   const formId = useId();
   const { error, errorCause } = buildEditorErrors({
     session,
     handlesPurchaseConflict: purchaseGuard.handlesPurchaseConflict,
-    unsupported,
+    unsupported: draft.unsupported,
     guardError: purchaseGuard.guardError,
     shellError,
   });
@@ -878,16 +934,12 @@ export function EntityEditDialogContent<E extends EditableEntity>({
 
   const title = presentation.title({ context, record });
   const descriptionNote = presentation.description({ context, record });
-  const changedFieldDetails =
-    dirty && request.operation === "update"
-      ? entityMetadata(queryClient, request.entity)
-          .fields.fields.filter((field) => changedFields.includes(field.key))
-          .map((field) => ({
-            key: field.key,
-            label: field.label,
-            consequence: fieldEditConsequence(request.entity, field),
-          }))
-      : [];
+  const changedFieldDetails = getChangedFieldDetails(
+    queryClient,
+    request,
+    dirty,
+    draft.changedFields,
+  );
   const changes =
     changedFieldDetails.length > 0 ? (
       <EditChangeSummary details={changedFieldDetails} />
@@ -901,52 +953,43 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     !request.fieldScope &&
     editorSpreads(
       entityMetadata(queryClient, request.entity).summary.edit.sections,
-      intentFields,
+      draft.intentFields,
     );
-  const media = showPendingImageUpload ? (
+  const media = draft.showPendingImageUpload ? (
     <LazyEntityEditorImages
       entity={request.entity}
       operation={request.operation}
       presentation={presentation}
       session={session}
       record={record}
-      withRemoval={showImageRemoval}
-      withReorder={showImageReorder}
-      withPurposes={showImagePurposes}
-      photoIdOwners={photoIdOwners}
-      photoReset={photoReset}
-      showPhotoControls={showPhotoControls}
+      withRemoval={draft.showImageRemoval}
+      withReorder={draft.showImageReorder}
+      withPurposes={draft.showImagePurposes}
+      photoIdOwners={draft.photoIdOwners}
+      photoReset={draft.photoReset}
+      showPhotoControls={draft.showPhotoControls}
       onImagesPendingChange={setImagesPending}
       onDocumentsPendingChange={setDocumentsPending}
     />
   ) : null;
   const fieldsNode = (
-    <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
-      {request.fieldScope || !presentation.Fields ? (
-        <EntityIntentFields
-          columns={ledger ? { spread, media } : undefined}
-          entity={request.entity}
-          intent={request.intent}
-          resolvedFieldIds={renderedFields}
-          mode={request.operation === "create" ? "create" : "edit"}
-          record={record}
-        />
-      ) : (
-        <presentation.Fields
-          form={session.form}
-          context={context}
-          record={record}
-          error={session.error}
-          onConflictResolved={() => {
-            session.clearErrors();
-            setShellError(null);
-            purchaseGuard.clearGuardError();
-          }}
-          onSaveBlockedChange={setCustomSaveBlocked}
-        />
-      )}
-      {ledger ? null : media}
-    </EntityEditFieldScopeProvider>
+    <EntityEditFieldsBody
+      request={request}
+      presentation={presentation}
+      session={session}
+      context={context}
+      record={record}
+      renderedFields={draft.renderedFields}
+      ledger={ledger}
+      spread={spread}
+      media={media}
+      onConflictResolved={() => {
+        session.clearErrors();
+        setShellError(null);
+        purchaseGuard.clearGuardError();
+      }}
+      onSaveBlockedChange={setCustomSaveBlocked}
+    />
   );
   const submitLabel = presentation.submitLabel ?? "Create";
   const pendingLabel = request.operation === "create" ? "Creating…" : "Saving…";
@@ -982,14 +1025,14 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       fieldLayout={ledger ? undefined : "ledger"}
     >
       {evidence}
-      {reviewPanel && <DraftReviewPanel {...reviewPanel} />}
-      {mediaReview && <DraftMediaReviewPanel {...mediaReview} />}
-      <div inert={fieldsInert || pending} className="contents">
-        {needsSuggestions ? (
+      {draft.reviewPanel && <DraftReviewPanel {...draft.reviewPanel} />}
+      {draft.mediaReview && <DraftMediaReviewPanel {...draft.mediaReview} />}
+      <div inert={draft.fieldsInert || pending} className="contents">
+        {draft.needsSuggestions ? (
           <LazyDialogFieldSuggestionProvider
-            entity={suggestionEntity}
+            entity={draft.suggestionEntity}
             mode={request.operation === "create" ? "create" : "edit"}
-            fieldKeys={intentFields}
+            fieldKeys={draft.intentFields}
             record={record}
             scopeKey={JSON.stringify([
               request.entity,
@@ -1008,7 +1051,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   );
   // One field edited in place: the editor opens beside its row, and the page
   // stays readable and scrollable behind it.
-  if (anchored)
+  if (anchored) {
     return (
       <AnchoredEditorPopover
         open={open}
@@ -1027,9 +1070,10 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         discardDialog={discardDialog}
       />
     );
+  }
   // Docked inside the responsive record inspector: keeps list context visible
   // alongside the form while retaining explicit save, change review and draft recovery.
-  if (docked)
+  if (docked) {
     return (
       <DockedEditorFrame
         sectionRef={dockedSectionRef}
@@ -1047,11 +1091,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         discardDialog={discardDialog}
       />
     );
-  const dialogSize = request.fieldScope
-    ? "md"
-    : spread
-      ? "2xl"
-      : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"));
+  }
+  const dialogSize = resolveEditorDialogSize(
+    request,
+    presentation,
+    spread,
+    draft.intentFields.length,
+  );
   return (
     <>
       <Overlay

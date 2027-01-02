@@ -250,6 +250,32 @@ async function pollKeysetEvents<Row extends { ts: Date; key: string }, Payload>(
   });
 }
 
+function makeLatestCursorQuery(
+  selectFrom: () => {
+    where: (condition: SQL | undefined) => {
+      orderBy: (...clauses: SQL[]) => {
+        limit: (
+          n: number,
+        ) => PromiseLike<Array<{ ts: Date | null; key: string }>>;
+      };
+    };
+  },
+) {
+  return async ({
+    where,
+    orderBy,
+  }: {
+    where: SQL | undefined;
+    orderBy: [SQL, SQL];
+  }) => {
+    const [latest] = await selectFrom()
+      .where(where)
+      .orderBy(...orderBy)
+      .limit(1);
+    return latest;
+  };
+}
+
 function selectRuns<Fields extends SelectedFields>(
   db: ReturnType<typeof getDb>,
   fields: Fields,
@@ -458,18 +484,14 @@ export function createCubbyEventsExtension(): EventsExtension {
           ...(args.urgency ? [eq(needsYouQuestion.urgency, args.urgency)] : []),
           ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),
         ],
-        queryLatest: async ({ where, orderBy }) => {
-          const [latest] = await db
+        queryLatest: makeLatestCursorQuery(() =>
+          db
             .select({
               ts: needsYouQuestion.createdAt,
               key: needsYouQuestion.dedupeKey,
             })
-            .from(needsYouQuestion)
-            .where(where)
-            .orderBy(...orderBy)
-            .limit(1);
-          return latest;
-        },
+            .from(needsYouQuestion),
+        ),
         queryPage: async ({ where, orderBy, limit }) => {
           const rows = await db
             .select({
@@ -653,19 +675,15 @@ export function createCubbyEventsExtension(): EventsExtension {
               ]
             : []),
         ],
-        queryLatest: async ({ where, orderBy }) => {
-          const [latest] = await db
+        queryLatest: makeLatestCursorQuery(() =>
+          db
             .select({
               ts: qualitySnapshot.computedAt,
               key: purchase.shortcode,
             })
             .from(qualitySnapshot)
-            .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
-            .where(where)
-            .orderBy(...orderBy)
-            .limit(1);
-          return latest;
-        },
+            .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId)),
+        ),
         queryPage: async ({ where, orderBy, limit }) => {
           const rows = await db
             .select({
@@ -733,18 +751,14 @@ export function createCubbyEventsExtension(): EventsExtension {
               ]
             : []),
         ],
-        queryLatest: async ({ where, orderBy }) => {
-          const [latest] = await db
+        queryLatest: makeLatestCursorQuery(() =>
+          db
             .select({
               ts: shipment.updatedAt,
               key: shipment.shortcode,
             })
-            .from(shipment)
-            .where(where)
-            .orderBy(...orderBy)
-            .limit(1);
-          return latest;
-        },
+            .from(shipment),
+        ),
         queryPage: async ({ where, orderBy, limit }) => {
           const rows = await db
             .select({

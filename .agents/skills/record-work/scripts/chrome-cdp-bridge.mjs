@@ -627,6 +627,65 @@ export async function createBridgeServer({
     }
   }
 
+  async function sleepUntilNextPoll(deadline) {
+    const sleepMs = Math.min(
+      READY_POLL_INTERVAL_MS,
+      Math.max(0, deadline - Date.now()),
+    );
+    if (sleepMs <= 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+    return true;
+  }
+
+  function isFatalWaitProbeError(err) {
+    const msg = String(err?.message || "");
+    return (
+      msg.startsWith("Invalid wait selector") ||
+      msg.startsWith("Invalid URL for origin check") ||
+      msg.startsWith("Refused unapproved protocol") ||
+      msg.includes("not in allowedOrigins")
+    );
+  }
+
+  async function probeWaitConditionOnce({
+    sessionId,
+    expression,
+    condition,
+    allowedOrigins,
+    targetOrigin,
+    started,
+    evalRemaining,
+  }) {
+    const res = await send(
+      "Runtime.evaluate",
+      { expression, returnByValue: true },
+      sessionId,
+      Math.max(25, evalRemaining),
+    );
+    const value = res?.result?.value;
+    if (value?.unapprovedUrl !== undefined) {
+      assertApprovedOrigin(value.unapprovedUrl, allowedOrigins);
+    }
+    if (value?.pendingNavigation) return null;
+    if (value?.invalidSelector) {
+      throw new Error(
+        `Invalid wait selector ${JSON.stringify(condition.selector)}: ${value.invalidSelector}`,
+      );
+    }
+    if (!value?.matched) return null;
+    const matchedOrigin = value.url
+      ? assertApprovedOrigin(value.url, allowedOrigins)
+      : targetOrigin;
+    return {
+      origin: matchedOrigin,
+      waited: {
+        ...condition,
+        matched: true,
+        elapsedMs: Date.now() - started,
+      },
+    };
+  }
+
   /**
    * Poll a read-only probe until the wait condition holds or the bounded
    * timeout elapses. Origin policy is enforced on every poll via both
@@ -653,68 +712,29 @@ export async function createBridgeServer({
       if (remaining <= 0) break;
       const currentUrl = await getTargetUrl(targetId, Math.max(25, remaining));
       if (!currentUrl || currentUrl === "about:blank") {
-        const sleepMs = Math.min(
-          READY_POLL_INTERVAL_MS,
-          Math.max(0, deadline - Date.now()),
-        );
-        if (sleepMs <= 0) break;
-        await new Promise((resolve) => setTimeout(resolve, sleepMs));
+        if (!(await sleepUntilNextPoll(deadline))) break;
         continue;
       }
       const targetOrigin = assertApprovedOrigin(currentUrl, allowedOrigins);
       const evalRemaining = deadline - Date.now();
       if (evalRemaining <= 0) break;
       try {
-        const res = await send(
-          "Runtime.evaluate",
-          { expression, returnByValue: true },
+        const matched = await probeWaitConditionOnce({
           sessionId,
-          Math.max(25, evalRemaining),
-        );
-        const value = res?.result?.value;
-        if (value?.unapprovedUrl !== undefined) {
-          assertApprovedOrigin(value.unapprovedUrl, allowedOrigins);
-        }
-        if (value?.pendingNavigation) {
-          lastError = null;
-        } else if (value?.invalidSelector) {
-          throw new Error(
-            `Invalid wait selector ${JSON.stringify(condition.selector)}: ${value.invalidSelector}`,
-          );
-        } else if (value?.matched) {
-          const matchedOrigin = value.url
-            ? assertApprovedOrigin(value.url, allowedOrigins)
-            : targetOrigin;
-          return {
-            origin: matchedOrigin,
-            waited: {
-              ...condition,
-              matched: true,
-              elapsedMs: Date.now() - started,
-            },
-          };
-        } else {
-          lastError = null;
-        }
+          expression,
+          condition,
+          allowedOrigins,
+          targetOrigin,
+          started,
+          evalRemaining,
+        });
+        if (matched) return matched;
+        lastError = null;
       } catch (err) {
-        const msg = String(err?.message || "");
-        if (
-          msg.startsWith("Invalid wait selector") ||
-          msg.startsWith("Invalid URL for origin check") ||
-          msg.startsWith("Refused unapproved protocol") ||
-          msg.includes("not in allowedOrigins")
-        ) {
-          throw err;
-        }
-        if (!ws || ws.readyState !== 1) throw err;
+        if (isFatalWaitProbeError(err) || !ws || ws.readyState !== 1) throw err;
         lastError = err;
       }
-      const sleepMs = Math.min(
-        READY_POLL_INTERVAL_MS,
-        Math.max(0, deadline - Date.now()),
-      );
-      if (sleepMs <= 0) break;
-      await new Promise((resolve) => setTimeout(resolve, sleepMs));
+      if (!(await sleepUntilNextPoll(deadline))) break;
     }
     const wanted = [
       condition.selector && `selector ${JSON.stringify(condition.selector)}`,

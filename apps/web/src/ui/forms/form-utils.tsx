@@ -140,6 +140,145 @@ function invalidSubmitMessage(count: number): string {
   return "Some fields need attention before you can save.";
 }
 
+function resolveFormFailureState(
+  error: FormError | undefined,
+  errorCause: unknown,
+  submitError: unknown,
+) {
+  const propMessages =
+    typeof error === "string" ? [error] : Array.isArray(error) ? error : [];
+  const effectiveCause =
+    errorCause ?? (error instanceof Error ? error : undefined) ?? submitError;
+  const effectiveMessages = Array.from(
+    new Set(
+      [
+        ...propMessages,
+        ...(submitError != null && propMessages.length > 0
+          ? [getErrorMessage(submitError)]
+          : []),
+      ].filter(Boolean),
+    ),
+  );
+  return {
+    effectiveCause,
+    effectiveMessages,
+    hasFailure: effectiveMessages.length > 0 || effectiveCause != null,
+  };
+}
+
+function FormBodySlot({
+  footerMode,
+  fieldLayout,
+  effectiveCause,
+  effectiveMessages,
+  children,
+}: {
+  footerMode: "inline" | "dialog";
+  fieldLayout?: "ledger";
+  effectiveCause: unknown;
+  effectiveMessages: string[];
+  children: ReactNode;
+}) {
+  if (footerMode === "dialog") {
+    return (
+      <div
+        data-slot="dialog-form-body"
+        data-field-layout={fieldLayout}
+        className={cn(
+          "min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain px-3 pt-1 pb-3",
+          "[&_[data-slot=section-heading]_h4]:text-(length:--text-2xs) [&_[data-slot=section-heading]_h4]:font-semibold [&_[data-slot=section-heading]_h4]:tracking-[0.06em] [&_[data-slot=section-heading]_h4]:text-muted-foreground [&_[data-slot=section-heading]_h4]:uppercase",
+        )}
+      >
+        {children}
+        <ActionFailureNotice
+          error={effectiveCause}
+          messages={effectiveMessages}
+        />
+      </div>
+    );
+  }
+  return (
+    <>
+      {children}
+      <ActionFailureNotice
+        error={effectiveCause}
+        messages={effectiveMessages}
+      />
+    </>
+  );
+}
+
+function FormActionsFooter({
+  hideActions,
+  stickyFooter,
+  footerMode,
+  footerStart,
+  onCancel,
+  isPending,
+  submitButtonVariant,
+  submitText,
+}: {
+  hideActions: boolean;
+  stickyFooter: boolean;
+  footerMode: "inline" | "dialog";
+  footerStart?: ReactNode;
+  onCancel?: () => void;
+  isPending: boolean;
+  submitButtonVariant: VariantProps<typeof buttonVariants>["variant"];
+  submitText: string;
+}) {
+  if (hideActions) {
+    return stickyFooter && footerStart ? (
+      <div className="text-xs text-muted-foreground">{footerStart}</div>
+    ) : null;
+  }
+  return (
+    <div
+      data-slot={footerMode === "dialog" ? "dialog-form-footer" : "form-footer"}
+      className={
+        stickyFooter ? FORM_FOOTER_CLASS.sticky : FORM_FOOTER_CLASS[footerMode]
+      }
+    >
+      {stickyFooter && footerStart && (
+        <div className="min-w-0 flex-1">{footerStart}</div>
+      )}
+      <div
+        className={cn(
+          stickyFooter ? "flex shrink-0 items-center gap-2" : "contents",
+        )}
+      >
+        <Button
+          type="button"
+          variant={stickyFooter ? "ghost" : "outline"}
+          onClick={onCancel}
+          disabled={isPending}
+          className={cn("max-sm:h-11", !stickyFooter && "w-full sm:w-auto")}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          disabled={isPending}
+          variant={submitButtonVariant}
+          className={cn("max-sm:h-11", !stickyFooter && "w-full sm:w-auto")}
+        >
+          {isPending && <Spinner size="sm" aria-hidden="true" />}
+          {submitText}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function focusFirstInvalidField(formElement: HTMLElement) {
+  // aria-invalid lands with the next render.
+  requestAnimationFrame(() => {
+    const target = firstInvalidControl(formElement);
+    target?.scrollIntoView({ block: "center", behavior: "auto" });
+    target?.focus({ preventScroll: true });
+  });
+}
+
 export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
   form,
   id,
@@ -196,25 +335,38 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
   const formId = id ?? localFormId;
   const submitting = useRef(false);
   const [submitError, setSubmitError] = useState<unknown>();
-  const propMessages =
-    typeof error === "string" ? [error] : Array.isArray(error) ? error : [];
-  const effectiveCause =
-    errorCause ?? (error instanceof Error ? error : undefined) ?? submitError;
-  const effectiveMessages = Array.from(
-    new Set(
-      [
-        ...propMessages,
-        ...(submitError != null && propMessages.length > 0
-          ? [getErrorMessage(submitError)]
-          : []),
-      ].filter(Boolean),
-    ),
-  );
-  const hasFailure = effectiveMessages.length > 0 || effectiveCause != null;
+  const { effectiveCause, effectiveMessages, hasFailure } =
+    resolveFormFailureState(error, errorCause, submitError);
   useSubmitSuccessToast(isPending, hasFailure, successMessage);
   const submitText = isPending
     ? getPendingButtonText(submitButtonText)
     : submitButtonText;
+
+  const handleFormSubmit = (e: React.FormEvent<HTMLElement>) => {
+    // https://github.com/orgs/react-hook-form/discussions/7038#discussioncomment-11376398
+    e.stopPropagation();
+    e.preventDefault();
+    // Pass an invalid handler so failed validation isn't swallowed silently
+    // (react-hook-form otherwise no-ops the submit). Custom inputs don't all
+    // receive RHF's auto-focus, so scroll the first invalid field into view.
+    const formElement = e.currentTarget;
+    if (submitting.current || isPending) return;
+    submitting.current = true;
+    onSubmittingChange?.(true);
+    setSubmitError(undefined);
+    void form
+      .handleSubmit(onSubmit, (errors) => {
+        toast.error(invalidSubmitMessage(countFieldErrors(errors)));
+        focusFirstInvalidField(formElement);
+      })(e)
+      .catch((failure: unknown) => {
+        setSubmitError(failure);
+      })
+      .finally(() => {
+        submitting.current = false;
+        onSubmittingChange?.(false);
+      });
+  };
 
   return (
     <FormProvider {...form}>
@@ -228,112 +380,27 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
         id={formId}
         gap={footerMode === "dialog" ? null : "sm"}
         className={cn(footerMode === "dialog" && "min-h-0 flex-1")}
-        onSubmit={(e: React.FormEvent<HTMLElement>) => {
-          // https://github.com/orgs/react-hook-form/discussions/7038#discussioncomment-11376398
-          e.stopPropagation();
-          e.preventDefault();
-          // Pass an invalid handler so failed validation isn't swallowed silently
-          // (react-hook-form otherwise no-ops the submit). Custom inputs don't all
-          // receive RHF's auto-focus, so scroll the first invalid field into view.
-          const formElement = e.currentTarget;
-          if (submitting.current || isPending) return;
-          submitting.current = true;
-          onSubmittingChange?.(true);
-          setSubmitError(undefined);
-          void form
-            .handleSubmit(onSubmit, (errors) => {
-              toast.error(invalidSubmitMessage(countFieldErrors(errors)));
-              // aria-invalid lands with the next render.
-              requestAnimationFrame(() => {
-                const target = firstInvalidControl(formElement);
-                target?.scrollIntoView({ block: "center", behavior: "auto" });
-                target?.focus({ preventScroll: true });
-              });
-            })(e)
-            .catch((failure: unknown) => {
-              setSubmitError(failure);
-            })
-            .finally(() => {
-              submitting.current = false;
-              onSubmittingChange?.(false);
-            });
-        }}
+        onSubmit={handleFormSubmit}
       >
-        {footerMode === "dialog" ? (
-          <div
-            data-slot="dialog-form-body"
-            data-field-layout={fieldLayout}
-            className={cn(
-              "min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain px-3 pt-1 pb-3",
-              "[&_[data-slot=section-heading]_h4]:text-(length:--text-2xs) [&_[data-slot=section-heading]_h4]:font-semibold [&_[data-slot=section-heading]_h4]:tracking-[0.06em] [&_[data-slot=section-heading]_h4]:text-muted-foreground [&_[data-slot=section-heading]_h4]:uppercase",
-            )}
-          >
-            {children}
-            <ActionFailureNotice
-              error={effectiveCause}
-              messages={effectiveMessages}
-            />
-          </div>
-        ) : (
-          <>
-            {children}
-            <ActionFailureNotice
-              error={effectiveCause}
-              messages={effectiveMessages}
-            />
-          </>
-        )}
+        <FormBodySlot
+          footerMode={footerMode}
+          fieldLayout={fieldLayout}
+          effectiveCause={effectiveCause}
+          effectiveMessages={effectiveMessages}
+        >
+          {children}
+        </FormBodySlot>
 
-        {hideActions ? (
-          stickyFooter && footerStart ? (
-            <div className="text-xs text-muted-foreground">{footerStart}</div>
-          ) : null
-        ) : (
-          <div
-            data-slot={
-              footerMode === "dialog" ? "dialog-form-footer" : "form-footer"
-            }
-            className={
-              stickyFooter
-                ? FORM_FOOTER_CLASS.sticky
-                : FORM_FOOTER_CLASS[footerMode]
-            }
-          >
-            {stickyFooter && footerStart && (
-              <div className="min-w-0 flex-1">{footerStart}</div>
-            )}
-            <div
-              className={cn(
-                stickyFooter ? "flex shrink-0 items-center gap-2" : "contents",
-              )}
-            >
-              <Button
-                type="button"
-                variant={stickyFooter ? "ghost" : "outline"}
-                onClick={onCancel}
-                disabled={isPending}
-                className={cn(
-                  "max-sm:h-11",
-                  !stickyFooter && "w-full sm:w-auto",
-                )}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={isPending}
-                variant={submitButtonVariant}
-                className={cn(
-                  "max-sm:h-11",
-                  !stickyFooter && "w-full sm:w-auto",
-                )}
-              >
-                {isPending && <Spinner size="sm" aria-hidden="true" />}
-                {submitText}
-              </Button>
-            </div>
-          </div>
-        )}
+        <FormActionsFooter
+          hideActions={hideActions}
+          stickyFooter={stickyFooter}
+          footerMode={footerMode}
+          footerStart={footerStart}
+          onCancel={onCancel}
+          isPending={isPending}
+          submitButtonVariant={submitButtonVariant}
+          submitText={submitText}
+        />
       </Stack>
     </FormProvider>
   );

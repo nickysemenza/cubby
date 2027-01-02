@@ -172,6 +172,177 @@ export type Write = {
   unless?: string;
 };
 
+type WalkState = {
+  program: Node;
+  bindings: Map<string, Binding[]>;
+  assignments: { name: string; at: Node; value: Expression }[];
+  references: Map<string, number>;
+  functions: Fn[];
+  calls: (Site & { node: CallExpression })[];
+  strings: (Site & { node: Expression })[];
+  operands: Set<Node>;
+  setCalls: Map<Node, Array<Argument | undefined>>;
+  text: (node: Node) => string;
+  bind: (name: string, binding: Binding) => void;
+  bindPattern: (
+    target: Node | null,
+    scope: Node,
+    value: Expression | null,
+    path?: Path,
+  ) => void;
+};
+
+function isFunctionNode(node: Node): boolean {
+  return (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  );
+}
+
+function recordImportDeclaration(node: Node, state: WalkState): void {
+  if (node.type !== "ImportDeclaration") return;
+  for (const spec of node.specifiers) {
+    const importedName =
+      spec.type !== "ImportSpecifier"
+        ? "*"
+        : spec.imported.type === "Identifier"
+          ? spec.imported.name
+          : spec.imported.value;
+    state.bind(spec.local.name, {
+      scope: state.program,
+      value: null,
+      path: [],
+      imported: { name: importedName, source: node.source.value },
+    });
+  }
+}
+
+function recordAssignmentNode(
+  node: Node,
+  site: Omit<Site, "node">,
+  state: WalkState,
+): void {
+  if (node.type !== "AssignmentExpression" || node.left.type !== "Identifier") {
+    return;
+  }
+  const { left, right, start, end } = node;
+  let value: Expression = right;
+  if (node.operator === "+=") {
+    // `q += x` builds the string `q + x`.
+    value = {
+      type: "BinaryExpression",
+      operator: "+",
+      left,
+      right,
+      start,
+      end,
+    };
+    state.strings.push({ node: value, ...site });
+    state.operands.add(right);
+  }
+  state.assignments.push({ name: left.name, at: node, value });
+}
+
+function recordCallNode(
+  node: Node,
+  site: Omit<Site, "node">,
+  state: WalkState,
+): void {
+  if (node.type !== "CallExpression") return;
+  state.calls.push({ node, ...site });
+  if (calleeKey(node) !== "set" || node.callee.type !== "MemberExpression") {
+    return;
+  }
+  let target: Node = bare(node.callee.object);
+  while (
+    target.type === "CallExpression" &&
+    calleeKey(target) === "set" &&
+    target.callee.type === "MemberExpression"
+  ) {
+    target = bare(target.callee.object);
+  }
+  state.setCalls.set(target, [
+    ...(state.setCalls.get(target) ?? []),
+    node.arguments[0],
+  ]);
+}
+
+function recordStringExpression(
+  node: Node,
+  site: Omit<Site, "node">,
+  state: WalkState,
+): void {
+  const isString =
+    node.type === "TemplateLiteral" ||
+    (node.type === "Literal" && typeof node.value === "string") ||
+    (node.type === "BinaryExpression" && node.operator === "+");
+  if (!isString) return;
+  // A concatenation is one string; its operands are not separate ones.
+  if (node.type === "BinaryExpression") {
+    state.operands.add(node.left).add(node.right);
+  }
+  if (!state.operands.has(node)) state.strings.push({ node, ...site });
+}
+
+function recordNodeBindings(
+  node: Node,
+  scope: Node,
+  site: Omit<Site, "node">,
+  state: WalkState,
+): void {
+  if (node.type === "Identifier") {
+    state.references.set(node.name, (state.references.get(node.name) ?? 0) + 1);
+  }
+  recordImportDeclaration(node, state);
+  if (
+    (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
+    node.left.type === "VariableDeclaration"
+  ) {
+    state.bindPattern(node.left.declarations[0]!.id, node, node.right, [null]);
+  }
+  if (node.type === "VariableDeclarator") {
+    state.bindPattern(node.id, scope, node.init);
+  }
+  recordAssignmentNode(node, site, state);
+  if (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  ) {
+    for (const param of node.params) state.bindPattern(param, node, null);
+  }
+  recordCallNode(node, site, state);
+  recordStringExpression(node, site, state);
+}
+
+function walkAst(
+  node: Node,
+  scope: Node,
+  site: Omit<Site, "node">,
+  state: WalkState,
+): void {
+  recordNodeBindings(node, scope, site, state);
+  const inner =
+    isFunctionNode(node) || node.type === "BlockStatement" ? node : scope;
+  for (const key of visitorKeys[node.type] ?? []) {
+    // SAFETY: visitorKeys lists exactly the fields that hold child nodes.
+    const child = (node as unknown as Record<string, Node | Node[] | null>)[
+      key
+    ];
+    for (const item of Array.isArray(child) ? child : [child]) {
+      if (!item) continue;
+      const name = functionName(node, item);
+      if (name) state.functions.push({ name, node: item });
+      const otherwise =
+        node.type === "IfStatement" && key === "alternate"
+          ? [...site.otherwise, state.text(node.test)]
+          : site.otherwise;
+      walkAst(item, inner, { fn: name ?? site.fn, otherwise }, state);
+    }
+  }
+}
+
 /** One parsed file: its bindings, its calls, and what a name refers to. */
 function readModule(file: string, source: string) {
   const { program, errors } = parseSync(file, source, {
@@ -215,110 +386,25 @@ function readModule(file: string, source: string) {
           ]);
   };
 
-  const walk = (node: Node, scope: Node, site: Omit<Site, "node">): void => {
-    if (node.type === "Identifier")
-      references.set(node.name, (references.get(node.name) ?? 0) + 1);
-    if (node.type === "ImportDeclaration")
-      for (const spec of node.specifiers)
-        bind(spec.local.name, {
-          scope: program,
-          value: null,
-          path: [],
-          imported: {
-            name:
-              spec.type === "ImportSpecifier"
-                ? spec.imported.type === "Identifier"
-                  ? spec.imported.name
-                  : spec.imported.value
-                : "*",
-            source: node.source.value,
-          },
-        });
-    if (node.type === "ForOfStatement" || node.type === "ForInStatement") {
-      const { left } = node;
-      if (left.type === "VariableDeclaration")
-        bindPattern(left.declarations[0]!.id, node, node.right, [null]);
-    }
-    if (node.type === "VariableDeclarator")
-      bindPattern(node.id, scope, node.init);
-    if (
-      node.type === "AssignmentExpression" &&
-      node.left.type === "Identifier"
-    ) {
-      const { left, right, start, end } = node;
-      let value = right;
-      if (node.operator === "+=") {
-        // `q += x` builds the string `q + x`.
-        value = {
-          type: "BinaryExpression",
-          operator: "+",
-          left,
-          right,
-          start,
-          end,
-        };
-        strings.push({ node: value, ...site });
-        operands.add(right);
-      }
-      assignments.push({ name: left.name, at: node, value });
-    }
-
-    const isFunction =
-      node.type === "FunctionDeclaration" ||
-      node.type === "FunctionExpression" ||
-      node.type === "ArrowFunctionExpression";
-    if (isFunction)
-      for (const param of node.params) bindPattern(param, node, null);
-    if (node.type === "CallExpression") {
-      calls.push({ node, ...site });
-      if (
-        calleeKey(node) === "set" &&
-        node.callee.type === "MemberExpression"
-      ) {
-        let target: Node = bare(node.callee.object);
-        while (
-          target.type === "CallExpression" &&
-          calleeKey(target) === "set" &&
-          target.callee.type === "MemberExpression"
-        ) {
-          target = bare(target.callee.object);
-        }
-        setCalls.set(target, [
-          ...(setCalls.get(target) ?? []),
-          node.arguments[0],
-        ]);
-      }
-    }
-    const isString =
-      node.type === "TemplateLiteral" ||
-      (node.type === "Literal" && typeof node.value === "string") ||
-      (node.type === "BinaryExpression" && node.operator === "+");
-    // A concatenation is one string; its operands are not separate ones.
-    if (isString && node.type === "BinaryExpression")
-      operands.add(node.left).add(node.right);
-    if (isString && !operands.has(node)) strings.push({ node, ...site });
-
-    const inner = isFunction || node.type === "BlockStatement" ? node : scope;
-    for (const key of visitorKeys[node.type] ?? []) {
-      // SAFETY: visitorKeys lists exactly the fields that hold child nodes.
-      const child = (node as unknown as Record<string, Node | Node[] | null>)[
-        key
-      ];
-      for (const item of Array.isArray(child) ? child : [child]) {
-        if (!item) continue;
-        const name = functionName(node, item);
-        if (name) functions.push({ name, node: item });
-        walk(item, inner, {
-          fn: name ?? site.fn,
-          otherwise:
-            node.type === "IfStatement" && key === "alternate"
-              ? [...site.otherwise, text(node.test)]
-              : site.otherwise,
-        });
-      }
-    }
-  };
-  walk(program, program, { fn: "<top level>", otherwise: [] });
+  walkAst(
+    program,
+    program,
+    { fn: "<top level>", otherwise: [] },
+    {
+      program,
+      bindings,
+      assignments,
+      references,
+      functions,
+      calls,
+      strings,
+      operands,
+      setCalls,
+      text,
+      bind,
+      bindPattern,
+    },
+  );
 
   /** Every value a name can hold where `at` uses it; null if undeclared. */
   const lookup = (name: string, at: Node): Binding[] | null => {

@@ -141,6 +141,123 @@ function rsaModulusBits(jwk: JwkKey): number | null {
  * Keeps `jose` off the Cloudflare Worker entry bundle while enforcing strict
  * asymmetric algorithm allowlisting and standard OIDC claim checks.
  */
+function parseJwtEnvelope(token: string) {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("Invalid JWT format");
+  const [encodedHeader, encodedPayload, encodedSignature] = parts;
+  if (!encodedHeader || !encodedPayload || !encodedSignature) {
+    throw new Error("Invalid JWT format");
+  }
+  if (!BASE64URL_PART.test(encodedSignature)) {
+    throw new Error("Invalid JWT signature encoding");
+  }
+  const header = decodeBase64UrlJson(encodedHeader);
+  if (header.crit !== undefined) {
+    throw new Error("Unsupported critical JWT header extension");
+  }
+  if (!isSupportedAlg(header.alg)) {
+    throw new Error(`Unsupported JWT algorithm: ${String(header.alg)}`);
+  }
+  return {
+    encodedHeader,
+    encodedPayload,
+    encodedSignature,
+    alg: header.alg,
+    kid: typeof header.kid === "string" ? header.kid : undefined,
+  };
+}
+
+async function verifySignatureAgainstCandidates(params: {
+  candidates: readonly JwkKey[];
+  alg: keyof typeof ALGORITHM_PARAMS;
+  encodedHeader: string;
+  encodedPayload: string;
+  encodedSignature: string;
+}): Promise<void> {
+  const { candidates, alg, encodedHeader, encodedPayload, encodedSignature } =
+    params;
+  const signingInput = new TextEncoder().encode(
+    `${encodedHeader}.${encodedPayload}`,
+  );
+  const sigBuf = Buffer.from(encodedSignature, "base64url");
+  const signature = new Uint8Array(
+    sigBuf.buffer,
+    sigBuf.byteOffset,
+    sigBuf.byteLength,
+  );
+  const spec = ALGORITHM_PARAMS[alg];
+
+  let triedValidCandidate = false;
+  let weakRsaError: Error | null = null;
+  for (const jwk of candidates) {
+    if (jwk.kty === "RSA") {
+      const bits = rsaModulusBits(jwk);
+      if (bits === null || bits < MIN_RSA_MODULUS_BITS) {
+        weakRsaError = new Error(
+          `RSA JWK modulus length must be at least ${MIN_RSA_MODULUS_BITS} bits`,
+        );
+        continue;
+      }
+    }
+    triedValidCandidate = true;
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      spec.importParams,
+      false,
+      ["verify"],
+    );
+    const verified = await crypto.subtle.verify(
+      spec.verifyParams,
+      key,
+      signature,
+      signingInput,
+    );
+    if (verified) return;
+  }
+  if (!triedValidCandidate && weakRsaError) throw weakRsaError;
+  throw new Error("ID token signature verification failed");
+}
+
+function isFiniteClaimNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function validateIdTokenClaims(
+  payload: Record<string, unknown>,
+  options: VerifyOidcIdTokenOptions,
+): void {
+  for (const claim of options.requiredClaims) {
+    if (payload[claim] === undefined) {
+      throw new Error(`ID token missing required claim: ${claim}`);
+    }
+  }
+  if (payload.iss !== options.issuer) {
+    throw new Error("ID token issuer mismatch");
+  }
+  const aud = payload.aud;
+  const audValid =
+    aud === options.audience ||
+    (Array.isArray(aud) && aud.includes(options.audience));
+  if (!audValid) {
+    throw new Error("ID token audience mismatch");
+  }
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (!isFiniteClaimNumber(payload.exp) || nowSeconds >= payload.exp) {
+    throw new Error("ID token has expired");
+  }
+  if (
+    payload.nbf !== undefined &&
+    (!isFiniteClaimNumber(payload.nbf) || nowSeconds < payload.nbf)
+  ) {
+    throw new Error("ID token is not yet valid");
+  }
+  if (payload.iat !== undefined && !isFiniteClaimNumber(payload.iat)) {
+    throw new Error("ID token has invalid iat claim");
+  }
+}
+
 export function createOidcJwksVerifier(jwksUrl: URL) {
   let cachedKeys: JwkKey[] | null = null;
   let fetchedAt = 0;
@@ -176,25 +293,8 @@ export function createOidcJwksVerifier(jwksUrl: URL) {
     token: string,
     options: VerifyOidcIdTokenOptions,
   ): Promise<{ payload: Record<string, unknown> }> {
-    const parts = token.split(".");
-    if (parts.length !== 3) throw new Error("Invalid JWT format");
-    const [encodedHeader, encodedPayload, encodedSignature] = parts;
-    if (!encodedHeader || !encodedPayload || !encodedSignature) {
-      throw new Error("Invalid JWT format");
-    }
-    if (!BASE64URL_PART.test(encodedSignature)) {
-      throw new Error("Invalid JWT signature encoding");
-    }
-
-    const header = decodeBase64UrlJson(encodedHeader);
-    if (header.crit !== undefined) {
-      throw new Error("Unsupported critical JWT header extension");
-    }
-    if (!isSupportedAlg(header.alg)) {
-      throw new Error(`Unsupported JWT algorithm: ${String(header.alg)}`);
-    }
-    const alg = header.alg;
-    const kid = typeof header.kid === "string" ? header.kid : undefined;
+    const { encodedHeader, encodedPayload, encodedSignature, alg, kid } =
+      parseJwtEnvelope(token);
 
     let keys = await loadKeys(false);
     let candidates = keys.filter((jwk) => matchesJwk(jwk, alg, kid));
@@ -209,95 +309,16 @@ export function createOidcJwksVerifier(jwksUrl: URL) {
       throw new Error("Multiple JWKs matched an ID token without kid");
     }
 
-    const signingInput = new TextEncoder().encode(
-      `${encodedHeader}.${encodedPayload}`,
-    );
-    const sigBuf = Buffer.from(encodedSignature, "base64url");
-    const signature = new Uint8Array(
-      sigBuf.buffer,
-      sigBuf.byteOffset,
-      sigBuf.byteLength,
-    );
-    const spec = ALGORITHM_PARAMS[alg];
-
-    let verified = false;
-    let triedValidCandidate = false;
-    let weakRsaError: Error | null = null;
-    for (const jwk of candidates) {
-      if (jwk.kty === "RSA") {
-        const bits = rsaModulusBits(jwk);
-        if (bits === null || bits < MIN_RSA_MODULUS_BITS) {
-          weakRsaError = new Error(
-            `RSA JWK modulus length must be at least ${MIN_RSA_MODULUS_BITS} bits`,
-          );
-          continue;
-        }
-      }
-      triedValidCandidate = true;
-      const key = await crypto.subtle.importKey(
-        "jwk",
-        jwk,
-        spec.importParams,
-        false,
-        ["verify"],
-      );
-      if (
-        await crypto.subtle.verify(
-          spec.verifyParams,
-          key,
-          signature,
-          signingInput,
-        )
-      ) {
-        verified = true;
-        break;
-      }
-    }
-    if (!verified) {
-      if (!triedValidCandidate && weakRsaError) throw weakRsaError;
-      throw new Error("ID token signature verification failed");
-    }
+    await verifySignatureAgainstCandidates({
+      candidates,
+      alg,
+      encodedHeader,
+      encodedPayload,
+      encodedSignature,
+    });
 
     const payload = decodeBase64UrlJson(encodedPayload);
-    for (const claim of options.requiredClaims) {
-      if (payload[claim] === undefined) {
-        throw new Error(`ID token missing required claim: ${claim}`);
-      }
-    }
-    if (payload.iss !== options.issuer) {
-      throw new Error("ID token issuer mismatch");
-    }
-    const aud = payload.aud;
-    const audValid =
-      aud === options.audience ||
-      (Array.isArray(aud) && aud.includes(options.audience));
-    if (!audValid) {
-      throw new Error("ID token audience mismatch");
-    }
-
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    if (
-      typeof payload.exp !== "number" ||
-      !Number.isFinite(payload.exp) ||
-      nowSeconds >= payload.exp
-    ) {
-      throw new Error("ID token has expired");
-    }
-    if (
-      payload.nbf !== undefined &&
-      (typeof payload.nbf !== "number" ||
-        !Number.isFinite(payload.nbf) ||
-        nowSeconds < payload.nbf)
-    ) {
-      throw new Error("ID token is not yet valid");
-    }
-    if (
-      payload.iat !== undefined &&
-      (typeof payload.iat !== "number" || !Number.isFinite(payload.iat))
-    ) {
-      throw new Error("ID token has invalid iat claim");
-    }
-
+    validateIdTokenClaims(payload, options);
     return { payload };
   };
 }
