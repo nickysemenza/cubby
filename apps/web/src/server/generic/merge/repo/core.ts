@@ -114,6 +114,7 @@ export const resolveMergeTargets = async <E extends ShortcodeEntity>(
   const loserIds = uniq(
     args.mergeIds.map((code) => requireResolvedId(byCode.get(code), code)),
   );
+  assertDistinctMergeTargets(args.entity, keepId, loserIds);
   return { keepId, loserIds };
 };
 

@@ -445,7 +445,11 @@ export async function getMcpUsageAggregateData(
     if (row.firstUsedAt < existing.firstUsedAt) {
       existing.firstUsedAt = row.firstUsedAt;
     }
-    if (row.lastUsedAt >= existing.lastUsedAt) {
+    if (
+      row.lastUsedAt > existing.lastUsedAt ||
+      (row.lastUsedAt.getTime() === existing.lastUsedAt.getTime() &&
+        row.release > existing.lastRelease)
+    ) {
       existing.lastUsedAt = row.lastUsedAt;
       existing.lastRelease = row.release;
     }

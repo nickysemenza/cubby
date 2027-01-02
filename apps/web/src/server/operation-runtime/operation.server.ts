@@ -921,6 +921,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
               )
             : run(context);
         let replayedReceipt = false;
+        let validatedOutput: { value: z.output<OutputSchema> } | undefined;
         const rawOutput =
           operationId !== null
             ? await (async () => {
@@ -974,13 +975,14 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                       throw cause;
                     }
                     if (!externalSessionWrite) state.stage = "output";
-                    parseValidatedOutput(
+                    const parsed = parseValidatedOutput(
                       outputSchema,
                       output,
                       externalSessionWrite,
                     );
+                    validatedOutput = { value: parsed };
                     state.stage = "run";
-                    return output;
+                    return parsed;
                   },
                 );
               })()
@@ -1003,11 +1005,9 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
 
         state.stage = "output";
-        const data = parseValidatedOutput(
-          outputSchema,
-          rawOutput,
-          operationId !== null,
-        );
+        const data = validatedOutput
+          ? validatedOutput.value
+          : parseValidatedOutput(outputSchema, rawOutput, operationId !== null);
         throwIfOperationAborted(options.request.signal);
         const result: OperationResult<z.output<OutputSchema>> = {
           ok: true,

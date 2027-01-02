@@ -602,6 +602,19 @@ describe("table write boundary", () => {
       expect(writesIn(source)).toEqual([]);
   });
 
+  it("inspects every chained .set() call on Drizzle updates", () => {
+    expect(
+      writesIn(
+        'tx.update(purchase).set({ notes: "ok" }).set({ vendorId: next });',
+      )[0]?.tables,
+    ).toEqual(["Purchase"]);
+    expect(
+      writesIn(
+        'tx.update(purchase).set({ notes: "ok" }).set({ displayLabel: "ok" });',
+      ),
+    ).toEqual([]);
+  });
+
   it("calls no retired shipment_* SQL function", () => {
     const root = resolve(WEB_ROOT, "../..");
     const retired =

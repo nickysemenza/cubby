@@ -780,7 +780,8 @@ export async function publishQualitySnapshots(
         if (exception.entityId !== row.entityId || !exception.waitCurrent)
           continue;
         const wait = dataException.parse(exception);
-        if (checks[wait.check] === "gap") checks[wait.check] = "waived";
+        if (dataCheckExemptible[wait.check] && checks[wait.check] === "gap")
+          checks[wait.check] = "waived";
       }
       return { ...row, checks };
     });

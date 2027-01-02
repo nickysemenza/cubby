@@ -456,16 +456,70 @@ export async function handleR2UploadRequest(
   if (contentLength && request.body && fixedLengthStreamCtor) {
     // True streaming into R2 with zero isolate buffering; FixedLengthStream
     // enforces exact byte count against the validated Content-Length header.
+    let observedBytes = 0;
+    let bodyCompleted = false;
+    const counter = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        observedBytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      flush() {
+        bodyCompleted = true;
+      },
+    });
     const fixed = new fixedLengthStreamCtor(contentLength);
-    const pipePromise = request.body.pipeTo(fixed.writable);
+    const pipePromise = request.body
+      .pipeThrough(counter)
+      .pipeTo(fixed.writable);
+    const putWithCancel = async () => {
+      try {
+        return await env.MEDIA_BUCKET.put(payload.key, fixed.readable, {
+          httpMetadata,
+        });
+      } catch (error) {
+        if (fixed.readable instanceof ReadableStream) {
+          try {
+            await fixed.readable.cancel(error);
+          } catch {
+            // SILENT: fixed.readable may already be locked or errored by pipeTo.
+          }
+        }
+        throw error;
+      }
+    };
     const [putResult, pipeResult] = await Promise.allSettled([
-      env.MEDIA_BUCKET.put(payload.key, fixed.readable, { httpMetadata }),
+      putWithCancel(),
       pipePromise,
     ]);
-    if (putResult.status === "rejected") {
-      throw putResult.reason;
+    if (putResult.status === "rejected" || pipeResult.status === "rejected") {
+      if (observedBytes > payload.maxBytes) {
+        return noStoreJson(413, {
+          ok: false,
+          error: {
+            code: "PAYLOAD_TOO_LARGE",
+            message: `Upload exceeds ${payload.maxBytes} bytes`,
+          },
+        });
+      }
+      if (
+        observedBytes > contentLength ||
+        (bodyCompleted && observedBytes < contentLength)
+      ) {
+        return noStoreJson(400, {
+          ok: false,
+          error: {
+            code: "BAD_REQUEST",
+            message: "Body length did not match Content-Length",
+          },
+        });
+      }
+      if (putResult.status === "rejected") {
+        throw putResult.reason;
+      }
+      if (pipeResult.status === "rejected") {
+        throw pipeResult.reason;
+      }
     }
-    if (pipeResult.status === "rejected") throw pipeResult.reason;
     stored = putResult.value;
   } else {
     let bytes: Uint8Array;

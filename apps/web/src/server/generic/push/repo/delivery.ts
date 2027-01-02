@@ -689,13 +689,13 @@ export async function dispatchBackgroundAlerts(
             ORDER BY a."createdAt", a.id LIMIT 1) <= now()
           ORDER BY di.id FOR UPDATE OF di SKIP LOCKED LIMIT 1
         ), first_batch AS (
-          SELECT a."batchId", a."createdAt" + interval '2 minutes' AS cutoff FROM "DeviceAlertDelivery" a JOIN candidate c ON c.id = a."deviceId"
+          SELECT a."batchId", a.registration, a."createdAt" + interval '2 minutes' AS cutoff FROM "DeviceAlertDelivery" a JOIN candidate c ON c.id = a."deviceId"
           WHERE a."acceptedAt" IS NULL ORDER BY a."createdAt", a.id LIMIT 1
         )
         UPDATE "DeviceAlertDelivery" a SET "batchId" = coalesce((SELECT "batchId" FROM first_batch), ${crypto.randomUUID()}::uuid),
           "claimToken" = ${token}::uuid, "availableAt" = now() + interval '5 minutes'
         FROM candidate c WHERE a."deviceId" = c.id AND a."acceptedAt" IS NULL
-          AND ((a."batchId" = (SELECT "batchId" FROM first_batch)) OR ((SELECT "batchId" FROM first_batch) IS NULL AND a."batchId" IS NULL AND a."createdAt" <= (SELECT cutoff FROM first_batch)))
+          AND ((a."batchId" = (SELECT "batchId" FROM first_batch)) OR ((SELECT "batchId" FROM first_batch) IS NULL AND a."batchId" IS NULL AND a.registration = (SELECT registration FROM first_batch) AND a."createdAt" <= (SELECT cutoff FROM first_batch)))
           AND NOT EXISTS (SELECT 1 FROM "DeviceAlertDelivery" busy WHERE busy."deviceId" = c.id AND busy."claimToken" IS NOT NULL AND busy."availableAt" > now() AND busy."acceptedAt" IS NULL)
         RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration, a."creationKey",
           (1000 * extract(epoch from now() - a."createdAt"))::float8 AS "ageMs"`);
@@ -703,7 +703,13 @@ export async function dispatchBackgroundAlerts(
     });
     const first = claimed[0];
     if (!first) break;
-    const current = await livePushInstall(db, first.deviceId);
+    const live = await livePushInstall(db, first.deviceId);
+    const current =
+      live &&
+      live.row.backgroundAlerts &&
+      live.registration.generation === first.registration
+        ? live
+        : null;
     // Milestones and questions are admitted in batches of their own, never with result receipts.
     const key = first.creationKey;
     const isMilestone = key.startsWith(SHIPMENT_MILESTONE_KEY_PREFIX);
@@ -763,7 +769,8 @@ export async function dispatchBackgroundAlerts(
             expectedRegistration: first.registration,
           },
         )
-      : { accepted: true, error: null };
+      : { accepted: true, error: null, registration: undefined };
+    const settled = outcome.accepted || outcome.registration === undefined;
     await getDb(db)
       .update(deviceAlertDelivery)
       .set({
@@ -776,7 +783,7 @@ export async function dispatchBackgroundAlerts(
               Math.min(10 * 60_000, Math.max(60_000, first.ageMs)) *
                 (0.75 + Math.random() / 2),
           ),
-        ...(outcome.accepted ? { acceptedAt: new Date() } : {}),
+        ...(settled ? { acceptedAt: new Date() } : {}),
       })
       .where(
         and(

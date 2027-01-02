@@ -318,6 +318,9 @@ export async function repointLinkEnd(
   if (args.loserIds.length === 0) return result;
   const now = args.now ?? new Date();
   const declaration = ENTITY_LINK_KINDS[args.kind];
+  if (declaration.acyclic) {
+    await lockLinkKind(tx, args.kind);
+  }
   const collision = (
     args.end === "from" ? declaration.fromEnd : declaration.toEnd
   ).onMergeCollision;

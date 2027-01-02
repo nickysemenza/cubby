@@ -318,4 +318,35 @@ describe("repointLinkEnd", () => {
       reason: "PRODUCT_MERGE_COMPONENT_QUANTITY_MISMATCH",
     });
   });
+
+  it("acquires the per-kind advisory lock during repointLinkEnd on acyclic kinds", async () => {
+    const [keep, loser, part] = [
+      await mkProduct("Keep Lock"),
+      await mkProduct("Loser Lock"),
+      await mkProduct("Part Lock"),
+    ];
+    await getDb(ctx.db)
+      .insert(entityLink)
+      .values([linkValues("productComponent", loser, part, 1)]);
+
+    const lockCount = await withTransaction(ctx.db, async (tx) => {
+      await repointLinkEnd(tx, {
+        kind: "productComponent",
+        end: "from",
+        keepId: keep,
+        loserIds: [loser],
+      });
+      const result = await tx.execute<{ count: number }>(
+        // Matches lockLinkKind's hashtextextended('cubby:entity-link:productComponent', 0)
+        `SELECT count(*)::int AS count FROM pg_locks
+         WHERE pid = pg_backend_pid()
+           AND locktype = 'advisory'
+           AND ((classid::bigint << 32) | (objid::bigint & x'ffffffff'::bigint))
+               = hashtextextended('cubby:entity-link:productComponent', 0)`,
+      );
+      return Number(result.rows[0]?.count ?? 0);
+    });
+
+    expect(lockCount).toBe(1);
+  });
 });

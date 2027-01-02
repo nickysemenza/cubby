@@ -188,7 +188,7 @@ function readModule(file: string, source: string) {
   const calls: (Site & { node: CallExpression })[] = [];
   const strings: (Site & { node: Expression })[] = [];
   const operands = new Set<Node>();
-  const setCalls = new Map<Node, Argument | undefined>();
+  const setCalls = new Map<Node, Array<Argument | undefined>>();
   const text = (node: Node) =>
     source.slice(node.start, node.end).replaceAll(/\s+/gu, " ");
 
@@ -274,8 +274,23 @@ function readModule(file: string, source: string) {
       for (const param of node.params) bindPattern(param, node, null);
     if (node.type === "CallExpression") {
       calls.push({ node, ...site });
-      if (calleeKey(node) === "set" && node.callee.type === "MemberExpression")
-        setCalls.set(node.callee.object, node.arguments[0]);
+      if (
+        calleeKey(node) === "set" &&
+        node.callee.type === "MemberExpression"
+      ) {
+        let target: Node = bare(node.callee.object);
+        while (
+          target.type === "CallExpression" &&
+          calleeKey(target) === "set" &&
+          target.callee.type === "MemberExpression"
+        ) {
+          target = bare(target.callee.object);
+        }
+        setCalls.set(target, [
+          ...(setCalls.get(target) ?? []),
+          node.arguments[0],
+        ]);
+      }
     }
     const isString =
       node.type === "TemplateLiteral" ||
@@ -768,11 +783,15 @@ export function guardedWrites(file: string, source: string): Write[] {
   for (const { site, name } of callsByName) {
     const { arguments: args } = site.node;
     if (args[0] && /^(?:insert|update|delete)$/u.test(name))
-      report(site, `.${name}(${text(args[0])})`, tablesOf(args[0]), (table) =>
-        name === "update"
-          ? leaves(table.columns, setCalls.get(site.node))
-          : false,
-      );
+      report(site, `.${name}(${text(args[0])})`, tablesOf(args[0]), (table) => {
+        if (name !== "update") return false;
+        const patches = setCalls.get(site.node);
+        return (
+          patches !== undefined &&
+          patches.length > 0 &&
+          patches.every((patch) => leaves(table.columns, patch))
+        );
+      });
     const patchAt = TABLE_PATCHERS[name];
     if (
       TABLE_WRITERS.has(name) ||

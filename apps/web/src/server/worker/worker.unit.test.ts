@@ -1297,4 +1297,49 @@ describe("Worker event composition", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("cancels response bodies when forwardToPlaced falls back on 404 or throws on non-OK", async () => {
+    const makeResponse = (status: number) => {
+      const cancel = vi.fn(async () => {});
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("synthetic-body"));
+        },
+        cancel,
+      });
+      return { response: new Response(stream, { status }), cancel };
+    };
+
+    const notFound = makeResponse(404);
+    const env404 = fromPartial<Env>({
+      CUBBY_WORKER_NAME: "cubby",
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      CF_VERSION_METADATA: version,
+      BACKGROUND_WORKER: { fetch: vi.fn(async () => notFound.response) },
+    });
+    await expect(
+      forwardToPlaced(env404, {
+        event: "queue",
+        queue: "cubby-background",
+        messages: [],
+      }),
+    ).resolves.toBeNull();
+    expect(notFound.cancel).toHaveBeenCalledTimes(1);
+
+    const serverError = makeResponse(502);
+    const env502 = fromPartial<Env>({
+      CUBBY_WORKER_NAME: "cubby",
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      CF_VERSION_METADATA: version,
+      BACKGROUND_WORKER: { fetch: vi.fn(async () => serverError.response) },
+    });
+    await expect(
+      forwardToPlaced(env502, {
+        event: "queue",
+        queue: "cubby-background",
+        messages: [],
+      }),
+    ).rejects.toThrow("Background forwarding failed: 502");
+    expect(serverError.cancel).toHaveBeenCalledTimes(1);
+  });
 });

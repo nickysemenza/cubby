@@ -373,6 +373,7 @@ const BROAD_REPAIR_TABLES = new Set([
   "FinancialTransaction",
   "FinancialTransactionAllocation",
   "Email",
+  "EmailTrackingRef",
   "Vendor",
 ]);
 

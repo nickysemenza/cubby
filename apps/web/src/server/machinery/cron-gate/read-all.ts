@@ -17,7 +17,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, mailboxCursor } from "~/server/db/retained-tables";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 
-import { getCronGateStub } from "./client";
+import { getCronGateStub, readCronGateStatus } from "./client";
 import type { CronGateProviderState } from "./rpc";
 
 type MailDiscoveryRunRow = {
@@ -237,7 +237,7 @@ export async function readAllProviderGates(
       FROM ranked
       WHERE rn <= 20
       ORDER BY "ledgerPartyId", rn`),
-    cronGate ? cronGate.status(now).catch(() => null) : Promise.resolve(null),
+    readCronGateStatus(cronGate, now).catch(() => null),
   ]);
 
   const gatesByProvider = new Map(
@@ -354,7 +354,12 @@ export async function readExternalGateForRun(
   const [party] = await repositoryQueries(db)
     .select({ id: ledgerParty.id, userId: ledgerParty.userId })
     .from(ledgerParty)
-    .where(eq(ledgerParty.shortcode, parsedShortcode.data))
+    .where(
+      and(
+        eq(ledgerParty.shortcode, parsedShortcode.data),
+        notDeleted(ledgerParty),
+      ),
+    )
     .limit(1);
   if (!party) return null;
 
@@ -376,7 +381,7 @@ export async function readExternalGateForRun(
     const gateKey = `gmail:${parsedShortcode.data}`;
     const cronGate = getCronGateStub();
     const [cronStatus, recentRuns] = await Promise.all([
-      cronGate ? cronGate.status().catch(() => null) : Promise.resolve(null),
+      readCronGateStatus(cronGate).catch(() => null),
       repositoryQueries(db).execute<MailDiscoveryRunRow>(sql`
         SELECT "ledgerPartyId"::text AS "ledgerPartyId", shortcode, status,
           "failureCode", "dispatchError",
@@ -388,11 +393,10 @@ export async function readExternalGateForRun(
         ORDER BY "createdAt" DESC, id DESC
         LIMIT 20`),
     ]);
-    const cronEntry = cronStatus?.gates.find(
-      (g) =>
-        g.provider === `gmail:${party.userId ?? party.id}` ||
-        g.provider === gateKey,
-    );
+    const primaryProvider = `gmail:${party.userId ?? party.id}`;
+    const cronEntry =
+      cronStatus?.gates.find((g) => g.provider === primaryProvider) ??
+      cronStatus?.gates.find((g) => g.provider === gateKey);
     return applyMailDiscoveryFailureOverlay(
       cronGateToProviderGate(cronEntry, {
         gateKey,

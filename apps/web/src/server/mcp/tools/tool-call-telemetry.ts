@@ -265,10 +265,12 @@ export function observeToolCall(
             callResult?.isError === true ? toolError(callResult) : null;
           errorKind = error?.kind;
           errorReason = error?.reason;
-          const resultAttrs = toolCallResultTraceAttributes(result);
-          resultBytes = resultAttrs["mcp.result.serialized_bytes"] ?? 0;
-          if (span.isRecording) {
-            span.setAttributes(resultAttrs);
+          if (span.isRecording || (toolName && telemetry.success)) {
+            const resultAttrs = toolCallResultTraceAttributes(result);
+            resultBytes = resultAttrs["mcp.result.serialized_bytes"] ?? 0;
+            if (span.isRecording) {
+              span.setAttributes(resultAttrs);
+            }
           }
           if (outcome === "error") {
             span.setError("MCP tool returned an error");

@@ -1,6 +1,9 @@
 import { type JSONType, z } from "zod";
 
 import { toWire } from "~/lib/operation-wire";
+import { createLogger } from "~/server/observability/log";
+
+const log = createLogger("mcp.tool-json-schema");
 
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
@@ -148,7 +151,8 @@ export function safeToJsonSchema(
     return io === "output" && stripped.type === undefined
       ? { ...stripped, type: "object" }
       : stripped;
-  } catch {
+  } catch (error) {
+    log.error("Failed to convert Zod schema to JSON Schema", { io, error });
     return { type: "object", additionalProperties: true };
   }
 }

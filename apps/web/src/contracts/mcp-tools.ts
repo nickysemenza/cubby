@@ -227,7 +227,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   duplicates: {
     description:
-      "Keep one or many Likely duplicates rows separate in one call after re-verifying live evidence under lock.",
+      "Keep one or many Likely duplicates rows separate, or merge duplicate rows into a chosen survivor, after re-verifying live evidence under lock.",
   },
   activity: { description: "What changed recently, and what needs fixing." },
   ai: {

@@ -1,8 +1,13 @@
-import { describe, expect, it } from "vite-plus/test";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import type { Database } from "~/server/db";
+import * as shortcodeResolver from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   assertDistinctMergeTargets,
   mergeNotes,
+  resolveMergeTargets,
   suggestMergeSurvivor,
 } from "./core";
 
@@ -41,6 +46,29 @@ describe("assertDistinctMergeTargets", () => {
       code: "BAD_REQUEST",
       reason: "MERGE_SELF_REFERENCE",
     });
+  });
+});
+
+describe("resolveMergeTargets", () => {
+  it("rejects self-merge when different spellings resolve to the same EntityId", async () => {
+    const sameId = "00000000-0000-4000-8000-000000000001";
+    const resolveSpy = vi
+      .spyOn(shortcodeResolver, "resolveAllOrThrow")
+      .mockResolvedValueOnce([sameId, sameId] as never);
+    try {
+      await expect(
+        resolveMergeTargets(fromPartial<Database>({}), {
+          entity: "product",
+          keepId: "PRD-ABCD",
+          mergeIds: ["prd-abcd"],
+        }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        reason: "MERGE_SELF_REFERENCE",
+      });
+    } finally {
+      resolveSpy.mockRestore();
+    }
   });
 });
 

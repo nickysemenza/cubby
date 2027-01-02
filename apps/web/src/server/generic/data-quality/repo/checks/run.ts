@@ -655,19 +655,23 @@ async function loadCanonicalEntities(
       if (row.shortcode) byShortcode.set(row.shortcode, row);
     }
   };
+  const requestedIds = new Set(cleanIds);
   addRows(await selectIdentities(database, cleanIds, cleanCodes));
-  for (let hop = 0; hop < 4; hop++) {
+  while (true) {
     const missingTargets = [
       ...new Set(
         [...byId.values()]
           .map((row) => row.mergedIntoId)
           .filter(
             (targetId): targetId is string =>
-              targetId !== null && !byId.has(targetId),
+              targetId !== null &&
+              !byId.has(targetId) &&
+              !requestedIds.has(targetId),
           ),
       ),
     ];
     if (!missingTargets.length) break;
+    for (const targetId of missingTargets) requestedIds.add(targetId);
     addRows(await selectIdentities(database, missingTargets, []));
   }
   return { byId, byShortcode };

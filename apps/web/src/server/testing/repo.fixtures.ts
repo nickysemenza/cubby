@@ -121,8 +121,6 @@ export async function insertEntityFixtures<T extends PgTable>(
               "expense",
               rows as (typeof expense.$inferInsert)[],
             );
-    for (const [index, saved] of inserted.entries())
-      Object.assign(rows[index]!, { id: saved.id, shortcode: saved.shortcode });
     const columns = getTableColumns(table);
     if (!("id" in columns)) throw new Error("Fixture table has no id");
     return getDb(db)
@@ -288,14 +286,19 @@ const resolveProductFixtureInput = async (
   if (data.growsPlantId && !growsPlantId) {
     throw new Error(`fixture: growing plant ${data.growsPlantId} not found`);
   }
+  const rawCategoryId = data.categoryId ?? null;
+  const resolvedCategoryId = rawCategoryId?.startsWith("CAT-")
+    ? await resolveLiveShortcode(db, rawCategoryId, "productCategory")
+    : rawCategoryId;
+  if (rawCategoryId && !resolvedCategoryId) {
+    throw new Error(`fixture: category ${rawCategoryId} not found`);
+  }
   return {
     ...data,
     brandId: brand ? parseShortcodeFor("vendor", brand.shortcode) : null,
-    categoryId: data.categoryId?.startsWith("CAT-")
-      ? await resolveLiveShortcode(db, data.categoryId, "productCategory")
-      : data.categoryId
-        ? parseEntityId("productCategory", data.categoryId)
-        : null,
+    categoryId: resolvedCategoryId
+      ? parseEntityId("productCategory", resolvedCategoryId)
+      : null,
     growsPlantId: growsPlantId ? parseEntityId("plant", growsPlantId) : null,
     ingredientId: resolvedIngredientId
       ? parseEntityId("ingredient", resolvedIngredientId)

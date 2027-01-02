@@ -282,4 +282,109 @@ describe("r2-grants", () => {
     expect(head.headers.get("content-type")).toBe("image/jpeg");
     expect(await head.text()).toBe("");
   });
+
+  it("returns 400/413 on FixedLengthStream byte-length mismatch while rethrowing R2 storage errors", async () => {
+    class FakeFixedLengthStream extends TransformStream<
+      Uint8Array,
+      Uint8Array
+    > {
+      constructor(expectedLength: number) {
+        let written = 0;
+        super({
+          transform(chunk, controller) {
+            written += chunk.byteLength;
+            if (written > expectedLength) {
+              throw new TypeError(
+                "Attempt to write too many bytes through a FixedLengthStream",
+              );
+            }
+            controller.enqueue(chunk);
+          },
+          flush() {
+            if (written !== expectedLength) {
+              throw new TypeError(
+                "FixedLengthStream did not receive expected number of bytes",
+              );
+            }
+          },
+        });
+      }
+    }
+
+    vi.stubGlobal("FixedLengthStream", FakeFixedLengthStream);
+    try {
+      const { bucket, store } = memoryBucket();
+      const env = {
+        MEDIA_BUCKET: bucket,
+        BETTER_AUTH_SECRET: TEST_SECRET,
+        R2_KEY_PREFIX: TEST_PREFIX,
+      };
+      const key = `${TEST_PREFIX}/images/streamed.jpg`;
+      const uploadUrl = await signR2UploadGrant({
+        key,
+        contentType: "image/jpeg",
+        maxBytes: 16,
+        expiresIn: 300,
+        origin: "https://cubby.example",
+        secret: TEST_SECRET,
+        nowSeconds: 1_700_000_000,
+      });
+
+      const streamRequest = (contentLength: number, bytes: Uint8Array) =>
+        new Request(uploadUrl, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "image/jpeg",
+            "Content-Length": String(contentLength),
+          },
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          }),
+          // @ts-expect-error -- Node fetch Request requires duplex for stream bodies
+          duplex: "half",
+        });
+
+      const shortBody = await handleR2UploadRequest(
+        streamRequest(10, new Uint8Array(5)),
+        env,
+        1_700_000_010,
+      );
+      expect(shortBody.status).toBe(400);
+      expect(store.size).toBe(0);
+
+      const longBodyWithinLimit = await handleR2UploadRequest(
+        streamRequest(8, new Uint8Array(12)),
+        env,
+        1_700_000_010,
+      );
+      expect(longBodyWithinLimit.status).toBe(400);
+      expect(store.size).toBe(0);
+
+      const longBodyOverMax = await handleR2UploadRequest(
+        streamRequest(8, new Uint8Array(24)),
+        env,
+        1_700_000_010,
+      );
+      expect(longBodyOverMax.status).toBe(413);
+      expect(store.size).toBe(0);
+
+      const failingBucket = fromPartial<R2Bucket>({
+        put: vi.fn(async () => {
+          throw new Error("R2 storage unavailable");
+        }),
+      });
+      await expect(
+        handleR2UploadRequest(
+          streamRequest(5, new Uint8Array(5)),
+          { ...env, MEDIA_BUCKET: failingBucket },
+          1_700_000_010,
+        ),
+      ).rejects.toThrow("R2 storage unavailable");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

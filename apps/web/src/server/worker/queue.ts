@@ -160,6 +160,7 @@ async function forwardBackgroundQueue(batch: QueueDelivery, env: Env) {
   try {
     const echoedForwardId = response.headers.get(FORWARD_ID_HEADER);
     if (echoedForwardId !== null && echoedForwardId !== forwardId) {
+      await response.body?.cancel();
       throw new Error(
         "Background forwarding returned a mismatched correlation header",
       );
@@ -671,9 +672,6 @@ async function runQueueInvocation(
                                     error: getErrorMessage(error),
                                   },
                                 );
-                                Sentry.captureException(error, {
-                                  tags: { job_kind: entry.job.kind },
-                                });
                               } else {
                                 queueLog.error(
                                   unreported

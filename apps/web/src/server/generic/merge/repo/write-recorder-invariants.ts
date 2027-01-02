@@ -340,8 +340,10 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
       for (const entry of res.rows) {
         const care = careById.get(entry.id as InventoryId);
         if (!care) continue;
+        let detail = "inventory_shelf_care_missing_owner";
         try {
           assertInventoryShelfCareHasExplicitOwner(entry.ownershipMode, care);
+          detail = "inventory_tag_quantity_mismatch";
           validatedInventoryTagGroups(
             care.groups,
             Number(entry.amountValue),
@@ -357,7 +359,7 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
                 ? `InventoryEntry ${entry.shortcode}`
                 : "InventoryEntry",
               reason: "constraint_violation",
-              detail: "inventory_tag_quantity_mismatch",
+              detail,
             },
           ]);
         }

@@ -27,6 +27,7 @@ import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   deviceAlertDelivery,
+  deviceInstall,
   run as runTable,
   shipmentItem,
   shipmentObservation,
@@ -891,5 +892,42 @@ it("derives push subtitle after recipient filtering, across grouped Runs and pre
 
   const retried = await dispatch();
   expect(alertSubtitle(retried.buyer)).toBe("From a re-check of saved mail");
+  expect(await unsettled()).toBe(0);
+});
+
+it("settles stale rotated registration rows without starving newer alerts", async () => {
+  const { buyer, order, admit, dispatch, unsettled } = await household();
+
+  // Admit an alert under registration gen1.
+  const staleOrder = await order("Synthetic stale gen1 order", buyer.party.id);
+  await admit("purchase", [staleOrder.id]);
+  expect(await unsettled()).toBe(2);
+
+  // Rotate buyer's push registration from gen1 -> gen2 before dispatch runs.
+  const [installRow] = await getDb(ctx.db)
+    .select({ pushRegistration: deviceInstall.pushRegistration })
+    .from(deviceInstall)
+    .where(eq(deviceInstall.id, buyer.installId));
+  const rotatedGeneration = randomUUID();
+  await getDb(ctx.db)
+    .update(deviceInstall)
+    .set({
+      pushRegistration: {
+        ...(installRow!.pushRegistration as Record<string, unknown>),
+        generation: rotatedGeneration,
+      },
+    })
+    .where(eq(deviceInstall.id, buyer.installId));
+
+  // Admit a newer alert under registration gen2.
+  const freshOrder = await order("Synthetic fresh gen2 order", buyer.party.id);
+  await admit("purchase", [freshOrder.id]);
+
+  // Dispatch settles the stale gen1 batch without sending it and delivers the fresh gen2 alert.
+  const result = await dispatch();
+  expect(result.buyer).toHaveLength(1);
+  expect(alertEntityId(result.buyer)).toBe(freshOrder.shortcode);
+  expect(result.buyer[0]!.body).toContain("Synthetic fresh gen2 order");
+  expect(result.buyer[0]!.body).not.toContain("Synthetic stale gen1 order");
   expect(await unsettled()).toBe(0);
 });
