@@ -246,9 +246,14 @@ export function FieldSuggestionProvider({
     control: form.control,
     name: targetPaths,
   });
+  const financeReviewBasisPaths = useMemo(
+    () =>
+      ["purchaseId", "productId", "vendorId"].map((key) => paths?.[key] ?? key),
+    [paths],
+  );
   const targetFormState = useFormState({
     control: form.control,
-    name: [...targetPaths, ...watchedPaths],
+    name: [...targetPaths, ...watchedPaths, ...financeReviewBasisPaths],
   });
   const currentRecordResolutions = useMemo<FieldResolutions>(() => {
     const current: FieldResolutions = {};
@@ -375,8 +380,8 @@ export function FieldSuggestionProvider({
       if (
         persistedEntityId &&
         target.financeReview === "finance" &&
-        ["purchaseId", "productId", "vendorId"].some(
-          (key) => form.getFieldState(paths?.[key] ?? key).isDirty,
+        financeReviewBasisPaths.some(
+          (path) => form.getFieldState(path, targetFormState).isDirty,
         )
       )
         return;
@@ -413,7 +418,7 @@ export function FieldSuggestionProvider({
     basis,
     authoritativeResolutions,
     persistedEntityId,
-    paths,
+    financeReviewBasisPaths,
   ]);
   const suggestedSource = useMemo(
     () =>
@@ -601,6 +606,26 @@ export function FieldSuggestionProvider({
     ],
   );
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const activeEditorRef = useRef({
+    entity,
+    mode,
+    entityId: persistedEntityId,
+    editorScope: scopeKey ?? persistedEntityId,
+  });
+  activeEditorRef.current = {
+    entity,
+    mode,
+    entityId: persistedEntityId,
+    editorScope: scopeKey ?? persistedEntityId,
+  };
+
   const batch = Object.entries(value.suggestions).flatMap(([key, proposal]) =>
     proposal?.financeReview &&
     actionableSuggestion(proposal, value.currentValueFor(key))
@@ -615,12 +640,20 @@ export function FieldSuggestionProvider({
         batch[0]?.proposal.financeReview?.fingerprint,
     );
   const applyBatch = async () => {
+    const openingEditor = activeEditorRef.current;
+    const isSameEditor = () =>
+      mountedRef.current &&
+      activeEditorRef.current.entity === openingEditor.entity &&
+      activeEditorRef.current.mode === openingEditor.mode &&
+      activeEditorRef.current.entityId === openingEditor.entityId &&
+      activeEditorRef.current.editorScope === openingEditor.editorScope;
     setBatchFailure(null);
     const drafts = new Map(
       batch.map(({ key }) => [key, form.getValues(paths?.[key] ?? key)]),
     );
     try {
       await financeApply.applyMany(batch.map(({ proposal }) => proposal));
+      if (!isSameEditor()) return;
       for (const { key, proposal } of batch) {
         const path = paths?.[key] ?? key;
         const latestDraft = form.getValues(path);
@@ -647,6 +680,7 @@ export function FieldSuggestionProvider({
       }
       await refreshSuggestions();
     } catch (error) {
+      if (!isSameEditor()) return;
       setBatchFailure(error);
     }
   };

@@ -1003,7 +1003,6 @@ export function EntityReferenceFlowCanvas({
           </ReactFlow>
         </SchemaFlowInteractionContext.Provider>
       </SchemaFlowActionsContext.Provider>
-      <p className="sr-only">{summary}</p>
     </section>
   );
 }

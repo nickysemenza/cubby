@@ -441,4 +441,42 @@ describe("Shared merge undo hook, toast, and /work/handled audit row", () => {
       "00000000-0000-4000-8000-000000000123",
     );
   });
+
+  it("renders both linked records and unlinked details when a refusal contains both", () => {
+    harness = createBrowserTestHarness();
+    render(
+      <MergeUndoRefusalNotice
+        refusal={{
+          reason: "Undoing this merge conflicts with current records.",
+          changedRecords: [
+            {
+              tableName: "Expense",
+              record: "Expense EXP-3K4M",
+              reason: "column_changed",
+              detail: "Edited after this merge",
+              entity: "expense",
+              id: "EXP-3K4M",
+              label: "Morning pastries",
+            },
+            {
+              tableName: "InventoryStockCare",
+              record: "InventoryStockCare 00000000-0000-4000-8000-000000000123",
+              reason: "constraint_violation",
+              detail: "Conflicts with current records",
+            },
+          ],
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const refusal = screen.getByTestId("merge-undo-refusal");
+    expect(
+      within(refusal).getByRole("link", { name: /Morning pastries/ }),
+    ).toBeVisible();
+    expect(within(refusal).getByText("Edited after this merge")).toBeVisible();
+    expect(
+      within(refusal).getByText("Conflicts with current records"),
+    ).toBeVisible();
+  });
 });

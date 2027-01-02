@@ -307,6 +307,7 @@ export function RecordTitleBar({
             <div className="min-w-0 flex-1">
               <DetailBreadcrumb
                 entity={entity}
+                heroNo={heroNo}
                 wayfinding={wayfinding}
                 crumbs={(parsed.success && parsed.data.breadcrumb) || []}
               />

@@ -230,4 +230,96 @@ describe("useEntityEditSession", () => {
     ).toBeDefined();
     harness.dispose();
   });
+
+  it("keeps isPending true when an earlier overlapping submit finishes before a newer submit", async () => {
+    const harness = createBrowserTestHarness();
+    const item = mock(financialAccountOut, {
+      seed: 42,
+      overrides: {
+        id: "FAC-4K7M",
+        name: "Renamed card",
+        sourceAliases: [],
+        notes: null,
+      },
+    });
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    let calls = 0;
+    const transport = vi.fn(async () => {
+      calls += 1;
+      const result = calls === 1 ? await first.promise : await second.promise;
+      return entityBrowserMutationResultSchema.parse(result);
+    });
+    const mutation = entityMutation.mutate.withTransport(transport);
+    const entityTransport: EntityMutationTransport = {
+      execute: async (command) =>
+        await mutation.forEntity(command.entity).call(command),
+    };
+    const mutationPort = createEntityMutationPort(entityTransport);
+
+    const { result } = renderHook(
+      () =>
+        useEntityEditSession(
+          {
+            entity: "financialAccount",
+            operation: "update",
+            intent: "full",
+            surface: "dialog",
+            record: {
+              id: "FAC-4K7M",
+              name: "Household card",
+              identity: { kind: "cash" },
+              network: null,
+              cardNumbers: [],
+              primaryCardholderId: null,
+              authorizedUsers: [],
+              fundingPeriods: [],
+              providerVendorId: null,
+              sourceAliases: [],
+              notes: null,
+            },
+          },
+          { mutationPort },
+        ),
+      { wrapper: harness.wrapper },
+    );
+
+    act(() => result.current.set("name", "First edit"));
+    let firstSubmit!: Promise<unknown>;
+    act(() => {
+      firstSubmit = result.current.submit();
+    });
+    expect(result.current.isPending).toBe(true);
+
+    act(() => result.current.set("name", "Second edit"));
+    let secondSubmit!: Promise<unknown>;
+    act(() => {
+      secondSubmit = result.current.submit();
+    });
+    expect(result.current.isPending).toBe(true);
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      first.resolve({
+        action: "update",
+        entity: "financialAccount",
+        item,
+        sideEffects: {},
+      });
+      await firstSubmit;
+    });
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      second.resolve({
+        action: "update",
+        entity: "financialAccount",
+        item,
+        sideEffects: {},
+      });
+      await secondSubmit;
+    });
+    expect(result.current.isPending).toBe(false);
+    harness.dispose();
+  });
 });

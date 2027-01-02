@@ -69,7 +69,7 @@ export function SweepStatusLine({ runId }: { runId: string }) {
         <InlineLoadFailure error={report.error} title="Sweep steps" />
       ) : !report.data ? (
         <span className="text-muted-foreground">Loading steps…</span>
-      ) : status === "running" ? (
+      ) : report.data.status === "running" ? (
         <>
           <span>running</span>
           {steps.length ? (

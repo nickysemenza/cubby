@@ -1291,20 +1291,27 @@ export function createEntityDisplayColumns<TRecord extends object>(
             meta.shortHeader = headerForm.short;
           if (headerForm.countOf) meta.countOf = headerForm.countOf;
         }
+        const columnBarMaxima = field.display.columnBar
+          ? new WeakMap<readonly unknown[], number>()
+          : null;
         const decorated: CubbyColumnDef<TRecord, TValue> = {
           ...column,
           meta,
-          ...(field.display.columnBar
+          ...(columnBarMaxima
             ? {
                 cell: (context) => {
-                  const maximum = context.table
-                    .getPrePaginatedRowModel()
-                    .flatRows.reduce((max, row) => {
+                  const flatRows =
+                    context.table.getPrePaginatedRowModel().flatRows;
+                  let maximum = columnBarMaxima.get(flatRows);
+                  if (maximum === undefined) {
+                    maximum = flatRows.reduce((max, row) => {
                       const value = row.getValue(columnId);
                       return typeof value === "number" && Number.isFinite(value)
                         ? Math.max(max, Math.abs(value))
                         : max;
                     }, 0);
+                    columnBarMaxima.set(flatRows, maximum);
+                  }
                   return (
                     <CellMagnitudeBar
                       value={context.getValue()}

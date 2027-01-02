@@ -170,6 +170,9 @@ export function RecordChecklistTab({
   const passedCount = checks.filter((check) => checkOrder(check) === 2).length;
   const exemptCount = checks.filter((check) => checkOrder(check) === 3).length;
 
+  const footerLead =
+    blankReasonText ??
+    (effectiveScore != null ? `${effectiveScore} of 100` : null);
   const footerText =
     points > 0 && entity !== "run"
       ? `${earned} of ${points} points${breakdown?.scoreHalved ? ", halved while an essential check is open" : ""}${breakdown?.scoreCap === 99 ? ". Capped at 99 while a problem or exemption remains" : ""}.`
@@ -177,9 +180,11 @@ export function RecordChecklistTab({
         ? entity === "run"
           ? "100 of 100 · Every check passed and the saved result was verified."
           : "100 of 100 · All applicable checks passed."
-        : breakdown?.summary && breakdown.summary !== blankReasonText
-          ? `${blankReasonText} · ${breakdown.summary}`
-          : `${blankReasonText}.`;
+        : footerLead
+          ? breakdown?.summary && breakdown.summary !== footerLead
+            ? `${footerLead} · ${breakdown.summary}`
+            : `${footerLead}.`
+          : (breakdown?.summary ?? "");
 
   return (
     <ChecklistTabShell

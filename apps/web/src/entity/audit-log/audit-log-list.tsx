@@ -4,7 +4,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { OrderScope } from "@cubby/schemas/values/filter";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
-import { Fragment, type ReactNode, useMemo } from "react";
+import { Fragment, type ReactNode, useMemo, useState } from "react";
 
 import type { MergeUndoOperations } from "~/entity/merge/merge-undo";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
@@ -90,7 +90,7 @@ function foldCubbyRuns(items: readonly TimelineItem[]): TimelineItem[] {
   return result;
 }
 
-/** `Cubby made N changes`, heading the writes it stands for. */
+/** `Cubby made N changes`, collapsed to one line until expanded. */
 function CubbyChanges({
   groups,
   showEntityLink,
@@ -102,6 +102,7 @@ function CubbyChanges({
   undoneReceiptIds?: ReadonlySet<string>;
   mergeUndoOperations?: MergeUndoOperations;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const entries = groups.flat();
   const newest = formatInstant(entries[0]!.createdAt, "clock");
   const oldest = formatInstant(entries.at(-1)!.createdAt, "clock");
@@ -111,10 +112,17 @@ function CubbyChanges({
         data-testid="cubby-changes"
         leading={<RecordDot label="Cubby" spoken={false} />}
         primary={
-          <span className="text-muted-foreground">
-            Cubby made {formatCount(entries.length)}{" "}
-            {entries.length === 1 ? "change" : "changes"}
-          </span>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            className="inline-flex items-center gap-1 text-left text-muted-foreground hover:text-foreground"
+            onClick={() => setExpanded((current) => !current)}
+          >
+            <span>
+              Cubby made {formatCount(entries.length)}{" "}
+              {entries.length === 1 ? "change" : "changes"}
+            </span>
+          </button>
         }
         trailing={
           <span className="font-mono text-xs text-muted-foreground tabular-nums">
@@ -122,15 +130,17 @@ function CubbyChanges({
           </span>
         }
       />
-      {groups.map((group) => (
-        <AuditRecordRow
-          key={group[0]!.entryKey}
-          group={group}
-          showEntityLink={showEntityLink}
-          undoneReceiptIds={undoneReceiptIds}
-          mergeUndoOperations={mergeUndoOperations}
-        />
-      ))}
+      {expanded
+        ? groups.map((group) => (
+            <AuditRecordRow
+              key={group[0]!.entryKey}
+              group={group}
+              showEntityLink={showEntityLink}
+              undoneReceiptIds={undoneReceiptIds}
+              mergeUndoOperations={mergeUndoOperations}
+            />
+          ))
+        : null}
     </>
   );
 }

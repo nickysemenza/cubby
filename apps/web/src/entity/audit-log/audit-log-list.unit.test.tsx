@@ -1,10 +1,18 @@
 import { auditLogListOut } from "@cubby/schemas/audit";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { auditEventSource } from "@cubby/schemas/event-source";
 import { testShortcode } from "@cubby/schemas/testing";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { AuditOrigin } from "./audit-log-entry";
@@ -14,6 +22,7 @@ import {
   type AuditLogSession,
   AuditLogList,
 } from "./audit-log-list";
+import { CubbyFieldActions } from "./cubby-field-actions";
 
 const authenticatedSession = {
   isAuthenticated: true,
@@ -351,5 +360,151 @@ describe("AuditLogList", () => {
         channel: ["mcp", "system"],
       }),
     );
+  });
+
+  it("folds consecutive Cubby writes to one collapsed row on a record timeline until expanded", async () => {
+    const at = (minute: number) =>
+      new Date(Date.UTC(2026, 9, 11, 12, 0) - minute * 60_000);
+    const makeEntry = (key: string, minute: number, field: string) => {
+      const base = {
+        entryKey: key,
+        entityKind: "product" as const,
+        entityId: "PRD-4K7M",
+        canonicalEntityId: null,
+        entityName: "Synthetic oat milk",
+        displayImage: null,
+        action: "update" as const,
+        changes: { [field]: { from: "a", to: "b" } },
+        references: {},
+        userId: "user-a",
+        channel: "system" as const,
+        writeSource: "pi_repair" as const,
+        oauthClient: null,
+        device: null,
+        runId: null,
+        createdAt: at(minute),
+        user: null,
+      };
+      return { ...base, source: auditEventSource(base) };
+    };
+    const operations: AuditLogListOperations = {
+      list: auditLog.list.withTransport(async () => ({
+        entries: [
+          makeEntry("cubby-1", 0, "name"),
+          makeEntry("cubby-2", 60, "brandName"),
+        ],
+      })),
+    };
+    render(
+      <AuditLogList
+        record
+        entityKind="product"
+        entityId="PRD-4K7M"
+        showEntityLink={false}
+        operations={operations}
+        session={authenticatedSession}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const summaryButton = await screen.findByRole("button", {
+      name: "Cubby made 2 changes",
+    });
+    expect(summaryButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Pi automatic repair")).toBeNull();
+
+    fireEvent.click(summaryButton);
+    expect(summaryButton).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByText("Pi automatic repair")).toHaveLength(2);
+
+    fireEvent.click(summaryButton);
+    expect(summaryButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Pi automatic repair")).toBeNull();
+  });
+
+  it("keeps CubbyFieldActions mutation state and status isolated per field", async () => {
+    const fillable = entityFieldModels.expense.fields.filter(
+      (field) => field.control?.suggest?.mode === "fill",
+    );
+    expect(fillable.length).toBeGreaterThanOrEqual(2);
+    const [firstField, secondField] = fillable;
+    const appliedFields: string[] = [];
+    const restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation !== "fieldAuthority.apply") {
+        throw new Error(`Unexpected operation: ${operation}`);
+      }
+      appliedFields.push(String((input as { field?: unknown }).field));
+      return { ok: true, data: { holder: "person" } };
+    });
+
+    try {
+      const { entries } = auditLogListOut.parse({
+        entries: [
+          {
+            entryKey: "multi-field-entry",
+            entityKind: "expense",
+            entityId: testShortcode("expense", "cubby-fields"),
+            canonicalEntityId: null,
+            entityName: "Synthetic expense",
+            displayImage: null,
+            action: "update",
+            changes: {
+              [firstField!.key]: { from: null, to: "value-one" },
+              [secondField!.key]: { from: null, to: "value-two" },
+            },
+            references: {},
+            userId: "user-a",
+            channel: "system",
+            source: { icon: "automation", label: "System" },
+            oauthClient: null,
+            device: null,
+            runId: null,
+            provenance: {
+              rule: "supported-field-fill",
+              scope: { kind: "fields", key: "expense" },
+              version: 1,
+              inputs: [],
+            },
+            createdAt: new Date(Date.UTC(2026, 9, 11, 12, 0)),
+            user: null,
+          },
+        ],
+      });
+
+      render(<CubbyFieldActions entry={entries[0]!} />, {
+        wrapper: harness.wrapper,
+      });
+
+      const firstRow = screen.getByText(firstField!.label).closest("div")!;
+      const secondRow = screen.getByText(secondField!.label).closest("div")!;
+
+      fireEvent.click(within(firstRow).getByRole("button", { name: "Keep" }));
+
+      expect(
+        await within(firstRow).findByText(`${firstField!.label}: Value kept.`),
+      ).toBeVisible();
+      expect(
+        within(firstRow).getByRole("button", { name: "Keep" }),
+      ).toBeDisabled();
+      expect(
+        within(firstRow).getByRole("button", { name: "Undo" }),
+      ).toBeDisabled();
+      expect(
+        within(secondRow).getByRole("button", { name: "Keep" }),
+      ).toBeEnabled();
+      expect(
+        within(secondRow).getByRole("button", { name: "Undo" }),
+      ).toBeEnabled();
+
+      fireEvent.click(within(secondRow).getByRole("button", { name: "Undo" }));
+      expect(
+        await within(secondRow).findByText(
+          `${secondField!.label}: Change undone.`,
+        ),
+      ).toBeVisible();
+      expect(appliedFields).toEqual([firstField!.key, secondField!.key]);
+    } finally {
+      restore();
+    }
   });
 });

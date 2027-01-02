@@ -146,7 +146,8 @@ export function MergeUndoRefusalNotice({
             </li>
           ))}
         </ul>
-      ) : unlinkedDetails.length > 0 ? (
+      ) : null}
+      {unlinkedDetails.length > 0 ? (
         <ul className="flex min-w-0 flex-col gap-0.5 pl-5 text-muted-foreground">
           {unlinkedDetails.map((detail) => (
             <li key={detail} className="leading-snug break-words">

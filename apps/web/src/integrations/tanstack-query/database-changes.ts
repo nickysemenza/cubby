@@ -151,11 +151,17 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         await resyncOperationQueries(client);
         lastRecovery = Date.now();
       } else {
+        const hasUnqueuedRankedWorkLedger =
+          workIds.size > 0 &&
+          client
+            .getQueryCache()
+            .findAll({ predicate: isRankedWorkLedger })
+            .some((query) => !queued.has(query));
         await Promise.all([
           rereadQueries(client, (query) => queued.has(query)),
-          [...queued].some(isRankedWorkLedger)
-            ? undefined
-            : reconcileLoadedWorkLedger(client, workIds),
+          hasUnqueuedRankedWorkLedger
+            ? reconcileLoadedWorkLedger(client, workIds)
+            : undefined,
         ]);
       }
     } finally {

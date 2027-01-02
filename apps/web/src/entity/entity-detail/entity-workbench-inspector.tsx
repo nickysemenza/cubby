@@ -47,7 +47,10 @@ const isDetailEntity = (entity: Entity): entity is DetailEntity =>
 function recordImages(record: unknown) {
   const envelope = fieldEnvelopeFor(record, "displayImages");
   return envelope
-    ? (displayImagesField.nullable().parse(fieldValueOf(envelope)) ?? [])
+    ? (displayImagesField
+        .nullable()
+        .catch(null)
+        .parse(fieldValueOf(envelope)) ?? [])
     : [];
 }
 

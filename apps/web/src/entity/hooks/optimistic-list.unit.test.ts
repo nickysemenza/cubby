@@ -30,10 +30,36 @@ describe("removeCachedListItems", () => {
       pages: [
         {
           items: [row("a")],
-          count: 4,
+          count: 3,
           meta: { totalCount: 3, cursor: "next" },
         },
-        { data: [], count: 4, meta: { totalCount: 3 } },
+        { data: [], count: 3, meta: { totalCount: 3 } },
+      ],
+      pageParams: [0, 1],
+    });
+  });
+
+  it("keeps count in sync with meta.totalCount on untouched pages of an infinite envelope", () => {
+    const cached = {
+      pages: [
+        {
+          items: [row("a"), row("b")],
+          count: 3,
+          meta: { totalCount: 3, cursor: "next" },
+        },
+        { data: [row("c")], count: 3, meta: { totalCount: 3 } },
+      ],
+      pageParams: [0, 1],
+    };
+
+    expect(removeCachedListItems(cached, new Set(["c"]))).toEqual({
+      pages: [
+        {
+          items: [row("a"), row("b")],
+          count: 2,
+          meta: { totalCount: 2, cursor: "next" },
+        },
+        { data: [], count: 2, meta: { totalCount: 2 } },
       ],
       pageParams: [0, 1],
     });

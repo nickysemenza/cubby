@@ -263,7 +263,7 @@ function DockedEditorFrame({
   title,
   descriptionNote,
   pending,
-  mediaPending,
+  saveBlocked,
   formId,
   submitLabel,
   pendingLabel,
@@ -277,7 +277,7 @@ function DockedEditorFrame({
   title: string;
   descriptionNote: string;
   pending: boolean;
-  mediaPending: boolean;
+  saveBlocked: boolean;
   formId: string;
   submitLabel: string;
   pendingLabel: string;
@@ -325,7 +325,7 @@ function DockedEditorFrame({
             type="submit"
             form={formId}
             size="sm"
-            disabled={pending || mediaPending}
+            disabled={pending || saveBlocked}
           >
             {pending ? <Spinner size="sm" aria-hidden="true" /> : null}
             {pending ? pendingLabel : submitLabel}
@@ -678,6 +678,11 @@ function AnchoredEditorPopover({
   formHostRef,
   changes,
   form,
+  formId,
+  pending,
+  saveBlocked,
+  submitLabel,
+  pendingLabel,
   reviewRequired,
   onOpenChange,
   discardDialog,
@@ -688,6 +693,11 @@ function AnchoredEditorPopover({
   formHostRef: RefObject<HTMLDivElement | null>;
   changes: ReactNode;
   form: ReactNode;
+  formId: string;
+  pending: boolean;
+  saveBlocked: boolean;
+  submitLabel: string;
+  pendingLabel: string;
   reviewRequired: boolean;
   onOpenChange: (next: boolean) => void;
   discardDialog: ReactNode;
@@ -705,17 +715,26 @@ function AnchoredEditorPopover({
           <div ref={formHostRef} className="space-y-2">
             {changes}
             {form}
-            {reviewRequired && (
-              <div className="flex justify-end">
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onClick={() => onOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              {!reviewRequired ? (
                 <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => onOpenChange(false)}
+                  type="submit"
+                  form={formId}
+                  disabled={pending || saveBlocked}
                 >
-                  Cancel
+                  {pending ? <Spinner size="sm" aria-hidden="true" /> : null}
+                  {pending ? pendingLabel : submitLabel}
                 </Button>
-              </div>
-            )}
+              ) : null}
+            </div>
           </div>
         </PopoverContent>
       </Popover>
@@ -929,11 +948,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       {ledger ? null : media}
     </EntityEditFieldScopeProvider>
   );
+  const submitLabel = presentation.submitLabel ?? "Create";
+  const pendingLabel = request.operation === "create" ? "Creating…" : "Saving…";
   const form = (
     <FormWrapper
       form={session.form}
       id={formId}
-      hideActions={!anchored || reviewRequired}
+      hideActions
       onSubmittingChange={setIsSubmitting}
       onSubmit={() =>
         runEntityEditSubmit({
@@ -952,11 +973,11 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           close,
         })
       }
-      isPending={pending || (anchored && mediaPending)}
+      isPending={pending}
       error={error}
       errorCause={errorCause}
       onCancel={() => requestOpenChange(false)}
-      submitButtonText={presentation.submitLabel ?? "Create"}
+      submitButtonText={submitLabel}
       footerMode={anchored || docked ? "inline" : "dialog"}
       fieldLayout={ledger ? undefined : "ledger"}
     >
@@ -996,13 +1017,16 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         formHostRef={formHostRef}
         changes={changes}
         form={form}
+        formId={formId}
+        pending={pending}
+        saveBlocked={effectiveSaveBlocked}
+        submitLabel={submitLabel}
+        pendingLabel={pendingLabel}
         reviewRequired={reviewRequired}
         onOpenChange={requestOpenChange}
         discardDialog={discardDialog}
       />
     );
-  const submitLabel = presentation.submitLabel ?? "Create";
-  const pendingLabel = request.operation === "create" ? "Creating…" : "Saving…";
   // Docked inside the responsive record inspector: keeps list context visible
   // alongside the form while retaining explicit save, change review and draft recovery.
   if (docked)
@@ -1012,7 +1036,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         title={title}
         descriptionNote={descriptionNote}
         pending={pending}
-        mediaPending={effectiveSaveBlocked}
+        saveBlocked={effectiveSaveBlocked}
         formId={formId}
         submitLabel={submitLabel}
         pendingLabel={pendingLabel}

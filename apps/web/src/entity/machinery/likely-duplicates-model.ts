@@ -205,13 +205,22 @@ function nestSectionGroups(
 
   const parentById = new Map<string, string>();
   const childrenByParent = new Map<string, DuplicateRow[]>();
+  const createsCycle = (childId: string, parentId: string): boolean => {
+    let cursor: string | undefined = parentId;
+    while (cursor !== undefined) {
+      if (cursor === childId) return true;
+      cursor = parentById.get(cursor);
+    }
+    return false;
+  };
   for (const row of allRows) {
     const { cause } = row;
     if (!cause) continue;
     const parent =
       (cause.questionId ? byId.get(cause.questionId) : undefined) ??
       byPair.get(`${cause.entity}::${cause.pairKey}`);
-    if (!parent || parent.id === row.id) continue;
+    if (!parent || parent.id === row.id || createsCycle(row.id, parent.id))
+      continue;
     parentById.set(row.id, parent.id);
     const siblings = childrenByParent.get(parent.id) ?? [];
     siblings.push(row);

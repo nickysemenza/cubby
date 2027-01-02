@@ -112,6 +112,8 @@ function publishProjection<T>(client: QueryClient, query: Query, next: T) {
   query.setState({ error, status, isInvalidated });
 }
 
+const MAX_CANCELLED_SETTLE_RETRIES = 3;
+
 /** Expanded/inherited editors load one authoritative record, including enrichment. */
 export async function settleReceiptProjection(
   client: QueryClient,
@@ -128,8 +130,9 @@ export async function settleReceiptProjection(
     return;
   const options = entityDetailFor(receipt.entity).queryOptions(receipt.item.id);
   // Another accepted write can cancel tagged reads. Follow its replacement
-  // instead of interpreting cancellation as authoritative completion.
-  for (;;) {
+  // instead of interpreting cancellation as authoritative completion, but stop
+  // when the query is evicted (e.g. sign-out) or retries are exhausted.
+  for (let attempt = 0; attempt <= MAX_CANCELLED_SETTLE_RETRIES; attempt += 1) {
     try {
       const detail = await client.fetchQuery({ ...options, staleTime: 0 });
       if (!detail) return;
@@ -153,7 +156,14 @@ export async function settleReceiptProjection(
       }
       return;
     } catch (error) {
-      if (isCancelledError(error)) continue;
+      if (isCancelledError(error)) {
+        const cached = client
+          .getQueryCache()
+          .find({ queryKey: options.queryKey });
+        if (attempt >= MAX_CANCELLED_SETTLE_RETRIES || cached === undefined)
+          return;
+        continue;
+      }
       showErrorToast(error, "Saved, but current values could not be loaded");
       return;
     }

@@ -211,6 +211,7 @@ export function useEntityEditSession<E extends EditableEntity>(
   const attemptGeneration = useRef(0);
   const invalidateAttempt = useCallback(() => {
     attemptGeneration.current++;
+    setIsBuilding(false);
   }, []);
   useLayoutEffect(() => {
     setSubmitIssues(NO_ISSUES);
@@ -287,8 +288,8 @@ export function useEntityEditSession<E extends EditableEntity>(
       const issues = issuesFromThrown(error);
       result = { ok: false, issues };
     }
-    setIsBuilding(false);
     if (generation === attemptGeneration.current) {
+      setIsBuilding(false);
       if (!result.ok) {
         setSubmitIssues(result.issues);
         setSubmitError(thrown);

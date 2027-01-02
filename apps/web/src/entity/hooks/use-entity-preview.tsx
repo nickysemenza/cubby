@@ -461,6 +461,7 @@ export function useEntityPreview(
         void browserOperations.navigateToDetail(
           resolved.entityKind,
           resolved.id,
+          resolved.name,
         );
         return;
       }

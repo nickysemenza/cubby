@@ -6,6 +6,7 @@ import type {
 import { round2 } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
+import { entityLabel, entityPluralLabel } from "~/entity/entity-identity";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 
@@ -536,11 +537,21 @@ function collectPreviewStrings(value: unknown, out: string[], depth = 0): void {
   }
 }
 
+function entityKindCountLabel(count: number, entityKind: Entity): string {
+  const label =
+    count === 1
+      ? entityLabel(entityKind).toLowerCase()
+      : entityPluralLabel(entityKind).toLowerCase();
+  return `${count} ${label}`;
+}
+
 function buildNodeSearchHaystack(node: GraphNodeViewModel): string {
   const parts: string[] = [
     node.record.label,
     node.record.entityId,
     node.record.entityKind,
+    entityLabel(node.record.entityKind),
+    entityPluralLabel(node.record.entityKind),
     countLabel(2, node.record.entityKind),
   ];
 
@@ -578,6 +589,9 @@ function matchesEntityKindFilter(
 ): boolean {
   const normalizedKind = entityKind.toLowerCase();
   if (normalizedKind.includes(filterValue)) return true;
+  if (entityLabel(entityKind).toLowerCase().includes(filterValue)) return true;
+  if (entityPluralLabel(entityKind).toLowerCase().includes(filterValue))
+    return true;
   const pluralKind = countLabel(2, entityKind)
     .replace(/^\d+\s+/, "")
     .toLowerCase();
@@ -747,12 +761,19 @@ export function summarizeSubgraphAnswer(
         : "";
     const sortedMatches = matches
       .map((node) => ({ node, spend: extractNodeSpend(node.record) }))
-      .sort(
-        (a, b) =>
-          (b.spend ?? 0) - (a.spend ?? 0) ||
+      .sort((a, b) => {
+        if (a.spend !== undefined && b.spend !== undefined) {
+          if (b.spend !== a.spend) return b.spend - a.spend;
+        } else if (a.spend !== undefined) {
+          return -1;
+        } else if (b.spend !== undefined) {
+          return 1;
+        }
+        return (
           b.node.totalConnections - a.node.totalConnections ||
-          a.node.record.label.localeCompare(b.node.record.label),
-      );
+          a.node.record.label.localeCompare(b.node.record.label)
+        );
+      });
 
     const bullets = sortedMatches.slice(0, 5).map(({ node, spend }) => {
       const detail =
@@ -932,7 +953,7 @@ export function summarizeSubgraphAnswer(
   if (isSummaryIntent || parsedQuery.terms.length === 0) {
     const bullets = rollup.byEntityKind
       .slice(0, 5)
-      .map((entry) => countLabel(entry.count, entry.entityKind));
+      .map((entry) => entityKindCountLabel(entry.count, entry.entityKind));
     if (rollup.spendNodeCount > 0) {
       bullets.push(
         `${formatCurrency(rollup.spendTotal)} total spend across ${countLabel(rollup.spendNodeCount, "record")}`,
@@ -970,7 +991,7 @@ export function summarizeSubgraphAnswer(
     headline: `No records matched "${trimmed}"`,
     bullets: rollup.byEntityKind
       .slice(0, 4)
-      .map((entry) => countLabel(entry.count, entry.entityKind)),
+      .map((entry) => entityKindCountLabel(entry.count, entry.entityKind)),
     matchingNodeKeys: [],
   };
 }
