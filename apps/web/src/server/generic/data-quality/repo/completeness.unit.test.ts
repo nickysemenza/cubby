@@ -1,9 +1,16 @@
 import {
   completenessScore,
+  isProblemOnlyEntity,
+  qualityBlankReason,
   qualityCompleteness,
   qualityScoreBand,
+  qualityScoringOptionsFor,
   qualityStatusOf,
+  runBlankReasonOf,
+  runBlankSummaryOf,
+  scoredEntities,
   type QualityTerm,
+  type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
@@ -52,6 +59,7 @@ describe("record completeness", () => {
       ]),
     ).toEqual({
       score: 75,
+      blankReason: null,
       passed: 6,
       missing: 2,
       exempt: 1,
@@ -86,6 +94,7 @@ describe("record completeness", () => {
     // 3:2:1 weighting without halving: essential(3) pass + core(2) pass + polish(1) gap = round(500/6) = 83.
     expect(qualityCompleteness([essentialPass, corePass, gap])).toEqual({
       score: 83,
+      blankReason: null,
       passed: 2,
       missing: 1,
       exempt: 0,
@@ -96,6 +105,7 @@ describe("record completeness", () => {
     // Open essential (3) halves raw percentage once: core(2) pass + essential(3) gap = round(50 * 2 / 5) = 20.
     expect(qualityCompleteness([corePass, essentialGap])).toEqual({
       score: 20,
+      blankReason: null,
       passed: 1,
       missing: 1,
       exempt: 0,
@@ -380,6 +390,369 @@ describe("record completeness", () => {
         ["product_orphaned"],
         [],
       ),
-    ).toMatchObject({ status: "defect", score: 99, missing: 0 });
+    ).toMatchObject({
+      status: "defect",
+      score: 99,
+      missing: 0,
+      blankReason: null,
+    });
+  });
+
+  it("identifies all problem-only system types and scores them 100 when clean, blank otherwise", () => {
+    const expectedProblemOnly: ScoredEntity[] = [
+      "artist",
+      "device",
+      "deviceInstall",
+      "imageJob",
+      "ledgerParty",
+      "run",
+      "sourceTransactionRecord",
+      "spendingCategory",
+      "transactionImport",
+    ];
+    expect(
+      scoredEntities.filter((entity) => isProblemOnlyEntity(entity)).sort(),
+    ).toEqual(expectedProblemOnly);
+
+    // Clean device: every applicable problem check passes -> 100, complete.
+    const cleanDevice = evaluateRow("device", {
+      shortcode: testShortcode("device", "clean"),
+      checks: { device_owner_missing: "pass" },
+      exceptions: [],
+    });
+    expect(cleanDevice).toMatchObject({
+      status: "complete",
+      score: 100,
+      blankReason: null,
+      passed: 1,
+      missing: 0,
+    });
+    expect(qualityScoreBand(cleanDevice.status, cleanDevice.score)).toBe(
+      "complete",
+    );
+
+    // Open problem on spendingCategory -> blank (failed), defect.
+    const brokenCategory = evaluateRow("spendingCategory", {
+      shortcode: testShortcode("spendingCategory", "broken"),
+      checks: {
+        spending_category_itemization_expectation: "gap",
+        spending_category_product_expectation: "pass",
+      },
+      exceptions: [],
+    });
+    expect(brokenCategory).toMatchObject({
+      status: "defect",
+      score: null,
+      blankReason: "failed",
+      passed: 1,
+      missing: 1,
+    });
+    expect(qualityScoreBand(brokenCategory.status, brokenCategory.score)).toBe(
+      "defect",
+    );
+
+    // Non-member ledgerParty: no check applies -> blank (nothing_to_check), not_assessed.
+    const nonMemberParty = evaluateRow("ledgerParty", {
+      shortcode: testShortcode("ledgerParty", "other"),
+      checks: { ledger_party_financial_account: "not_applicable" },
+      exceptions: [],
+    });
+    expect(nonMemberParty).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "nothing_to_check",
+      passed: 0,
+      missing: 0,
+    });
+
+    // Waived member ledgerParty: active exemption -> blank (all_exempt), complete_with_exceptions.
+    const waivedParty = evaluateRow("ledgerParty", {
+      shortcode: testShortcode("ledgerParty", "waived"),
+      checks: { ledger_party_financial_account: "waived" },
+      exceptions: [
+        {
+          check: "ledger_party_financial_account",
+          reason: "not_applicable",
+          note: "Cash only",
+        },
+      ],
+    });
+    expect(waivedParty).toMatchObject({
+      status: "complete_with_exceptions",
+      score: null,
+      blankReason: "all_exempt",
+      exempt: 1,
+    });
+
+    // Breakdown agrees on clean problem-only entity.
+    expect(
+      buildQualityBreakdown(
+        [
+          "spending_category_itemization_expectation",
+          "spending_category_product_expectation",
+        ],
+        [],
+        [],
+      ),
+    ).toMatchObject({
+      status: "complete",
+      score: 100,
+      blankReason: null,
+      passed: 2,
+      missing: 0,
+      summary: "Nothing is missing from the checks defined for this record.",
+    });
+  });
+
+  it("scores Runs 100 only when run_target_outcomes passes, and leaves unchecked/failed/waiting Runs blank", () => {
+    const verifiedRun = evaluateRow("run", {
+      shortcode: testShortcode("run", "verified"),
+      checks: {
+        run_attribution: "pass",
+        run_timeline: "pass",
+        run_target_outcomes: "pass",
+      },
+      exceptions: [],
+    });
+    expect(verifiedRun).toMatchObject({
+      status: "complete",
+      score: 100,
+      blankReason: null,
+      passed: 3,
+      missing: 0,
+    });
+    expect(qualityScoreBand(verifiedRun.status, verifiedRun.score)).toBe(
+      "complete",
+    );
+
+    // Unchecked, running, waiting, failed, cancelled, stuck, or old Run:
+    // run_attribution and run_timeline pass, run_target_outcomes is not_applicable -> blank!
+    const uncheckedRun = evaluateRow("run", {
+      shortcode: testShortcode("run", "unchecked"),
+      checks: {
+        run_attribution: "pass",
+        run_timeline: "pass",
+        run_target_outcomes: "not_applicable",
+      },
+      exceptions: [],
+    });
+    expect(uncheckedRun).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "not_checked",
+    });
+    expect(
+      qualityScoreBand(uncheckedRun.status, uncheckedRun.score),
+    ).toBeNull();
+
+    // Failed target verification -> defect + blank (failed).
+    const brokenRun = evaluateRow("run", {
+      shortcode: testShortcode("run", "broken"),
+      checks: {
+        run_attribution: "pass",
+        run_timeline: "pass",
+        run_target_outcomes: "gap",
+      },
+      exceptions: [],
+    });
+    expect(brokenRun).toMatchObject({
+      status: "defect",
+      score: null,
+      blankReason: "failed",
+    });
+    expect(qualityScoreBand(brokenRun.status, brokenRun.score)).toBe("defect");
+
+    // Breakdown on unchecked Run reports not_checked and never 100.
+    expect(
+      buildQualityBreakdown(
+        ["run_attribution", "run_timeline"],
+        [],
+        [],
+        [],
+        "run",
+      ),
+    ).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "not_checked",
+      summary: "Result was not checked yet.",
+    });
+  });
+
+  it("keeps unfinished ImageJobs blank (waiting) and scores finished clean ImageJobs 100", () => {
+    const waitingJob = evaluateRow("imageJob", {
+      shortcode: testShortcode("imageJob", "waiting"),
+      checks: {
+        image_job_failed: "not_applicable",
+        image_job_unexplained_skip: "not_applicable",
+      },
+      exceptions: [],
+    });
+    expect(waitingJob).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "waiting",
+    });
+    expect(buildQualityBreakdown([], [], [], [], "imageJob")).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "waiting",
+      summary: "Waiting to finish before scoring.",
+    });
+
+    const readyJob = evaluateRow("imageJob", {
+      shortcode: testShortcode("imageJob", "ready"),
+      checks: {
+        image_job_failed: "pass",
+        image_job_unexplained_skip: "not_applicable",
+      },
+      exceptions: [],
+    });
+    expect(readyJob).toMatchObject({
+      status: "complete",
+      score: 100,
+      blankReason: null,
+      passed: 1,
+      missing: 0,
+    });
+
+    const failedJob = evaluateRow("imageJob", {
+      shortcode: testShortcode("imageJob", "failed"),
+      checks: {
+        image_job_failed: "gap",
+        image_job_unexplained_skip: "not_applicable",
+      },
+      exceptions: [],
+    });
+    expect(failedJob).toMatchObject({
+      status: "defect",
+      score: null,
+      blankReason: "failed",
+    });
+  });
+
+  it("preserves score === 100 <=> status === complete across problem-only and run options", () => {
+    const runOpts = qualityScoringOptionsFor("run");
+    const sysOpts = qualityScoringOptionsFor("device");
+    const jobOpts = qualityScoringOptionsFor("imageJob");
+    const cases: Array<
+      [readonly QualityTerm[], ReturnType<typeof qualityScoringOptionsFor>]
+    > = [
+      [[], sysOpts],
+      [[defectPass], sysOpts],
+      [[defectGap], sysOpts],
+      [[defectExempt], sysOpts],
+      [[defectPass, defectExempt], sysOpts],
+      [[], jobOpts],
+      [[defectPass], jobOpts],
+      [[{ ...defectPass, check: "run_attribution" }], runOpts],
+      [
+        [
+          { ...defectPass, check: "run_attribution" },
+          { ...defectPass, check: "run_timeline" },
+          { ...defectPass, check: "run_target_outcomes" },
+        ],
+        runOpts,
+      ],
+      [
+        [
+          { ...defectPass, check: "run_attribution" },
+          { ...defectGap, check: "run_target_outcomes" },
+        ],
+        runOpts,
+      ],
+    ];
+    for (const [terms, opts] of cases) {
+      const status = qualityStatusOf(terms, opts);
+      const { score, blankReason } = qualityCompleteness(terms, opts);
+      expect(score === 100).toBe(status === "complete");
+      expect(blankReason).toBe(qualityBlankReason(terms, score, opts));
+      expect(score === null).toBe(blankReason !== null);
+    }
+  });
+
+  it("derives semantic blankReason and blankSummary for failed, stalled, waiting, and unchecked Runs", () => {
+    expect(runBlankReasonOf({ status: "failed" })).toBe("failed");
+    expect(runBlankReasonOf({ status: "dispatch_failed" })).toBe("failed");
+    expect(runBlankReasonOf({ status: "running", stalled: true })).toBe(
+      "failed",
+    );
+    for (const status of [
+      "queued",
+      "running",
+      "waiting",
+      "paused",
+      "paused_auth",
+      "paused_offline",
+      "needs_review",
+    ]) {
+      expect(runBlankReasonOf({ status, stalled: false })).toBe("waiting");
+    }
+    expect(runBlankReasonOf({ status: "cancelled" })).toBe("not_checked");
+    expect(runBlankReasonOf({ status: "completed" })).toBe("not_checked");
+
+    expect(
+      runBlankSummaryOf(
+        { status: "failed", savedCount: 4, totalCount: 5 },
+        "failed",
+      ),
+    ).toBe("Failed · 4 of 5 saved");
+    expect(
+      runBlankSummaryOf(
+        { status: "running", stalled: true, savedCount: 2, totalCount: 5 },
+        "failed",
+      ),
+    ).toBe("Stalled · 2 of 5 saved");
+    expect(
+      runBlankSummaryOf(
+        { status: "needs_review", savedCount: 4, totalCount: 5 },
+        "waiting",
+      ),
+    ).toBe("Needs review · 4 of 5 saved");
+    expect(runBlankSummaryOf({ status: "cancelled" }, "not_checked")).toBe(
+      "Cancelled",
+    );
+
+    const failedRun = evaluateRow(
+      "run",
+      {
+        shortcode: testShortcode("run", "failed-state"),
+        checks: {
+          run_attribution: "pass",
+          run_timeline: "pass",
+          run_target_outcomes: "not_applicable",
+        },
+        exceptions: [],
+      },
+      {
+        scoring: { unscoredBlankReason: "failed" },
+        blankSummary: "Failed · 4 of 5 saved",
+      },
+    );
+    expect(failedRun).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "failed",
+      blankSummary: "Failed · 4 of 5 saved",
+    });
+
+    const failedBreakdown = buildQualityBreakdown(
+      ["run_attribution", "run_timeline"],
+      [],
+      [],
+      [],
+      "run",
+      {
+        scoring: { unscoredBlankReason: "failed" },
+        blankSummary: "Failed · 4 of 5 saved",
+      },
+    );
+    expect(failedBreakdown).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "failed",
+      blankSummary: "Failed · 4 of 5 saved",
+      summary: "Failed · 4 of 5 saved",
+    });
   });
 });

@@ -1,3 +1,5 @@
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+
 import {
   browseWorkRecords,
   readWorkRecordCounts,
@@ -9,8 +11,8 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 async function requireMemberSession(context: {
   actorContext: Parameters<typeof isDirectMember>[0];
-  currentParty: () => Promise<{ id: string } | null>;
-}) {
+  currentParty: () => Promise<{ id: LedgerPartyId } | null>;
+}): Promise<LedgerPartyId> {
   if (!isDirectMember(context.actorContext))
     throw createAppError(
       "HOUSEHOLD_MEMBER_REQUIRED",
@@ -22,18 +24,19 @@ async function requireMemberSession(context: {
       "HOUSEHOLD_MEMBER_REQUIRED",
       "Sign in as a household member to browse Work records.",
     );
+  return member.id;
 }
 
 export const workRecordsHandlers = implementOperationDomain(
   workRecordsContract,
   {
     counts: async (context) => {
-      await requireMemberSession(context);
-      return readWorkRecordCounts(context);
+      const memberPartyId = await requireMemberSession(context);
+      return readWorkRecordCounts(context, new Date(), memberPartyId);
     },
     browse: async (context, input) => {
-      await requireMemberSession(context);
-      return browseWorkRecords(context, input);
+      const memberPartyId = await requireMemberSession(context);
+      return browseWorkRecords(context, input, new Date(), memberPartyId);
     },
   },
 );

@@ -5,7 +5,9 @@ import {
   dataChecksByEntity,
   dataCheckTier,
   dataCheckWeight,
+  qualityEntities,
   scoredEntities,
+  type QualityEntity,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityRoster, searchableEntities } from "@cubby/schemas/entity-roster";
@@ -69,7 +71,21 @@ export const WORK_ALL_RECORDS_PAGE_SIZE = 50;
 
 const LIST_ENTITY_SET: ReadonlySet<string> = new Set(listEntities);
 const SCORED_ENTITY_SET: ReadonlySet<string> = new Set(scoredEntities);
+const QUALITY_ENTITY_SET: ReadonlySet<string> = new Set(qualityEntities);
 const SEARCHABLE_SET: ReadonlySet<string> = new Set(searchableEntities);
+const MEMBER_PRIVATE_SET: ReadonlySet<string> = new Set([
+  "vendorAccount",
+  "email",
+  "shopOrder",
+  "run",
+]);
+
+export const isMemberPrivateWorkEntity = (entity: WorkAllRecordsEntity) =>
+  MEMBER_PRIVATE_SET.has(entity);
+
+const isQualityEntity = (
+  entity: WorkAllRecordsEntity,
+): entity is QualityEntity => QUALITY_ENTITY_SET.has(entity);
 
 const NATIVE_TEXT_FILTER_KEY: Partial<Record<ListEntity, string>> = {
   ledgerParty: "search",
@@ -216,7 +232,7 @@ type TypeChecklistRow = {
 export function typeChecklistRows(
   entity: WorkAllRecordsEntity,
 ): TypeChecklistRow[] {
-  if (!isScoredEntity(entity)) return [];
+  if (!isQualityEntity(entity)) return [];
   const checks = dataChecksByEntity[entity].options;
   return checks
     .map((check): TypeChecklistRow => {

@@ -9,21 +9,37 @@ export const workLedgerInput = z.strictObject({
   query: z.string().trim().max(200).optional(),
 });
 
+const workLedgerPlaceGroup = z.object({
+  location: z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+  }),
+  itemCount: z.int().positive(),
+  items: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+    }),
+  ),
+});
+export type WorkLedgerPlaceGroup = z.infer<typeof workLedgerPlaceGroup>;
+
 export const workLedgerRow = workQueueOutSchema.shape.items.element.safeExtend({
   check: workOutcome.shape.check,
   priority: workPriority.nullable(),
   rankReason: z.string().min(1),
   resource: z.string().min(1),
   waitingDays: z.int().optional(),
-  rank: z.object({ tier: z.int().min(0).max(2), score: z.number() }).optional(),
+  rank: z.object({ tier: z.int().min(0).max(3), score: z.number() }).optional(),
   scoreAfter: z.int().min(0).max(100).nullable(),
+  placeGroup: workLedgerPlaceGroup.optional(),
 });
 
 export const workLedgerOutput = z.object({
   items: z.array(workLedgerRow),
   nextCursor: z.string().nullable(),
   boundary: z
-    .object({ tier: z.int().min(0).max(2), score: z.number(), key: z.string() })
+    .object({ tier: z.int().min(0).max(3), score: z.number(), key: z.string() })
     .optional(),
   observedAt: z.iso.datetime(),
   partial: z.array(z.string()),

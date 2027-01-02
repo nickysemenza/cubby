@@ -1,7 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldResolutionSchema } from "@cubby/schemas/field-resolution";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
+import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import type { VendorSpendingProfile } from "@cubby/schemas/spending-classification";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql, eq } from "drizzle-orm";
@@ -15,12 +16,20 @@ import { expenseSpendingCategoryResolutionSql } from "~/domains/expense/server/r
 import { updateBankTransactionsWhere } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { unwrapDb, getDb } from "~/server/db/helpers/core";
-import { expense } from "~/server/db/schema";
+import {
+  expense,
+  purchase,
+  qualitySnapshot,
+  run,
+  runOperation,
+} from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import {
   evidenceBlock,
@@ -757,5 +766,234 @@ describe("derived field explanations against canonical records", () => {
     expect(
       explained.qualityBreakdown?.checks.map((c) => c.check),
     ).not.toContain("retired_legacy_check");
+  });
+
+  it("never returns a stale 100 from dataQuality explanation for outdated rulesVersion snapshots or mutated Run targets", async () => {
+    const db = unwrapDb(ctx.db);
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Explain Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+
+    // 1. Queued ImageJob with an older rulesVersion snapshot containing old passes.
+    const hash = "4".repeat(64);
+    const img = await insertWithShortcode(ctx.db, "image", {
+      key: "syn/explain-old-job.jpg",
+      filename: "syn-explain-old-job.jpg",
+      status: "UPLOADED",
+      sha256: hash,
+      contentType: "image/jpeg",
+      size: 512,
+    });
+    const pendingJob = await insertWithShortcode(ctx.db, "imageJob", {
+      imageId: img.id,
+      kind: "describe_image",
+      lane: "cloud",
+      state: "pending",
+      sourceContentHash: hash,
+      processorRevision: 1,
+    });
+    await db
+      .insert(qualitySnapshot)
+      .values({
+        entityId: pendingJob.id,
+        kind: "imageJob",
+        rulesVersion: storedEntryFor("imageJob").rulesVersion - 1,
+        checks: {
+          image_job_failed: "pass",
+          image_job_unexplained_skip: "pass",
+        },
+        computedAt: new Date("2026-12-01T00:00:00Z"),
+      })
+      .onConflictDoNothing();
+
+    const explainedJob = await explainField(context(), {
+      entityKind: "imageJob",
+      entityId: pendingJob.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+    });
+    expect(explainedJob.qualityBreakdown).toMatchObject({
+      score: null,
+      status: "not_assessed",
+      blankReason: "waiting",
+    });
+    expect(fieldValueOf(explainedJob.envelope)).toMatchObject({
+      score: null,
+      status: "not_assessed",
+    });
+
+    // 2. Old Run with an older rulesVersion snapshot containing old passes.
+    const oldRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+      status: "completed",
+      ledgerPartyId: member.id,
+      clientKey: `syn-explain-old-run:${crypto.randomUUID()}`,
+    });
+    const oldRunRow = (
+      await db
+        .select({ shortcode: run.shortcode })
+        .from(run)
+        .where(eq(run.id, oldRunId))
+    )[0]!;
+    await db
+      .insert(qualitySnapshot)
+      .values({
+        entityId: oldRunId,
+        kind: "run",
+        rulesVersion: storedEntryFor("run").rulesVersion - 1,
+        checks: {
+          run_attribution: "pass",
+          run_timeline: "pass",
+          run_target_outcomes: "pass",
+        },
+        computedAt: new Date("2026-12-01T00:00:00Z"),
+      })
+      .onConflictDoNothing();
+
+    const explainedOldRun = await explainField(context(), {
+      entityKind: "run",
+      entityId: oldRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+    });
+    expect(explainedOldRun.qualityBreakdown).toMatchObject({
+      score: null,
+      status: "not_assessed",
+      blankReason: "not_checked",
+    });
+    expect(fieldValueOf(explainedOldRun.envelope)).toMatchObject({
+      score: null,
+      status: "not_assessed",
+    });
+
+    // 3. Verified Run at current rulesVersion whose target Purchase mutates before
+    // the cached QualitySnapshot refreshes: explanation must evaluate live and never return 100.
+    const started = new Date("2026-12-10T11:55:00Z");
+    const ended = new Date("2026-12-10T12:00:00Z");
+    const vendorRecord = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Explain Run Vendor",
+    });
+    const purchaseRecord = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorRecord.output.id,
+      date: "2026-12-01",
+      orderId: "SYN-EXPLAIN-ORIG",
+      statedTotal: 25,
+    });
+    const purchaseId = parseEntityId("purchase", purchaseRecord.entityId);
+    const verifiedRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "purchase_validation",
+      trigger: "manual",
+      status: "completed",
+      ledgerPartyId: member.id,
+      clientKey: `syn-explain-verified-run:${crypto.randomUUID()}`,
+    });
+    await db
+      .update(run)
+      .set({ startedAt: started, endedAt: ended, status: "completed" })
+      .where(eq(run.id, verifiedRunId));
+    await db.insert(runOperation).values({
+      runId: verifiedRunId,
+      operationId: `validate:${purchaseId}`,
+      kind: "target_outcome",
+      state: "completed",
+      inputFingerprint: "3".repeat(64),
+      startedAt: started,
+      completedAt: ended,
+      result: runTargetOutcomeReceipt.parse({
+        target: {
+          entityKind: "purchase",
+          entityId: purchaseId,
+          workKey: "validate-explain",
+          state: "completed",
+          outcome: "updated",
+          warning: null,
+          diff: { orderId: { to: "SYN-EXPLAIN-ORIG" } },
+          completedAt: ended.toISOString(),
+          targetFingerprint: "3".repeat(64),
+        },
+      }),
+    });
+    await publishQualityFixtures(ctx.db, "run");
+    const verifiedRunRow = (
+      await db
+        .select({ shortcode: run.shortcode })
+        .from(run)
+        .where(eq(run.id, verifiedRunId))
+    )[0]!;
+
+    // While the cached 100 snapshot still agrees with live verification, passing
+    // its cached displayedResult must stay current (not get stuck on refresh).
+    const explainedFreshRun = await explainField(context(), {
+      entityKind: "run",
+      entityId: verifiedRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+    });
+    expect(explainedFreshRun.envelope.result.kind).toBe("cached");
+    expect(explainedFreshRun.qualityBreakdown).toMatchObject({
+      score: 100,
+      status: "complete",
+    });
+    const freshCachedResult =
+      explainedFreshRun.envelope.result.kind === "cached"
+        ? {
+            kind: "cached" as const,
+            computedAt: explainedFreshRun.envelope.result.computedAt,
+            decision: explainedFreshRun.envelope.result.decision,
+          }
+        : undefined;
+    const explainedFreshWithDisplay = await explainField(context(), {
+      entityKind: "run",
+      entityId: verifiedRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+      displayedResult: freshCachedResult,
+    });
+    expect(explainedFreshWithDisplay.publication?.kind).toBe("current");
+    expect(explainedFreshWithDisplay.qualityBreakdown).toMatchObject({
+      score: 100,
+      status: "complete",
+    });
+
+    // Mutate the target Purchase WITHOUT republishing QualitySnapshot.
+    await db
+      .update(purchase)
+      .set({ orderId: "SYN-EXPLAIN-DRIFTED" })
+      .where(eq(purchase.id, purchaseId));
+
+    const explainedMutatedRun = await explainField(context(), {
+      entityKind: "run",
+      entityId: verifiedRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+    });
+    expect(explainedMutatedRun.qualityBreakdown).toMatchObject({
+      score: null,
+      status: "defect",
+      blankReason: "failed",
+    });
+    expect(fieldValueOf(explainedMutatedRun.envelope)).toMatchObject({
+      score: null,
+      status: "defect",
+    });
+
+    // Even when the caller passes displayedResult carrying the stale cached 100,
+    // explainField must replace the envelope with live Run quality and report superseded.
+    const explainedWithStaleDisplay = await explainField(context(), {
+      entityKind: "run",
+      entityId: verifiedRunRow.shortcode,
+      field: "dataQuality",
+      surface: "detail",
+      displayedResult: freshCachedResult,
+    });
+    expect(explainedWithStaleDisplay.publication?.kind).toBe("superseded");
+    expect(fieldValueOf(explainedWithStaleDisplay.envelope)).toMatchObject({
+      score: null,
+      status: "defect",
+    });
+    expect(explainedWithStaleDisplay.qualityBreakdown).toBeUndefined();
   });
 });

@@ -955,9 +955,12 @@ export async function loadWorkQualityPublicationHooks() {
 }
 
 export async function loadRunQualityCheckHooks() {
-  const { acceptedOrderLinesForObservationsSql } =
-    await import("~/domains/purchase-money/server/repo/accepted-order-read");
-  return { acceptedOrderLinesForObservationsSql };
+  const [{ acceptedOrderLinesForObservationsSql }, { runStalledSql }] =
+    await Promise.all([
+      import("~/domains/purchase-money/server/repo/accepted-order-read"),
+      import("~/domains/run/server/repo/run-rollup"),
+    ]);
+  return { acceptedOrderLinesForObservationsSql, runStalledSql };
 }
 
 export async function loadPiWriteScopeAuthHooks() {

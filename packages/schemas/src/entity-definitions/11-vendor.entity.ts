@@ -2079,6 +2079,7 @@ export default defineEntity(
       mergeFlow: "specialized",
       mergeUndo: true,
       dataQuality: {
+        displayImage: false,
         inputs: [
           {
             table: "Purchase",

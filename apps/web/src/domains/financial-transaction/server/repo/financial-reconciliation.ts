@@ -628,6 +628,9 @@ export function calculateFinancialReconciliation(
                 : "match",
     expectedRemainder,
     transactionCount,
+    ...(input.bankTransactionCount !== undefined && {
+      bankTransactionCount: input.bankTransactionCount,
+    }),
     postedTransactionCount,
     outstandingTransactionCount,
     postedTotal,

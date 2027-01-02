@@ -3,6 +3,7 @@ import {
   dataCheckAssessed,
   dataCheckKind,
   dataChecksByEntity,
+  qualityScoringOptionsFor,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
@@ -37,6 +38,7 @@ function entityQualitySpec(kind: (typeof scoredEntities)[number]) {
   const defectKeys = allKeys.filter(
     (check) => dataCheckKind[check] === "defect",
   );
+  const scoring = qualityScoringOptionsFor(kind);
   return {
     kind,
     label: entityKernelFacts[kind].singular,
@@ -44,10 +46,12 @@ function entityQualitySpec(kind: (typeof scoredEntities)[number]) {
     checkCount: keys.length,
     keys,
     defectKeys,
+    problemOnly: Boolean(scoring.problemOnly),
+    requiredPassCheck: scoring.requiredPassCheck ?? null,
   };
 }
 
-/** Shared per-record check tallies backing the household quality scorecard (expects `s.keys` and `s.defect_keys`). */
+/** Shared per-record check tallies backing the household quality scorecard (expects `s.keys`, `s.defect_keys`, and `s.required_pass_check`). */
 function entityCheckFlagsSelectSql(checksExpr: SQL, waitsJsonbExpr: SQL): SQL {
   return sql`SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
     count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(${waitsJsonbExpr} ? c.key, false))) AND c.key=ANY(s.keys)) AS open,
@@ -56,22 +60,32 @@ function entityCheckFlagsSelectSql(checksExpr: SQL, waitsJsonbExpr: SQL): SQL {
     count(*) FILTER (WHERE c.val = ${state.not_applicable} AND c.key=ANY(s.keys)) AS not_applicable,
     count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
     count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(${waitsJsonbExpr} ? c.key, false))) AND c.key=ANY(s.defect_keys)) AS diagnostics,
+    count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.defect_keys)) AS defect_passed,
+    count(*) FILTER (WHERE s.required_pass_check IS NOT NULL AND c.val = ${state.pass} AND c.key = s.required_pass_check) AS required_passed,
     count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
   FROM jsonb_each_text(${checksExpr}) AS c(key, val)`;
 }
 
 function entityCompleteFromFlagsSql(alias: string, checkCountExpr: SQL): SQL {
   const f = sql.identifier(alias);
-  return sql`${f}.assessed_checks > 0
-    AND ${f}.assessed_checks + ${f}.not_applicable = ${checkCountExpr}
-    AND ${f}.open = 0 AND ${f}.excepted = 0 AND ${f}.diagnostics = 0`;
+  return sql`(CASE WHEN s.problem_only THEN
+      ${f}.defect_passed > 0
+      AND (s.required_pass_check IS NULL OR ${f}.required_passed > 0)
+      AND ${f}.open = 0 AND ${f}.excepted = 0 AND ${f}.diagnostics = 0
+    ELSE
+      ${f}.assessed_checks > 0
+      AND ${f}.assessed_checks + ${f}.not_applicable = ${checkCountExpr}
+      AND ${f}.open = 0 AND ${f}.excepted = 0 AND ${f}.diagnostics = 0
+    END)`;
 }
 
 /**
  * Single-owner SQL completeness predicate matching the household quality
- * scorecard: requires all assessed checks present (no empty/partial snapshots),
- * at least one applicable assessed check, zero open gaps/waits, zero terminal
- * waivers, and zero open diagnostic checks.
+ * scorecard and `scoreSql = 100`:
+ * - Ordinary entities: all assessed checks present, at least one applicable,
+ *   zero open gaps/waits, zero terminal waivers, zero open diagnostic checks.
+ * - Problem-only system types: at least one applicable defect check passed,
+ *   zero open problems/waivers (and for `run`, `run_target_outcomes` passed).
  */
 export function entityRecordCompleteSql(
   kind: (typeof scoredEntities)[number],
@@ -81,7 +95,10 @@ export function entityRecordCompleteSql(
   const spec = entityQualitySpec(kind);
   return sql`(${checksExpr} IS NOT NULL AND EXISTS (
     SELECT 1 FROM (
-      SELECT ${textArrayParam(spec.keys)} AS keys, ${textArrayParam(spec.defectKeys)} AS defect_keys
+      SELECT ${textArrayParam(spec.keys)} AS keys,
+        ${textArrayParam(spec.defectKeys)} AS defect_keys,
+        ${spec.problemOnly}::boolean AS problem_only,
+        ${spec.requiredPassCheck}::text AS required_pass_check
     ) s
     CROSS JOIN LATERAL (
       ${entityCheckFlagsSelectSql(checksExpr, waitsJsonbExpr)}
@@ -101,9 +118,11 @@ export async function readCohorts(db: Database) {
     sql`WITH specs AS (
  SELECT r.kind, r.label, r.version, r."checkCount",
    ARRAY(SELECT jsonb_array_elements_text(r.keys)) AS keys,
-   ARRAY(SELECT jsonb_array_elements_text(r."defectKeys")) AS defect_keys
+   ARRAY(SELECT jsonb_array_elements_text(r."defectKeys")) AS defect_keys,
+   r."problemOnly" AS problem_only,
+   r."requiredPassCheck" AS required_pass_check
  FROM jsonb_to_recordset(${JSON.stringify(entitySpecs)}::jsonb)
-   AS r(kind text, label text, version int, "checkCount" int, keys jsonb, "defectKeys" jsonb)),
+   AS r(kind text, label text, version int, "checkCount" int, keys jsonb, "defectKeys" jsonb, "problemOnly" boolean, "requiredPassCheck" text)),
  records AS (${entityKindLiveCountsSql}),
  held_map AS MATERIALIZED (
    SELECT coalesce(jsonb_object_agg(mail.id::text, true), '{}'::jsonb) AS m

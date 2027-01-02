@@ -227,4 +227,41 @@ describe("financial transaction contracts", () => {
       }).success,
     ).toBe(true);
   });
+
+  it("accepts expectedPurchaseRevision only when a single Purchase is linked", () => {
+    expect(
+      financialTransactionCreateInput.parse({
+        ...transaction,
+        purchaseId: "PUR-2345",
+        expectedPurchaseRevision: "1.abcdef",
+      }).expectedPurchaseRevision,
+    ).toBe("1.abcdef");
+    expect(
+      financialTransactionCreateInput.safeParse({
+        ...transaction,
+        purchaseId: null,
+        allocations: [{ purchaseId: "PUR-2345", amount: 60.56 }],
+        expectedPurchaseRevision: "1.abcdef",
+      }).success,
+    ).toBe(true);
+    expect(
+      financialTransactionCreateInput.safeParse({
+        ...transaction,
+        purchaseId: null,
+        allocations: [],
+        expectedPurchaseRevision: "1.abcdef",
+      }).success,
+    ).toBe(false);
+    expect(
+      financialTransactionCreateInput.safeParse({
+        ...transaction,
+        purchaseId: null,
+        allocations: [
+          { purchaseId: "PUR-2345", amount: 30.56 },
+          { purchaseId: "PUR-6789", amount: 30 },
+        ],
+        expectedPurchaseRevision: "1.abcdef",
+      }).success,
+    ).toBe(false);
+  });
 });

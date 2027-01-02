@@ -2,7 +2,9 @@ import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 
 import { HandledPage } from "~/domains/activity/ui/handled-page";
 import { WorkAllRecords } from "~/domains/activity/ui/work-all-records";
+import { WorkChecklists } from "~/domains/activity/ui/work-checklists";
 import { WorkPage, WorkQuestion } from "~/domains/activity/ui/work-page";
+import { WorkReceipts } from "~/domains/activity/ui/work-receipts";
 import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
 import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import { ClusterRecords } from "~/entity/machinery/needs-you";
@@ -53,6 +55,9 @@ export function WorkRoutePage() {
   const navigate = workRoute.useNavigate();
   const isDuplicatesView = isLikelyDuplicatesCluster(cluster);
   const isRecordsTab = tab === "records";
+  const isChecklistsTab = tab === "checklists";
+  const isReceiptsTab = tab === "receipts";
+  const isQueueTab = !isRecordsTab && !isChecklistsTab && !isReceiptsTab;
   return (
     <Page
       variant="list"
@@ -111,9 +116,9 @@ export function WorkRoutePage() {
                   piRecord: undefined,
                   piRun: undefined,
                 })}
-                aria-current={!isRecordsTab ? "page" : undefined}
+                aria-current={isQueueTab ? "page" : undefined}
                 className={buttonVariants({
-                  variant: !isRecordsTab ? "secondary" : "ghost",
+                  variant: isQueueTab ? "secondary" : "ghost",
                   size: "sm",
                 })}
               >
@@ -135,6 +140,38 @@ export function WorkRoutePage() {
               >
                 All records
               </Link>
+              <Link
+                to="/work"
+                search={(previous) => ({
+                  ...previous,
+                  tab: "checklists",
+                  piRecord: undefined,
+                  piRun: undefined,
+                })}
+                aria-current={isChecklistsTab ? "page" : undefined}
+                className={buttonVariants({
+                  variant: isChecklistsTab ? "secondary" : "ghost",
+                  size: "sm",
+                })}
+              >
+                Checklists
+              </Link>
+              <Link
+                to="/work"
+                search={(previous) => ({
+                  ...previous,
+                  tab: "receipts",
+                  piRecord: undefined,
+                  piRun: undefined,
+                })}
+                aria-current={isReceiptsTab ? "page" : undefined}
+                className={buttonVariants({
+                  variant: isReceiptsTab ? "secondary" : "ghost",
+                  size: "sm",
+                })}
+              >
+                Receipts
+              </Link>
             </nav>
           )}
           {piRecord || piRun ? (
@@ -143,7 +180,11 @@ export function WorkRoutePage() {
               Work.
             </output>
           ) : null}
-          {isRecordsTab ? (
+          {isChecklistsTab ? (
+            <WorkChecklists />
+          ) : isReceiptsTab ? (
+            <WorkReceipts />
+          ) : isRecordsTab ? (
             <WorkAllRecords
               search={{
                 recordType,

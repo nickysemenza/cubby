@@ -1,5 +1,7 @@
+import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   onlineManager,
   type QueryClient,
@@ -16,12 +18,17 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  type FieldValues,
+  type UseFormReturn,
+  useWatch,
+} from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import type { UnparsedError } from "~/lib/error-utils";
+import { getAppErrorDetails } from "~/lib/error-utils";
 import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
 import { firstInvalidControl, FormWrapper } from "~/ui/forms/form-utils";
@@ -49,7 +56,10 @@ import { fieldEditConsequence } from "./field-edit-policy";
 import { discardHostedDraft } from "./hosted-draft";
 import type { EditableEntity, EntityEditRecord } from "./types";
 import { useDialogEditDraft } from "./use-dialog-edit-draft";
-import { entityEditBannerIssues } from "./use-entity-edit-session";
+import {
+  entityEditBannerIssues,
+  type EntityEditSession,
+} from "./use-entity-edit-session";
 import { entityEditValueBagSchema } from "./value-schema";
 
 const LazyEntityEditorImages = lazy(() =>
@@ -196,37 +206,56 @@ function EditChangeSummary({
 }
 
 /** Restore focus inside the editor once the failed submit releases the fields. */
-function recoverEditorFailureFocus(host: HTMLElement | null) {
-  requestAnimationFrame(() => {
-    if (!host) return;
-    const review = host.querySelector<HTMLElement>(
-      "[data-draft-review-action]",
-    );
-    if (review) {
-      review.focus();
-      return;
-    }
-    const invalid = firstInvalidControl(host);
-    if (invalid) {
-      invalid.focus({ preventScroll: true });
-      return;
-    }
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && host.contains(active)) return;
-    const alert = host.querySelector<HTMLElement>(
-      '[data-slot="action-failure"], [role="alert"]',
-    );
-    if (alert) {
-      if (!alert.hasAttribute("tabindex")) alert.setAttribute("tabindex", "-1");
-      alert.focus({ preventScroll: true });
-      return;
-    }
-    host
-      .querySelector<HTMLElement>(
-        'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [role="combobox"]',
-      )
-      ?.focus({ preventScroll: true });
-  });
+function focusEditorFailureTarget(host: HTMLElement | null) {
+  if (!host) return;
+  const review = host.querySelector<HTMLElement>("[data-draft-review-action]");
+  if (review) {
+    review.focus();
+    return;
+  }
+  const invalid = firstInvalidControl(host);
+  if (invalid) {
+    invalid.focus({ preventScroll: true });
+    return;
+  }
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && host.contains(active)) return;
+  const alert = host.querySelector<HTMLElement>(
+    '[data-slot="action-failure"], [role="alert"]',
+  );
+  if (alert) {
+    if (!alert.hasAttribute("tabindex")) alert.setAttribute("tabindex", "-1");
+    alert.focus({ preventScroll: true });
+    return;
+  }
+  host
+    .querySelector<HTMLElement>(
+      'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [role="combobox"]',
+    )
+    ?.focus({ preventScroll: true });
+}
+
+/**
+ * Focus the review prompt, first invalid control, error banner, or first input
+ * once submitting settles and React has committed the error banner and lifted `inert`.
+ */
+function useFailureFocusRecovery(
+  formHostRef: RefObject<HTMLDivElement | null>,
+  pending: boolean,
+) {
+  const requestedRef = useRef(false);
+  const [token, setToken] = useState(0);
+
+  useEffect(() => {
+    if (!requestedRef.current || pending) return;
+    requestedRef.current = false;
+    focusEditorFailureTarget(formHostRef.current);
+  }, [formHostRef, pending, token]);
+
+  return () => {
+    requestedRef.current = true;
+    setToken((count) => count + 1);
+  };
 }
 
 function DockedEditorFrame({
@@ -320,6 +349,381 @@ function dialogDescription(identity: string, note: ReactNode): ReactNode {
   );
 }
 
+/** Extract the single Purchase linked by a create form (`purchaseId` or single allocation). */
+function linkedPurchaseIdForCreate(
+  values: Record<string, unknown>,
+): PurchaseShortcode | null {
+  const direct =
+    typeof values.purchaseId === "string" ? values.purchaseId.trim() : "";
+  if (direct) {
+    const parsed = parseShortcode(direct);
+    return parsed?.type === "purchase" ? parsed.shortcode : null;
+  }
+  if (!Array.isArray(values.allocations) || values.allocations.length !== 1) {
+    return null;
+  }
+  const first: unknown = values.allocations[0];
+  if (
+    !first ||
+    typeof first !== "object" ||
+    !("purchaseId" in first) ||
+    typeof first.purchaseId !== "string"
+  ) {
+    return null;
+  }
+  const parsed = parseShortcode(first.purchaseId.trim());
+  return parsed?.type === "purchase" ? parsed.shortcode : null;
+}
+
+/** Fail closed when a payment create links a Purchase without a loaded revision for that exact Purchase. */
+function purchaseCreateBlockMessage(
+  values: Record<string, unknown>,
+  hasStaleConflict: boolean,
+): string | null {
+  const linkedPurchaseId = linkedPurchaseIdForCreate(values);
+  if (!linkedPurchaseId) return null;
+  if (hasStaleConflict) {
+    return "Reload the Purchase before saving. Your entered values are kept.";
+  }
+  const revision =
+    typeof values.expectedPurchaseRevision === "string"
+      ? values.expectedPurchaseRevision.trim()
+      : "";
+  const revisionPurchaseId =
+    typeof values.expectedPurchaseRevisionPurchaseId === "string"
+      ? values.expectedPurchaseRevisionPurchaseId.trim()
+      : "";
+  if (!revision || revisionPurchaseId !== linkedPurchaseId) {
+    return "Current Purchase state is not loaded yet. Wait or retry before saving; your entered values are kept.";
+  }
+  return null;
+}
+
+/**
+ * Synchronous fail-closed guard for manual payment creates linked to a Purchase.
+ * Verifies the revision directly against live form values so submit cannot race
+ * ahead of child effects or dialog-open resets.
+ */
+function usePurchaseCreateGuard({
+  enabled,
+  form,
+  sessionError,
+}: {
+  enabled: boolean;
+  form: UseFormReturn<FieldValues>;
+  sessionError: unknown;
+}) {
+  const [
+    purchaseId,
+    allocations,
+    expectedPurchaseRevision,
+    revisionPurchaseId,
+  ] = useWatch({
+    control: form.control,
+    disabled: !enabled,
+    name: [
+      "purchaseId",
+      "allocations",
+      "expectedPurchaseRevision",
+      "expectedPurchaseRevisionPurchaseId",
+    ],
+  });
+  const [guardError, setGuardError] = useState<string | null>(null);
+  const handlesPurchaseConflict =
+    enabled && getAppErrorDetails(sessionError).reason === "RECORD_EDIT_STALE";
+  const blocked =
+    enabled &&
+    purchaseCreateBlockMessage(
+      {
+        purchaseId,
+        allocations,
+        expectedPurchaseRevision,
+        expectedPurchaseRevisionPurchaseId: revisionPurchaseId,
+      },
+      handlesPurchaseConflict,
+    ) !== null;
+
+  useEffect(() => {
+    if (!enabled || !blocked) setGuardError(null);
+  }, [blocked, enabled]);
+
+  const checkBeforeSubmit = (): string | null => {
+    if (!enabled) return null;
+    const message = purchaseCreateBlockMessage(
+      form.getValues(),
+      handlesPurchaseConflict,
+    );
+    setGuardError(message);
+    return message;
+  };
+
+  return {
+    handlesPurchaseConflict,
+    blocked,
+    guardError,
+    clearGuardError: () => setGuardError(null),
+    checkBeforeSubmit,
+  };
+}
+
+function buildEditorErrors<E extends EditableEntity>({
+  session,
+  handlesPurchaseConflict,
+  unsupported,
+  guardError,
+  shellError,
+}: {
+  session: EntityEditSession<E>;
+  handlesPurchaseConflict: boolean;
+  unsupported: readonly string[];
+  guardError: string | null;
+  shellError: unknown;
+}) {
+  const error = [
+    ...(handlesPurchaseConflict
+      ? []
+      : entityEditBannerIssues(session.form.control, session.issues)),
+    ...(unsupported.length > 0
+      ? [
+          `This version of Cubby cannot edit these fields: ${unsupported.join(", ")}.`,
+        ]
+      : []),
+    ...(guardError != null ? [guardError] : []),
+    ...(shellError != null ? [getErrorMessage(shellError)] : []),
+  ];
+  const errorCause =
+    shellError ?? (handlesPurchaseConflict ? null : session.error);
+  return { error, errorCause };
+}
+
+function useEditorDiscardGuard({
+  open,
+  docked,
+  dirty,
+  pending,
+  draftKey,
+  dockedSectionRef,
+  resetSession,
+  onOpenChange,
+  onClose,
+}: {
+  open: boolean;
+  docked: boolean;
+  dirty: boolean;
+  pending: boolean;
+  draftKey: string | null;
+  dockedSectionRef: RefObject<HTMLElement | null>;
+  resetSession: () => void;
+  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
+}) {
+  const dockedHost = useDockedEditorHost();
+  const pendingExternalDiscardRef = useRef<(() => void) | null>(null);
+  const [discarding, setDiscarding] = useState(false);
+  const guard = useNavigationGuard(open && dirty && !pending);
+  const requestOpenChange = (next: boolean) => {
+    if (!next && pending) return;
+    if (!next && dirty) {
+      pendingExternalDiscardRef.current = null;
+      setDiscarding(true);
+      return;
+    }
+    if (!next) resetSession();
+    onOpenChange(next);
+  };
+  const guardStateRef = useRef({ dirty, pending });
+  guardStateRef.current = { dirty, pending };
+  useEffect(() => {
+    if (!docked || !open || !dockedHost) return;
+    return dockedHost.registerGuard((onDiscard) => {
+      if (guardStateRef.current.pending) return false;
+      if (!guardStateRef.current.dirty) return true;
+      pendingExternalDiscardRef.current = onDiscard;
+      setDiscarding(true);
+      return false;
+    });
+  }, [docked, dockedHost, open]);
+  useDockedEditorKeys(docked && open, dockedSectionRef, () =>
+    requestOpenChange(false),
+  );
+  const discardDialog = (
+    <ConfirmDialog
+      title="Discard unsaved edits?"
+      description="Your changes will be lost."
+      irreversible
+      action="Discard edits"
+      cancel="Keep editing"
+      open={(discarding || guard.held) && open}
+      onOpenChange={(next) => {
+        setDiscarding(next);
+        if (!next) {
+          pendingExternalDiscardRef.current = null;
+          if (guard.held) guard.stay();
+        }
+      }}
+      onConfirm={() => {
+        const externalAction = pendingExternalDiscardRef.current;
+        pendingExternalDiscardRef.current = null;
+        if (externalAction) {
+          resetSession();
+          discardHostedDraft(draftKey);
+          setDiscarding(false);
+          externalAction();
+        } else {
+          if (guard.held) guard.leave();
+          onClose();
+        }
+      }}
+    />
+  );
+  return {
+    requestOpenChange,
+    resetDiscarding: () => setDiscarding(false),
+    discardDialog,
+  };
+}
+
+async function runEntityEditSubmit<E extends EditableEntity>({
+  request,
+  presentation,
+  session,
+  mutationPort,
+  onSubmitOverride,
+  onSubmitted,
+  onSuccess,
+  effectiveSaveBlocked,
+  checkPurchaseGuard,
+  mounted,
+  setShellError,
+  recoverFailureFocus,
+  close,
+}: {
+  request: EntityEditDialogProps<E>["request"];
+  presentation: ReturnType<typeof getEntityEditorPresentation<E>>;
+  session: EntityEditSession<E>;
+  mutationPort: EntityEditDialogProps<E>["mutationPort"];
+  onSubmitOverride: EntityEditDialogProps<E>["onSubmitOverride"];
+  onSubmitted: EntityEditDialogProps<E>["onSubmitted"];
+  onSuccess: EntityEditDialogProps<E>["onSuccess"];
+  effectiveSaveBlocked: boolean;
+  checkPurchaseGuard: () => string | null;
+  mounted: RefObject<boolean>;
+  setShellError: (error: unknown) => void;
+  recoverFailureFocus: () => void;
+  close: () => void;
+}) {
+  if (checkPurchaseGuard()) {
+    recoverFailureFocus();
+    return;
+  }
+  if (effectiveSaveBlocked) return;
+  if (!mutationPort && !onlineManager.isOnline()) {
+    setShellError(new Error("Reconnect to save. Your draft is still here."));
+    recoverFailureFocus();
+    return;
+  }
+  setShellError(null);
+  if (onSubmitOverride) {
+    try {
+      if (!(await session.form.trigger())) return;
+      await onSubmitOverride(
+        entityEditValueBagSchema.parse(session.form.getValues()),
+      );
+      close();
+    } catch (error) {
+      setShellError(error);
+      recoverFailureFocus();
+    }
+    return;
+  }
+  try {
+    const result = await session.submit();
+    if (!result.ok) {
+      recoverFailureFocus();
+      return;
+    }
+    if (!mounted.current) return;
+    try {
+      await onSubmitted?.();
+    } catch (error) {
+      showErrorToast(error, "Saved, but follow-up work failed");
+    }
+    if (!mounted.current) return;
+    if (result.changed) {
+      try {
+        if (!result.result) {
+          throw new Error(
+            `${String(request.entity)} ${request.operation} returned no entity result.`,
+          );
+        }
+        toast.success(presentation.successMessage(result.result));
+        toastMutationWarnings(result.result.sideEffects);
+        // A picker resolves its pending selection before closing.
+        await onSuccess?.(result.result);
+      } catch (error) {
+        showErrorToast(error, "Saved, but follow-up work failed");
+      }
+    }
+    close();
+  } catch (error) {
+    setShellError(error);
+    recoverFailureFocus();
+  }
+}
+
+function AnchoredEditorPopover({
+  open,
+  anchor,
+  title,
+  formHostRef,
+  changes,
+  form,
+  reviewRequired,
+  onOpenChange,
+  discardDialog,
+}: {
+  open: boolean;
+  anchor: EntityEditDialogProps<EditableEntity>["anchor"];
+  title: string;
+  formHostRef: RefObject<HTMLDivElement | null>;
+  changes: ReactNode;
+  form: ReactNode;
+  reviewRequired: boolean;
+  onOpenChange: (next: boolean) => void;
+  discardDialog: ReactNode;
+}) {
+  return (
+    <>
+      <Popover open={open} onOpenChange={onOpenChange}>
+        <PopoverContent
+          anchor={anchor}
+          side="left"
+          align="start"
+          aria-label={title}
+          className="max-h-[min(36rem,var(--available-height))] w-[min(24rem,calc(100vw-1rem))] space-y-2 overflow-y-auto"
+        >
+          <div ref={formHostRef} className="space-y-2">
+            {changes}
+            {form}
+            {reviewRequired && (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => onOpenChange(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+      {discardDialog}
+    </>
+  );
+}
+
 export function EntityEditDialogContent<E extends EditableEntity>({
   open,
   onOpenChange,
@@ -343,12 +747,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [imagesPending, setImagesPending] = useState(false);
   const [documentsPending, setDocumentsPending] = useState(false);
+  const [customSaveBlocked, setCustomSaveBlocked] = useState(false);
   const mediaPending = imagesPending || documentsPending;
   const [shellError, setShellError] = useState<unknown>(null);
   const mounted = useRef(false);
   const formHostRef = useRef<HTMLDivElement>(null);
-  const recoverFailureFocus = () =>
-    recoverEditorFailureFocus(formHostRef.current);
+  const recoverFailureFocusRef = useRef<() => void>(() => {});
+  const recoverFailureFocus = () => recoverFailureFocusRef.current();
   const {
     session,
     record,
@@ -387,24 +792,38 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     onReviewApplied: () => setShellError(null),
     onReviewDismissed: recoverFailureFocus,
   });
+  recoverFailureFocusRef.current = useFailureFocusRecovery(
+    formHostRef,
+    pending,
+  );
   const resetSession = session.reset;
+  const purchaseGuard = usePurchaseCreateGuard({
+    enabled:
+      request.entity === "financialTransaction" &&
+      request.operation === "create",
+    form: session.form,
+    sessionError: session.error,
+  });
   const reviewRequired = Boolean(reviewPanel ?? mediaReview);
+  const effectiveSaveBlocked =
+    saveBlocked || customSaveBlocked || purchaseGuard.blocked;
   const context = request.context ?? {};
   const formId = useId();
-  const error = [
-    ...entityEditBannerIssues(session.form.control, session.issues),
-    ...(unsupported.length > 0
-      ? [
-          `This version of Cubby cannot edit these fields: ${unsupported.join(", ")}.`,
-        ]
-      : []),
-    ...(shellError != null ? [getErrorMessage(shellError)] : []),
-  ];
-  const errorCause = shellError ?? session.error;
+  const { error, errorCause } = buildEditorErrors({
+    session,
+    handlesPurchaseConflict: purchaseGuard.handlesPurchaseConflict,
+    unsupported,
+    guardError: purchaseGuard.guardError,
+    shellError,
+  });
 
   useEffect(() => {
-    if (open) setShellError(null);
-  }, [open, resetSession]);
+    if (open) {
+      setShellError(null);
+    } else {
+      setCustomSaveBlocked(false);
+    }
+  }, [open]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -413,22 +832,33 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     };
   }, []);
 
+  const docked = !anchored && surfacePresentation === "docked";
+  const dockedSectionRef = useRef<HTMLElement | null>(null);
   const close = () => {
     if (!mounted.current) return;
     setShellError(null);
-    setDiscarding(false);
+    setCustomSaveBlocked(false);
+    purchaseGuard.clearGuardError();
+    resetDiscarding();
     resetSession();
     discardHostedDraft(draftKey);
     onOpenChange(false);
   };
+  const { requestOpenChange, resetDiscarding, discardDialog } =
+    useEditorDiscardGuard({
+      open,
+      docked,
+      dirty,
+      pending,
+      draftKey,
+      dockedSectionRef,
+      resetSession,
+      onOpenChange,
+      onClose: close,
+    });
 
-  const docked = !anchored && surfacePresentation === "docked";
-  const dockedHost = useDockedEditorHost();
-  const dockedSectionRef = useRef<HTMLElement | null>(null);
-  const pendingExternalDiscardRef = useRef<(() => void) | null>(null);
   const title = presentation.title({ context, record });
   const descriptionNote = presentation.description({ context, record });
-  const [discarding, setDiscarding] = useState(false);
   const changedFieldDetails =
     dirty && request.operation === "update"
       ? entityMetadata(queryClient, request.entity)
@@ -443,32 +873,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     changedFieldDetails.length > 0 ? (
       <EditChangeSummary details={changedFieldDetails} />
     ) : undefined;
-  const guard = useNavigationGuard(open && dirty && !pending);
-  const requestOpenChange = (next: boolean) => {
-    if (!next && pending) return;
-    if (!next && dirty) {
-      pendingExternalDiscardRef.current = null;
-      setDiscarding(true);
-      return;
-    }
-    if (!next) session.reset();
-    onOpenChange(next);
-  };
-  const guardStateRef = useRef({ dirty, pending });
-  guardStateRef.current = { dirty, pending };
-  useEffect(() => {
-    if (!docked || !open || !dockedHost) return;
-    return dockedHost.registerGuard((onDiscard) => {
-      if (guardStateRef.current.pending) return false;
-      if (!guardStateRef.current.dirty) return true;
-      pendingExternalDiscardRef.current = onDiscard;
-      setDiscarding(true);
-      return false;
-    });
-  }, [docked, dockedHost, open]);
-  useDockedEditorKeys(docked && open, dockedSectionRef, () =>
-    requestOpenChange(false),
-  );
   // A presentation with its own fields, and docked/popover editors, place
   // controls in a single responsive column; full dialogs use the shared ledger.
   const ledger =
@@ -513,6 +917,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           form={session.form}
           context={context}
           record={record}
+          error={session.error}
+          onConflictResolved={() => {
+            session.clearErrors();
+            setShellError(null);
+            purchaseGuard.clearGuardError();
+          }}
+          onSaveBlockedChange={setCustomSaveBlocked}
         />
       )}
       {ledger ? null : media}
@@ -524,65 +935,23 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       id={formId}
       hideActions={!anchored || reviewRequired}
       onSubmittingChange={setIsSubmitting}
-      onSubmit={async () => {
-        if (saveBlocked) return;
-        if (!mutationPort && !onlineManager.isOnline()) {
-          setShellError(
-            new Error("Reconnect to save. Your draft is still here."),
-          );
-          recoverFailureFocus();
-          return;
-        }
-        setShellError(null);
-        if (onSubmitOverride) {
-          try {
-            if (!(await session.form.trigger())) return;
-            await onSubmitOverride(
-              entityEditValueBagSchema.parse(session.form.getValues()),
-            );
-            close();
-          } catch (error) {
-            setShellError(error);
-            recoverFailureFocus();
-          }
-          return;
-        }
-        await session
-          .submit()
-          .then(async (result) => {
-            if (!result.ok) {
-              recoverFailureFocus();
-              return;
-            }
-            if (!mounted.current) return;
-            try {
-              await onSubmitted?.();
-            } catch (error) {
-              showErrorToast(error, "Saved, but follow-up work failed");
-            }
-            if (!mounted.current) return;
-            if (result.changed) {
-              try {
-                if (!result.result) {
-                  throw new Error(
-                    `${request.entity} ${request.operation} returned no entity result.`,
-                  );
-                }
-                toast.success(presentation.successMessage(result.result));
-                toastMutationWarnings(result.result.sideEffects);
-                // A picker resolves its pending selection before closing.
-                await onSuccess?.(result.result);
-              } catch (error) {
-                showErrorToast(error, "Saved, but follow-up work failed");
-              }
-            }
-            close();
-          })
-          .catch((error: UnparsedError) => {
-            setShellError(error);
-            recoverFailureFocus();
-          });
-      }}
+      onSubmit={() =>
+        runEntityEditSubmit({
+          request,
+          presentation,
+          session,
+          mutationPort,
+          onSubmitOverride,
+          onSubmitted,
+          onSuccess,
+          effectiveSaveBlocked,
+          checkPurchaseGuard: purchaseGuard.checkBeforeSubmit,
+          mounted,
+          setShellError,
+          recoverFailureFocus,
+          close,
+        })
+      }
       isPending={pending || (anchored && mediaPending)}
       error={error}
       errorCause={errorCause}
@@ -616,68 +985,21 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       </div>
     </FormWrapper>
   );
-  const discardDialog = (
-    <ConfirmDialog
-      title="Discard unsaved edits?"
-      description="Your changes will be lost."
-      irreversible
-      action="Discard edits"
-      cancel="Keep editing"
-      open={(discarding || guard.held) && open}
-      onOpenChange={(next) => {
-        setDiscarding(next);
-        if (!next) {
-          pendingExternalDiscardRef.current = null;
-          if (guard.held) guard.stay();
-        }
-      }}
-      onConfirm={() => {
-        const externalAction = pendingExternalDiscardRef.current;
-        pendingExternalDiscardRef.current = null;
-        if (externalAction) {
-          resetSession();
-          discardHostedDraft(draftKey);
-          setDiscarding(false);
-          externalAction();
-        } else {
-          if (guard.held) guard.leave();
-          close();
-        }
-      }}
-    />
-  );
   // One field edited in place: the editor opens beside its row, and the page
   // stays readable and scrollable behind it.
   if (anchored)
     return (
-      <>
-        <Popover open={open} onOpenChange={requestOpenChange}>
-          <PopoverContent
-            anchor={anchor}
-            side="left"
-            align="start"
-            aria-label={title}
-            className="max-h-[min(36rem,var(--available-height))] w-[min(24rem,calc(100vw-1rem))] space-y-2 overflow-y-auto"
-          >
-            <div ref={formHostRef} className="space-y-2">
-              {changes}
-              {form}
-              {reviewRequired && (
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => requestOpenChange(false)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              )}
-            </div>
-          </PopoverContent>
-        </Popover>
-        {discardDialog}
-      </>
+      <AnchoredEditorPopover
+        open={open}
+        anchor={anchor}
+        title={title}
+        formHostRef={formHostRef}
+        changes={changes}
+        form={form}
+        reviewRequired={reviewRequired}
+        onOpenChange={requestOpenChange}
+        discardDialog={discardDialog}
+      />
     );
   const submitLabel = presentation.submitLabel ?? "Create";
   const pendingLabel = request.operation === "create" ? "Creating…" : "Saving…";
@@ -690,7 +1012,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         title={title}
         descriptionNote={descriptionNote}
         pending={pending}
-        mediaPending={saveBlocked}
+        mediaPending={effectiveSaveBlocked}
         formId={formId}
         submitLabel={submitLabel}
         pendingLabel={pendingLabel}
@@ -701,6 +1023,11 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         discardDialog={discardDialog}
       />
     );
+  const dialogSize = request.fieldScope
+    ? "md"
+    : spread
+      ? "2xl"
+      : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"));
   return (
     <>
       <Overlay
@@ -713,19 +1040,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             : "",
           descriptionNote,
         )}
-        size={
-          request.fieldScope
-            ? "md"
-            : spread
-              ? "2xl"
-              : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"))
-        }
+        size={dialogSize}
         summary={changes}
         bodyMode="form"
         pending={pending}
         primary={{
           label: submitLabel,
-          disabled: saveBlocked,
+          disabled: effectiveSaveBlocked,
           pendingLabel,
           form: formId,
         }}

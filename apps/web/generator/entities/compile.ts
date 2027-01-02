@@ -2722,6 +2722,7 @@ const compileParsedEntity = (
     filterSchema !== null,
     context,
     policyGapKinds,
+    declaration.table !== null,
   );
   const descriptorColumns = filterDescriptors.map(({ columnId }) => columnId);
   if (new Set(descriptorColumns).size !== descriptorColumns.length) {

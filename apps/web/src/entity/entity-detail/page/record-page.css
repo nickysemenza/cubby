@@ -36,6 +36,7 @@
   gap: 0.25rem;
   padding: 0 0.5rem;
   font-size: var(--text-sm);
+  white-space: nowrap;
 }
 .record-page-tabs .record-tab-active {
   border-color: currentColor;
@@ -173,6 +174,11 @@
 }
 
 @container record (max-width: 47.49rem) {
+  .record-page-tabs .record-tab {
+    height: auto;
+    min-height: 2.75rem;
+  }
+
   [data-record-entity="purchase"][data-record-page-body="page"]
     .record-page-side[data-collapsed]
     [data-phone-facts] {
@@ -258,4 +264,27 @@
   display: flex;
   justify-content: space-between;
   gap: 0.75rem;
+}
+
+.record-page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+}
+
+.record-page-side[hidden] {
+  display: none;
+}
+
+[data-record-entity="purchase"]
+  .record-page-columns:has(> .record-page-side[hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (pointer: coarse) {
+  .record-page-tabs .record-tab {
+    min-height: 2.75rem;
+  }
 }

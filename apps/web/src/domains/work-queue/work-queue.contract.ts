@@ -7,6 +7,10 @@ import {
   workAttemptsInput,
   workAttemptsOutput,
 } from "@cubby/schemas/work-attempts";
+import {
+  workChecklistsInput,
+  workChecklistsOutput,
+} from "@cubby/schemas/work-checklists";
 import { workLedgerInput, workLedgerOutput } from "@cubby/schemas/work-ledger";
 import {
   workPriorityInput,
@@ -21,6 +25,10 @@ import {
   workResearchInput,
   workResearchOutput,
 } from "@cubby/schemas/work-queue";
+import {
+  workReceiptsInput,
+  workReceiptsOutput,
+} from "@cubby/schemas/work-receipts";
 import {
   workDiagnostics,
   workRetryTarget,
@@ -131,6 +139,22 @@ export const workQueueContract = defineContract(
       input: workLedgerInput,
       output: workLedgerOutput,
       cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
+    }),
+    checklists: query({
+      exposure: "capability",
+      description:
+        "Read the checklist rubric and live visible passing/open counts across all 39 Cubby record types (including USDA foods) in your own member session.",
+      input: workChecklistsInput,
+      output: workChecklistsOutput,
+      cache: { tags: WORK_QUEUE_TAGS, profile: "browse" },
+    }),
+    receipts: query({
+      exposure: "capability",
+      description:
+        "Read recent Run receipts visible in your own member session, including duration, AI calls, retries, cost, and visible helped records. Each shared receipt counts once in the household known-cost total.",
+      input: workReceiptsInput,
+      output: workReceiptsOutput,
+      cache: { tags: [["run"], ["workQueue"]], profile: "live-status" },
     }),
     forRecord: query({
       native: true,

@@ -63,11 +63,81 @@ struct EntityDetailConcurrencyTests {
             """.utf8)
     }
 
+    private static func blankQualityExplanationData(
+        entity: String, id: String, blankReason: String
+    ) -> Data {
+        Data(
+            """
+            {
+              "subject":{"entityKind":"\(entity)","entityId":"\(id)"},
+              "field":"dataQuality",
+              "label":"Data quality",
+              "envelope":{"status":"not_assessed"},
+              "evaluatedAt":"2026-04-01T12:00:00.000Z",
+              "qualityBreakdown":{
+                "passed":0,"missing":0,"exempt":0,"score":null,"blankReason":"\(blankReason)",
+                "status":"not_assessed","weightedScore":null,"scoreCap":null,
+                "expectedWeight":0,"satisfiedWeight":0,"summary":"Waiting to finish before scoring.",
+                "checks":[]
+              },
+              "rule":{"id":"quality","revision":1,"description":"Quality check"},
+              "sources":[],
+              "resolutionEvidence":null,
+              "truncated":false,
+              "actions":[]
+            }
+            """.utf8)
+    }
+
     private nonisolated static func listPageData(totalCount: Int) -> Data {
         Data(
             """
             {"items":[],"meta":{"pageIndex":0,"pageSize":50,"totalCount":\(totalCount),"hasNextPage":false}}
             """.utf8)
+    }
+
+    @Test func checklistReadsScoredRecordsAndBlankRecordsWhenOpened() async throws {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+        let operations = Mutex<[String]>([])
+        let data = Self.qualityExplanationData(entity: "purchase", id: "PUR-TEST1")
+        DetailStub.handler.withLock { handler in
+            handler = { request in
+                operations.withLock { $0.append(request.url?.lastPathComponent ?? "") }
+                return (200, data)
+            }
+        }
+        let descriptor = EntityCatalog[.purchase]
+        let unchecked = try #require(descriptor.row(from: ["id": "PUR-TEST1"]))
+        let scored = try #require(
+            descriptor.row(from: [
+                "id": "PUR-TEST1", "dataQuality": ["status": "complete", "score": 100],
+            ]))
+        let quality = DetailQualityModel(
+            subject: EntityRef(entity: .purchase, id: scored.id), client: try makeClient())
+
+        await quality.load(row: unchecked)
+        #expect(operations.withLock { $0.isEmpty })
+        await quality.load(row: scored)
+        #expect(quality.breakdown?.score == 75)
+        await quality.load(row: unchecked, showingChecklist: true)
+        #expect(operations.withLock { $0 } == ["fieldExplanation.explain", "fieldExplanation.explain"])
+    }
+
+    @Test func checklistDecodesBlankReasonFromExplainedBreakdown() async throws {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+        let data = Self.blankQualityExplanationData(
+            entity: "imageJob", id: "IPR-TEST1", blankReason: "waiting")
+        DetailStub.handler.withLock { handler in
+            handler = { _ in (200, data) }
+        }
+        let row = try #require(EntityCatalog[.imageJob].row(from: ["id": "IPR-TEST1"]))
+        let quality = DetailQualityModel(
+            subject: EntityRef(entity: .imageJob, id: row.id), client: try makeClient())
+
+        await quality.load(row: row, showingChecklist: true)
+        #expect(quality.score?.score == nil)
+        #expect(quality.score?.blankReasonCode == "waiting")
+        #expect(quality.score?.blankReason == "Waiting")
     }
 
     @Test func fullRecordSidecarsLoadConcurrentlyAndSkipRedundantFetches() async throws {

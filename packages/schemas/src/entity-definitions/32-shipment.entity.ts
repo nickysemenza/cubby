@@ -1134,19 +1134,9 @@ export default defineEntity(
             id: "shipment_tracking_progress",
             facet: "provenance",
             label: "Tracking progress",
-            satisfiedLabel: "Shipment movement and delivery evidenced",
+            satisfiedLabel: "Dated movement and delivery evidenced",
             message:
-              "Missing carrier movement or explicit delivery event evidence.",
-            placement: { section: "tracking" },
-          },
-          {
-            id: "shipment_milestone_dates",
-            facet: "provenance",
-            tier: "polish",
-            label: "Milestone dates",
-            satisfiedLabel: "Milestone dates recorded",
-            message:
-              "Shipment movement and delivery evidence need known dates or exact timestamps.",
+              "Missing dated carrier movement or dated delivery event evidence.",
             placement: { section: "tracking" },
           },
           {

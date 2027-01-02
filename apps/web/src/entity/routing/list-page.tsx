@@ -175,6 +175,20 @@ function DeclaredListActions({
   const { summary } = useEntityMetadata(entity);
   return (
     <>
+      {entity === "purchase" && (
+        <Button
+          variant="outline"
+          render={
+            <Link
+              to="/financial-transactions"
+              search={{ unmatchedPurchaseCharge: "true" }}
+            />
+          }
+          nativeButton={false}
+        >
+          Payments without an order
+        </Button>
+      )}
       {summary.list.links.map((link) => (
         <Button
           key={link.path}

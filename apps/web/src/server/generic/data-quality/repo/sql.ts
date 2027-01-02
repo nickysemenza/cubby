@@ -12,8 +12,11 @@ import {
   type DataQualityScoreBand,
   dataQualityStatus,
   isDefectDataCheck,
+  qualityScoringOptionsFor,
+  type QualityScoringOptions,
   type QualityTerm,
   relatedDataQualityEntities,
+  scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
@@ -345,7 +348,10 @@ const code = (state: QualityTerm["state"]) =>
   sql.raw(String(qualityStateCode[state]));
 
 /** `qualityStatusOf` in SQL; the precedence order is the TS one. */
-export const statusFromStates = (terms: readonly StateTerm[]): SQL => {
+export const statusFromStates = (
+  terms: readonly StateTerm[],
+  options: QualityScoringOptions = {},
+): SQL => {
   const any = (
     pick: (term: StateTerm) => boolean,
     state: QualityTerm["state"],
@@ -353,6 +359,31 @@ export const statusFromStates = (terms: readonly StateTerm[]): SQL => {
     orGroup(
       terms.filter(pick).map((term) => sql`${term.state} = ${code(state)}`),
     );
+  if (options.problemOnly) {
+    const applicableDefect = orGroup(
+      terms
+        .filter((term) => term.defect)
+        .map((term) => sql`${term.state} <> ${code("not_applicable")}`),
+    );
+    const requiredSatisfied = options.requiredPassCheck
+      ? orGroup(
+          terms
+            .filter((term) => term.check === options.requiredPassCheck)
+            .map((term) => sql`${term.state} = ${code("satisfied")}`),
+        )
+      : null;
+    return group(sql`CASE
+  WHEN ${any((term) => term.defect, "gap")} THEN ${sqlEnumConstant(dataQualityStatus, "defect")}
+  WHEN ${any(() => true, "gap")} THEN ${sqlEnumConstant(dataQualityStatus, "needs_data")}${
+    requiredSatisfied
+      ? sql`
+  WHEN NOT ${requiredSatisfied} THEN ${sqlEnumConstant(dataQualityStatus, "not_assessed")}`
+      : sql``
+  }
+  WHEN NOT ${applicableDefect} THEN ${sqlEnumConstant(dataQualityStatus, "not_assessed")}
+  WHEN ${any(() => true, "excepted")} THEN ${sqlEnumConstant(dataQualityStatus, "complete_with_exceptions")}
+  ELSE ${sqlEnumConstant(dataQualityStatus, "complete")} END`);
+  }
   const weighted = orGroup(
     terms
       .filter((term) => term.assessed)
@@ -411,12 +442,14 @@ export const statusSql = (
   const visibleChecks = checklistStatesSql(entity, t);
   const statusExpr = statusFromStates(
     checksOf(entity).map((check) => ({
+      check,
       assessed: dataCheckAssessed[check],
       defect: isDefectDataCheck(check),
       state: sql`CASE v.checks->>${check}
       WHEN ${state("pass")} THEN ${code("satisfied")} WHEN ${state("gap")} THEN ${code("gap")}
       WHEN ${state("waived")} THEN ${code("excepted")} ELSE ${code("not_applicable")} END`,
     })),
+    qualityScoringOptionsFor(entity),
   );
   return group(sql`COALESCE(
     (SELECT ${statusExpr}
@@ -441,13 +474,16 @@ export const relatedGapCondition = (
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => {
   const target = dataCheckEntity[check];
-  const link = storedEntryFor(entity).related?.[target];
-  if (!link || link.detailOnly)
+  const scoredTarget = scoredEntities.find((kind) => kind === target);
+  if (!scoredTarget)
     throw new Error(`${entity} does not roll up ${target} list quality.`);
+  const link = storedEntryFor(entity).related?.[scoredTarget];
+  if (!link || link.detailOnly)
+    throw new Error(`${entity} does not roll up ${scoredTarget} list quality.`);
   const probe = JSON.stringify({ [check]: entityQualityCheckState.enum.gap });
   return group(sql`EXISTS (
     SELECT 1 FROM (${link.pairs((ownerId) => sql`${ownerId} = ${t.id}`)}) pairs
-    JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${target} AND dq."rulesVersion" = ${storedEntryFor(target).rulesVersion}
+    JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${scoredTarget} AND dq."rulesVersion" = ${storedEntryFor(scoredTarget).rulesVersion}
     WHERE jsonb_path_exists(dq.checks, '$.* ? (@ == "gap")')
       AND dq.checks @> ${probe}::jsonb
   )`);

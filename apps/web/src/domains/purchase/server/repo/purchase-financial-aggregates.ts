@@ -10,7 +10,10 @@ import {
   partialSettlementProofTotalSql,
   postedRefundPredicate,
 } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
-import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
+import {
+  bankSettlementAllocationWhere,
+  liveSettlementAllocationWhere,
+} from "~/domains/purchase/server/repo/settlement-predicates";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -31,6 +34,7 @@ export const verifiedPosting = sql`${financialTransaction.status} = ${postedTran
 
 export type PurchaseFinancialAggregate = {
   transactionCount: number;
+  bankTransactionCount?: number;
   postedTransactionCount: number;
   outstandingTransactionCount: number;
   postedTotal: number;
@@ -44,6 +48,7 @@ export type PurchaseFinancialAggregate = {
 export const emptyPurchaseFinancialAggregate =
   (): PurchaseFinancialAggregate => ({
     transactionCount: 0,
+    bankTransactionCount: 0,
     postedTransactionCount: 0,
     outstandingTransactionCount: 0,
     postedTotal: 0,
@@ -64,6 +69,10 @@ export function purchaseFinancialAggregateQuery(
       transactionCount:
         sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId})::int`.as(
           "fin_tx_count",
+        ),
+      bankTransactionCount:
+        sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${bankSettlementAllocationWhere})::int`.as(
+          "fin_bank_tx_count",
         ),
       postedTransactionCount:
         sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction})::int`.as(

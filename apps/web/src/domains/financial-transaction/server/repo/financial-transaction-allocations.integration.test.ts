@@ -14,6 +14,7 @@ import { z } from "zod";
 import {
   deletePurchases,
   mergePurchases,
+  updatePurchase,
 } from "~/domains/purchase/server/repo/purchase";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import {
@@ -26,6 +27,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { allocationIntegrityDefectSql } from "./financial-allocation-integrity";
 import {
   financialTransactionScaffold,
+  readPurchasePaymentState,
   updateFinancialTransaction,
 } from "./financial-transaction";
 
@@ -172,6 +174,184 @@ describe("settlement allocations — write path", () => {
       });
     },
   );
+
+  it("refuses a hand-entered payment when the Purchase changed after the form opened", async () => {
+    const card = await mkAccount();
+    const { id: purchaseId } = await mkPurchase();
+    const stored = async () => {
+      const { rows } = await getDb(ctx.db).execute<{ id: string }>(
+        sql`SELECT id FROM "FinancialTransaction" WHERE "deletedAt" IS NULL`,
+      );
+      return rows.length;
+    };
+
+    // 1. Adding another different payment invalidates the opening revision.
+    const opening = await readPurchasePaymentState(ctx.db, purchaseId);
+    expect(opening).toMatchObject({
+      purchaseId,
+      paymentCount: 0,
+      paymentTotal: 0,
+    });
+    await mkTransaction(card.id, {
+      kind: "purchase",
+      amount: 15,
+      merchant: "Synthetic market",
+      purchaseId,
+    });
+    await expect(
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 25,
+        merchant: "Synthetic market",
+        notes: "Second payment",
+        purchaseId,
+        expectedPurchaseRevision: opening.revision,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "RECORD_EDIT_STALE",
+    });
+    expect(await stored()).toBe(1);
+
+    // 2. Refreshing the Purchase revision allows a legitimate distinct payment,
+    // while an identical payment is still refused (#6031).
+    const afterFirstPayment = await readPurchasePaymentState(
+      ctx.db,
+      purchaseId,
+    );
+    expect(afterFirstPayment.revision).not.toBe(opening.revision);
+    expect(afterFirstPayment).toMatchObject({
+      paymentCount: 1,
+      paymentTotal: 15,
+    });
+    await expect(
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 15,
+        merchant: "Synthetic market",
+        purchaseId,
+        expectedPurchaseRevision: afterFirstPayment.revision,
+      }),
+    ).rejects.toThrow("already has this payment");
+    expect(await stored()).toBe(1);
+
+    await mkTransaction(card.id, {
+      kind: "purchase",
+      amount: 25,
+      merchant: "Synthetic market",
+      notes: "Second payment",
+      purchaseId,
+      expectedPurchaseRevision: afterFirstPayment.revision,
+    });
+    expect(await stored()).toBe(2);
+
+    // 3. Editing Purchase fields (statedTotal/date) invalidates the opening revision.
+    const beforeFieldEdit = await readPurchasePaymentState(ctx.db, purchaseId);
+    await updatePurchase(
+      ctx.db,
+      purchaseId,
+      { statedTotal: 40, date: "2026-08-12" },
+      ctx.actor,
+    );
+    await expect(
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 5,
+        merchant: "Synthetic market",
+        notes: "Adjustment",
+        purchaseId,
+        expectedPurchaseRevision: beforeFieldEdit.revision,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "RECORD_EDIT_STALE",
+    });
+    expect(await stored()).toBe(2);
+
+    // 4. Adding an Expense on the Purchase also invalidates the opening revision.
+    const beforeExpense = await readPurchasePaymentState(ctx.db, purchaseId);
+    expect(beforeExpense).toMatchObject({
+      date: "2026-08-12",
+      statedTotal: 40,
+      expenseCount: 0,
+    });
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic item",
+      cost: 40,
+      date: "2026-08-12",
+      trade: "other",
+      purchaseId,
+    });
+    await expect(
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 5,
+        merchant: "Synthetic market",
+        notes: "After expense",
+        purchaseId,
+        expectedPurchaseRevision: beforeExpense.revision,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "RECORD_EDIT_STALE",
+    });
+    expect(await stored()).toBe(2);
+
+    // 5. Two concurrent forms opened at the same revision with different payments:
+    // exactly one succeeds and the second is refused with RECORD_EDIT_STALE.
+    const concurrentOpening = await readPurchasePaymentState(
+      ctx.db,
+      purchaseId,
+    );
+    const race = await Promise.allSettled([
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 10,
+        merchant: "Synthetic market",
+        notes: "Concurrent payment A",
+        purchaseId,
+        expectedPurchaseRevision: concurrentOpening.revision,
+      }),
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 12,
+        merchant: "Synthetic market",
+        notes: "Concurrent payment B",
+        purchaseId,
+        expectedPurchaseRevision: concurrentOpening.revision,
+      }),
+    ]);
+    expect(race.map(({ status }) => status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    const rejected = race.find((entry) => entry.status === "rejected");
+    expect(rejected?.reason).toMatchObject({
+      code: "CONFLICT",
+      reason: "RECORD_EDIT_STALE",
+    });
+    expect(await stored()).toBe(3);
+
+    // 6. Soft-deleting the Purchase after the form opened also refuses with CONFLICT.
+    const { id: doomedPurchaseId } = await mkPurchase();
+    const doomedOpening = await readPurchasePaymentState(
+      ctx.db,
+      doomedPurchaseId,
+    );
+    await deletePurchases(ctx.db, [doomedPurchaseId], ctx.actor);
+    await expect(
+      mkTransaction(card.id, {
+        kind: "purchase",
+        amount: 10,
+        merchant: "Synthetic market",
+        purchaseId: doomedPurchaseId,
+        expectedPurchaseRevision: doomedOpening.revision,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "RECORD_EDIT_STALE",
+    });
+  });
 
   it("derives global labels from confirmations without reinforcing inferred MCP allocations", async () => {
     const accounts = await Promise.all([

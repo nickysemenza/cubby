@@ -187,6 +187,33 @@ struct RecordPageContent: View {
         #endif
     }
 
+    private var usesRecordStory: Bool {
+        #if os(iOS)
+            true
+        #else
+            false
+        #endif
+    }
+
+    private var usesPurchaseStory: Bool { usesRecordStory && descriptor.key == .purchase }
+
+    private var purchaseTab: RecordPageTabs.Purchase? {
+        guard usesPurchaseStory else { return nil }
+        return RecordPageTabs.Purchase(rawValue: activeTab) ?? .overview
+    }
+
+    private var showsOverview: Bool { activeTab == RecordPageTabs.overview }
+
+    private var headerScore: RecordHeaderScore {
+        RecordHeaderScore(descriptor: descriptor, raw: row.raw, explained: quality?.score)
+    }
+
+    private func selectTab(_ id: String) {
+        activeTab = id
+        scrollTargetID = "recordPage.tabBar"
+        scrollRevision += 1
+    }
+
     private func taskQuickAction(_ key: String) -> PlacedAction? {
         guard onAction != nil, let field = descriptor.field(key) else { return nil }
         return placement.actionBar.first { $0.kind == .quickField(key) }
@@ -326,7 +353,19 @@ struct RecordPageContent: View {
                 switch choice {
                 case .tab(let id):
                     inventoryHistoryExpanded = true
-                    activeTab = id
+                    if usesPurchaseStory {
+                        if let tab = RecordPageTabs.Purchase.destination(for: id, from: nil) {
+                            activeTab = tab.rawValue
+                            scrollTargetID = id
+                            scrollRevision += 1
+                        } else if let direct = RecordPageTabs.Purchase(rawValue: id) {
+                            activeTab = direct.rawValue
+                        } else {
+                            activeTab = RecordPageTabs.Purchase.overview.rawValue
+                        }
+                    } else {
+                        activeTab = id
+                    }
                 case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
                 }
             }
@@ -470,30 +509,41 @@ struct RecordPageContent: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
-                        RecordPageNoticeStack(notices: effectiveNotices)
-                        if descriptor.key == .product {
-                            DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                        if purchaseTab == nil {
+                            RecordPageNoticeStack(notices: effectiveNotices)
                         }
-                        if usesCompactInventory {
-                            compactInventoryOverview
-                            compactInventoryHistory(plan: plan)
-                        } else if usesInlinePurchaseReceipt {
-                            needsCard
-                            purchaseReceiptStatus(plan: plan)
-                            machineryFold
+                        #if os(macOS)
+                            if descriptor.key == .product {
+                                DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                            }
+                        #endif
+                        if purchaseTab != nil {
                             tabBar(plan: plan)
-                            mainColumnSections(plan: plan)
-                            phoneFactsRegion(plan: plan)
+                            purchaseStory(plan: plan)
                         } else {
-                            if !usesSideColumn && !usesMacInspector {
-                                phoneFactsRegion(plan: plan)
-                            } else if usesMacInspector && !showsInspector {
-                                // Keep key figures and Needs you visible when the Mac Details column is hidden.
-                                figuresCards(plan: plan)
-                                needsCard
+                            if !RecordPageTabs.recordTabs.contains(where: { $0.id == activeTab }) {
+                                if usesCompactInventory {
+                                    if showsOverview {
+                                        compactInventoryOverview
+                                        compactInventoryHistory(plan: plan)
+                                    }
+                                } else if !usesSideColumn && !usesMacInspector {
+                                    phoneFactsRegion(plan: plan)
+                                } else if usesMacInspector && !showsInspector {
+                                    figuresCards(plan: plan)
+                                    needsCard
+                                }
                             }
                             tabBar(plan: plan)
-                            mainColumnSections(plan: plan)
+                            switch activeTab {
+                            case RecordPageTabs.checklist: checklist(plan: plan)
+                            case RecordPageTabs.storedRecord:
+                                StoredRecordView(entity: descriptor.key, raw: row.raw)
+                            default: EmptyView()
+                            }
+                            if !usesCompactInventory || !showsOverview {
+                                mainColumnSections(plan: plan)
+                            }
                         }
                     }
                     .padding(CubbyTokens.Space.md)
@@ -578,6 +628,9 @@ struct RecordPageContent: View {
                         && (!usesInlinePurchaseReceipt || PurchaseReceipt.unpricedLineNote(in: row) == nil)
                 ) { EmptyView() }
             }
+            if usesRecordStory {
+                RecordHeaderScoreView(presentation: headerScore) { selectTab(RecordPageTabs.checklist) }
+            }
             if descriptor.key == .run {
                 runActionBar
             } else if let onAction {
@@ -657,24 +710,100 @@ struct RecordPageContent: View {
     @ViewBuilder
     private func tabBar(plan: DetailPagePlanner.Plan) -> some View {
         let page = descriptor.presentation.page
-        let current = RecordPageTabs.current(activeTab, in: plan, page: page)
-        if !plan.tabs.isEmpty || current != RecordPageTabs.overview {
-            ScrollView(.horizontal) {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    tabChip(id: RecordPageTabs.overview, label: "Overview", count: nil, current: current)
-                    ForEach(plan.tabs) { tab in
-                        tabChip(id: tab.id, label: tab.title, count: tab.count, current: current)
+        let current = purchaseTab?.rawValue ?? RecordPageTabs.current(activeTab, in: plan, page: page)
+        if usesRecordStory || !plan.tabs.isEmpty || current != RecordPageTabs.overview {
+            ScrollViewReader { tabs in
+                ScrollView(.horizontal) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        if purchaseTab != nil {
+                            ForEach(RecordPageTabs.Purchase.allCases, id: \.self) { tab in
+                                tabChip(id: tab.rawValue, label: tab.label, count: nil, current: current)
+                            }
+                        } else {
+                            tabChip(
+                                id: RecordPageTabs.overview, label: "Overview", count: nil, current: current)
+                            ForEach(plan.tabs) { tab in
+                                tabChip(id: tab.id, label: tab.title, count: tab.count, current: current)
+                            }
+                            if usesRecordStory {
+                                ForEach(RecordPageTabs.recordTabs, id: \.id) { tab in
+                                    tabChip(id: tab.id, label: tab.label, count: nil, current: current)
+                                }
+                            }
+                            if let extra = RecordPageTabs.extraTabChip(for: current, in: plan, page: page) {
+                                tabChip(
+                                    id: extra.id, label: extra.title, count: extra.count, current: current)
+                            } else if current == RecordPageTabs.all {
+                                tabChip(id: current, label: "All sections", count: nil, current: current)
+                            }
+                        }
                     }
-                    if let extra = RecordPageTabs.extraTabChip(for: current, in: plan, page: page) {
-                        tabChip(id: extra.id, label: extra.title, count: extra.count, current: current)
-                    } else if current == RecordPageTabs.all {
-                        tabChip(id: current, label: "All sections", count: nil, current: current)
-                    }
+                    .padding(.vertical, CubbyTokens.Space.xs)
                 }
-                .padding(.vertical, CubbyTokens.Space.xs)
+                .scrollIndicators(.hidden)
+                .onChange(of: current) { _, tab in tabs.scrollTo(tab) }
             }
-            .scrollIndicators(.hidden)
+            .id("recordPage.tabBar")
             .accessibilityIdentifier("recordPage.tabs")
+        }
+    }
+
+    private func checklist(plan: DetailPagePlanner.Plan) -> some View {
+        RecordChecklistView(
+            presentation: headerScore,
+            quality: quality,
+            load: { await quality?.load(row: row, showingChecklist: true) },
+            nextSection: { check in
+                guard let id = descriptor.presentation.page.quality[check]?.section,
+                    plan.linkTargets[id] != nil
+                else { return nil }
+                return descriptor.presentation.page.sections.first { $0.id == id }?.title
+            },
+            openSection: { check in
+                if let id = descriptor.presentation.page.quality[check]?.section { jump(to: id, in: plan) }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func purchaseStory(plan: DetailPagePlanner.Plan) -> some View {
+        if let tab = purchaseTab {
+            switch tab {
+            case .overview:
+                RecordPageNoticeStack(notices: effectiveNotices)
+                needsCard
+                purchaseReceiptStatus(plan: plan)
+            case .checklist:
+                checklist(plan: plan)
+            case .work:
+                RecordPageNoticeStack(notices: effectiveNotices)
+                needsCard
+                PurchaseWorkReceipts(purchaseID: row.id, revision: detailRefreshToken)
+            case .stored:
+                StoredRecordView(entity: descriptor.key, raw: row.raw)
+            case .payment, .evidence, .changes:
+                EmptyView()
+            }
+        }
+        mainColumnSections(plan: plan)
+        if purchaseTab == .evidence {
+            machineryFold
+        }
+        if purchaseTab == .changes {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                CubbySectionHeader("Import undo and history", style: .group)
+                Text("Undo an import or inspect the full pipeline history on web.")
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                OpenOnWebButton(
+                    target: .record(id: row.id, section: RecordSectionKey.Purchase.activity),
+                    label: "Open purchase activity and undo on web"
+                )
+                .frame(minHeight: CubbyTokens.touchTarget)
+            }
+        }
+        if purchaseTab == .overview && !usesSideColumn {
+            phoneFactsRegion(plan: plan)
         }
     }
 
@@ -710,6 +839,7 @@ struct RecordPageContent: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(id)
         .accessibilityIdentifier("recordPage.tab.\(id)")
     }
 
@@ -755,7 +885,9 @@ struct RecordPageContent: View {
             DisclosureGroup(isExpanded: $inventoryHistoryExpanded) {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     phoneFactsRegion(plan: plan)
-                    tabBar(plan: plan)
+                    if !usesRecordStory {
+                        tabBar(plan: plan)
+                    }
                     mainColumnSections(plan: plan)
                 }
                 .padding(.top, CubbyTokens.Space.sm)
@@ -832,8 +964,9 @@ struct RecordPageContent: View {
 
         let receiptIsVisible =
             usesInlinePurchaseReceipt
-            && RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
-                .contains { $0.id == "expenses" && !$0.hidden }
+            && plan.linkTargets["expenses"].map {
+                $0.place != .hidden
+            } == true
         if !receiptIsVisible {
             if usesInlinePurchaseReceipt, PurchaseReceipt.unpricedLineNote(in: row) != nil {
                 SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
@@ -844,7 +977,7 @@ struct RecordPageContent: View {
                 figuresCards(plan: plan)
             }
         }
-        if !usesInlinePurchaseReceipt {
+        if purchaseTab == nil {
             needsCard
         }
 
@@ -952,8 +1085,10 @@ struct RecordPageContent: View {
     /// One list whatever the tab: a kept section stays the same view, only hidden, so what a member
     /// typed in it survives.
     private func mainColumnSections(plan: DetailPagePlanner.Plan) -> some View {
-        let sections = RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
-        let drawn = usesInlinePurchaseReceipt ? PurchaseReceipt.orderedSections(sections) : sections
+        let page = descriptor.presentation.page
+        let drawn =
+            purchaseTab.map { RecordPageTabs.Purchase.drawn(plan, page: page, tab: $0) }
+            ?? RecordPageTabs.drawn(plan, page: page, tab: activeTab)
         let first = drawn.first { !$0.hidden }?.id
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(drawn) { item in
@@ -1031,7 +1166,17 @@ struct RecordPageContent: View {
             onAction: onAction,
             onAdd: { add($0, to: section.id, in: plan) },
             onOpenFullSection: { sectionID in
-                activeTab = sectionID
+                if usesPurchaseStory {
+                    if let tab = RecordPageTabs.Purchase.destination(for: sectionID, from: nil) {
+                        activeTab = tab.rawValue
+                    } else if let direct = RecordPageTabs.Purchase(rawValue: sectionID) {
+                        activeTab = direct.rawValue
+                    } else {
+                        activeTab = RecordPageTabs.Purchase.overview.rawValue
+                    }
+                } else {
+                    activeTab = sectionID
+                }
                 scrollTargetID = sectionID
                 scrollRevision += 1
             },
@@ -1105,7 +1250,7 @@ struct RecordPageContent: View {
         SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
             DisclosureGroup(isExpanded: $machineryExpanded) {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    if descriptor.key != .product {
+                    if !usesRecordStory && descriptor.key != .product {
                         DetailQualityFoot(
                             descriptor: descriptor, row: row, quality: quality,
                             scopesToPurchase: usesInlinePurchaseReceipt)
@@ -1121,8 +1266,10 @@ struct RecordPageContent: View {
                     }
                     if developerOverlays {
                         OperatorSectionView(entity: descriptor.key, row: row, onChanged: onChanged)
-                        DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
-                            RawRecordDisclosure(raw: row.raw)
+                        if !usesRecordStory {
+                            DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
+                                RawRecordDisclosure(raw: row.raw)
+                            }
                         }
                     }
                 }
@@ -1161,9 +1308,20 @@ struct RecordPageContent: View {
         let shipping = PurchaseReceipt.shippingStatus(
             in: row, shipments: shipments?.list, shopOrders: shopOrders?.list)
         let payment = PurchaseReceipt.paymentStatus(in: row)
+        let visibleOrder = EntityRowPresentation.fact("statedTotal", descriptor: descriptor, row: row)
+            .flatMap { EntityRowPresentation.isVisibleListFactValue($0.value) ? $0.value : nil }
+        let matchedBankPayments = PurchaseReceipt.matchedBankPayments(in: row)
 
-        if payment != nil || shipping != nil {
+        if visibleOrder != nil || matchedBankPayments != nil || payment != nil || shipping != nil {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                if let visibleOrder {
+                    LabeledContent("Order total") { Text(visibleOrder).monospacedDigit() }
+                }
+                if let matchedBankPayments {
+                    LabeledContent("Bank payments matched") {
+                        Text(ValueFormat.currency(matchedBankPayments)).monospacedDigit()
+                    }
+                }
                 if let payment {
                     if plan.linkTargets["financial-settlement"] != nil {
                         Button {
@@ -1210,10 +1368,15 @@ struct RecordPageContent: View {
         if usesCompactInventory { inventoryHistoryExpanded = true }
         if target.place == .hidden { revealedSectionID = sectionID }
         let destination = target.place == .hidden ? self.plan.linkTargets[sectionID] ?? target : target
-        activeTab = RecordPageTabs.tab(
-            showing: section,
-            from: RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page),
-            place: destination.place)
+        if usesPurchaseStory, let tab = RecordPageTabs.Purchase.destination(for: sectionID, from: purchaseTab)
+        {
+            activeTab = tab.rawValue
+        } else {
+            activeTab = RecordPageTabs.tab(
+                showing: section,
+                from: RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page),
+                place: destination.place)
+        }
         if destination.place == .side {
             detailsExpanded = true
             showsInspector = true

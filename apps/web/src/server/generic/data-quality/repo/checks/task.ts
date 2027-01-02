@@ -13,7 +13,7 @@ const loadTaskQualityRecords = qualityRecords("task", task, {
 });
 
 /** Bump when the rules or their declared scoring metadata change. */
-const TASK_QUALITY_RULES_VERSION = 4;
+const TASK_QUALITY_RULES_VERSION = 5;
 export const taskChecks = defineStoredEntityChecks({
   entity: "task",
   table: task,
@@ -31,10 +31,6 @@ export const taskChecks = defineStoredEntityChecks({
       },
     },
     task_trade: { pass: { trade: present } },
-    task_completed_on: {
-      when: { status: "done" },
-      pass: { completedOn: present },
-    },
     task_lifecycle: {
       pass: { any: [{ status: "done" }, { completedOn: null }] },
     },

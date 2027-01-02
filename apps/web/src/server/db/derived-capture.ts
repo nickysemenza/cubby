@@ -183,6 +183,10 @@ export function derivedCaptureTables(): ReadonlyMap<
       for (const col of Object.keys(input.where ?? {})) {
         matchedColumns.add(col);
       }
+      for (const col of input.previous ?? []) {
+        previous.add(col);
+        matchedColumns.add(col);
+      }
     }
     const ignored = open.length
       ? [

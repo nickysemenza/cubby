@@ -19,6 +19,11 @@ import {
   usdaFoodMcpListOut,
   usdaFoodMcpOut,
 } from "@cubby/schemas/mcp";
+import {
+  NO_PAYMENT_FOUND_PAGE_SIZE,
+  noPaymentFoundOutput,
+  noPaymentFoundScope,
+} from "@cubby/schemas/no-payment-found";
 import { traceInput } from "@cubby/schemas/observability";
 import { MAX_LIST_FILTER_IDS } from "@cubby/schemas/pagination";
 import {
@@ -78,6 +83,7 @@ import { photoImportContract } from "~/domains/photo-import/photo-import.contrac
 import { plotContract } from "~/domains/plot/plot.contract";
 import { productContract } from "~/domains/product/product.contract";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
+import { purchaseContract } from "~/domains/purchase/purchase.contract";
 import { rankingContract } from "~/domains/ranking/ranking.contract";
 import {
   recipeContract,
@@ -244,7 +250,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   entity_read: {
     description:
-      "Read household entities: get one, list or search a kind, preview a create or a link change without writing, read an attachable relation or one-hop connections, and resolve Product names or external ids and Vendor names or aliases. Project, budget, tool and spend rollups, the task backlog (actionable tasks, summary, maintenance history) and the inventory receiving context are read here too. Every action is read-only. Ingredient usuallyOnHand means assumed planning availability; recorded inventory remains separate. Recipe availability includes planning coverage and incomplete-quantity warnings. Consult entities://catalog only when the schema leaves a supported entity/action unclear.",
+      "Read household entities: get one, inspect its authorized stored record (omitting untyped JSON and redacting secrets), list or search a kind, preview a create or a link change without writing, read an attachable relation or one-hop connections, and resolve Product names or external ids and Vendor names or aliases. Project, budget, tool and spend rollups, the task backlog (actionable tasks, summary, maintenance history) and the inventory receiving context are read here too. Every action is read-only. Ingredient usuallyOnHand means assumed planning availability; recorded inventory remains separate. Recipe availability includes planning coverage and incomplete-quantity warnings. Consult entities://catalog only when the schema leaves a supported entity/action unclear.",
   },
   field_authority: {
     description:
@@ -418,6 +424,47 @@ export const MCP_ACTION_OVERRIDES = {
       plotShipmentRowsInputSchema.parse({ ...args, page: pageIndex + 1 }),
     page: { items: "rows", fullRows: true },
   }),
+  "purchase.noPaymentFound": mcpActionOverride(
+    purchaseContract.ops.noPaymentFound,
+    {
+      input: z
+        .object(noPaymentFoundScope.shape)
+        .omit({ page: true })
+        .extend({
+          cursor: z
+            .string()
+            .regex(/^[1-9]\d*$/u)
+            .optional(),
+          limit: z
+            .number()
+            .int()
+            .min(NO_PAYMENT_FOUND_PAGE_SIZE)
+            .max(NO_PAYMENT_FOUND_PAGE_SIZE)
+            .default(NO_PAYMENT_FOUND_PAGE_SIZE),
+        }),
+      mapInput: ({ cursor, limit: _limit, ...args }) =>
+        noPaymentFoundScope.parse({
+          ...args,
+          page: cursor ? Number(cursor) : 1,
+        }),
+      output: noPaymentFoundOutput.extend({
+        totalCount: z.number().int().nonnegative(),
+        nextCursor: z.string().nullable(),
+      }),
+      project: (out, input) => {
+        const page = input.page ?? 1;
+        return {
+          ...out,
+          totalCount: out.count,
+          nextCursor:
+            page * NO_PAYMENT_FOUND_PAGE_SIZE < out.count
+              ? String(page + 1)
+              : null,
+        };
+      },
+      page: { items: "orders", fullRows: true },
+    },
+  ),
   "householdContribution.termEvidence": mcpActionOverride(
     householdContributionContract.ops.termEvidence,
     {
@@ -769,6 +816,11 @@ export const MCP_TOOLS = {
       get: mcpAction({
         op: kernelAction("get", "query"),
         description: `One record by its shortcode (\`{ entity, id, missing?, resultDetail?, fields? }\`), or a batch of up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} gets (\`{ items: [...], resultDetail? }\`) where items for the same entity with the same fields and detail run as one set-based read. \`missing: "null"\` returns null instead of an error. \`resultDetail: "full"\` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" returns identity and status without child collections, labels or long notes. \`fields\` returns only those keys (dot paths like "financialReconciliation.status"; \`id\` always) of the full projection.`,
+      }),
+      stored_record: mcpAction({
+        op: kernelAction("storedRecord", "query"),
+        description:
+          "Read one record's stored fields (`{ entity, id }`) from the calling member's normal authorized entity read, with untyped raw JSON fields omitted and credentials or private order links replaced with \"Recorded\". Returns `{ entity, id, fields, omitted }`.",
       }),
       list: mcpAction({
         op: kernelAction("list", "query"),

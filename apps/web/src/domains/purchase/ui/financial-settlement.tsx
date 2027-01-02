@@ -14,6 +14,7 @@ import {
   EntityEditDialog,
   type EntityEditDialogRequest,
 } from "~/entity/editing/entity-edit-dialog";
+import { ImportUndo } from "~/entity/entity-detail/import-undo";
 import { formatFieldProvenance } from "~/entity/fields/field-provenance";
 import { useEntityMetadata } from "~/entity/metadata";
 import { formatCurrency } from "~/lib/number-format";
@@ -23,7 +24,6 @@ import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { ImportUndo } from "./import-undo";
 import { MatchStatementButton } from "./match-statement";
 
 type FinancialPurchase = Pick<ListRowOf<"purchase">, "id" | "fields">;

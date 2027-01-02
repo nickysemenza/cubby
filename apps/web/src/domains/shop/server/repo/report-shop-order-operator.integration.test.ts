@@ -4,16 +4,29 @@ import {
   type ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { buildStoredRecord } from "@cubby/schemas/stored-record";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
+import {
+  purchaseForOrderAliases,
+  retainOrderAliases,
+} from "~/domains/purchase-money/server/repo/order-aliases";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { purchase } from "~/server/db/schema";
+import { getDb } from "~/server/db/helpers/core";
+import { entityExternalId, purchase } from "~/server/db/schema";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { buildOperatorBaseline } from "~/server/generic/entity-report/repo/operator-baseline";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
+import { shopHandlers } from "../operations/shop.server";
+import { mapShopOrder } from "../policy/order";
+import { shopOrderFixture } from "../policy/order.fixtures";
 import { shopOrderOperatorReport } from "./report-shop-order-operator";
 
 // Synthetic only: invented members, vendors, orders and aliases.
@@ -42,6 +55,107 @@ describe("shopOrder.operator soft-deleted linked Purchase visibility", () => {
     });
     return { member, vendor };
   }
+
+  it("keeps the status token available to matching and out of member reads", async () => {
+    const token = "synthetic-shop-status-token";
+    const statusUrl = `https://shop.example/orders/${token}`;
+    const { member, vendor } = await seedMemberAndVendor();
+    const linked = await insertFieldsFixture(ctx.db, "purchase", {
+      date: "2026-09-03",
+      vendorId: vendor.id,
+    });
+    const { row, candidate } = await mapShopOrder({
+      ...shopOrderFixture(),
+      permalink_url: statusUrl,
+    });
+    expect(row.orderStatusToken).toBe(token);
+    const aliases = candidate?.orderAliases ?? [];
+    expect(aliases).toContainEqual({
+      source: "shopify",
+      kind: "order_status_token",
+      value: token,
+    });
+    await retainOrderAliases(ctx.db, linked.id, aliases);
+    await getDb(ctx.db)
+      .update(entityExternalId)
+      .set({ url: statusUrl })
+      .where(
+        and(
+          eq(entityExternalId.entityId, linked.id),
+          eq(entityExternalId.kind, "order_status_token"),
+        ),
+      );
+    expect(
+      await purchaseForOrderAliases(
+        ctx.db,
+        aliases.filter((alias) => alias.kind === "order_status_token"),
+      ),
+    ).toBe(linked.id);
+
+    const order = await insertFieldsFixture(ctx.db, "shopOrder", {
+      ledgerPartyId: member.id,
+      vendorId: vendor.id,
+      linkedPurchaseId: linked.id,
+      shopOrderId: row.shopOrderId,
+      source: row.source,
+      displayName: row.displayName,
+      orderStatusToken: row.orderStatusToken,
+      // Existing stored payloads can still contain the original links.
+      rawPayload: {
+        permalink_url: statusUrl,
+        nested: [{ href: `https://shop.example/path?sig=${token}&locale=en` }],
+      },
+    });
+    const id = parseShortcodeFor("shopOrder", order.shortcode);
+    const context = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const [{ item: record }, payload, baseline, inspector] = await Promise.all([
+      executeEntityAs(context, "get", {
+        entity: "shopOrder",
+        id,
+        missing: "error",
+      }),
+      shopHandlers.operations.orderPayload({
+        data: { id },
+        request: {
+          principal: systemPrincipal(context),
+          headers: new Headers(),
+          signal: new AbortController().signal,
+        },
+      }),
+      buildOperatorBaseline(ctx.db, "purchase", linked.shortcode),
+      shopOrderOperatorReport(ctx.db, id),
+    ]);
+    expect("orderStatusToken" in (record ?? {})).toBe(false);
+    const stored = buildStoredRecord("shopOrder", record ?? {});
+    expect("orderStatusToken" in stored.fields).toBe(false);
+    if (!payload.ok) throw new Error("Expected a Shop order payload");
+    expect(payload.data.rawPayload).toEqual({
+      nested: [{ href: "https://shop.example/path?locale=en" }],
+    });
+    const baselineAliases = baseline.blocks.flatMap((block) =>
+      block.kind === "records" && block.title === "Identity and convergence"
+        ? block.rows
+        : [],
+    );
+    expect(baselineAliases).toContainEqual(
+      expect.objectContaining({
+        title: "shopify · order_status_token",
+        trailing: "Recorded",
+        lines: [{ text: "Recorded", tone: "muted" }],
+      }),
+    );
+    expect(identityRows(inspector)).toContainEqual(
+      expect.objectContaining({
+        title: "shopify · order_status_token",
+        trailing: "Recorded",
+      }),
+    );
+    expect(
+      JSON.stringify([record, payload, baseline, inspector, stored]),
+    ).not.toContain(token);
+  });
 
   it.each(["same", "changed", "email"] as const)(
     "reports a deleted link without disclosing purchase details (%s)",

@@ -1,10 +1,12 @@
 import {
   type DataCheck,
   dataCheck,
+  dataCheckEntity,
   dataCheckExemptible,
   dataChecksByEntity,
   dataException,
   type DataQuality,
+  type DataQualityBlankReason,
   type DataQualityException,
   dataCheckFacet,
   dataCheckKind,
@@ -14,7 +16,9 @@ import {
   dataCheckTier,
   dataCheckWeight,
   dataExceptionReasonLabel,
+  qualityScoringOptionsFor,
   scoredEntities,
+  type QualityEntity,
   type QualityTerm,
   qualityStatusOf,
   qualityCheckStateLabel,
@@ -50,6 +54,7 @@ import {
   qualityTerms,
   isExpected,
   evaluateRow,
+  type EvaluateRowOptions,
 } from "~/server/generic/data-quality/repo/presentation";
 import {
   liveQualityRow,
@@ -57,6 +62,7 @@ import {
 } from "~/server/generic/data-quality/repo/registry";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
+import { loadRunBlankContexts, type RunBlankContext } from "./checks/run";
 import { storedEntryFor } from "./entry";
 import { checksOf } from "./sql";
 import {
@@ -93,17 +99,49 @@ const exceptionOf = (
     : {};
 };
 
+const runBlankRowOptions = (
+  context: RunBlankContext | undefined,
+): EvaluateRowOptions | undefined =>
+  context
+    ? {
+        scoring: { unscoredBlankReason: context.blankReason },
+        blankSummary: context.blankSummary,
+      }
+    : undefined;
+
+const loadOptionalRunBlankContexts = (
+  db: Database | DrizzleTransaction,
+  entity: ScoredEntity,
+  ids: readonly string[],
+) =>
+  entity === "run"
+    ? loadRunBlankContexts(db, ids)
+    : Promise.resolve(new Map<string, RunBlankContext>());
+
 /** What is missing, for a client to show verbatim. */
 const missingSummary = (
   terms: ReadonlyArray<QualityTerm & { check: DataCheck }>,
+  score: number | null,
+  blankReason: DataQualityBlankReason | null,
+  blankSummary?: string | null,
 ) => {
   const gaps = terms.filter((term) => term.state === "gap");
   if (gaps.length > 0)
     return `${gaps.length} unresolved: ${gaps.map((term) => dataCheckLabel[term.check]).join(", ")}.`;
+  if (score === 100)
+    return "Nothing is missing from the checks defined for this record.";
+  if (blankSummary) return blankSummary;
+  if (
+    blankReason === "all_exempt" ||
+    terms.some((term) => term.state === "excepted")
+  )
+    return "No open checks. Exempt checks are excluded from the score.";
+  if (blankReason === "not_checked") return "Result was not checked yet.";
+  if (blankReason === "waiting") return "Waiting to finish before scoring.";
+  if (blankReason === "failed")
+    return "Run failed before producing a checked result.";
   if (terms.length === 0)
     return "No applicable checks: quality is not assessed.";
-  if (terms.some((term) => term.state === "excepted"))
-    return "No open checks. Exempt checks are excluded from the score.";
   return terms.some((term) => term.assessed)
     ? "Nothing is missing from the checks defined for this record."
     : "No applicable assessed checks: quality is not assessed. Diagnostics remain visible below.";
@@ -123,6 +161,8 @@ export const buildQualityBreakdown = (
   unresolvedChecks: readonly DataCheck[],
   activeExceptions: readonly DataCheck[],
   recorded: readonly DataQualityException[] = [],
+  entity?: QualityEntity,
+  options?: EvaluateRowOptions,
 ): z.infer<typeof qualityBreakdown> => {
   const reasons = new Map(
     recorded
@@ -140,7 +180,17 @@ export const buildQualityBreakdown = (
     ],
     activeExceptions,
   );
-  const counts = qualityCompleteness(terms);
+  const resolvedEntity =
+    entity ??
+    (expectedChecks[0] ? dataCheckEntity[expectedChecks[0]] : undefined);
+  const baseScoring = resolvedEntity
+    ? qualityScoringOptionsFor(resolvedEntity)
+    : undefined;
+  const scoring =
+    baseScoring || options?.scoring
+      ? { ...baseScoring, ...options?.scoring }
+      : undefined;
+  const counts = qualityCompleteness(terms, scoring);
   const scoreHalved = counts.halved;
   const hasDefect = terms.some((term) => term.defect && term.state === "gap");
   const scoreCap =
@@ -149,15 +199,23 @@ export const buildQualityBreakdown = (
     (counts.exempt > 0 || hasDefect)
       ? 99
       : null;
+  const effectiveBlankSummary =
+    counts.score === null ? (options?.blankSummary ?? null) : null;
   return qualityBreakdown.parse({
     ...counts,
-    status: qualityStatusOf(terms),
+    ...(effectiveBlankSummary ? { blankSummary: effectiveBlankSummary } : {}),
+    status: qualityStatusOf(terms, scoring),
     scoreHalved,
     weightedScore: null,
     scoreCap,
     expectedWeight: counts.totalWeight,
     satisfiedWeight: counts.earnedWeight,
-    summary: missingSummary(terms),
+    summary: missingSummary(
+      terms,
+      counts.score,
+      counts.blankReason,
+      effectiveBlankSummary,
+    ),
     checks: terms.map(({ check, state }) => {
       const exceptionReasons = exceptionReasonsFor(check)
         .filter((reason) => !isWaitingQualityReason(reason, check))
@@ -171,6 +229,7 @@ export const buildQualityBreakdown = (
               terms.map((term) =>
                 term.check === check ? { ...term, state: "excepted" } : term,
               ),
+              scoring,
             ).score
           : undefined;
       return {
@@ -259,9 +318,14 @@ const breakdownOf = async (
   entity: ScoredEntity,
   id: string,
 ) => {
-  const [row] = await evaluateLiveQuality(db, storedEntryFor(entity), [id]);
+  const [[row], runContexts] = await Promise.all([
+    evaluateLiveQuality(db, storedEntryFor(entity), [id]),
+    loadOptionalRunBlankContexts(db, entity, [id]),
+  ]);
   if (!row) throw new Error("Quality evaluation was not loaded");
-  const evaluation = evaluateRow(entity, row);
+  const options =
+    entity === "run" ? runBlankRowOptions(runContexts.get(id)) : undefined;
+  const evaluation = evaluateRow(entity, row, options);
   const expected = checksOf(entity).filter((check) => isExpected(row, check));
   return buildQualityBreakdown(
     expected,
@@ -274,6 +338,8 @@ const breakdownOf = async (
       )
       .map((exception) => dataCheck.parse(exception.check)),
     evaluation.exceptions,
+    entity,
+    options,
   );
 };
 
@@ -606,13 +672,14 @@ const assembleQualityMap = <E extends ScoredEntity>(
   entity: E,
   rows: readonly StoredEvaluation[],
   related: ReadonlyMap<string, Evaluated[]>,
+  optionsById?: ReadonlyMap<string, EvaluateRowOptions>,
 ): Map<EntityId<E>, DataQuality> => {
   const result = new Map<EntityId<E>, DataQuality>();
   for (const row of rows) {
     const relatives = related.get(row.id) ?? [];
     // SAFETY: the row was selected by `id = ANY(ids)` from the entity's table.
     result.set(row.id as EntityId<E>, {
-      ...evaluateRow(entity, row),
+      ...evaluateRow(entity, row, optionsById?.get(row.id)),
       relatedGaps: uniqBy(
         relatives.flatMap((quality) => quality.gaps),
         (gap) => `${targetKey(gap)}:${gap.check}`,
@@ -629,6 +696,7 @@ const assembleQualityMap = <E extends ScoredEntity>(
 const storedQualityRowSchema = z.object({
   id: z.string(),
   shortcode: z.string(),
+  hasSnapshot: z.boolean().optional(),
   checks: checkStateRecordSchema,
 });
 
@@ -792,6 +860,7 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
   const ownerCte = sql`owner_rows AS MATERIALIZED (
     SELECT ${t.id} AS id,
            ${t.shortcode} AS shortcode,
+           (q."entityId" IS NOT NULL) AS "hasSnapshot",
            ${visibleQualityChecksSql(entity, t, sql`(CASE WHEN q.checks IS NULL THEN '{}'::jsonb ELSE q.checks${ownerOverlay} END)`)} AS checks
     FROM ${t}
     LEFT JOIN "QualitySnapshot" q
@@ -852,7 +921,10 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
     );
   }
 
-  const [probeRaw] = await unwrapDb(db).execute(probeSql, "objects");
+  const [[probeRaw], runContexts] = await Promise.all([
+    unwrapDb(db).execute(probeSql, "objects"),
+    loadOptionalRunBlankContexts(db, entity, ids),
+  ]);
   const probe = storedQualityRelatedProbeSchema.parse(probeRaw);
   if (!probe.owners.length) return new Map();
   const exceptionsByKey = parseQualityExceptions(probe.exceptions);
@@ -864,6 +936,34 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
       ownerLiveNames,
     ),
   );
+  const optionsById = new Map<string, EvaluateRowOptions>();
+  for (const row of probe.owners) {
+    if (entity === "run") {
+      const opts = runBlankRowOptions(runContexts.get(row.id));
+      if (opts) {
+        optionsById.set(
+          row.id,
+          row.hasSnapshot === false
+            ? {
+                ...opts,
+                scoring: {
+                  unscoredBlankReason:
+                    opts.scoring?.unscoredBlankReason ?? "not_checked",
+                },
+              }
+            : opts,
+        );
+      } else if (row.hasSnapshot === false) {
+        optionsById.set(row.id, {
+          scoring: { unscoredBlankReason: "not_checked" },
+        });
+      }
+    } else if (row.hasSnapshot === false) {
+      optionsById.set(row.id, {
+        scoring: { unscoredBlankReason: "not_checked" },
+      });
+    }
+  }
   const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>();
   for (const row of probe.related) {
     const liveNames = liveNamesByTarget.get(row.kind) ?? new Set<string>();
@@ -884,6 +984,7 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
     entity,
     ownerRows,
     relatedEvaluationsByOwner(probe.pairs, evaluatedByTarget),
+    optionsById,
   );
 };
 
@@ -963,11 +1064,15 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
     // entities, probe owner's clean snapshot, resolve related pairs, probe
     // clean related snapshots, and load all live `DataException` rows in one
     // statement. Falls back to live evaluation only for dirty or missing rows.
-    const [probeRaw] = await unwrapDb(reader).execute(
-      ownerAndRelatedProbeSql(
-        entity,
-        activeLinks,
-        sql`dirty_flags AS MATERIALIZED (
+    // Run live reads always verify against live target tables so mutations to
+    // target records reflect immediately before background snapshot refresh.
+    const ownerSnapshotAllowedSql = entity === "run" ? sql`false` : sql`true`;
+    const [[probeRaw], runContexts] = await Promise.all([
+      unwrapDb(reader).execute(
+        ownerAndRelatedProbeSql(
+          entity,
+          activeLinks,
+          sql`dirty_flags AS MATERIALIZED (
           SELECT declared.kind, declared.stale
           FROM (VALUES ${dirtyValuesSql}) AS declared(kind, stale)
         ),
@@ -992,7 +1097,8 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
            AND q."rulesVersion" = ${ownerVersionSql}
           CROSS JOIN LATERAL (
             SELECT (
-              NOT owner_dirty.stale
+              ${ownerSnapshotAllowedSql}
+              AND NOT owner_dirty.stale
               AND q."entityId" IS NOT NULL
               AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
               AND NOT ${historyHoldMismatchSql(entity, t)}
@@ -1001,14 +1107,16 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
           WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
             AND ${liveQualityRow(t)}
         )`,
-        relatedRowsSql,
-        sql`COALESCE(
+          relatedRowsSql,
+          sql`COALESCE(
           (SELECT json_agg(d.kind) FROM dirty_flags d WHERE d.stale),
           '[]'::json
         ) AS "dirtyKinds",`,
+        ),
+        "objects",
       ),
-      "objects",
-    );
+      loadOptionalRunBlankContexts(reader, entity, ids),
+    ]);
     const probe = ownerAndRelatedProbeSchema.parse(probeRaw);
     if (!probe.owners.length) return new Map();
 
@@ -1124,10 +1232,19 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       evaluatedByTarget.set(target, byId);
     }
 
+    const optionsById = new Map<string, EvaluateRowOptions>();
+    if (entity === "run") {
+      for (const [id, context] of runContexts) {
+        const opts = runBlankRowOptions(context);
+        if (opts) optionsById.set(id, opts);
+      }
+    }
+
     return assembleQualityMap(
       entity,
       ownerEvaluations,
       relatedEvaluationsByOwner(probe.pairs, evaluatedByTarget),
+      optionsById,
     );
   };
 

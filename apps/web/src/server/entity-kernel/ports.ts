@@ -7,6 +7,7 @@ import type {
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
+import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import type {
   IngredientId,
   MealId,
@@ -99,6 +100,10 @@ export interface UsdaServicePort {
     limit: number,
     foodsOnly?: boolean,
   ): Promise<{ data: UsdaFoodListRow[]; count: number }>;
+  explainFoodQuality?(fdc_id: number): Promise<{
+    food: FoodSummaryWithLinkedProducts;
+    breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
+  } | null>;
   listFoods(
     nameFilter: string | undefined,
     dataTypeFilter: DataType | undefined,

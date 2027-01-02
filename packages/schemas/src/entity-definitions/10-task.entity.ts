@@ -1066,15 +1066,6 @@ const entity = defineEntity(
             message: "No trade is recorded or inherited for this task.",
           },
           {
-            id: "task_completed_on",
-            satisfiedLabel: "Completion date recorded",
-            placement: { field: "completedOn" },
-            facet: "paperwork",
-            tier: "polish",
-            label: "Completion date",
-            message: "No completion date is recorded for a done task.",
-          },
-          {
             id: "task_lifecycle",
             satisfiedLabel: "Status and completion agree",
             placement: { field: "status" },

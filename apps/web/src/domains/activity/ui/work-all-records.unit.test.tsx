@@ -432,7 +432,15 @@ describe("work-all-records model", () => {
     ).toEqual({ score: null, words: "Score left blank" });
 
     expect(typeChecklistRows("purchase").length).toBeGreaterThan(0);
-    expect(typeChecklistRows("usda-food")).toEqual([]);
+    expect(
+      typeChecklistRows("usda-food")
+        .map((row) => row.check)
+        .sort(),
+    ).toEqual([
+      "usda_food_nutrient_basis",
+      "usda_food_release",
+      "usda_food_revision",
+    ]);
   });
 
   it("projects displayCover and identity mark fields for entities that carry them", () => {

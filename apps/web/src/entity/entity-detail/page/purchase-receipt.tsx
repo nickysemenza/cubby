@@ -24,6 +24,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { readRecordField } from "~/entity/entity-references";
 import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
+import { hasNoPaymentFound, NO_PAYMENT_FOUND } from "~/lib/settlement-summary";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -60,8 +61,14 @@ export function PurchaseReceiptStatus({
     financialReconciliationSummary.nullish(),
   );
   const settlement = paymentLabels[payment?.status ?? "unknown"];
-  const settlementLabel =
-    payment?.status === "pending" && payment.outstandingTransactionCount > 0
+  const noPayment = payment != null && hasNoPaymentFound(payment);
+  const awaitingPosting =
+    payment?.status === "pending" &&
+    (payment.outstandingTransactionCount > 0 ||
+      payment.pendingShipmentAmount !== undefined);
+  const settlementLabel = noPayment
+    ? NO_PAYMENT_FOUND
+    : awaitingPosting
       ? "Awaiting bank posting"
       : settlement.label;
   const delivery = readRecordField(
@@ -93,7 +100,9 @@ export function PurchaseReceiptStatus({
     <div className="purchase-receipt-status">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3">
         <PageTargetLink target="financial-settlement" className={proofLink}>
-          <Badge variant={settlement.variant}>{settlementLabel}</Badge>
+          <Badge variant={noPayment ? "secondary" : settlement.variant}>
+            {settlementLabel}
+          </Badge>
         </PageTargetLink>
         {hasShipments === true ? (
           <PageTargetLink target="shipments" className={proofLink}>

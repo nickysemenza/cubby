@@ -56,7 +56,14 @@ export const Route = createFileRoute("/_authenticated/work/")({
       .catch(undefined),
     piRun: runShortcode.optional().catch(undefined),
     tab: z
-      .enum(["records", "decide", "laptop", "engineering"])
+      .enum([
+        "records",
+        "checklists",
+        "receipts",
+        "decide",
+        "laptop",
+        "engineering",
+      ])
       .optional()
       .catch(undefined),
     /** Filter Needs you (and its group detail) to one entity domain. */

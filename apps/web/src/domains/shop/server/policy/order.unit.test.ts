@@ -14,7 +14,7 @@ import {
   tryMapSourceOnlyShopOrder,
 } from "./order";
 import { shopOrderFixture } from "./order.fixtures";
-import { scrubRecord, scrubText } from "./scrub";
+import { scrubRecord, scrubShopOrderPayload, scrubText } from "./scrub";
 import { shopShipmentCaptures } from "./shipments";
 
 it.each([
@@ -558,4 +558,43 @@ it("normalizes Shop delivery status aliases to canonical options and preserves d
     expect(shopDeliveryStatusTone(raw)).toBe(tone);
   }
   expect(normalizeShopDeliveryStatus("   ")).toBeNull();
+});
+
+it("keeps token extraction on intake and redacts private links and credentials on egress", async () => {
+  const raw = shopOrderFixture();
+  const token = "example-token";
+  const payload = {
+    ...raw,
+    order_status_url: `https://shop.example/orders/${token}`,
+    nested: [
+      {
+        status_url: `https://shop.example/${token}`,
+        order_status_token: token,
+        link: `https://shop.example/123/orders/${token}/authenticate?key=synthetic-key`,
+        relative: `/orders/${token}`,
+        encodedPath: `https://shop.example/%6Frders%2F${token}`,
+        credentials: "synthetic-credential",
+        tracking:
+          "https://carrier.example/track?keep=yes&amp;t%6Fken=synthetic-token&ACCESS_TOKEN=synthetic-access&SIG=synthetic-sig&auth=synthetic-auth#here",
+        userInfo: "https://synthetic-user:synthetic-password@shop.example/page",
+        echoedToken: `Order confirmed for ${token}`,
+      },
+    ],
+  };
+  expect((await mapShopOrder(payload)).row.orderStatusToken).toBe(token);
+  expect(tryMapSourceOnlyShopOrder(payload)?.row.orderStatusToken).toBe(token);
+  const scrubbed = scrubShopOrderPayload(payload, token);
+  expect(scrubbed).not.toHaveProperty("permalink_url");
+  expect(scrubbed).not.toHaveProperty("order_status_url");
+  expect(scrubbed.nested).toEqual([
+    {
+      link: "[Redacted]",
+      relative: "[Redacted]",
+      encodedPath: "[Redacted]",
+      tracking: "https://carrier.example/track?keep=yes#here",
+      userInfo: "https://shop.example/page",
+      echoedToken: "Order confirmed for [Redacted]",
+    },
+  ]);
+  expect(JSON.stringify(scrubbed)).not.toContain(token);
 });

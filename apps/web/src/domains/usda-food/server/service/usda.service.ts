@@ -1,3 +1,4 @@
+import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
 import type {
   FoodSummaryEnrichment,
@@ -16,10 +17,16 @@ import { unitMappingsFromFood } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
+import {
+  buildUsdaFoodQualityBreakdown,
+  evaluateUsdaFoodQuality,
+} from "./usda-quality";
+
 type USDAServiceClient = Pick<
   USDAClient,
   "findFood" | "findFoodsBatch" | "getFoodSummaryByID" | "listFoods"
->;
+> &
+  Partial<Pick<USDAClient, "getCounts">>;
 
 const FOOD_DATA_TYPES = new Set<DataType>([
   "branded_food",
@@ -29,6 +36,8 @@ const FOOD_DATA_TYPES = new Set<DataType>([
 ]);
 
 export class USDAService {
+  private activeReleasePromise: Promise<string | null> | null = null;
+
   constructor(
     private usdaClient: USDAServiceClient,
     private getLinkedProducts: (
@@ -59,6 +68,19 @@ export class USDAService {
     return this.enrichWithLinkedProducts(foodSummary);
   }
 
+  private resolveActiveRelease(): Promise<string | null> {
+    if (!this.activeReleasePromise) {
+      const getCounts = this.usdaClient.getCounts;
+      this.activeReleasePromise = getCounts
+        ? getCounts
+            .call(this.usdaClient)
+            .then((counts) => counts.release)
+            .catch(() => null)
+        : Promise.resolve(null);
+    }
+    return this.activeReleasePromise;
+  }
+
   async getFoodSummaryByID(
     fdc_id: number,
   ): Promise<FoodSummaryWithLinkedProducts | null> {
@@ -66,7 +88,27 @@ export class USDAService {
     if (!foodSummary) {
       return null;
     }
-    return this.enrichWithLinkedProducts(foodSummary);
+    return this.enrichWithLinkedProducts(foodSummary, fdc_id);
+  }
+
+  async explainFoodQuality(fdc_id: number): Promise<{
+    food: FoodSummaryWithLinkedProducts;
+    breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
+  } | null> {
+    const [foodSummary, release] = await Promise.all([
+      this.usdaClient.getFoodSummaryByID(fdc_id),
+      this.resolveActiveRelease(),
+    ]);
+    if (!foodSummary) return null;
+    const food = await this.enrichWithLinkedProducts(foodSummary, fdc_id);
+    return {
+      food,
+      breakdown: buildUsdaFoodQualityBreakdown({
+        food: foodSummary,
+        release,
+        requestedFdcId: fdc_id,
+      }),
+    };
   }
 
   async listFoods(
@@ -139,11 +181,21 @@ export class USDAService {
 
   private async enrichWithLinkedProducts(
     foodSummary: FoodSummary,
+    requestedFdcId?: number,
   ): Promise<FoodSummaryWithLinkedProducts> {
+    const [enrichment, release] = await Promise.all([
+      this.getFoodEnrichment(foodSummary),
+      this.resolveActiveRelease(),
+    ]);
     return {
       ...foodSummary,
       description: foodSummary.foodInfo.description,
-      ...(await this.getFoodEnrichment(foodSummary)),
+      ...enrichment,
+      dataQuality: evaluateUsdaFoodQuality({
+        food: foodSummary,
+        release,
+        requestedFdcId,
+      }),
     };
   }
 
@@ -193,12 +245,16 @@ export class USDAService {
     foods: FoodSummaryCompact[],
   ): Promise<UsdaFoodListRow[]> {
     if (foods.length === 0) return [];
-    const linkedByFood = await this.linkedProductsForFoods(foods);
+    const [linkedByFood, release] = await Promise.all([
+      this.linkedProductsForFoods(foods),
+      this.resolveActiveRelease(),
+    ]);
     return foods.map((food, index) => ({
       ...food,
       description: food.foodInfo.description,
       inferredUnitMappings: unitMappingsFromFood(food),
       linkedProducts: linkedByFood[index] ?? [],
+      dataQuality: evaluateUsdaFoodQuality({ food, release }),
     }));
   }
 

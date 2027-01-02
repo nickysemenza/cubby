@@ -17,6 +17,15 @@ interface SettlementSummary {
 
 const cents = (amount: number) => Math.round(amount * 100);
 
+export const NO_PAYMENT_FOUND = "No payment found";
+
+export function hasNoPaymentFound(settlement: FinancialReconciliationSummary) {
+  return (
+    (settlement.bankTransactionCount ?? settlement.transactionCount) === 0 &&
+    settlement.pendingShipmentAmount === undefined
+  );
+}
+
 /**
  * `delta` leaves unverified money out while "Posted" includes it, so with any
  * unverified the difference is not a shortfall and is never given as one.
@@ -80,21 +89,33 @@ const remainderFigure = ({
  */
 export const settlementSummary = (
   settlement: FinancialReconciliationSummary,
-): SettlementSummary => ({
-  mismatch: mismatchText(settlement),
-  figures: [
-    { label: "Posted", amount: settlement.postedTotal },
-    ...(cents(settlement.projectedTotal) === cents(settlement.postedTotal)
-      ? []
-      : [{ label: "Including pending", amount: settlement.projectedTotal }]),
-    ...remainderFigure(settlement),
-  ],
-  notes: [
-    ...(settlement.pendingShipmentAmount === undefined
-      ? []
-      : [
-          `${formatCurrency(settlement.pendingShipmentAmount)} of the amount still to settle is pending at the bank.`,
-        ]),
-    "Only posted transactions confirm payment. Expense lines determine spend.",
-  ],
-});
+): SettlementSummary =>
+  hasNoPaymentFound(settlement)
+    ? {
+        mismatch: null,
+        figures: [],
+        notes: [NO_PAYMENT_FOUND],
+      }
+    : {
+        mismatch: mismatchText(settlement),
+        figures: [
+          { label: "Posted", amount: settlement.postedTotal },
+          ...(cents(settlement.projectedTotal) === cents(settlement.postedTotal)
+            ? []
+            : [
+                {
+                  label: "Including pending",
+                  amount: settlement.projectedTotal,
+                },
+              ]),
+          ...remainderFigure(settlement),
+        ],
+        notes: [
+          ...(settlement.pendingShipmentAmount === undefined
+            ? []
+            : [
+                `${formatCurrency(settlement.pendingShipmentAmount)} of the amount still to settle is pending at the bank.`,
+              ]),
+          "Only posted transactions confirm payment. Expense lines determine spend.",
+        ],
+      };

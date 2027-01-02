@@ -7,6 +7,86 @@ enum RecordPageTabs {
     static let overview = "__overview__"
     static let all = "__all__"
 
+    static let checklist = "__checklist__"
+    static let storedRecord = "__stored_record__"
+
+    static let recordTabs = [
+        (id: checklist, label: "Checklist"),
+        (id: storedRecord, label: "Stored record"),
+    ]
+
+    enum Purchase: String, CaseIterable {
+        case overview = "__overview__"
+        case payment = "__lines_and_payment__"
+        case evidence = "__evidence__"
+        case checklist = "__checklist__"
+        case work = "__work_and_receipts__"
+        case changes = "__changes__"
+        case stored = "__stored_record__"
+
+        var label: String {
+            switch self {
+            case .overview: "Overview"
+            case .payment: "Lines and payment"
+            case .evidence: "Evidence"
+            case .checklist: "Checklist"
+            case .work: "Work and receipts"
+            case .changes: "Changes"
+            case .stored: "Stored record"
+            }
+        }
+
+        var sectionIDs: [String] {
+            switch self {
+            case .overview:
+                [
+                    "expenses", "shipments", "receiving", "inventory", "connected", "products",
+                    "project-allocation", "notes",
+                ]
+            case .payment: ["expenses", "shipments", "financial-settlement", "reconciliation"]
+            case .evidence: ["emails", "shop-orders", "documents", "photos", "runs", "financial-settlement"]
+            case .work: ["runs"]
+            case .changes: ["activity"]
+            case .checklist, .stored: []
+            }
+        }
+
+        static func destination(for section: String, from current: Purchase?) -> Purchase? {
+            if let current, current.sectionIDs.contains(section) { return current }
+            // Prefer the dedicated tab for a section also summarized on Overview.
+            return [payment, evidence, work, changes, overview].first { $0.sectionIDs.contains(section) }
+        }
+
+        static func drawn(_ plan: DetailPagePlanner.Plan, page: RecordPageSpec, tab: Purchase) -> [Drawn] {
+            let sections = plan.main + plan.tabs + plan.moreTabs + plan.side
+            var available: [String: DetailPagePlanner.PlannedSection] = [:]
+            for section in sections where available[section.id] == nil {
+                available[section.id] = section
+            }
+
+            // Keep these views in one list and in the same order so drafts and reports stay mounted.
+            let order = [
+                "expenses", "shipments", "financial-settlement", "reconciliation",
+                "receiving", "inventory", "connected", "products", "project-allocation", "notes",
+                "emails", "shop-orders", "documents", "photos", "runs", "activity",
+            ]
+            // Keep receiving mounted across Purchase tab switches so its loaded per-line state survives.
+            let kept = Set(page.sections.filter(RecordPageTabs.staysMounted).map(\.id)).union(["receiving"])
+            if tab == .changes, available["activity"] == nil,
+                let activity = page.sections.first(where: { $0.id == "activity" })
+            {
+                available["activity"] = DetailPagePlanner.PlannedSection.activeFallbackTab(for: activity)
+            }
+            return order.compactMap { id in
+                guard let section = available[id] else { return nil }
+                let shown = tab.sectionIDs.contains(id)
+                guard shown || kept.contains(id) else { return nil }
+                let full = shown && tab != .overview
+                return Drawn(section: full ? section.asFullTab : section, full: full, hidden: !shown)
+            }
+        }
+    }
+
     struct Drawn: Identifiable, Equatable {
         var id: String { section.id }
         let section: DetailPagePlanner.PlannedSection
@@ -22,7 +102,7 @@ enum RecordPageTabs {
     static func current(
         _ tab: String, in plan: DetailPagePlanner.Plan, page: RecordPageSpec? = nil
     ) -> String {
-        if tab == all { return tab }
+        if tab == all || recordTabs.contains(where: { $0.id == tab }) { return tab }
         if (plan.tabs + plan.moreTabs).contains(where: { $0.id == tab }) { return tab }
         if let page, plan.linkTargets[tab] != nil, page.sections.contains(where: { $0.id == tab }) {
             return tab
@@ -35,7 +115,8 @@ enum RecordPageTabs {
     static func extraTabChip(
         for current: String, in plan: DetailPagePlanner.Plan, page: RecordPageSpec
     ) -> DetailPagePlanner.PlannedSection? {
-        guard current != overview, current != all, !plan.tabs.contains(where: { $0.id == current })
+        guard current != overview, current != all, !recordTabs.contains(where: { $0.id == current }),
+            !plan.tabs.contains(where: { $0.id == current })
         else { return nil }
         if let more = plan.moreTabs.first(where: { $0.id == current }) { return more }
         if let main = plan.main.first(where: { $0.id == current }) { return main.asFullTab }

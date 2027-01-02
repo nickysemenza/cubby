@@ -44,6 +44,9 @@ export interface EntityEditorFieldsProps {
   form: EntityEditorForm;
   context: EntityEditContext;
   record?: EntityEditRecord;
+  error?: unknown;
+  onConflictResolved?: () => void;
+  onSaveBlockedChange?: (blocked: boolean) => void;
 }
 
 /**

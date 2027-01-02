@@ -4,8 +4,7 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// The record's failing data-quality checks, read from the same field explanation Why this value
-/// opens. A record whose row already says its data is complete is not asked.
+/// The record’s published checklist, from the same field explanation as Why this value.
 @MainActor
 @Observable
 package final class DetailQualityModel {
@@ -30,7 +29,9 @@ package final class DetailQualityModel {
     package private(set) var checkCount: Int?
     /// The explained breakdown with every check by name; nil until it has been read.
     package private(set) var score: QualityScore?
+    package private(set) var breakdown: QualityBreakdown?
     package private(set) var error: String?
+    private var request = 0
 
     package init(subject: EntityRef, client: CubbyClient, failing: [Check] = []) {
         self.subject = subject
@@ -43,20 +44,36 @@ package final class DetailQualityModel {
         descriptor.field(fieldKey) != nil
     }
 
-    package func load(row: EntityRow) async {
-        // Web's rule: only a record short of data or carrying a defect has a failing check.
-        let status = row.raw.recordValue(Self.fieldKey)?["status"]?.stringValue
-        guard status == "needs_data" || status == "defect" else {
+    package func load(row: EntityRow, showingChecklist: Bool = false) async {
+        let value = row.raw.recordValue(Self.fieldKey)
+        let status = value?["status"]?.stringValue
+        guard
+            showingChecklist || value?["score"]?.doubleValue != nil
+                || value?["blankSummary"]?.stringValue != nil
+                || status == "needs_data" || status == "defect"
+        else {
+            request += 1
             failing = []
             checkCount = nil
+            breakdown = nil
             score = nil
             error = nil
             return
         }
+        request += 1
+        let current = request
         do {
-            let explanation = try await client.fieldExplanation(subject: subject, field: Self.fieldKey)
-            checkCount = explanation.qualityBreakdown?.checks.count
-            score = explanation.qualityBreakdown.map(QualityScore.init(breakdown:))
+            let (explanation, raw) = try await client.fieldExplanationWithRaw(
+                subject: subject, field: Self.fieldKey)
+            guard request == current, !Task.isCancelled else { return }
+            breakdown = explanation.qualityBreakdown
+            checkCount = breakdown?.checks.count ?? 0
+            let blankReasonCode = raw["qualityBreakdown"]?["blankReason"]?.stringValue
+            let blankSummary = raw["qualityBreakdown"]?["blankSummary"]?.stringValue
+            score = breakdown.map {
+                QualityScore(
+                    breakdown: $0, blankReasonCode: blankReasonCode, blankSummary: blankSummary)
+            }
             failing = (explanation.qualityBreakdown?.checks ?? []).filter {
                 // Diagnostics remain visible in the checklist.
                 $0.state == .gap && ($0.weight > 0 || $0.kind == .defect)
@@ -66,6 +83,7 @@ package final class DetailQualityModel {
             error = nil
         } catch is CancellationError {
         } catch {
+            guard request == current, !Task.isCancelled else { return }
             self.error = error.userMessage
             Diagnostics.report(error, context: "detail.quality")
         }

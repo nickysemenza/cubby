@@ -3,7 +3,10 @@ import { plannedExpenseWorkSource } from "~/domains/expense/server/repo/work-sou
 import { moneyProblemWorkSources } from "~/domains/financial-transaction/server/repo/work-sources";
 import { transferWorkSource } from "~/domains/financial-transaction/server/repo/work-transfer";
 import { plantingStartWorkSource } from "~/domains/garden/server/repo/work-sources";
-import { inventoryLocationWorkSource } from "~/domains/inventory/server/repo/work-sources";
+import {
+  inventoryLocationWorkSource,
+  inventoryVerifiedWorkSource,
+} from "~/domains/inventory/server/repo/work-sources";
 import { productWorkSources } from "~/domains/product/server/repo/work-sources";
 import { overdueProjectWorkSource } from "~/domains/project/server/repo/work-sources";
 import { reportedWorkSources } from "~/domains/purchase-import/server/repo/work-sources";
@@ -49,6 +52,7 @@ export const workQueueComposition = (): WorkQueueComposition => {
     overdueProjectWorkSource,
     plantingStartWorkSource,
     inventoryLocationWorkSource,
+    inventoryVerifiedWorkSource,
     plannedExpenseWorkSource,
     ...diagnostics.sources,
   ];

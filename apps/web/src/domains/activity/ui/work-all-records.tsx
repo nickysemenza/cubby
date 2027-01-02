@@ -63,6 +63,7 @@ import {
   directListSearchFilter,
   formatPeekRecord,
   isListEntity,
+  isMemberPrivateWorkEntity,
   isScoredEntity,
   keyFactDisplay,
   listProjectionFields,
@@ -437,6 +438,254 @@ function PeekChecklist({
   );
 }
 
+function usePeekRecordItem({
+  entity,
+  id,
+  rowItem,
+}: {
+  entity: WorkAllRecordsEntity;
+  id: string;
+  rowItem: WorkRecordBrowseItem | undefined;
+}) {
+  const isUsda = entity === "usda-food";
+  const listEntity = isListEntity(entity) ? entity : undefined;
+  const isPrivateList = Boolean(
+    listEntity && isMemberPrivateWorkEntity(listEntity),
+  );
+  const fallbackPlan =
+    listEntity && !isPrivateList
+      ? entityListFor(listEntity).selectedListQueryPlan({
+          filters: { ids: [id] },
+          fields: listProjectionFields(listEntity),
+          pagination: { pageIndex: 0, pageSize: 1 },
+          includeCount: false,
+          includeTotals: false,
+          includeSummaries: false,
+          includeActions: false,
+        })
+      : null;
+  const fallbackRowQuery = useQuery({
+    queryKey: fallbackPlan?.queryKey ?? ["work-all-records", "peek-noop"],
+    queryFn: ({ signal }) => fallbackPlan!.execute(signal),
+    meta: fallbackPlan?.meta,
+    enabled: Boolean(listEntity && !rowItem && fallbackPlan),
+  });
+  const privateFallbackQuery = useQuery({
+    ...workRecords.browse.queryOptions({
+      type: listEntity,
+      query: id,
+      pageIndex: 0,
+      pageSize: 1,
+    }),
+    enabled: Boolean(listEntity && isPrivateList && !rowItem),
+  });
+  const parsedUsdaId = isUsda ? Number(id) : Number.NaN;
+  const usdaFdcId =
+    Number.isInteger(parsedUsdaId) && parsedUsdaId > 0 ? parsedUsdaId : null;
+  const usdaDetailQuery = useQuery({
+    ...usdaFood.detail.queryOptions({ id: usdaFdcId ?? 1 }),
+    enabled: usdaFdcId !== null,
+  });
+
+  if (rowItem) return { resolvedItem: rowItem, isLoading: false };
+  if (isPrivateList) {
+    return {
+      resolvedItem: privateFallbackQuery.data?.items[0],
+      isLoading: privateFallbackQuery.isLoading,
+    };
+  }
+  if (listEntity) {
+    const row = fallbackRowQuery.data?.items[0];
+    return {
+      resolvedItem: row ? browseItemFromEntityRow(listEntity, row) : undefined,
+      isLoading: fallbackRowQuery.isLoading,
+    };
+  }
+  const detail = usdaDetailQuery.data;
+  const resolvedItem: WorkRecordBrowseItem | undefined = detail
+    ? {
+        entity: "usda-food",
+        id: String(detail.fdc_id),
+        name: detail.foodInfo.description,
+        qualifier: dataTypeLabel(detail.foodInfo.data_type),
+        keyFact: [
+          dataTypeLabel(detail.foodInfo.data_type),
+          `FDC ${detail.fdc_id}`,
+          detail.linkedProducts.length > 0
+            ? countLabel(detail.linkedProducts.length, "linked product")
+            : "Not linked",
+        ].join(" · "),
+        dataQuality: null,
+        usdaMeta: {
+          fdcId: detail.fdc_id,
+          dataType: detail.foodInfo.data_type,
+          linkedProductCount: detail.linkedProducts.length,
+          linkedProducts: detail.linkedProducts.map((product) => ({
+            id: product.id,
+            name: product.name,
+          })),
+        },
+      }
+    : undefined;
+  return { resolvedItem, isLoading: usdaDetailQuery.isLoading };
+}
+
+function PeekWorkSection({
+  listEntity,
+  id,
+  onOpenInQueue,
+}: {
+  listEntity: ListEntity | undefined;
+  id: string;
+  onOpenInQueue?: (target: {
+    entity: ListEntity;
+    id: string;
+    item?: string;
+  }) => void;
+}) {
+  const recordWorkQuery = useQuery({
+    ...workQueue.ledger.queryOptions(listEntity ? { id } : {}),
+    enabled: Boolean(listEntity),
+  });
+  const openTasks = recordWorkQuery.data?.items ?? [];
+  const itemClass =
+    "flex w-full items-start justify-between gap-2 rounded-control px-1 py-1 text-left text-xs hover:bg-fill-1 max-sm:min-h-11";
+
+  if (!listEntity) {
+    return (
+      <section className="grid gap-2 border-t border-hairline-soft pt-3">
+        <h3 className="text-xs font-semibold text-foreground-strong">Work</h3>
+        <p className="text-xs text-muted-foreground">
+          Nothing planned. Opening this page doesn’t start anything.
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section className="grid gap-2 border-t border-hairline-soft pt-3">
+      <h3 className="text-xs font-semibold text-foreground-strong">Work</h3>
+      {recordWorkQuery.isLoading ? (
+        <Skeleton className="h-8 w-full" />
+      ) : recordWorkQuery.isError ? (
+        <QueryError query={recordWorkQuery} title="Record work" />
+      ) : openTasks.length > 0 ? (
+        <ul className="divide-y divide-hairline-soft">
+          {openTasks.map((task) => {
+            const inner = (
+              <>
+                <span className="min-w-0">
+                  <span className="block font-medium text-foreground-strong">
+                    {task.reason}
+                  </span>
+                  <span className="block text-muted-foreground">
+                    {task.resource} · {task.rankReason}
+                  </span>
+                </span>
+                <ChevronRightIcon
+                  aria-hidden
+                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                />
+              </>
+            );
+            return (
+              <li key={task.key} className="py-1.5">
+                {onOpenInQueue ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenInQueue({
+                        entity: listEntity,
+                        id,
+                        item: `record:${task.key}:${task.check}`,
+                      })
+                    }
+                    className={itemClass}
+                  >
+                    {inner}
+                  </button>
+                ) : (
+                  <Link
+                    to="/work"
+                    search={{
+                      record: id,
+                      item: `record:${task.key}:${task.check}`,
+                    }}
+                    className={itemClass}
+                  >
+                    {inner}
+                  </Link>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Nothing planned. Opening this page doesn’t start anything.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function PeekChecklistSection({
+  isUsda,
+  listEntity,
+  resolvedItem,
+  isLoading,
+  scoreWords,
+}: {
+  isUsda: boolean;
+  listEntity: ListEntity | undefined;
+  resolvedItem: WorkRecordBrowseItem | undefined;
+  isLoading: boolean;
+  scoreWords: string;
+}) {
+  return (
+    <section className="grid gap-2 border-t border-hairline-soft pt-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className="text-xs font-semibold text-foreground-strong">
+          {isUsda ? "Linked products" : "Checklist"}
+        </h3>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {scoreWords}
+        </span>
+      </div>
+      {isUsda ? (
+        isLoading && !resolvedItem ? (
+          <Skeleton className="h-12 w-full" />
+        ) : resolvedItem?.usdaMeta?.linkedProducts.length ? (
+          <ul className="flex flex-wrap gap-1.5">
+            {resolvedItem.usdaMeta.linkedProducts.map((product) => (
+              <li key={product.id}>
+                <EntityRefLink
+                  entity="product"
+                  id={product.id}
+                  name={product.name}
+                />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Not linked to a Cubby product yet. Link it from a Product page to
+            include it in All records.
+          </p>
+        )
+      ) : listEntity ? (
+        isLoading && !resolvedItem ? (
+          <Skeleton className="h-16 w-full" />
+        ) : (
+          <PeekChecklist
+            entity={listEntity}
+            quality={resolvedItem?.dataQuality ?? null}
+          />
+        )
+      ) : null}
+    </section>
+  );
+}
+
 function RecordPeekPanel({
   entity,
   id,
@@ -457,79 +706,15 @@ function RecordPeekPanel({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const isUsda = entity === "usda-food";
   const listEntity = isListEntity(entity) ? entity : undefined;
-
-  // Single-record live Work lookup (only when peeking a shortcode entity).
-  const recordWorkQuery = useQuery({
-    ...workQueue.ledger.queryOptions(listEntity ? { id } : {}),
-    enabled: Boolean(listEntity),
-  });
-
-  // Fallback narrow row hydration if user arrived via deep-link peekRecord
-  // not present on the currently displayed page.
-  const fallbackPlan = listEntity
-    ? entityListFor(listEntity).selectedListQueryPlan({
-        filters: { ids: [id] },
-        fields: listProjectionFields(listEntity),
-        pagination: { pageIndex: 0, pageSize: 1 },
-        includeCount: false,
-        includeTotals: false,
-        includeSummaries: false,
-        includeActions: false,
-      })
-    : null;
-  const fallbackRowQuery = useQuery({
-    queryKey: fallbackPlan?.queryKey ?? ["work-all-records", "peek-noop"],
-    queryFn: ({ signal }) => fallbackPlan!.execute(signal),
-    meta: fallbackPlan?.meta,
-    enabled: Boolean(listEntity && !rowItem && fallbackPlan),
-  });
-
-  const parsedUsdaId = isUsda ? Number(id) : Number.NaN;
-  const usdaFdcId =
-    Number.isInteger(parsedUsdaId) && parsedUsdaId > 0 ? parsedUsdaId : null;
-  const usdaDetailQuery = useQuery({
-    ...usdaFood.detail.queryOptions({ id: usdaFdcId ?? 1 }),
-    enabled: usdaFdcId !== null,
+  const { resolvedItem, isLoading } = usePeekRecordItem({
+    entity,
+    id,
+    rowItem,
   });
 
   useEffect(() => {
     headingRef.current?.focus();
   }, [entity, id]);
-
-  const resolvedItem: WorkRecordBrowseItem | undefined =
-    rowItem ??
-    (listEntity && fallbackRowQuery.data?.items[0]
-      ? browseItemFromEntityRow(listEntity, fallbackRowQuery.data.items[0])
-      : isUsda && usdaDetailQuery.data
-        ? {
-            entity: "usda-food",
-            id: String(usdaDetailQuery.data.fdc_id),
-            name: usdaDetailQuery.data.foodInfo.description,
-            qualifier: dataTypeLabel(usdaDetailQuery.data.foodInfo.data_type),
-            keyFact: [
-              dataTypeLabel(usdaDetailQuery.data.foodInfo.data_type),
-              `FDC ${usdaDetailQuery.data.fdc_id}`,
-              usdaDetailQuery.data.linkedProducts.length > 0
-                ? countLabel(
-                    usdaDetailQuery.data.linkedProducts.length,
-                    "linked product",
-                  )
-                : "Not linked",
-            ].join(" · "),
-            dataQuality: null,
-            usdaMeta: {
-              fdcId: usdaDetailQuery.data.fdc_id,
-              dataType: usdaDetailQuery.data.foodInfo.data_type,
-              linkedProductCount: usdaDetailQuery.data.linkedProducts.length,
-              linkedProducts: usdaDetailQuery.data.linkedProducts.map(
-                (product) => ({
-                  id: product.id,
-                  name: product.name,
-                }),
-              ),
-            },
-          }
-        : undefined);
 
   const displayName =
     resolvedItem?.name ?? (isUsda ? `USDA food ${id}` : entityLabel(entity));
@@ -538,7 +723,6 @@ function RecordPeekPanel({
     ? recordScoreSummary(resolvedItem)
     : { score: null, words: "Loading…" };
   const keyFact = resolvedItem ? keyFactDisplay(resolvedItem) : null;
-  const openTasks = recordWorkQuery.data?.items ?? [];
 
   return (
     <aside
@@ -616,123 +800,19 @@ function RecordPeekPanel({
         </div>
       </div>
 
-      {/* Work section */}
-      <section className="grid gap-2 border-t border-hairline-soft pt-3">
-        <h3 className="text-xs font-semibold text-foreground-strong">Work</h3>
-        {listEntity ? (
-          recordWorkQuery.isLoading ? (
-            <Skeleton className="h-8 w-full" />
-          ) : recordWorkQuery.isError ? (
-            <QueryError query={recordWorkQuery} title="Record work" />
-          ) : openTasks.length > 0 ? (
-            <ul className="divide-y divide-hairline-soft">
-              {openTasks.map((task) => (
-                <li key={task.key} className="py-1.5">
-                  {onOpenInQueue ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenInQueue({
-                          entity: listEntity,
-                          id,
-                          item: `record:${task.key}:${task.check}`,
-                        })
-                      }
-                      className="flex w-full items-start justify-between gap-2 rounded-control px-1 py-1 text-left text-xs hover:bg-fill-1 max-sm:min-h-11"
-                    >
-                      <span className="min-w-0">
-                        <span className="block font-medium text-foreground-strong">
-                          {task.reason}
-                        </span>
-                        <span className="block text-muted-foreground">
-                          {task.resource} · {task.rankReason}
-                        </span>
-                      </span>
-                      <ChevronRightIcon
-                        aria-hidden
-                        className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-                      />
-                    </button>
-                  ) : (
-                    <Link
-                      to="/work"
-                      search={{
-                        record: id,
-                        item: `record:${task.key}:${task.check}`,
-                      }}
-                      className="flex w-full items-start justify-between gap-2 rounded-control px-1 py-1 text-xs hover:bg-fill-1 max-sm:min-h-11"
-                    >
-                      <span className="min-w-0">
-                        <span className="block font-medium text-foreground-strong">
-                          {task.reason}
-                        </span>
-                        <span className="block text-muted-foreground">
-                          {task.resource} · {task.rankReason}
-                        </span>
-                      </span>
-                      <ChevronRightIcon
-                        aria-hidden
-                        className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-                      />
-                    </Link>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              Nothing planned. Opening this page doesn’t start anything.
-            </p>
-          )
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            Nothing planned. Opening this page doesn’t start anything.
-          </p>
-        )}
-      </section>
+      <PeekWorkSection
+        listEntity={listEntity}
+        id={id}
+        onOpenInQueue={onOpenInQueue}
+      />
 
-      {/* Checklist / Linked products section */}
-      <section className="grid gap-2 border-t border-hairline-soft pt-3">
-        <div className="flex items-baseline justify-between gap-2">
-          <h3 className="text-xs font-semibold text-foreground-strong">
-            {isUsda ? "Linked products" : "Checklist"}
-          </h3>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {scoreSummary.words}
-          </span>
-        </div>
-        {isUsda ? (
-          usdaDetailQuery.isLoading && !resolvedItem ? (
-            <Skeleton className="h-12 w-full" />
-          ) : resolvedItem?.usdaMeta?.linkedProducts.length ? (
-            <ul className="flex flex-wrap gap-1.5">
-              {resolvedItem.usdaMeta.linkedProducts.map((product) => (
-                <li key={product.id}>
-                  <EntityRefLink
-                    entity="product"
-                    id={product.id}
-                    name={product.name}
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              Not linked to a Cubby product yet. Link it from a Product page to
-              include it in All records.
-            </p>
-          )
-        ) : listEntity ? (
-          fallbackRowQuery.isLoading && !resolvedItem ? (
-            <Skeleton className="h-16 w-full" />
-          ) : (
-            <PeekChecklist
-              entity={listEntity}
-              quality={resolvedItem?.dataQuality ?? null}
-            />
-          )
-        ) : null}
-      </section>
+      <PeekChecklistSection
+        isUsda={isUsda}
+        listEntity={listEntity}
+        resolvedItem={resolvedItem}
+        isLoading={isLoading}
+        scoreWords={scoreSummary.words}
+      />
 
       {listEntity && (
         <footer className="border-t border-hairline-soft pt-3">
@@ -1050,7 +1130,10 @@ function useWorkAllRecordsData({
   countsData: WorkRecordCountsOut | undefined;
 }) {
   const directListEntity =
-    subView === "records" && selectedType && isListEntity(selectedType)
+    subView === "records" &&
+    selectedType &&
+    isListEntity(selectedType) &&
+    !isMemberPrivateWorkEntity(selectedType)
       ? selectedType
       : undefined;
   const directFilters = directListEntity

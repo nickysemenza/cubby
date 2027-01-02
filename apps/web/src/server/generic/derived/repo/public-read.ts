@@ -20,7 +20,10 @@ import type { RepositoryQueryInput } from "~/server/db/repository-access.boundar
 import { repositoryReadBinding } from "~/server/entity-kernel/read.boundary";
 import { entityFieldEnvelopeProjectors } from "~/server/generated/entity-field-envelope-projectors.gen";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
-import { presentPublishedQuality } from "~/server/generic/data-quality/repo/presentation";
+import {
+  presentPublishedQuality,
+  unassessedPublishedQuality,
+} from "~/server/generic/data-quality/repo/presentation";
 import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";
 import {
   projectStoredResult,
@@ -333,19 +336,25 @@ export function publicFieldEnvelopeRow(
     fields instanceof z.ZodObject &&
     Object.hasOwn(fields.shape, "dataQuality")
   ) {
-    const presented = presentPublishedQuality(
-      entity,
-      readRowId(row),
-      quality.value,
-      dataQuality.parse(row.dataQuality),
-    );
-    // A deploy can change the required checks without a source write.
+    // A deploy can change the required checks without a source write. Never
+    // re-score an older rulesVersion snapshot with current scoring rules
+    // (matching SQL's rulesVersion gate so old checks cannot promote to 100).
     const revision = publicationVersion.safeParse(quality.value);
+    const rulesVersionMatches =
+      revision.success &&
+      revision.data.rulesVersion === storedEntryFor(entity).rulesVersion;
+    const contextQuality = dataQuality.parse(row.dataQuality);
+    const presented = rulesVersionMatches
+      ? presentPublishedQuality(
+          entity,
+          readRowId(row),
+          quality.value,
+          contextQuality,
+        )
+      : unassessedPublishedQuality(entity, contextQuality);
     stored.set("dataQuality", {
       ...quality,
-      stale:
-        quality.stale ||
-        revision.data?.rulesVersion !== storedEntryFor(entity).rulesVersion,
+      stale: quality.stale || !rulesVersionMatches,
       value: presented,
       ...(quality.decision?.outcome.kind === "value"
         ? {

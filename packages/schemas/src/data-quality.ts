@@ -6,10 +6,14 @@ import {
 import {
   type DataCheck,
   dataCheck,
+  dataCheckAssessed,
   dataCheckKind,
+  dataChecksByEntity,
   dataQualityExceptionEntities,
   scoredEntities,
+  type QualityEntity,
 } from "./generated/data-quality-checks.gen";
+import type { QualityScoringOptions } from "./data-quality-score";
 import { anyShortcodeSchema, runShortcode } from "./identifier-fields";
 import { nonEmptyTuple } from "./identifiers";
 
@@ -30,27 +34,35 @@ export {
   dataQualityExceptionEntities,
   dataQualityFacets,
   relatedDataQualityEntities,
+  qualityEntities,
   scoredEntities,
   type DataCheck,
   type DataCheckOf,
+  type QualityEntity,
   type ScoredEntity,
 } from "./generated/data-quality-checks.gen";
 export {
   completenessScore,
+  qualityBlankReason,
   qualityCompleteness,
   qualityScoreBand,
   qualityStatusOf,
+  runBlankReasonOf,
+  runBlankSummaryOf,
+  type QualityScoringOptions,
   type QualityTerm,
 } from "./data-quality-score";
 export {
   dataExceptionReasonLabel,
   dataQuality,
+  dataQualityBlankReasonLabel,
   dataQualityException,
   dataQualityGap,
   dataQualityScoreBand,
   dataQualityScoreBandFloor,
   dataQualityStatus,
   type DataExceptionReason,
+  type DataQualityBlankReason,
   type DataQualityScoreBand,
   type DataQuality,
   type DataQualityException,
@@ -83,6 +95,32 @@ export const dataException = z.object({
 
 export const isDefectDataCheck = (check: DataCheck): boolean =>
   dataCheckKind[check] === "defect";
+
+/** The check that proves Cubby verified a Run's saved result against live records. */
+const RUN_VERIFIED_RESULT_CHECK: DataCheck = "run_target_outcomes";
+
+/** True for system types whose declared checks are all weight-0 problem checks. */
+export const isProblemOnlyEntity = (entity: QualityEntity): boolean =>
+  !dataChecksByEntity[entity].options.some((check) => dataCheckAssessed[check]);
+
+/** Single-owner entity scoring options shared by TS, SQL, hydration, and System Quality. */
+export const qualityScoringOptionsFor = (
+  entity: QualityEntity,
+): QualityScoringOptions => {
+  if (entity === "run") {
+    return {
+      problemOnly: true,
+      requiredPassCheck: RUN_VERIFIED_RESULT_CHECK,
+    };
+  }
+  if (entity === "imageJob") {
+    return {
+      problemOnly: true,
+      waitingWhenUnassessed: true,
+    };
+  }
+  return isProblemOnlyEntity(entity) ? { problemOnly: true } : {};
+};
 
 export const setDataExceptionInput = z.object({
   entityId: anyShortcodeSchema(dataExceptionEntities),

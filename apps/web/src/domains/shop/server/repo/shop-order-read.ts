@@ -37,7 +37,7 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 
 import { shopLineVariant } from "../../variant";
 import { shopAmount } from "../policy/amount";
-import { scrubRecord } from "../policy/scrub";
+import { scrubShopOrderPayload } from "../policy/scrub";
 import { loadEmailsByShopOrderIds } from "./shop-order-emails";
 import { shopTrackingEvidenceSql } from "./shop-tracking";
 import { loadVariantOwners } from "./variant-owners";
@@ -261,6 +261,7 @@ export async function readShopOrderRawPayload(
       id: shopOrder.id,
       linkedPurchaseId: shopOrder.linkedPurchaseId,
       rawPayload: shopOrder.rawPayload,
+      orderStatusToken: shopOrder.orderStatusToken,
     })
     .from(shopOrder)
     .where(and(notDeleted(shopOrder), eq(shopOrder.shortcode, id)));
@@ -296,7 +297,7 @@ export async function readShopOrderRawPayload(
     loadVariantOwners(db, variantIds),
   ]);
   return {
-    rawPayload: scrubRecord(record),
+    rawPayload: scrubShopOrderPayload(record, row.orderStatusToken),
     shipments: linked.map((entry) => ({
       id: parseShortcodeFor("shipment", entry.shortcode),
       trackingNumber: entry.trackingNumber,

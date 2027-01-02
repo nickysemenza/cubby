@@ -39,6 +39,8 @@ import {
   financialTransactionSourceOptionsOut,
   merchantVendorInference,
   merchantVendorInferenceInput,
+  purchasePaymentStateInput,
+  purchasePaymentStateOut,
 } from "@cubby/schemas/financial-transaction";
 import {
   acceptFinancialTransferPairInput,
@@ -276,6 +278,13 @@ export const financialTransactionContract = defineContract(
       input: merchantVendorInferenceInput,
       output: merchantVendorInference,
       cache: { tags: [["financialTransaction"], ["purchase"], ["vendor"]] },
+    }),
+    purchasePaymentState: query({
+      exposure: "view",
+      note: "The manual payment form's opening Purchase state and concurrency revision",
+      input: purchasePaymentStateInput,
+      output: purchasePaymentStateOut,
+      cache: { tags: [["financialTransaction"], ["purchase"], ["expense"]] },
     }),
   },
   { exposure: "capability", mcpToolGroup: "finance" },

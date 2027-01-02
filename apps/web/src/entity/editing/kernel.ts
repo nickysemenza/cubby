@@ -315,6 +315,15 @@ export async function buildEntityEdit<E extends EditableEntity>(
   }
 
   const patch = Object.assign({}, ...patches);
+  if (
+    request.operation === "create" &&
+    request.entity === "financialTransaction" &&
+    typeof parsedValues.expectedPurchaseRevision === "string" &&
+    parsedValues.expectedPurchaseRevision.trim().length > 0
+  ) {
+    patch.expectedPurchaseRevision =
+      parsedValues.expectedPurchaseRevision.trim();
+  }
   const result = await intent.build({
     record: request.record,
     patch,

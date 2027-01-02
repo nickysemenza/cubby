@@ -122,6 +122,7 @@ import {
   summarizeDailyExtremes,
   summarizeSpendingTakeaway,
 } from "./spending-insights";
+import { SpendingPaymentSummary } from "./spending-payment-summary";
 import {
   parsePartySearch,
   serializePartySearch,
@@ -474,7 +475,7 @@ function SpendingSummaryHeader({
         </span>
       </div>
       <p className="my-0 text-xs text-muted-foreground">
-        Expense posting date ·{" "}
+        By order date ·{" "}
         {importedThrough
           ? `Bank imports through ${formatCalendarDay(importedThrough, "dateShort")}`
           : "Import coverage unknown"}
@@ -509,7 +510,7 @@ function SpendingSummaryHeader({
             Date basis &amp; freshness
           </dt>
           <dd>
-            Grouped by settled expense posting date in household USD.{" "}
+            Grouped by the dates recorded on expense lines, in household USD.{" "}
             {importedThrough
               ? `Latest recorded import horizon: ${formatCalendarDay(importedThrough, "dateShort")}.`
               : "Import completeness is unknown; missing days are not inferred as $0."}
@@ -1442,6 +1443,10 @@ export function SpendingWorkbench({
               heroQuery.isLoading && !heroQuery.data ? 4 : undefined
             }
             items={kpiItems}
+          />
+          <SpendingPaymentSummary
+            scope={{ dateFrom, dateTo, filters: categoryFilters }}
+            visible={Boolean(heroQuery.data && !heroQuery.isPlaceholderData)}
           />
 
           <Tabs

@@ -3,9 +3,9 @@ import {
   type LinkedAmounts,
 } from "~/domains/finance/ui/linked-transactions";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { ImportUndo } from "~/entity/entity-detail/import-undo";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 
-import { ImportUndo } from "./import-undo";
 import { ReportTable } from "./report-phone-rows";
 
 /**

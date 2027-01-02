@@ -9,8 +9,13 @@ import { NutrientDensityStats } from "~/domains/nutrition/ui/nutrient-density-st
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import { EntityActionButtons } from "~/entity/actions/entity-actions";
+import {
+  RecordTabs,
+  type RecordTab,
+} from "~/entity/entity-detail/page/record-chrome";
 import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
 import { ScopedRecordTable } from "~/entity/entity-detail/scoped-record-table";
+import { StoredRecordPanel } from "~/entity/entity-detail/stored-record-panel";
 import { entityMetadata } from "~/entity/metadata";
 import { Page, usePageDetailContext } from "~/entity/page/page";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
@@ -43,6 +48,11 @@ import { domainWayfinding } from "~/ui/surfaces/domain-wayfinding";
 import { SectionFrame } from "~/ui/surfaces/section-frame";
 
 import { UsdaFoodActions } from "./usda-food-actions";
+import {
+  UsdaFoodChecklistTab,
+  UsdaFoodHeaderScore,
+  usdaFoodCheckCount,
+} from "./usda-food-quality";
 
 import "~/ui/data-ink/table/record-workspace.css";
 import "~/entity/entity-detail/page/record-page.css";
@@ -111,12 +121,14 @@ function FoodNutrientDensity({
 
 /**
  * The food's resolved page. USDA foods are outside the record kernel (no edit,
- * graph, activity or data quality), so this draws the plan's sections itself:
- * nutrition in the main column, facts and links beside it.
+ * graph, or activity), so this draws the plan's sections alongside its
+ * read-time Checklist and Stored record tabs.
  */
 function FoodSheet({
+  food,
   bodies,
 }: {
+  food: FoodSummaryWithLinkedProducts;
   /** What each declared section draws; null when the food has none of it. */
   bodies: Readonly<Record<string, ReactNode>>;
 }) {
@@ -124,6 +136,9 @@ function FoodSheet({
   const identity = usePageDetailContext()?.identity;
   const { page } = entityMetadata(queryClient, "usda-food").summary;
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<
+    "overview" | "checklist" | "stored-record"
+  >("overview");
   const filled = new Set(
     page.sections.flatMap(({ id, draws }) => (bodies[id] ? draws : [])),
   );
@@ -133,12 +148,30 @@ function FoodSheet({
     loadOf: (output) => ({ state: filled.has(output) ? "ready" : "empty" }),
     can: () => false,
   });
+  const tabs: RecordTab[] = [
+    { id: "overview", label: "Overview" },
+    {
+      id: "checklist",
+      label: "Checklist",
+      count: usdaFoodCheckCount(food.dataQuality),
+    },
+    { id: "stored-record", label: "Stored record" },
+  ];
+  const tabId = (tab: string) => `usda-food-tab-${tab}`;
+  const panelId = "usda-food-tab-panel";
+
   return (
     <div
       data-record-workspace
       className="record-workspace record-page @container/record"
     >
-      <div className="record-title">{identity}</div>
+      <div className="record-title record-page-heading">
+        {identity}
+        <UsdaFoodHeaderScore
+          quality={food.dataQuality}
+          onOpen={() => setActiveTab("checklist")}
+        />
+      </div>
       <div className="record-page-columns">
         <aside
           aria-label="Record details"
@@ -172,11 +205,48 @@ function FoodSheet({
           </button>
         </aside>
         <div className="record-page-main">
-          {plan.main.map(({ id, title }) => (
-            <SectionFrame key={id} id={id} title={title}>
-              {bodies[id]}
-            </SectionFrame>
-          ))}
+          <div className="record-tabs-slot record-page-tabs">
+            <RecordTabs
+              tabs={tabs}
+              active={activeTab}
+              tabId={tabId}
+              panelId={panelId}
+              onSelect={(tab) => {
+                if (
+                  tab === "overview" ||
+                  tab === "checklist" ||
+                  tab === "stored-record"
+                ) {
+                  setActiveTab(tab);
+                }
+              }}
+            />
+          </div>
+          <div
+            id={panelId}
+            role="tabpanel"
+            aria-labelledby={tabId(activeTab)}
+            className="grid min-w-0 gap-6"
+          >
+            {activeTab === "checklist" ? (
+              <SectionFrame id="checklist" title="Checklist">
+                <UsdaFoodChecklistTab
+                  fdcId={food.fdc_id}
+                  quality={food.dataQuality}
+                />
+              </SectionFrame>
+            ) : activeTab === "stored-record" ? (
+              <SectionFrame id="stored-record" title="Stored record">
+                <StoredRecordPanel entity="usda-food" record={food} />
+              </SectionFrame>
+            ) : (
+              plan.main.map(({ id, title }) => (
+                <SectionFrame key={id} id={id} title={title}>
+                  {bodies[id]}
+                </SectionFrame>
+              ))
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -424,7 +494,7 @@ export const USDAFoodDetail: React.FC<{
         ),
       }}
     >
-      <FoodSheet bodies={bodies} />
+      <FoodSheet food={food} bodies={bodies} />
     </Page>
   );
 };

@@ -9,6 +9,7 @@ import {
   TAB_DOM_ID_PREFIX,
 } from "@cubby/schemas/record-page";
 import { useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
 import { useEntityActions } from "~/entity/actions/entity-actions";
@@ -38,21 +39,31 @@ import {
   type MoreItem,
   planDetailPage,
   type PlannedSection,
-  type ReadLoad,
 } from "../plan/plan-detail-page";
+import {
+  PurchasePaymentFacts,
+  purchaseSectionTabs,
+  PurchaseStorySections,
+  PurchaseStorySupplement,
+  purchaseStoryTabs,
+  STORED_RECORD_TAB,
+} from "../purchase-story-tabs";
+import { CHECKLIST_TAB, RecordChecklistTab } from "../record-checklist-tab";
 import {
   aiSummaryOf,
   RecordAiSummary,
   recordOpeningOf,
 } from "../record-header";
 import {
-  QualityTally,
+  recordCheckCount,
+  RecordHeaderScore,
   RecordQualityProvider,
   useQualityAssessment,
 } from "../record-quality";
 import { similarSection } from "../record-relations";
 import { isTracedEntity } from "../record-trace-strip";
 import { sectionActionsFor } from "../section-actions";
+import { StoredRecordPanel } from "../stored-record-panel";
 import {
   executePageAddAction,
   permittedEdit,
@@ -279,15 +290,24 @@ function buildRecordTabs(
   plan: DetailPagePlan,
   fullViews: ReadonlyMap<string, PlannedSection>,
   view: string,
+  purchase: boolean,
+  checkCount: number | undefined,
 ): RecordTab[] {
-  const tabs: RecordTab[] = [
-    { id: OVERVIEW, label: "Overview" },
-    ...plan.tabs.map((section) => ({
-      id: section.id,
-      label: section.title,
-      count: section.count || undefined,
-    })),
-  ];
+  const tabs: RecordTab[] = purchase
+    ? purchaseStoryTabs(checkCount)
+    : [
+        { id: OVERVIEW, label: "Overview" },
+        ...plan.tabs.map((section) => ({
+          id: section.id,
+          label: section.title,
+          count: section.count || undefined,
+        })),
+      ];
+  if (!purchase)
+    tabs.push(
+      { id: CHECKLIST_TAB, label: "Checklist", count: checkCount },
+      { id: STORED_RECORD_TAB, label: "Stored record" },
+    );
   // What More opened joins the strip while it is open.
   if (!tabs.some((tab) => tab.id === view)) {
     const section = fullViews.get(view);
@@ -324,17 +344,22 @@ function placeSections({
   sections,
   view,
   keeps,
+  purchase,
+  expandedSection,
 }: {
   plan: DetailPagePlan;
   sections: ReadonlyMap<string, ResolvedSection>;
   view: string;
   /** Must stay mounted while nothing draws it. */
   keeps: (section: ResolvedSection) => boolean;
+  purchase: boolean;
+  expandedSection?: string;
 }): { main: DrawnSection[]; side: DrawnSection[] } {
   const inMain = new Set(plan.main.map(({ id }) => id));
   const fullViews = [...plan.tabs, ...plan.moreTabs];
   const fullIds = new Set(fullViews.map(({ id }) => id));
-  const isFull = (id: string) => view === ALL || view === id;
+  const isFull = (id: string) =>
+    view === ALL || view === id || expandedSection === id;
   const kept = ({ id }: PlannedSection) => {
     const section = sections.get(id);
     return section !== undefined && keeps(section);
@@ -349,9 +374,15 @@ function placeSections({
     ...fullViews.filter(({ id }) => !inMain.has(id)),
   ].flatMap((section): DrawnSection[] => {
     const full = isFull(section.id);
-    const shown = full || (view === OVERVIEW && inMain.has(section.id));
+    const story = purchase ? purchaseSectionTabs(section.id) : undefined;
+    const shown =
+      full ||
+      (story
+        ? story.includes(view)
+        : view === OVERVIEW && inMain.has(section.id));
     if (
       !shown &&
+      !story &&
       !inMain.has(section.id) &&
       (isSide(section) || !kept(section))
     )
@@ -444,67 +475,486 @@ function useWidenedSections(
   return { widened, widen, openFull };
 }
 
-function renderMainSections({
-  entity,
-  surface,
-  sections,
-  record,
-  overview,
-  shipmentLoad,
-  draw,
+function wantedViewForVisit({
+  visit,
+  view,
+  hash,
+  owner,
+  purchase,
+  storyViews,
+  fullViews,
+  plan,
+  drawable,
 }: {
-  entity: GenericDetailEntity;
-  surface: PageSurface;
-  sections: readonly DrawnSection[];
-  record: object;
-  overview: boolean;
-  shipmentLoad: ReadLoad | undefined;
-  draw: (section: DrawnSection, place: "main") => ReactNode;
-}) {
-  const render = (section: DrawnSection) => draw(section, "main");
-  if (entity !== "purchase" || surface !== "page") return sections.map(render);
-
-  const count =
-    shipmentLoad?.state === "ready" ? shipmentLoad.count : undefined;
-  const hasShipments =
-    count === undefined
-      ? shipmentLoad?.state === "empty"
-        ? false
-        : undefined
-      : count > 0;
-  const lines = [];
-  const delivery = [];
-  const rest = [];
-  let payment: DrawnSection | undefined;
-  for (const item of sections) {
-    switch (item.section.id) {
-      case "expenses":
-      case "reconciliation":
-        lines.push(item);
-        break;
-      case "financial-settlement":
-        payment = item;
-        break;
-      case "shipments":
-      case "receiving":
-      case "inventory":
-        delivery.push(item);
-        break;
-      default:
-        rest.push(item);
-    }
+  visit: PageVisit;
+  view: string;
+  hash: string;
+  owner: boolean;
+  purchase: boolean;
+  storyViews: ReadonlySet<string>;
+  fullViews: ReadonlyMap<string, PlannedSection>;
+  plan: DetailPagePlan;
+  drawable: boolean;
+}): string {
+  const requested = "id" in visit ? visit.id : undefined;
+  const targetStory =
+    purchase && requested ? purchaseSectionTabs(requested) : undefined;
+  if (purchase && visit.kind === "machinery") {
+    return hash === "operator" ? "changes" : "evidence";
   }
+  if (purchase && visit.kind === "gaps") return OVERVIEW;
+  if (owner && requested && storyViews.has(requested)) return requested;
+  if (targetStory) return targetStory.includes(view) ? view : targetStory[0]!;
+  return (
+    resolveViewForVisit(visit, view, fullViews, plan) ??
+    (drawable ? view : OVERVIEW)
+  );
+}
+
+function hasLoadedShipments(
+  purchase: boolean,
+  loadOf: ReturnType<typeof usePageLoads>["loadOf"],
+): boolean | undefined {
+  if (!purchase) return undefined;
+  const shipmentLoad = loadOf("relation:shipments");
+  if (shipmentLoad?.state === "ready") {
+    return shipmentLoad.count !== undefined ? shipmentLoad.count > 0 : true;
+  }
+  return shipmentLoad?.state === "empty" ? false : undefined;
+}
+
+function computeGapsShown<E extends GenericDetailEntity>({
+  page,
+  surface,
+  placed,
+  foldOf,
+  entity,
+  record,
+  opening,
+}: {
+  page: ResolvedRecordPage;
+  surface: Extract<PageSurface, "page" | "inspector">;
+  placed: { main: readonly DrawnSection[]; side: readonly DrawnSection[] };
+  foldOf: (
+    key: string,
+    full: boolean,
+  ) => { open: boolean; pinned: boolean } | undefined;
+  entity: E;
+  record: DetailRecordOf<E>;
+  opening: ReturnType<typeof recordOpeningOf>;
+}): ReadonlySet<string> {
+  const slots = detailSlotsFor(entity);
+  const inView = new Set(
+    [...placed.main, ...placed.side]
+      .filter(({ section, full, hidden }) => {
+        if (hidden) return false;
+        const fold = foldOf(section.id, full);
+        if (fold && !fold.open && !fold.pinned) return false;
+        if (section.body.kind !== "custom") return true;
+        const slot = slots?.[section.id];
+        return (
+          slot?.useVisible === undefined &&
+          slot?.applies?.(record as never, opening) !== false
+        );
+      })
+      .map(({ section }) => section.id),
+  );
+  return new Set(
+    Object.entries(page.quality).flatMap(([check, owner]) => {
+      const section = owner[surface];
+      return section && inView.has(section) ? [check] : [];
+    }),
+  );
+}
+
+function RecordPageHeader<E extends GenericDetailEntity>({
+  entity,
+  record,
+  quality,
+  owner,
+  hosted,
+  titleGone,
+  titleRef,
+  compact,
+  current,
+  identity,
+  onOpenChecklist,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+  quality: ReturnType<typeof dataQuality.nullish>["_output"];
+  owner: boolean;
+  hosted: boolean;
+  titleGone: boolean;
+  titleRef: React.RefObject<HTMLDivElement | null>;
+  compact?: ReactNode;
+  current: string | undefined;
+  identity: ReactNode;
+  onOpenChecklist: () => void;
+}) {
+  if (!owner) return null;
   return (
     <>
-      {overview ? (
-        <PurchaseReceiptStatus record={record} hasShipments={hasShipments} />
+      {!hosted ? (
+        <div className="record-sticky" data-stuck={titleGone || undefined}>
+          <div
+            aria-hidden={!titleGone}
+            // Out of the tab order until it shows.
+            inert={!titleGone}
+            className="record-sticky-line"
+          >
+            {compact != null ? (
+              <span className="record-sticky-identity">{compact}</span>
+            ) : null}
+            {current ? (
+              <span className="record-sticky-current">{current}</span>
+            ) : null}
+          </div>
+        </div>
       ) : null}
-      {lines.map(render)}
-      {payment ? render(payment) : null}
-      {delivery.map(render)}
-      {rest.map(render)}
+      <div ref={titleRef} className="record-title record-page-heading">
+        {identity}
+        <RecordHeaderScore
+          entity={entity}
+          record={record}
+          quality={quality}
+          resolution={fieldEnvelopeFor(record, "dataQuality")}
+          onOpen={onOpenChecklist}
+        />
+      </div>
     </>
   );
+}
+
+function RecordPageSideRail<E extends GenericDetailEntity>({
+  entity,
+  record,
+  purchase,
+  view,
+  requested,
+  plan,
+  figures,
+  sideSections,
+  sideId,
+  domId,
+  loadOf,
+  failureOf,
+  open,
+  gapsShown,
+  machineryOpen,
+  onMachineryOpenChange,
+  detailsOpen,
+  onToggleDetails,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+  purchase: boolean;
+  view: string;
+  requested: string | undefined;
+  plan: DetailPagePlan;
+  figures: readonly {
+    id: string;
+    title: string;
+    figures: Extract<PlannedSection["body"], { kind: "figures" }>["figures"];
+  }[];
+  sideSections: ReactNode;
+  sideId: string;
+  domId: (section: string) => string;
+  loadOf: ReturnType<typeof usePageLoads>["loadOf"];
+  failureOf: ReturnType<typeof usePageLoads>["failureOf"];
+  open: ReturnType<typeof usePageLinks>["open"];
+  gapsShown: ReadonlySet<string>;
+  machineryOpen: boolean | null;
+  onMachineryOpenChange: (open: boolean) => void;
+  detailsOpen: boolean;
+  onToggleDetails: () => void;
+}) {
+  const hidden =
+    purchase &&
+    view !== OVERVIEW &&
+    view !== ALL &&
+    !plan.side.some(({ id }) => requested === id);
+  return (
+    <aside
+      aria-label="Record details"
+      className="record-page-side"
+      data-collapsed={detailsOpen ? undefined : ""}
+      hidden={hidden}
+    >
+      {/* First, so a phone and a screen reader meet it before the facts. */}
+      <div className="record-page-side-block record-page-needs">
+        <RailNeeds record={record} />
+      </div>
+      {figures.map((group) => (
+        <div
+          key={group.id}
+          id={domId(group.id)}
+          tabIndex={-1}
+          className="record-page-figures"
+        >
+          <PageFigures
+            entity={entity}
+            record={record}
+            title={group.title}
+            figures={group.figures}
+            loadOf={loadOf}
+            failureOf={failureOf}
+            onJump={open}
+          />
+        </div>
+      ))}
+      <div id={sideId} className="contents">
+        {sideSections}
+        <div
+          className="record-page-side-block"
+          data-phone-facts={0}
+          data-side-gaps
+        >
+          <RecordGapsSection shownElsewhere={(check) => gapsShown.has(check)} />
+        </div>
+        {!purchase ? (
+          <div className="record-page-side-item" data-phone-facts={0}>
+            <MachineryFold
+              entity={entity}
+              record={record}
+              domId={domId}
+              open={machineryOpen}
+              onOpenChange={onMachineryOpenChange}
+              onOpenTrace={() => open("provenance")}
+            />
+          </div>
+        ) : null}
+      </div>
+      <button
+        type="button"
+        className="record-page-details-toggle"
+        aria-expanded={detailsOpen}
+        aria-controls={sideId}
+        onClick={onToggleDetails}
+      >
+        <ChevronRightIcon aria-hidden className="size-3" />
+        {detailsOpen ? "Fewer details" : "All details"}
+      </button>
+    </aside>
+  );
+}
+
+function RecordPageMainPanel<E extends GenericDetailEntity>({
+  entity,
+  record,
+  quality,
+  owner,
+  purchase,
+  mainRef,
+  tabs,
+  view,
+  tabId,
+  panelId,
+  domId,
+  fullViews,
+  storyViews,
+  plan,
+  similar,
+  summary,
+  hasShipments,
+  placedMain,
+  isDebugEnabled,
+  open,
+  openFull,
+  onAdd,
+  drawMain,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+  quality: ReturnType<typeof dataQuality.nullish>["_output"];
+  owner: boolean;
+  purchase: boolean;
+  mainRef: React.RefObject<HTMLDivElement | null>;
+  tabs: readonly RecordTab[];
+  view: string;
+  tabId: (tab: string) => string;
+  panelId: string;
+  domId: (section: string) => string;
+  fullViews: ReadonlyMap<string, PlannedSection>;
+  storyViews: ReadonlySet<string>;
+  plan: DetailPagePlan;
+  similar: ReactNode;
+  summary: ReturnType<typeof aiSummaryOf>;
+  hasShipments: boolean | undefined;
+  placedMain: readonly DrawnSection[];
+  isDebugEnabled: boolean;
+  open: ReturnType<typeof usePageLinks>["open"];
+  openFull: ReturnType<typeof useWidenedSections>["openFull"];
+  onAdd: (item: Extract<MoreItem, { kind: "add" }>) => void;
+  drawMain: (section: DrawnSection) => ReactNode;
+}) {
+  return (
+    <div ref={mainRef} className="record-page-main">
+      {owner ? (
+        <div className="record-tabs-slot record-page-tabs">
+          <RecordTabs
+            tabs={tabs}
+            active={view}
+            tabId={tabId}
+            panelId={panelId}
+            onSelect={(tab, how) =>
+              (fullViews.has(tab) || (storyViews.has(tab) && tab !== OVERVIEW)
+                ? openFull
+                : open)(tab, {
+                focus: false,
+                replace: how === "keys",
+              })
+            }
+          />
+          <PageMoreMenu
+            entity={entity}
+            recordId={record.id}
+            items={plan.more}
+            similar={similar !== null}
+            onOpen={open}
+            onAdd={onAdd}
+          />
+        </div>
+      ) : null}
+      <div
+        {...(owner
+          ? {
+              role: "tabpanel" as const,
+              id: panelId,
+              "aria-labelledby": tabId(view),
+              tabIndex: -1,
+            }
+          : {})}
+        className="min-w-0 outline-none"
+      >
+        {summary && (view === OVERVIEW || view === ALL) ? (
+          <div className="record-page-summary">
+            <RecordAiSummary
+              text={summary.text}
+              attribution={
+                summary.writtenAt
+                  ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
+                  : "Summary by Cubby"
+              }
+            />
+          </div>
+        ) : null}
+        {purchase ? (
+          <>
+            {view === OVERVIEW ? (
+              <>
+                <PurchaseReceiptStatus
+                  record={record}
+                  hasShipments={hasShipments}
+                />
+                <PurchasePaymentFacts record={record} />
+              </>
+            ) : null}
+            <PurchaseStorySections
+              sections={placedMain}
+              view={view}
+              render={drawMain}
+            />
+            <PurchaseStorySupplement
+              record={record}
+              view={view}
+              quality={quality}
+            />
+          </>
+        ) : (
+          placedMain.map(drawMain)
+        )}
+        {view === CHECKLIST_TAB || view === STORED_RECORD_TAB ? (
+          <div
+            id={view}
+            tabIndex={-1}
+            className="section-frame-anchor min-w-0 p-4 outline-none"
+          >
+            {view === CHECKLIST_TAB ? (
+              <RecordChecklistTab
+                entity={entity}
+                record={record}
+                quality={quality}
+              />
+            ) : (
+              <StoredRecordPanel entity={entity} record={record} />
+            )}
+          </div>
+        ) : null}
+        {view === OVERVIEW && !purchase ? (
+          <EmptyOverview filled={summary !== null} main={placedMain} />
+        ) : null}
+        {similar && (view === SIMILAR || view === ALL) ? (
+          <SectionFrame id={domId(SIMILAR)} title="Similar">
+            {similar}
+          </SectionFrame>
+        ) : null}
+        {isDebugEnabled ? (
+          <SectionFrame title="Raw details">
+            <JsonRenderer input={record} pretty />
+          </SectionFrame>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function resolveAnchorTarget({
+  target,
+  owner,
+  purchase,
+  storyViews,
+  assessment,
+  page,
+  surface,
+}: {
+  target: string;
+  owner: boolean;
+  purchase: boolean;
+  storyViews: ReadonlySet<string>;
+  assessment: ReturnType<typeof useQualityAssessment>;
+  page: ResolvedRecordPage;
+  surface: Extract<PageSurface, "page" | "inspector">;
+}): PageVisit | null {
+  if (owner && storyViews.has(target))
+    return { kind: "full", id: target, descendants: false };
+  if (purchase && target === "activity")
+    return { kind: "full", id: "changes", descendants: false };
+  if (purchase && target === "gaps") return { kind: "gaps" };
+  const check = assessment?.all.find(
+    (candidate) => assessment.anchor(candidate) === target,
+  );
+  if (!assessment || !check) return null;
+  if (!assessment.checks.includes(check))
+    return { kind: check.state === "gap" ? "gaps" : "machinery" };
+  const section = page.quality[check.check]?.[surface];
+  return section ? { kind: "section", id: section } : null;
+}
+
+function useVisitFoldSync(
+  visit: PageVisit,
+  plan: DetailPagePlan,
+  setMachineryOpen: (open: boolean) => void,
+  setDetailsOpen: (open: boolean) => void,
+  setFolds: React.Dispatch<
+    React.SetStateAction<Readonly<Record<string, boolean>>>
+  >,
+) {
+  const [followed, setFollowed] = useState<PageVisit | null>(null);
+  if (visit === followed) return;
+  setFollowed(visit);
+  if (visit.kind === "machinery") setMachineryOpen(true);
+  const target = "id" in visit ? plan.linkTargets[visit.id] : undefined;
+  if (
+    visit.kind === "machinery" ||
+    visit.kind === "gaps" ||
+    target?.place === "side"
+  ) {
+    setDetailsOpen(true);
+  }
+  if ("id" in visit && target?.folded) {
+    setFolds((previous) => ({ ...previous, [visit.id]: true }));
+  }
 }
 
 function PageSheet<E extends GenericDetailEntity>({
@@ -524,6 +974,10 @@ function PageSheet<E extends GenericDetailEntity>({
   const { isDebugEnabled } = useDebug();
   const identity = usePageDetailContext()?.identity;
   const owner = surface === "page";
+  const purchase = owner && entity === "purchase";
+  const hash = useLocation({
+    select: (location) => location.hash.replace(/^#/u, ""),
+  });
   const { id } = record;
   const workspaceRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -531,22 +985,32 @@ function PageSheet<E extends GenericDetailEntity>({
   const [noticeHost, setNoticeHost] = useState<HTMLElement | null>(null);
   const assessment = useQualityAssessment();
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
+  const checkCount = recordCheckCount(entity, quality);
+  const storyViews = useMemo(
+    () =>
+      new Set(
+        purchase
+          ? purchaseStoryTabs(checkCount).map((tab) => tab.id)
+          : [CHECKLIST_TAB, STORED_RECORD_TAB],
+      ),
+    [purchase, checkCount],
+  );
 
   // An inspector may sit on the page of the same record.
   const domId = useCallback(
     (section: string) => (owner ? section : `inspector-${id}-${section}`),
     [id, owner],
   );
-  const anchorOf = (hash: string): PageVisit | null => {
-    const check = assessment?.all.find(
-      (candidate) => assessment.anchor(candidate) === hash,
-    );
-    if (!assessment || !check) return null;
-    if (!assessment.checks.includes(check))
-      return { kind: check.state === "gap" ? "gaps" : "machinery" };
-    const section = page.quality[check.check]?.[surface];
-    return section ? { kind: "section", id: section } : null;
-  };
+  const anchorOf = (target: string) =>
+    resolveAnchorTarget({
+      target,
+      owner,
+      purchase,
+      storyViews,
+      assessment,
+      page,
+      surface,
+    });
   const tabId = useCallback(
     (tab: string) => domId(`${TAB_DOM_ID_PREFIX}${tab}`),
     [domId],
@@ -600,7 +1064,11 @@ function PageSheet<E extends GenericDetailEntity>({
     quality,
     operations,
     isOpen: (sectionId) =>
-      view === ALL || view === sectionId || folds[sectionId] === true,
+      view === ALL ||
+      view === sectionId ||
+      (purchase && purchaseSectionTabs(sectionId)?.includes(view)) ||
+      (visit.kind === "full" && visit.id === sectionId) ||
+      folds[sectionId] === true,
   });
   usePublishPageLoads(owner ? loadsContext : null);
   const presentation = negotiatedDetail(record, surface);
@@ -630,34 +1098,34 @@ function PageSheet<E extends GenericDetailEntity>({
   const fullViews = new Map(
     [...plan.tabs, ...plan.moreTabs].map((section) => [section.id, section]),
   );
+  const tabs = owner
+    ? buildRecordTabs(plan, fullViews, view, purchase, checkCount)
+    : [];
   // Until counts say a section overflows, its full view is the overview.
   const drawable =
-    view === OVERVIEW ||
     view === ALL ||
     view === SIMILAR ||
-    fullViews.has(view);
-  const wanted =
-    resolveViewForVisit(visit, view, fullViews, plan) ??
-    (drawable ? view : OVERVIEW);
+    view === OVERVIEW ||
+    fullViews.has(view) ||
+    (owner && storyViews.has(view));
+  const requested = "id" in visit ? visit.id : undefined;
+  const wanted = wantedViewForVisit({
+    visit,
+    view,
+    hash,
+    owner,
+    purchase,
+    storyViews,
+    fullViews,
+    plan,
+    drawable,
+  });
   if (wanted !== view) setView(wanted);
 
   // The side column's folds, opened by a link that lands inside them.
   const [machineryOpen, setMachineryOpen] = useState<boolean | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [followed, setFollowed] = useState<PageVisit | null>(null);
-  if (visit !== followed) {
-    setFollowed(visit);
-    if (visit.kind === "machinery") setMachineryOpen(true);
-    const target = "id" in visit ? plan.linkTargets[visit.id] : undefined;
-    if (
-      visit.kind === "machinery" ||
-      visit.kind === "gaps" ||
-      target?.place === "side"
-    )
-      setDetailsOpen(true);
-    if ("id" in visit && target?.folded)
-      setFolds((previous) => ({ ...previous, [visit.id]: true }));
-  }
+  useVisitFoldSync(visit, plan, setMachineryOpen, setDetailsOpen, setFolds);
 
   const onAdd = (item: Extract<MoreItem, { kind: "add" }>) =>
     executePageAddAction({
@@ -745,15 +1213,18 @@ function PageSheet<E extends GenericDetailEntity>({
     sections: sectionById,
     view,
     keeps,
+    purchase,
+    expandedSection: purchase && visit.kind === "full" ? visit.id : undefined,
   });
+  const hasShipments = hasLoadedShipments(purchase, loadOf);
   const figures = plan.side.flatMap(({ id: key, title, body }) =>
     body.kind === "figures" ? [{ id: key, title, figures: body.figures }] : [],
   );
-  const recordedFacts = (section: PlannedSection) =>
-    countSectionRecordedFacts(queryClient, entity, record, section);
   const phoneFacts = allotPhoneFacts(
     placed.side.map(({ section, hidden }) =>
-      hidden ? 0 : recordedFacts(section),
+      hidden
+        ? 0
+        : countSectionRecordedFacts(queryClient, entity, record, section),
     ),
   );
   const sideSections = placed.side.map((drawn, index) => (
@@ -768,29 +1239,15 @@ function PageSheet<E extends GenericDetailEntity>({
 
   // A check drawn beside its evidence is not repeated under Gaps. A section
   // that may draw nothing, or sits folded or out of view, does not count.
-  const inView = new Set(
-    [...placed.main, ...placed.side]
-      .filter(({ section, full, hidden }) => {
-        if (hidden) return false;
-        const fold = foldOf(section.id, full);
-        if (fold && !fold.open && !fold.pinned) return false;
-        if (section.body.kind !== "custom") return true;
-        const slot = detailSlotsFor(entity)?.[section.id];
-        return (
-          slot?.useVisible === undefined &&
-          slot?.applies?.(record as never, opening) !== false
-        );
-      })
-      .map(({ section }) => section.id),
-  );
-  const gapsShown = new Set(
-    Object.entries(page.quality).flatMap(([check, owner]) => {
-      const section = owner[surface];
-      return section && inView.has(section) ? [check] : [];
-    }),
-  );
-
-  const tabs = buildRecordTabs(plan, fullViews, view);
+  const gapsShown = computeGapsShown({
+    page,
+    surface,
+    placed,
+    foldOf,
+    entity,
+    record,
+    opening,
+  });
 
   const [hosted] = useState(isHosted);
   const fine = useFineDesktop(hosted);
@@ -811,171 +1268,67 @@ function PageSheet<E extends GenericDetailEntity>({
           data-record-page-body={surface}
           className="record-workspace record-page @container/record"
         >
-          {owner && !hosted ? (
-            <div className="record-sticky" data-stuck={titleGone || undefined}>
-              <div
-                aria-hidden={!titleGone}
-                // Out of the tab order until it shows.
-                inert={!titleGone}
-                className="record-sticky-line"
-              >
-                {compact != null ? (
-                  <span className="record-sticky-identity">{compact}</span>
-                ) : null}
-                {current ? (
-                  <span className="record-sticky-current">{current}</span>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-          {owner && identity != null ? (
-            <div ref={titleRef} className="record-title">
-              {identity}
-            </div>
-          ) : null}
+          <RecordPageHeader
+            entity={entity}
+            record={record}
+            quality={quality}
+            owner={owner}
+            hosted={hosted}
+            titleGone={titleGone}
+            titleRef={titleRef}
+            compact={compact}
+            current={current}
+            identity={identity}
+            onOpenChecklist={() => openFull(CHECKLIST_TAB)}
+          />
           <PageNoticeProvider value={noticeHost}>
             <div className="record-page-columns">
               <div ref={setNoticeHost} className="record-page-notices" />
-              <aside
-                aria-label="Record details"
-                className="record-page-side"
-                data-collapsed={detailsOpen ? undefined : ""}
-              >
-                {/* First, so a phone and a screen reader meet it before the facts. */}
-                <div className="record-page-side-block record-page-needs">
-                  <RailNeeds record={record} />
-                </div>
-                {figures.map((group) => (
-                  <div
-                    key={group.id}
-                    id={domId(group.id)}
-                    tabIndex={-1}
-                    className="record-page-figures"
-                  >
-                    <PageFigures
-                      entity={entity}
-                      record={record}
-                      title={group.title}
-                      figures={group.figures}
-                      loadOf={loadOf}
-                      failureOf={failureOf}
-                      onJump={open}
-                    />
-                  </div>
-                ))}
-                {entity === "product" ? (
-                  <div className="record-page-side-block">
-                    <QualityTally />
-                  </div>
-                ) : null}
-                <div id={sideId} className="contents">
-                  {sideSections}
-                  <div
-                    className="record-page-side-block"
-                    data-phone-facts={0}
-                    data-side-gaps
-                  >
-                    <RecordGapsSection
-                      shownElsewhere={(check) => gapsShown.has(check)}
-                    />
-                  </div>
-                  <div className="record-page-side-item" data-phone-facts={0}>
-                    <MachineryFold
-                      entity={entity}
-                      record={record}
-                      domId={domId}
-                      open={machineryOpen}
-                      onOpenChange={setMachineryOpen}
-                      onOpenTrace={() => open("provenance")}
-                    />
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="record-page-details-toggle"
-                  aria-expanded={detailsOpen}
-                  aria-controls={sideId}
-                  onClick={() => setDetailsOpen((value) => !value)}
-                >
-                  <ChevronRightIcon aria-hidden className="size-3" />
-                  {detailsOpen ? "Fewer details" : "All details"}
-                </button>
-              </aside>
-              <div ref={mainRef} className="record-page-main">
-                {owner ? (
-                  <div className="record-tabs-slot record-page-tabs">
-                    <RecordTabs
-                      tabs={tabs}
-                      active={view}
-                      tabId={tabId}
-                      panelId={panelId}
-                      onSelect={(tab, how) =>
-                        (fullViews.has(tab) ? openFull : open)(tab, {
-                          focus: false,
-                          replace: how === "keys",
-                        })
-                      }
-                    />
-                    <PageMoreMenu
-                      entity={entity}
-                      recordId={id}
-                      items={plan.more}
-                      similar={similar !== null}
-                      onOpen={open}
-                      onAdd={onAdd}
-                    />
-                  </div>
-                ) : null}
-                <div
-                  {...(owner
-                    ? {
-                        role: "tabpanel" as const,
-                        id: panelId,
-                        "aria-labelledby": tabId(view),
-                        tabIndex: -1,
-                      }
-                    : {})}
-                  className="min-w-0 outline-none"
-                >
-                  {summary && (view === OVERVIEW || view === ALL) ? (
-                    <div className="record-page-summary">
-                      <RecordAiSummary
-                        text={summary.text}
-                        attribution={
-                          summary.writtenAt
-                            ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
-                            : "Summary by Cubby"
-                        }
-                      />
-                    </div>
-                  ) : null}
-                  {renderMainSections({
-                    entity,
-                    surface,
-                    sections: placed.main,
-                    record,
-                    overview: view === OVERVIEW,
-                    shipmentLoad: loadOf("relation:shipments"),
-                    draw,
-                  })}
-                  {view === OVERVIEW ? (
-                    <EmptyOverview
-                      filled={summary !== null}
-                      main={placed.main}
-                    />
-                  ) : null}
-                  {similar && (view === SIMILAR || view === ALL) ? (
-                    <SectionFrame id={domId(SIMILAR)} title="Similar">
-                      {similar}
-                    </SectionFrame>
-                  ) : null}
-                  {isDebugEnabled ? (
-                    <SectionFrame title="Raw details">
-                      <JsonRenderer input={record} pretty />
-                    </SectionFrame>
-                  ) : null}
-                </div>
-              </div>
+              <RecordPageSideRail
+                entity={entity}
+                record={record}
+                purchase={purchase}
+                view={view}
+                requested={requested}
+                plan={plan}
+                figures={figures}
+                sideSections={sideSections}
+                sideId={sideId}
+                domId={domId}
+                loadOf={loadOf}
+                failureOf={failureOf}
+                open={open}
+                gapsShown={gapsShown}
+                machineryOpen={machineryOpen}
+                onMachineryOpenChange={setMachineryOpen}
+                detailsOpen={detailsOpen}
+                onToggleDetails={() => setDetailsOpen((value) => !value)}
+              />
+              <RecordPageMainPanel
+                entity={entity}
+                record={record}
+                quality={quality}
+                owner={owner}
+                purchase={purchase}
+                mainRef={mainRef}
+                tabs={tabs}
+                view={view}
+                tabId={tabId}
+                panelId={panelId}
+                domId={domId}
+                fullViews={fullViews}
+                storyViews={storyViews}
+                plan={plan}
+                similar={similar}
+                summary={summary}
+                hasShipments={hasShipments}
+                placedMain={placed.main}
+                isDebugEnabled={isDebugEnabled}
+                open={open}
+                openFull={openFull}
+                onAdd={onAdd}
+                drawMain={(section) => draw(section, "main")}
+              />
             </div>
           </PageNoticeProvider>
           {owner ? (

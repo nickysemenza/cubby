@@ -61,6 +61,27 @@ export const dataQualityScoreBandFloor = {
   complete: 100,
 } as const;
 
+/**
+ * Why a record's numeric score is blank (`null`). Shared across Web, iPhone,
+ * Work, lists, Pi, and MCP so every client renders the same reason.
+ */
+const dataQualityBlankReason = z.enum([
+  "not_checked",
+  "failed",
+  "waiting",
+  "nothing_to_check",
+  "all_exempt",
+]);
+export type DataQualityBlankReason = z.infer<typeof dataQualityBlankReason>;
+
+export const dataQualityBlankReasonLabel = {
+  not_checked: "Not checked",
+  failed: "Failed",
+  waiting: "Waiting",
+  nothing_to_check: "Nothing to check",
+  all_exempt: "All exempt",
+} as const satisfies Record<DataQualityBlankReason, string>;
+
 export const dataExceptionReason = z.enum([
   "unavailable",
   "not_issued",
@@ -119,6 +140,9 @@ export const qualityCounts = {
   missing: z.int().nonnegative(),
   exempt: z.int().nonnegative(),
   score: z.int().min(0).max(100).nullable(),
+  blankReason: dataQualityBlankReason.nullable().optional(),
+  /** Server-owned state + saved progress wording when `score` is null (e.g. `"Failed · 4 of 5 saved"`). */
+  blankSummary: z.string().nullable().optional(),
   earnedWeight: z.int().nonnegative().optional(),
   totalWeight: z.int().nonnegative().optional(),
   halved: z.boolean().optional(),

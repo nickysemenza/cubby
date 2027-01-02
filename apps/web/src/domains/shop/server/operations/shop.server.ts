@@ -6,7 +6,7 @@ import { shopContract } from "~/domains/shop/shop.contract";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import type { ShopRead, ShopOrders } from "../policy/read";
-import { scrubRecord } from "../policy/scrub";
+import { scrubShopOrderPayload } from "../policy/scrub";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
 import {
   memberShopAccount,
@@ -23,7 +23,8 @@ import {
 
 async function liveResult(read: Promise<ShopRead<ShopOrders>>) {
   const result = await read;
-  if (result.ok) return { ok: true as const, data: scrubRecord(result.data) };
+  if (result.ok)
+    return { ok: true as const, data: scrubShopOrderPayload(result.data) };
   if (result.code === "upstream_response_rejected") {
     throw new Error(
       result.detail

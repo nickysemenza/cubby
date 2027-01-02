@@ -88,3 +88,24 @@ it("says how much of the remainder the bank still holds", () => {
     settlementSummary(settlement({ pendingShipmentAmount: 15 })).notes[0],
   ).toBe("$15 of the amount still to settle is pending at the bank.");
 });
+
+it("shows no payment found for projected entries without bank evidence", () => {
+  const expected = settlement({
+    status: "pending",
+    bankTransactionCount: 0,
+    outstandingTransactionCount: 1,
+    postedTransactionCount: 0,
+    postedTotal: 0,
+  });
+  expect(settlementSummary(expected)).toEqual({
+    mismatch: null,
+    figures: [],
+    notes: ["No payment found"],
+  });
+  expect(
+    settlementSummary({ ...expected, bankTransactionCount: 1 }).notes,
+  ).not.toContain("No payment found");
+  expect(
+    settlementSummary({ ...expected, pendingShipmentAmount: 10 }).notes,
+  ).not.toContain("No payment found");
+});

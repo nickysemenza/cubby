@@ -4,6 +4,7 @@ import type {
   FinancialTransactionCreateInput,
   FinancialTransactionSourceOptionsOut,
   FinancialTransactionUpdateData,
+  PurchasePaymentStateOut,
 } from "@cubby/schemas/financial-transaction";
 import {
   financialTransactionAllocationIntegrity,
@@ -96,10 +97,12 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   getDb,
+  isTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer, quotedTable } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
@@ -131,7 +134,12 @@ import {
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
-import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveAllOrThrow,
+  resolveLiveShortcode,
+  resolveLiveShortcodes,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 import { moneyPatchSql, rethrowMoneyRefusal } from "./money-patches";
 import { refreshPaidPurchases } from "./spending-predictions";
@@ -548,6 +556,210 @@ const resolveMerchantVendors = async (
 };
 
 /**
+ * Snapshot a Purchase's payment-relevant state (the Purchase row, its live
+ * Expenses, and its live FinancialTransactionAllocations + linked transactions)
+ * and derive a deterministic revision token. Any change to the Purchase's order
+ * fields, expenses, or linked payments produces a different revision.
+ */
+async function readPurchasePaymentSnapshots(
+  db: Database | DrizzleTransaction,
+  purchaseIds: readonly PurchaseId[],
+  options: { lock?: boolean } = {},
+): Promise<Map<PurchaseId, PurchasePaymentStateOut>> {
+  const uniqueIds = uniq([...purchaseIds]).toSorted();
+  if (!uniqueIds.length) return new Map();
+  const client = isTransaction(db) ? db : getDb(db);
+  const { rows } = await client.execute<{
+    id: PurchaseId;
+    shortcode: string;
+    date: string | null;
+    statedTotalMinor: string | number | null;
+    expenseCount: number;
+    expenseTotalMinor: string | number;
+    paymentCount: number;
+    paymentTotalMinor: string | number;
+    snapshot: unknown;
+  }>(sql`
+    SELECT
+      p.id,
+      p.shortcode,
+      p.date::text AS date,
+      p."statedTotalMinor",
+      coalesce((
+        SELECT count(*)::int FROM "Expense" e
+        WHERE e."purchaseId" = p.id AND ${notDeleted("e")}
+      ), 0) AS "expenseCount",
+      coalesce((
+        SELECT sum(coalesce(e."costMinor", 0))::bigint FROM "Expense" e
+        WHERE e."purchaseId" = p.id AND ${notDeleted("e")}
+      ), 0) AS "expenseTotalMinor",
+      coalesce((
+        SELECT count(*)::int
+        FROM "FinancialTransactionAllocation" a
+        JOIN "FinancialTransaction" ft ON ft.id = a."transactionId" AND ${notDeleted("ft")}
+        WHERE a."purchaseId" = p.id AND ${notDeleted("a")}
+          AND ft.status <> ${financialTransactionStatus.enum.void}
+      ), 0) AS "paymentCount",
+      coalesce((
+        SELECT sum(a."amountMinor")::bigint
+        FROM "FinancialTransactionAllocation" a
+        JOIN "FinancialTransaction" ft ON ft.id = a."transactionId" AND ${notDeleted("ft")}
+        WHERE a."purchaseId" = p.id AND ${notDeleted("a")}
+          AND ft.status <> ${financialTransactionStatus.enum.void}
+      ), 0) AS "paymentTotalMinor",
+      jsonb_build_object(
+        'purchase', to_jsonb(p),
+        'expenses', coalesce((
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'id', e.id,
+              'updatedAt', e."updatedAt",
+              'costMinor', e."costMinor",
+              'name', e.name,
+              'date', e.date,
+              'future', e.future,
+              'lineKind', e."lineKind",
+              'lineBasis', e."lineBasis",
+              'economicRole', e."economicRole",
+              'projectId', e."projectId",
+              'productId', e."productId"
+            )
+            ORDER BY e.id
+          )
+          FROM "Expense" e
+          WHERE e."purchaseId" = p.id AND ${notDeleted("e")}
+        ), '[]'::jsonb),
+        'allocations', coalesce((
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'id', a.id,
+              'transactionId', a."transactionId",
+              'amountMinor', a."amountMinor",
+              'confirmsMerchant', a."confirmsMerchant",
+              'updatedAt', a."updatedAt",
+              'transaction', jsonb_build_object(
+                'accountId', ft."accountId",
+                'kind', ft.kind,
+                'status', ft.status,
+                'amountMinor', ft."amountMinor",
+                'transactionDate', ft."transactionDate",
+                'postedDate', ft."postedDate",
+                'merchant', ft.merchant,
+                'rawDescription', ft."rawDescription",
+                'notes', ft.notes,
+                'updatedAt', ft."updatedAt"
+              )
+            )
+            ORDER BY a.id
+          )
+          FROM "FinancialTransactionAllocation" a
+          JOIN "FinancialTransaction" ft ON ft.id = a."transactionId" AND ${notDeleted("ft")}
+          WHERE a."purchaseId" = p.id AND ${notDeleted("a")}
+        ), '[]'::jsonb)
+      ) AS snapshot
+    FROM "Purchase" p
+    WHERE p.id = ANY(${uuidArrayParam(uniqueIds)}) AND ${notDeleted("p")}
+    ORDER BY p.id
+    ${options.lock ? sql`FOR SHARE OF p` : sql.empty()}
+  `);
+  return new Map(
+    await Promise.all(
+      rows.map(async (row) => {
+        const revision = `1.${await sha256CanonicalJson(jsonSnapshot.parse(row.snapshot))}`;
+        return [
+          row.id,
+          {
+            purchaseId: parseShortcodeFor("purchase", row.shortcode),
+            revision,
+            date: row.date,
+            statedTotal:
+              row.statedTotalMinor === null
+                ? null
+                : minorToMoney(BigInt(row.statedTotalMinor)),
+            expenseCount: Number(row.expenseCount),
+            expenseTotal: minorToMoney(BigInt(row.expenseTotalMinor)),
+            paymentCount: Number(row.paymentCount),
+            paymentTotal: minorToMoney(BigInt(row.paymentTotalMinor)),
+          } satisfies PurchasePaymentStateOut,
+        ] as const;
+      }),
+    ),
+  );
+}
+
+/** Read a Purchase's current payment-state revision and summary for a payment form. */
+export async function readPurchasePaymentState(
+  db: Database,
+  purchaseCode: PurchaseShortcode,
+): Promise<PurchasePaymentStateOut> {
+  const purchaseId = await resolveLiveShortcode(db, purchaseCode, "purchase");
+  if (!purchaseId)
+    throw createAppError(
+      "PURCHASE_NOT_FOUND",
+      "This Purchase is no longer available.",
+    );
+  const snapshots = await readPurchasePaymentSnapshots(db, [purchaseId]);
+  const state = snapshots.get(purchaseId);
+  if (!state)
+    throw createAppError(
+      "PURCHASE_NOT_FOUND",
+      "This Purchase is no longer available.",
+    );
+  return state;
+}
+
+/**
+ * Under the exclusive money lock and Purchase row share locks, verify that
+ * every Purchase whose opening revision the caller supplied is still live and
+ * unchanged since the form opened.
+ */
+async function assertExpectedPurchaseRevisions(
+  tx: DrizzleTransaction,
+  inputs: readonly FinancialTransactionCreateInput[],
+): Promise<void> {
+  const guarded = inputs.flatMap((data) => {
+    if (data.expectedPurchaseRevision === undefined) return [];
+    const purchaseCode =
+      data.purchaseId ??
+      (data.allocations.length === 1 ? data.allocations[0]!.purchaseId : null);
+    if (!purchaseCode)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "expectedPurchaseRevision requires a single linked Purchase.",
+      );
+    return [{ purchaseCode, expectedRevision: data.expectedPurchaseRevision }];
+  });
+  if (!guarded.length) return;
+  await acquireMoneyLock(tx);
+  const liveByCode = await resolveLiveShortcodes(
+    tx,
+    guarded.map(({ purchaseCode }) => purchaseCode),
+    "purchase",
+  );
+  const purchaseIds = guarded.map(({ purchaseCode }) => {
+    const id = liveByCode.get(purchaseCode);
+    if (!id)
+      throw createAppError(
+        "RECORD_EDIT_STALE",
+        "This Purchase changed or is no longer available since the form opened. Reload the Purchase before saving.",
+      );
+    return id;
+  });
+  const currentById = await readPurchasePaymentSnapshots(tx, purchaseIds, {
+    lock: true,
+  });
+  for (const [index, entry] of guarded.entries()) {
+    const current = currentById.get(purchaseIds[index]!);
+    if (!current || current.revision !== entry.expectedRevision) {
+      throw createAppError(
+        "RECORD_EDIT_STALE",
+        "This Purchase changed since the form opened. Reload the Purchase before saving.",
+      );
+    }
+  }
+}
+
+/**
  * The create path for one or many transactions: one account resolution, one
  * locked occurrence proof, one identity insert, one acceptance statement and
  * one audit insert. Named allocations follow as one set. Rows are created and
@@ -564,6 +776,7 @@ export async function createFinancialTransactions(
     "financialAccount",
     inputs.map((data) => data.accountId),
   );
+  await assertExpectedPurchaseRevisions(tx, inputs);
   const created = await createFinancialTransactionRows(
     tx,
     inputs.map((data, index) => ({ data, accountId: accountIds[index]! })),

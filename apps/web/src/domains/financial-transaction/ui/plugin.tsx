@@ -31,6 +31,9 @@ const FinancialTransactionFormFields = lazy(() =>
 function FinancialTransactionEditorFields({
   form,
   record,
+  error,
+  onConflictResolved,
+  onSaveBlockedChange,
 }: EntityEditorFieldsProps) {
   const transactionForm = z
     .custom<UseFormReturn<FinancialTransactionFormValues>>()
@@ -40,6 +43,9 @@ function FinancialTransactionEditorFields({
       <FinancialTransactionFormFields
         form={transactionForm}
         mode={record ? "edit" : "create"}
+        error={error}
+        onConflictResolved={onConflictResolved}
+        onSaveBlockedChange={onSaveBlockedChange}
       />
     </Suspense>
   );

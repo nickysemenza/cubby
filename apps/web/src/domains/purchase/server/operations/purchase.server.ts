@@ -9,6 +9,7 @@ import { recomputeRecipesForPriceAffectedProducts } from "~/domains/expense/serv
 import { expenseLineRoleClassifier } from "~/domains/expense/server/service/expense-line-role";
 import { searchProducts } from "~/domains/product/server/operations/product.server";
 import { purchaseContract } from "~/domains/purchase/purchase.contract";
+import { readNoPaymentFound } from "~/domains/purchase/server/repo/no-payment-found";
 import {
   readPurchase as readPurchaseByCode,
   linkExpensesToPurchase,
@@ -120,6 +121,7 @@ async function readSplitExpenses(
 }
 
 export const purchaseHandlers = implementOperationDomain(purchaseContract, {
+  noPaymentFound: (context, input) => readNoPaymentFound(context.db, input),
   settlementCandidates: async (context, input) => {
     // The ranking's own Purchase facts: a full Purchase read hydrated its
     // whole detail projection for four fields.

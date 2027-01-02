@@ -1,6 +1,9 @@
 import { recomputeRecipesForPriceAffectedProducts } from "~/domains/expense/server/repo/price-affected-recipes";
 import { financialTransactionContract } from "~/domains/finance/finance.contract";
-import { financialTransactionSourceOptions } from "~/domains/financial-transaction/server/repo/financial-transaction";
+import {
+  financialTransactionSourceOptions,
+  readPurchasePaymentState,
+} from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { acceptFinancialTransferPair } from "~/domains/financial-transaction/server/repo/financial-transfer-accept";
 import { readLiveDuplicateFold } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import {
@@ -108,5 +111,7 @@ export const financialTransactionHandlers = implementOperationDomain(
     sourceOptions: (context) => financialTransactionSourceOptions(context.db),
     vendorInference: (context, input) =>
       merchantVendorInferenceFor(context.db, input.merchant),
+    purchasePaymentState: (context, input) =>
+      readPurchasePaymentState(context.db, input.purchaseId),
   },
 );

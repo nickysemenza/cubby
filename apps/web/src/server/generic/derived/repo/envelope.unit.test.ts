@@ -73,6 +73,129 @@ describe("canonical field reads", () => {
       });
   });
 
+  it("never promotes an older rulesVersion snapshot to 100 for ImageJob or Run", () => {
+    const schema = withFieldEnvelopes(
+      z.object({ id: z.string(), dataQuality }),
+      { dataQuality: null },
+    );
+
+    // An older ImageJob snapshot where a queued job previously passed both checks.
+    const jobId = "IPR-AB234";
+    const jobVersion = storedEntryFor("imageJob").rulesVersion;
+    const jobRead = publicFieldEnvelopeRow(
+      schema,
+      "imageJob",
+      {
+        id: jobId,
+        dataQuality: {
+          ...evaluateRow("imageJob", {
+            shortcode: jobId,
+            checks: {
+              image_job_failed: "not_applicable",
+              image_job_unexplained_skip: "not_applicable",
+            },
+            exceptions: [],
+          }),
+          relatedGaps: [],
+          relatedExceptions: [],
+        },
+      },
+      {
+        raw: {},
+        stored: new Map([
+          [
+            "dataQuality",
+            {
+              ...cached({
+                value: {
+                  rulesVersion: jobVersion - 1,
+                  checks: {
+                    image_job_failed: "pass",
+                    image_job_unexplained_skip: "pass",
+                  },
+                },
+              }),
+              stale: false,
+            },
+          ],
+        ]),
+      },
+    ).fields.dataQuality.result;
+    expect(jobRead).toMatchObject({
+      kind: "cached",
+      freshness: "stale",
+      decision: {
+        outcome: {
+          kind: "value",
+          value: {
+            score: null,
+            status: "not_assessed",
+            blankReason: "not_checked",
+          },
+        },
+      },
+    });
+
+    // An older Run snapshot whose old receipt passed without live DB verification.
+    const runId = "RUN-AB234";
+    const runVersion = storedEntryFor("run").rulesVersion;
+    const runRead = publicFieldEnvelopeRow(
+      schema,
+      "run",
+      {
+        id: runId,
+        dataQuality: {
+          ...evaluateRow("run", {
+            shortcode: runId,
+            checks: {
+              run_attribution: "pass",
+              run_timeline: "pass",
+              run_target_outcomes: "not_applicable",
+            },
+            exceptions: [],
+          }),
+          relatedGaps: [],
+          relatedExceptions: [],
+        },
+      },
+      {
+        raw: {},
+        stored: new Map([
+          [
+            "dataQuality",
+            {
+              ...cached({
+                value: {
+                  rulesVersion: runVersion - 1,
+                  checks: {
+                    run_attribution: "pass",
+                    run_timeline: "pass",
+                    run_target_outcomes: "pass",
+                  },
+                },
+              }),
+              stale: false,
+            },
+          ],
+        ]),
+      },
+    ).fields.dataQuality.result;
+    expect(runRead).toMatchObject({
+      kind: "cached",
+      freshness: "stale",
+      decision: {
+        outcome: {
+          kind: "value",
+          value: {
+            score: null,
+            status: "not_assessed",
+            blankReason: "not_checked",
+          },
+        },
+      },
+    });
+  });
+
   it("binds a scoped projection only to the publication it folded", () => {
     const schema = withFieldEnvelopes(
       z.object({
