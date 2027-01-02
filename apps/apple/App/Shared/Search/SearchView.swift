@@ -620,11 +620,11 @@ struct SearchHitRow: View {
         CompactEntityRow(
             title: hit.title, imageURL: hit.imageURL,
             symbol: hit.key.map(entitySymbol(for:)) ?? .unknown,
-            emoji: hit.emoji.valueIfPresent.flatMap { $0 },
-            entityBadge: entityBadge ? hit.key : nil
+            emoji: hit.emoji.valueIfPresent.flatMap { $0 }
         ) {
             if let context = hit.context ?? fallbackContext { Text(context) }
         }
+        .entityBadge(entityBadge ? hit.key : nil)
     }
 }
 
