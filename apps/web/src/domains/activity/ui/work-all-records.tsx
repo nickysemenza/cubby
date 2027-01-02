@@ -1550,6 +1550,7 @@ export function WorkAllRecords({
         onChange={handleFiltersChange}
         onClearAll={handleClearAll}
         searchKey="recordQuery"
+        searchRoleLabel="Search All records"
         searchSubmitMode="submit"
         defaultShelfOpen
         trailingSlot={

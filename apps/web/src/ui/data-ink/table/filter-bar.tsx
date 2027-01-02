@@ -1768,7 +1768,8 @@ function FilterBarSearchInput({
     <div className="flex min-w-28 flex-1 items-center gap-1">
       <input
         ref={inputRef}
-        type="search"
+        type="text"
+        enterKeyHint="search"
         value={value}
         placeholder={
           placeholder ??
@@ -1835,7 +1836,7 @@ function FilterBarSearchInput({
             event.currentTarget.blur();
           }
         }}
-        className="min-w-28 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground md:text-sm [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
+        className="min-w-28 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground md:text-sm"
       />
       {submitMode === "submit" && value.trim() !== committedValue.trim() ? (
         <Button
@@ -1892,6 +1893,7 @@ export function FilterBar({
   onShelfPinnedChange,
   hotkeys = true,
   onClearAll,
+  searchRoleLabel,
 }: FilterEditsArgs & {
   className?: string;
   /**
@@ -1922,6 +1924,8 @@ export function FilterBar({
   hotkeys?: boolean;
   /** Optional override invoked by Clear all / `Alt+Shift+F`. */
   onClearAll?: () => void;
+  /** Optional accessible landmark label for `role="search"` on the Omnibar wrapper. */
+  searchRoleLabel?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -2255,8 +2259,10 @@ export function FilterBar({
 
         {hasOmnibar ? (
           <div
+            role={searchRoleLabel ? "search" : undefined}
+            aria-label={searchRoleLabel}
             data-composite-input=""
-            className="flex min-h-8 min-w-0 flex-1 flex-wrap items-center gap-1 rounded-control border border-input-border bg-well px-2 py-1 transition-[background-color,border-color] duration-(--brand-motion-fast) ease-cozy focus-within:border-input-border-hover focus-within:bg-sheet focus-within:shadow-[var(--brand-focus-ring)]"
+            className="flex min-h-(--input-height) min-w-0 flex-1 flex-wrap items-center gap-1 rounded-control border border-input-border bg-well px-2 py-0.5 transition-[background-color,border-color] duration-(--brand-motion-fast) ease-cozy focus-within:border-input-border-hover focus-within:bg-sheet focus-within:shadow-[var(--brand-focus-ring)]"
           >
             <SearchIcon
               aria-hidden
