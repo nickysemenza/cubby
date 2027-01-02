@@ -146,9 +146,9 @@ function RootShell() {
               <NativeWorkspaceBridge />
               {nativeAuth ? (
                 <div className="flex min-h-dvh flex-col items-center justify-center gap-2 px-4 py-8 text-center">
-                  <h1 className="heading-page">Sign in required</h1>
+                  <h1 className="heading-page">Session expired</h1>
                   <p className="text-sm text-muted-foreground">
-                    Waiting for Cubby to continue sign-in…
+                    Waiting for Cubby to reconnect…
                   </p>
                 </div>
               ) : (
