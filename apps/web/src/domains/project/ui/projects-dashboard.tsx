@@ -30,7 +30,6 @@ import {
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { useEntityMetadata } from "~/entity/metadata";
 import { SavedViewsMenu } from "~/entity/table/data-table-views";
-import { FilterPills } from "~/entity/table/filter-pills";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
@@ -39,6 +38,7 @@ import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { EChartBulletBar } from "~/ui/data-ink/spark-echarts";
+import type { FilterBarField } from "~/ui/data-ink/table/filter-bar-core";
 import { Image } from "~/ui/domain/image";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
 import { KindTag } from "~/ui/domain/option-glyph";
@@ -225,51 +225,44 @@ function DashboardFilterBar({
       }),
     [specs, locations, completionYears],
   );
-  const pillSearch = useMemo(
-    () =>
-      Object.fromEntries(
-        Object.entries(search).flatMap(([key, value]) =>
-          typeof value === "string" ? [[key, value]] : [],
-        ),
-      ),
-    [search],
-  );
   const columnFilters = useMemo(
     () => decodeFilters(specs, search),
     [specs, search],
   );
-  const kindSpec = specs.find(
-    (spec) => spec.columnId === DASHBOARD_KIND_FILTER,
+  const decorateField = useCallback(
+    (field: FilterBarField): FilterBarField =>
+      field.key === DASHBOARD_KIND_FILTER
+        ? {
+            ...field,
+            shelf: "toggles",
+            solo: { enabled: true },
+            shelfLabel: "Project kinds shown",
+          }
+        : field,
+    [],
   );
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {kindSpec && (
-        <FilterPills
-          spec={kindSpec}
-          search={pillSearch}
-          onSearchChange={onSearchChange}
-          label="Project kinds shown"
+    <ManifestFilterBar
+      specs={specs}
+      filterOptions={runtimeOptions}
+      search={search}
+      onSearchChange={onSearchChange}
+      decorateField={decorateField}
+      trailingSlot={
+        <SavedViewsMenu
+          entity="project"
+          columnFilters={columnFilters}
+          sorting={NO_SORT}
+          onApplyFilters={(viewFilters) =>
+            onSearchChange(
+              encodeFilters(specs, filterGetterFromColumnFilters(viewFilters)),
+            )
+          }
+          onApplySort={() => undefined}
         />
-      )}
-      <ManifestFilterBar
-        specs={specs}
-        filterOptions={runtimeOptions}
-        search={search}
-        onSearchChange={onSearchChange}
-      />
-      <SavedViewsMenu
-        entity="project"
-        columnFilters={columnFilters}
-        sorting={NO_SORT}
-        onApplyFilters={(viewFilters) =>
-          onSearchChange(
-            encodeFilters(specs, filterGetterFromColumnFilters(viewFilters)),
-          )
-        }
-        onApplySort={() => undefined}
-      />
-    </div>
+      }
+    />
   );
 }
 
@@ -391,21 +384,24 @@ function OverviewView({
 }
 
 function NextWork({ tasks }: { tasks: TaskOut[] }) {
-  const projectRefs = useMemo(
+  const taskRows = useMemo(
     () =>
-      tasks.flatMap((task) => {
-        const effectiveTaskProjectId = fieldValueOf(task.fields.projectId);
-        return effectiveTaskProjectId
-          ? [
-              {
-                entityKind: "project" as const,
-                entityId: effectiveTaskProjectId,
-              },
-            ]
-          : [];
-      }),
+      tasks.map((task) => ({
+        task,
+        projectId: fieldValueOf(task.fields.projectId),
+      })),
     [tasks],
   );
+  const projectRefs = useMemo(() => {
+    const ids = new Set<string>();
+    for (const { projectId } of taskRows) {
+      if (projectId) ids.add(projectId);
+    }
+    return Array.from(ids, (entityId) => ({
+      entityKind: "project" as const,
+      entityId,
+    }));
+  }, [taskRows]);
   const projectImages = useEntityDisplayImages(projectRefs);
 
   return (
@@ -421,54 +417,51 @@ function NextWork({ tasks }: { tasks: TaskOut[] }) {
         </EmptyState>
       ) : (
         <ul className="divide-y divide-border">
-          {tasks.map((task) => {
-            const effectiveTaskProjectId = fieldValueOf(task.fields.projectId);
-            return (
-              <Row
-                key={task.id}
-                as="li"
-                align="center"
-                gap="sm"
-                className="min-h-(--table-row-height) py-1 text-sm"
-              >
-                <StatusIcon status={task.status} />
-                <EntityRefLink
-                  entity="task"
-                  id={task.id}
-                  name={task.name}
-                  bare
-                  className="truncate"
-                />
-                {task.projectName && effectiveTaskProjectId && (
-                  <span className="max-w-40 min-w-0 text-xs text-muted-foreground">
-                    <EntityRefLink
-                      displayImage={
-                        projectImages[
-                          entityDisplayImageKey({
-                            entityKind: "project",
-                            entityId: effectiveTaskProjectId,
-                          })
-                        ] ?? null
-                      }
-                      entity="project"
-                      data={{
-                        id: effectiveTaskProjectId,
-                        name: task.projectName,
-                      }}
-                    />
-                  </span>
-                )}
-                {(task.due?.start ?? null) && (
-                  <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                    <DateDisplay
-                      start={task.due?.start ?? null}
-                      end={task.due?.end ?? null}
-                    />
-                  </span>
-                )}
-              </Row>
-            );
-          })}
+          {taskRows.map(({ task, projectId: effectiveTaskProjectId }) => (
+            <Row
+              key={task.id}
+              as="li"
+              align="center"
+              gap="sm"
+              className="min-h-(--table-row-height) py-1 text-sm"
+            >
+              <StatusIcon status={task.status} />
+              <EntityRefLink
+                entity="task"
+                id={task.id}
+                name={task.name}
+                bare
+                className="truncate"
+              />
+              {task.projectName && effectiveTaskProjectId && (
+                <span className="max-w-40 min-w-0 text-xs text-muted-foreground">
+                  <EntityRefLink
+                    displayImage={
+                      projectImages[
+                        entityDisplayImageKey({
+                          entityKind: "project",
+                          entityId: effectiveTaskProjectId,
+                        })
+                      ] ?? null
+                    }
+                    entity="project"
+                    data={{
+                      id: effectiveTaskProjectId,
+                      name: task.projectName,
+                    }}
+                  />
+                </span>
+              )}
+              {(task.due?.start ?? null) && (
+                <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                  <DateDisplay
+                    start={task.due?.start ?? null}
+                    end={task.due?.end ?? null}
+                  />
+                </span>
+              )}
+            </Row>
+          ))}
         </ul>
       )}
     </Section>

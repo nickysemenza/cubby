@@ -252,7 +252,6 @@ const SPECIMEN_SPECS = {
     ["confirm-dialog", undefined, { overlay: true }],
     ["bulk-action-dialog", undefined, { overlay: true }],
     ["peek-popover", undefined, { overlay: true }],
-    "filter-sidebar",
     "side-panel",
     ["floating-inspector", undefined, { overlay: true }],
     "panel-drill",
@@ -330,7 +329,17 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/bulk/bulk-action-bar.tsx"] },
     ],
-    ["filter-bar", undefined, { files: ["ui/data-ink/table/filter-bar.tsx"] }],
+    [
+      "filter-bar",
+      "FilterBar, Facet Shelf and GroupedCatalogGrid",
+      {
+        files: [
+          "ui/data-ink/table/filter-bar.tsx",
+          "ui/data-ink/table/filter-facet-shelf.tsx",
+          "ui/data-ink/table/grouped-catalog-grid.tsx",
+        ],
+      },
+    ],
     [
       "indexed-sections",
       undefined,

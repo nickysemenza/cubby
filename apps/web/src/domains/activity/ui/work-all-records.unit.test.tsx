@@ -181,6 +181,7 @@ afterEach(() => {
 function mountAllRecords(options?: {
   initial?: WorkAllRecordsSearch;
   usdaAvailable?: boolean;
+  emptyEntityList?: boolean;
   onOpenInQueue?: (target: { entity: string; id: string }) => void;
 }) {
   harness = createBrowserTestHarness();
@@ -271,6 +272,21 @@ function mountAllRecords(options?: {
           fields?: string[];
           filters?: Record<string, unknown>;
         };
+        if (options?.emptyEntityList) {
+          return {
+            ok: true,
+            data: {
+              items: [],
+              meta: {
+                totalCount: 0,
+                pageIndex: 0,
+                pageSize: 50,
+                hasNextPage: false,
+              },
+              selectedFields: req.fields ?? ["id"],
+            },
+          };
+        }
         return {
           ok: true,
           data: {
@@ -606,11 +622,72 @@ describe("WorkAllRecords UI", () => {
   it("distinguishes an unavailable USDA source from zero linked foods", async () => {
     mountAllRecords({ usdaAvailable: false });
     await screen.findByText("Synthetic kettle order");
-    expect(
-      screen.getByText(/Linked USDA foods could not be loaded right now/),
-    ).toBeTruthy();
+    const warning = screen.getByText(
+      /Linked USDA foods could not be loaded right now/,
+    );
+    expect(warning).toBeTruthy();
+    const banner = warning.closest("output");
+    expect(banner?.className).toContain("border-warning/30");
+    expect(banner?.className).not.toContain("border-warning-border");
     const nav = screen.getByRole("navigation", { name: "Record types" });
     expect(within(nav).getByText("Unavailable")).toBeTruthy();
+  });
+
+  it("toggles the Type shelf from the omnibar scope token and clears the type filter", async () => {
+    mountAllRecords();
+    await screen.findByText("Synthetic kettle order");
+
+    const nav = screen.getByRole("navigation", { name: "Record types" });
+    fireEvent.click(within(nav).getByRole("button", { name: /Purchases/ }));
+
+    // Picking a type auto-collapses the unpinned shelf and updates the omnibar scope token.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("navigation", { name: "Record types" }),
+      ).toBeNull();
+    });
+    const scopeToken = screen.getByRole("button", { name: "Type: Purchases" });
+    expect(scopeToken.getAttribute("aria-expanded")).toBe("false");
+
+    // Clicking the omnibar scope token reopens the 4-column record types shelf.
+    fireEvent.click(scopeToken);
+    expect(
+      screen.getByRole("navigation", { name: "Record types" }),
+    ).toBeTruthy();
+    expect(scopeToken.getAttribute("aria-expanded")).toBe("true");
+
+    // Clearing via the scope token's clear button returns to All types.
+    fireEvent.click(screen.getByRole("button", { name: "Clear Type filter" }));
+    await screen.findByRole("button", { name: "Type: All types" });
+  });
+
+  it("offers Show all types recovery in type-filtered empty states", async () => {
+    mountAllRecords({
+      initial: { recordType: "purchase" },
+      emptyEntityList: true,
+    });
+
+    expect(await screen.findByText("No purchases yet.")).toBeTruthy();
+    const showAllBtn = screen.getByRole("button", { name: "Show all types" });
+    fireEvent.click(showAllBtn);
+    expect(await screen.findByText("Synthetic kettle order")).toBeTruthy();
+  });
+
+  it("offers both Show all types and Clear filters when type and query are both empty", async () => {
+    mountAllRecords({
+      initial: { recordType: "purchase", recordQuery: "nonexistent" },
+      emptyEntityList: true,
+    });
+
+    expect(
+      await screen.findByText("No record matches “nonexistent”."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show all types" })).toBeTruthy();
+    const clearFiltersBtn = screen.getByRole("button", {
+      name: "Clear filters",
+    });
+    fireEvent.click(clearFiltersBtn);
+    expect(await screen.findByText("Synthetic kettle order")).toBeTruthy();
   });
 
   it("paginates without hydrating all pages eagerly", async () => {

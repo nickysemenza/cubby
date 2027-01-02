@@ -13,7 +13,8 @@ import {
   type WebFetchTierChoice,
 } from "@cubby/schemas/web-fetch";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { type FormEvent, useId, useMemo, useState } from "react";
+import type { ColumnFiltersState } from "@tanstack/react-table";
+import { type FormEvent, useCallback, useId, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
@@ -24,11 +25,19 @@ import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import {
+  columnFiltersToStringMap,
+  type FilterBarField,
+  filterStateToBarFilters,
+  stringRecordToColumnFilters,
+} from "~/ui/data-ink/table/filter-bar-core";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
@@ -99,7 +108,6 @@ function AttemptEntity({
   return <EntityRefLink entity={entity.data} id={code} />;
 }
 
-const ALL = "all";
 const TIER_OPTIONS = webFetchTierChoice.options.map((value) => ({
   value,
   label: label(value),
@@ -108,24 +116,42 @@ const ACTION_OPTIONS = [
   { value: "markdown", label: "Markdown" },
   { value: "content", label: "Rendered HTML" },
 ];
-const CALLER_OPTIONS = [
-  { value: ALL, label: "All callers" },
-  ...webFetchCaller.options.map((value) => ({ value, label: label(value) })),
-];
-const OUTCOME_OPTIONS = [
-  { value: ALL, label: "All outcomes" },
-  ...webFetchOutcome.options.map((value) => ({ value, label: label(value) })),
+const CALLER_OPTIONS = webFetchCaller.options.map((value) => ({
+  value,
+  label: label(value),
+}));
+const OUTCOME_OPTIONS = webFetchOutcome.options.map((value) => ({
+  value,
+  label: label(value),
+}));
+
+const FETCH_FILTER_FIELDS: FilterBarField[] = [
+  { key: "host", label: "Host", type: "text" },
+  {
+    key: "caller",
+    label: "Caller",
+    type: "select",
+    options: CALLER_OPTIONS,
+  },
+  {
+    key: "outcome",
+    label: "Outcome",
+    type: "select",
+    options: OUTCOME_OPTIONS,
+  },
 ];
 
-/** Stable keys for rows that may repeat: the value, then its repeat count. */
+/** Stable keys for ordered rows that may repeat: the value plus its occurrence count. */
 function keyed<T>(items: readonly T[], keyOf: (item: T) => string) {
-  const seen = new Map<string, number>();
-  return items.map((item) => {
-    const base = keyOf(item);
-    const repeat = seen.get(base) ?? 0;
-    seen.set(base, repeat + 1);
-    return { item, key: `${base}:${repeat}` };
-  });
+  const counts = new Map<string, number>();
+  const rows: Array<{ item: T; key: string }> = [];
+  for (const item of items) {
+    const value = keyOf(item);
+    const occurrence = (counts.get(value) ?? 0) + 1;
+    counts.set(value, occurrence);
+    rows.push({ item, key: `${value}:${occurrence}` });
+  }
+  return rows;
 }
 
 function SummaryStrip({ summary }: { summary: WebFetchSummary }) {
@@ -428,13 +454,11 @@ function AttemptLogTable({
   openId,
   onOpen,
   onReplayed,
-  toolbar,
 }: {
   attempts: readonly WebFetchAttemptSummary[];
   openId: string | null;
   onOpen: (id: string | null) => void;
   onReplayed: (probe: WebFetchProbeOut) => void;
-  toolbar: React.ReactNode;
 }) {
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
@@ -553,7 +577,6 @@ function AttemptLogTable({
       ariaLabel="Web fetch attempts"
       withoutImages="Rows are outbound web fetch attempts."
       emptyState="No fetch attempts match these filters."
-      additionalToolbarContent={toolbar}
       currentRowId={openId ?? undefined}
       onRowClick={(row) =>
         onOpen(openId === row.original.id ? null : row.original.id)
@@ -576,84 +599,56 @@ function AttemptLogTable({
 /** Infra → Fetches: outbound page gateway summary, URL probe, and sortable attempt log. */
 export function FetchesContent() {
   const [filter, setFilter] = useState<WebFetchAttemptFilter>({ limit: 100 });
-  const [hostDraft, setHostDraft] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const queryFilter = useMemo<WebFetchAttemptFilter>(
+    () => ({
+      ...filter,
+      host: filter.host?.trim() || undefined,
+    }),
+    [filter],
+  );
   const summary = useQuery(webFetch.summary.queryOptions({}));
-  const attempts = useQuery(webFetch.attempts.queryOptions(filter));
+  const attempts = useQuery(webFetch.attempts.queryOptions(queryFilter));
   const refresh = (probe: WebFetchProbeOut) => {
     void summary.refetch();
     void attempts.refetch();
     if (probe.attempt) setOpenId(probe.attempt.id);
   };
 
-  const filterBar = (
-    <form
-      className="flex flex-wrap items-center gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        setFilter((previous) => ({
-          ...previous,
-          host: hostDraft.trim() || undefined,
-        }));
-      }}
-    >
-      <Picker
-        mode="choose"
-        label="Caller"
-        className="w-40"
-        value={filter.caller ?? ALL}
-        options={CALLER_OPTIONS}
-        onValueChange={(next) =>
-          setFilter((previous) => ({
-            ...previous,
-            caller: webFetchCaller
-              .optional()
-              .catch(undefined)
-              .parse(next === ALL ? undefined : next),
-          }))
-        }
-      />
-      <Picker
-        mode="choose"
-        label="Outcome"
-        className="w-36"
-        value={filter.outcome ?? ALL}
-        options={OUTCOME_OPTIONS}
-        onValueChange={(next) =>
-          setFilter((previous) => ({
-            ...previous,
-            outcome: webFetchOutcome
-              .optional()
-              .catch(undefined)
-              .parse(next === ALL ? undefined : next),
-          }))
-        }
-      />
-      <Input
-        aria-label="Filter host"
-        value={hostDraft}
-        placeholder="Filter host…"
-        className="h-8 w-44"
-        onChange={(event) => setHostDraft(event.target.value)}
-      />
-      <Button type="submit" variant="outline" size="sm">
-        Apply
-      </Button>
-      {filter.caller || filter.outcome || filter.host ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setHostDraft("");
-            setFilter({ limit: 100 });
-          }}
-        >
-          Clear
-        </Button>
-      ) : null}
-    </form>
+  const externalFilters = useMemo(
+    () =>
+      filterStateToBarFilters(
+        stringRecordToColumnFilters({
+          host: filter.host,
+          caller: filter.caller,
+          outcome: filter.outcome,
+        }),
+        FETCH_FILTER_FIELDS,
+      ),
+    [filter.caller, filter.host, filter.outcome],
   );
+
+  const commitFilter = useCallback((columnFilters: ColumnFiltersState) => {
+    const values = columnFiltersToStringMap(columnFilters);
+    setFilter({
+      limit: 100,
+      caller: webFetchCaller
+        .optional()
+        .catch(undefined)
+        .parse(values.get("caller")),
+      outcome: webFetchOutcome
+        .optional()
+        .catch(undefined)
+        .parse(values.get("outcome")),
+      host: values.get("host") || undefined,
+    });
+  }, []);
+
+  const { draftFilters, handleChange } = useFilterBarDraft({
+    externalFilters,
+    fields: FETCH_FILTER_FIELDS,
+    commit: commitFilter,
+  });
 
   return (
     <Stack gap="lg">
@@ -678,25 +673,27 @@ export function FetchesContent() {
         title="Attempts"
         count={attempts.data?.attempts.length}
       >
-        {attempts.isError ? (
-          <Stack gap="sm">
-            {filterBar}
-            <QueryError query={attempts} title="fetch attempts" />
-          </Stack>
-        ) : attempts.isPending ? (
-          <Stack gap="sm">
-            {filterBar}
-            <LoadingLine label="Loading fetch attempts…" />
-          </Stack>
-        ) : (
-          <AttemptLogTable
-            attempts={attempts.data.attempts}
-            openId={openId}
-            onOpen={setOpenId}
-            onReplayed={refresh}
-            toolbar={filterBar}
+        <Stack gap="sm">
+          <FilterBar
+            fields={FETCH_FILTER_FIELDS}
+            filters={draftFilters}
+            onChange={handleChange}
+            searchKey="host"
+            searchPlaceholder="Filter host…"
           />
-        )}
+          {attempts.isError ? (
+            <QueryError query={attempts} title="fetch attempts" />
+          ) : attempts.isPending ? (
+            <LoadingLine label="Loading fetch attempts…" />
+          ) : (
+            <AttemptLogTable
+              attempts={attempts.data.attempts}
+              openId={openId}
+              onOpen={setOpenId}
+              onReplayed={refresh}
+            />
+          )}
+        </Stack>
       </Section>
     </Stack>
   );

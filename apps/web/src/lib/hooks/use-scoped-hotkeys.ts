@@ -39,8 +39,10 @@ interface ScopedHotkeyOptions {
    * Space or digit activation wins. A predicate limits that to some keys.
    */
   ignoreInteractive?: boolean | ((event: KeyboardEvent) => boolean);
-  /** Pass ⌘ and Ctrl through to the handler. Alt is never passed. */
+  /** Pass ⌘ and Ctrl through to the handler. */
   allowModifiers?: boolean;
+  /** Pass Alt/Option through to the handler. Defaults to false. */
+  allowAlt?: boolean;
   /**
    * Listen during capture so keys a host dialog stops in bubble phase (such as
    * arrow keys inside Base UI DialogPopup) still reach the listener.
@@ -57,7 +59,8 @@ function hotkeyApplies(
   event: KeyboardEvent,
   options: Omit<ScopedHotkeyOptions, "enabled"> = {},
 ) {
-  if (event.defaultPrevented || event.altKey) return false;
+  if (event.defaultPrevented) return false;
+  if (!options.allowAlt && event.altKey) return false;
   if (!options.allowModifiers && (event.metaKey || event.ctrlKey)) return false;
   const { target } = event;
   if (isEditableTarget(target)) return false;

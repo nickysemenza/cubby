@@ -168,7 +168,11 @@
     "only": "SwiftUI Table customizes its own columns"
   },
   {
-    "web": ["ui/data-ink/table/filter-bar"],
+    "web": [
+      "ui/data-ink/table/filter-bar",
+      "ui/data-ink/table/filter-facet-shelf",
+      "ui/data-ink/table/grouped-catalog-grid"
+    ],
     "apple": [
       "CubbyRecordLists/EntityFilterChipBar",
       "CubbyRecordLists/EntityFilterSheet"
@@ -637,10 +641,6 @@
     "apple": ["CubbyDesignSystem/Domain/DraftDismissal"]
   },
   { "web": ["ui/surfaces/disclosure"], "only": "SwiftUI DisclosureGroup" },
-  {
-    "web": ["ui/surfaces/filter-sidebar"],
-    "only": "Desktop left filter rail; Apple uses native sidebars and bottom color bands"
-  },
   {
     "web": ["ui/surfaces/floating-inspector"],
     "apple": [

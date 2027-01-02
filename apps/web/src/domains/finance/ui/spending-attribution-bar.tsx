@@ -317,7 +317,7 @@ export function SpendingAttributionBar({
           onClick={() => onSelectedKeysChange([])}
           aria-pressed={isAll}
           className={cn(
-            "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+            "inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-11",
             isAll
               ? "border-foreground-strong bg-foreground-strong text-background"
               : "border-border bg-sheet text-muted-foreground hover:bg-fill-1 hover:text-foreground",
@@ -337,16 +337,23 @@ export function SpendingAttributionBar({
               key={party.key}
               type="button"
               aria-pressed={active}
+              aria-keyshortcuts="Alt+Enter"
               onClick={(e) => handlePartyClick(party, e.altKey)}
+              onKeyDown={(e) => {
+                if (e.altKey && e.key === "Enter") {
+                  e.preventDefault();
+                  if (!e.repeat) handlePartyClick(party, true);
+                }
+              }}
               title={
                 isSplitHousehold
                   ? `${party.label} is split evenly across members · click to return to raw ${party.label}`
                   : isAll
                     ? `Click to focus ${party.label} · click additional parties to combine`
-                    : `Click to toggle ${party.label} · Option-click to solo`
+                    : `Click to toggle ${party.label} · Option-click or Alt+Enter to solo`
               }
               className={cn(
-                "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                "inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-11",
                 active
                   ? "border-foreground-strong bg-fill-2 text-foreground-strong"
                   : "border-border bg-sheet text-foreground hover:bg-fill-1",
@@ -411,7 +418,7 @@ export function SpendingAttributionBar({
           onClick={() => onEffectiveChange(!effectiveHouseholdSplit)}
           title="Split Household attribution evenly across active household members to see effective personal cost"
           className={cn(
-            "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+            "inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-11",
             effectiveHouseholdSplit
               ? "border-primary bg-link-surface text-link"
               : "border-border bg-well text-muted-foreground hover:bg-fill-2 hover:text-foreground",

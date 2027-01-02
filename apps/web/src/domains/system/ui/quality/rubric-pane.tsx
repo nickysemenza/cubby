@@ -92,9 +92,10 @@ function TypeNav({
                 to="/system/quality"
                 search={{ view: "rubric", entity: type }}
                 aria-current={type === entity ? "page" : undefined}
+                title={entityPluralLabel(type)}
                 className={cn(
-                  "flex items-center gap-2 rounded-control px-2 py-1 text-sm hover:bg-accent",
-                  type === entity && "bg-accent font-medium",
+                  "flex items-center gap-2 rounded-control px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  type === entity ? "bg-fill-2 font-medium" : "hover:bg-fill-1",
                 )}
               >
                 <EntityIcon

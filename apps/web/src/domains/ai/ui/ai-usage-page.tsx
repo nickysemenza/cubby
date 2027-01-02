@@ -6,10 +6,13 @@ import type {
 } from "@cubby/schemas/ai";
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { useDebouncedValue } from "@tanstack/react-pacer";
 import { hashKey, useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import type { CellData, RowData } from "@tanstack/react-table";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import type {
+  CellData,
+  ColumnFiltersState,
+  RowData,
+} from "@tanstack/react-table";
+import { type ReactNode, useCallback, useId, useMemo, useState } from "react";
 
 import { AiLaddersMatrix } from "~/domains/ai/ui/ai-ladders-matrix";
 import {
@@ -29,6 +32,13 @@ import { formatCount } from "~/lib/number-format";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import {
+  columnFiltersToStringMap,
+  type FilterBarField,
+  filterStateToBarFilters,
+  stringRecordToColumnFilters,
+} from "~/ui/data-ink/table/filter-bar-core";
 import {
   type CubbyColumnCollection,
   type CubbyColumnDef,
@@ -36,6 +46,7 @@ import {
   createCubbyColumnHelper,
   useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
@@ -43,7 +54,6 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
-import { Input } from "~/ui/primitives/input";
 import { QuerySection } from "~/ui/primitives/query-section";
 import {
   DisclosureBody,
@@ -83,18 +93,16 @@ function isStatus(value: string): value is AiUsageStatus {
   return Object.hasOwn(statusLabels, value);
 }
 
-const TRANSPORT_OPTIONS: readonly PickerOption[] = [
-  { value: "", label: "All transports" },
-  ...Object.entries(transportLabels).map(([value, label]) => ({
+const TRANSPORT_OPTIONS: PickerOption[] = Object.entries(transportLabels).map(
+  ([value, label]) => ({
     value,
     label,
-  })),
-];
+  }),
+);
 
-const STATUS_OPTIONS: readonly PickerOption[] = [
-  { value: "", label: "All statuses" },
-  ...Object.entries(statusLabels).map(([value, label]) => ({ value, label })),
-];
+const STATUS_OPTIONS: PickerOption[] = Object.entries(statusLabels).map(
+  ([value, label]) => ({ value, label }),
+);
 
 function formatTokens(value: number | null | undefined): string {
   return formatCount(value ?? 0);
@@ -231,6 +239,16 @@ type SharedUsageRow = Pick<
   | "durationMs"
 >;
 
+function transportColumn<TRow extends Pick<AiUsageEntry, "transport">>(
+  helper: ReturnType<typeof createCubbyColumnHelper<TRow>>,
+) {
+  return helper.accessor((row) => transportLabels[row.transport], {
+    id: "transport",
+    header: "Transport",
+    size: 110,
+  });
+}
+
 function addUsageColumns<
   TRow extends SharedUsageRow,
   TContext extends CellData,
@@ -330,13 +348,7 @@ function SummaryTable({
           meta: { mono: true },
         }),
       );
-      add(
-        helper.accessor((row) => transportLabels[row.transport], {
-          id: "transport",
-          header: "Transport",
-          size: 110,
-        }),
-      );
+      add(transportColumn(helper));
       add(
         helper.accessor("operation", {
           header: "Operation",
@@ -382,14 +394,12 @@ function RecentTable({
   error,
   onRetry,
   filtered,
-  toolbar,
 }: {
   rows: AiUsageEntry[] | undefined;
   isLoading: boolean;
   error: unknown;
   onRetry: () => Promise<void>;
   filtered: boolean;
-  toolbar: ReactNode;
 }) {
   const columns = useMemo(() => {
     const helper = createCubbyColumnHelper<AiUsageEntry>();
@@ -416,13 +426,7 @@ function RecentTable({
           meta: { mono: true },
         }),
       );
-      add(
-        helper.accessor((row) => transportLabels[row.transport], {
-          id: "transport",
-          header: "Transport",
-          size: 110,
-        }),
-      );
+      add(transportColumn(helper));
       add(
         helper.accessor("status", {
           header: "Status",
@@ -470,44 +474,12 @@ function RecentTable({
       withoutImages="Rows are model calls."
       embedded
       showColumnMenu
-      additionalToolbarContent={toolbar}
       isLoading={isLoading}
       error={error}
       refreshControls={{ onRefresh: onRetry }}
       emptyState={
         filtered ? "No recent calls match these filters." : "No recent calls"
       }
-    />
-  );
-}
-
-function DimensionSelect({
-  label,
-  allLabel,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  allLabel: string;
-  options: string[];
-  value: string | undefined;
-  onChange: (value: string | undefined) => void;
-}) {
-  const choices = useMemo<PickerOption[]>(
-    () => [
-      { value: "", label: allLabel },
-      ...options.map((option) => ({ value: option, label: option })),
-    ],
-    [allLabel, options],
-  );
-  return (
-    <Picker
-      label={label}
-      className="w-44"
-      options={choices}
-      value={value ?? ""}
-      onValueChange={(next) => onChange(next || undefined)}
     />
   );
 }
@@ -532,23 +504,22 @@ const USAGE_METRICS = [
 export function AiUsagePage() {
   const [days, setDays] = useState(AI_USAGE_DEFAULT_DAYS);
   const [recentLimit, setRecentLimit] = useState(50);
-  const [filters, setFilters] = useState<Omit<AiUsageRecentFilters, "query">>(
-    {},
+  const [recentFilters, setRecentFilters] = useState<AiUsageRecentFilters>({});
+  const queryFilters = useMemo<AiUsageRecentFilters>(
+    () => ({
+      ...recentFilters,
+      query: recentFilters.query?.trim() || undefined,
+    }),
+    [recentFilters],
   );
-  const [queryText, setQueryText] = useState("");
-  const [debouncedQuery] = useDebouncedValue(queryText.trim(), { wait: 300 });
-  const recentFilters = useMemo<AiUsageRecentFilters>(
-    () => ({ ...filters, query: debouncedQuery || undefined }),
-    [filters, debouncedQuery],
-  );
-  const filtered = Object.values(recentFilters).some(Boolean);
+  const filtered = Object.values(queryFilters).some(Boolean);
   const filterOptionsQuery = useQuery(ai.usageFilterOptions.queryOptions());
   // Filters travel to the server so they apply before the row limit; a local
   // filter over the newest rows would hide older matches.
   const recentQuery = useQuery({
     ...ai.usageRecent.queryOptions({
       limit: recentLimit,
-      filters: filtered ? recentFilters : undefined,
+      filters: filtered ? queryFilters : undefined,
     }),
   });
   const refreshRecent = async () => {
@@ -560,90 +531,88 @@ export function AiUsagePage() {
     useState<UsageChartMeasure>("charged");
   const [chartSelection, setChartSelection] =
     useState<UsageChartSelection | null>(null);
-  const setFilter = <K extends keyof typeof filters>(
-    key: K,
-    value: (typeof filters)[K],
-  ) => setFilters((current) => ({ ...current, [key]: value }));
 
-  const recentToolbar = (
-    <Row gap="sm" align="center" wrap>
-      <Input
-        aria-label="Search recent calls"
-        placeholder="Search calls…"
-        className="w-48"
-        value={queryText}
-        onChange={(event) => setQueryText(event.target.value)}
-      />
-      <Picker
-        mode="choose"
-        label="Transport"
-        className="w-40"
-        options={TRANSPORT_OPTIONS}
-        value={filters.transport ?? ""}
-        onValueChange={(value) =>
-          setFilter(
-            "transport",
-            value != null && isTransport(value) ? value : undefined,
-          )
-        }
-      />
-      <Picker
-        mode="choose"
-        label="Status"
-        className="w-36"
-        options={STATUS_OPTIONS}
-        value={filters.status ?? ""}
-        onValueChange={(value) =>
-          setFilter(
-            "status",
-            value != null && isStatus(value) ? value : undefined,
-          )
-        }
-      />
-      <DimensionSelect
-        label="Provider"
-        allLabel="All providers"
-        options={filterOptionsQuery.data?.provider ?? []}
-        value={filters.provider}
-        onChange={(value) => setFilter("provider", value)}
-      />
-      <DimensionSelect
-        label="Model"
-        allLabel="All models"
-        options={filterOptionsQuery.data?.model ?? []}
-        value={filters.model}
-        onChange={(value) => setFilter("model", value)}
-      />
-      <DimensionSelect
-        label="Feature"
-        allLabel="All features"
-        options={filterOptionsQuery.data?.feature ?? []}
-        value={filters.feature}
-        onChange={(value) => setFilter("feature", value)}
-      />
-      <Button
-        type="button"
-        variant="outline"
-        onClick={refreshRecent}
-        disabled={recentQuery.isFetching || filterOptionsQuery.isFetching}
-      >
-        Refresh recent calls
-      </Button>
-      {filtered ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setFilters({});
-            setQueryText("");
-          }}
-        >
-          Clear
-        </Button>
-      ) : null}
-    </Row>
+  const recentFilterFields = useMemo<FilterBarField[]>(
+    () => [
+      { key: "query", label: "Recent calls", type: "text" },
+      {
+        key: "transport",
+        label: "Transport",
+        type: "select",
+        options: TRANSPORT_OPTIONS,
+      },
+      {
+        key: "status",
+        label: "Status",
+        type: "select",
+        options: STATUS_OPTIONS,
+      },
+      {
+        key: "provider",
+        label: "Provider",
+        type: "select",
+        options: (filterOptionsQuery.data?.provider ?? []).map((value) => ({
+          value,
+          label: value,
+        })),
+      },
+      {
+        key: "model",
+        label: "Model",
+        type: "select",
+        options: (filterOptionsQuery.data?.model ?? []).map((value) => ({
+          value,
+          label: value,
+        })),
+      },
+      {
+        key: "feature",
+        label: "Feature",
+        type: "select",
+        options: (filterOptionsQuery.data?.feature ?? []).map((value) => ({
+          value,
+          label: value,
+        })),
+      },
+    ],
+    [
+      filterOptionsQuery.data?.feature,
+      filterOptionsQuery.data?.model,
+      filterOptionsQuery.data?.provider,
+    ],
   );
+
+  const externalRecentFilters = useMemo(
+    () =>
+      filterStateToBarFilters(
+        stringRecordToColumnFilters(recentFilters),
+        recentFilterFields,
+      ),
+    [recentFilterFields, recentFilters],
+  );
+
+  const commitRecentFilters = useCallback(
+    (columnFilters: ColumnFiltersState) => {
+      const values = columnFiltersToStringMap(columnFilters);
+      const transport = values.get("transport");
+      const status = values.get("status");
+      setRecentFilters({
+        query: values.get("query") || undefined,
+        transport: transport && isTransport(transport) ? transport : undefined,
+        status: status && isStatus(status) ? status : undefined,
+        provider: values.get("provider") || undefined,
+        model: values.get("model") || undefined,
+        feature: values.get("feature") || undefined,
+      });
+    },
+    [],
+  );
+
+  const { draftFilters, handleChange } = useFilterBarDraft({
+    externalFilters: externalRecentFilters,
+    fields: recentFilterFields,
+    commit: commitRecentFilters,
+  });
 
   return (
     <Stack gap="md">
@@ -697,22 +666,43 @@ export function AiUsagePage() {
           </Row>
         }
       >
-        {filterOptionsQuery.error ? (
-          <InlineLoadFailure
-            error={filterOptionsQuery.error}
-            onRetry={async () => {
-              await filterOptionsQuery.refetch();
-            }}
+        <Stack gap="sm">
+          {filterOptionsQuery.error ? (
+            <InlineLoadFailure
+              error={filterOptionsQuery.error}
+              onRetry={async () => {
+                await filterOptionsQuery.refetch();
+              }}
+            />
+          ) : null}
+          <FilterBar
+            fields={recentFilterFields}
+            filters={draftFilters}
+            onChange={handleChange}
+            searchKey="query"
+            searchPlaceholder="Search calls…"
+            trailingSlot={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={refreshRecent}
+                disabled={
+                  recentQuery.isFetching || filterOptionsQuery.isFetching
+                }
+              >
+                Refresh recent calls
+              </Button>
+            }
           />
-        ) : null}
-        <RecentTable
-          rows={recentQuery.error ? undefined : recentQuery.data?.items}
-          isLoading={recentQuery.isLoading}
-          error={recentQuery.error}
-          onRetry={refreshRecent}
-          filtered={filtered}
-          toolbar={recentToolbar}
-        />
+          <RecentTable
+            rows={recentQuery.error ? undefined : recentQuery.data?.items}
+            isLoading={recentQuery.isLoading}
+            error={recentQuery.error}
+            onRetry={refreshRecent}
+            filtered={filtered}
+          />
+        </Stack>
       </UsageSection>
     </Stack>
   );

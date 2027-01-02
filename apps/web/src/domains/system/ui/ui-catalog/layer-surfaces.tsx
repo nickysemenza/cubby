@@ -23,7 +23,6 @@ import { Kbd } from "~/ui/primitives/kbd";
 import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { FilterSidebar } from "~/ui/surfaces/filter-sidebar";
 import {
   FloatingInspectorLayout,
   InspectorStack,
@@ -768,48 +767,6 @@ function PanelDrillSpecimen() {
   );
 }
 
-function FilterSidebarSpecimen() {
-  const [selected, setSelected] = useState<string | undefined>();
-  return (
-    <Demo label="FilterSidebar">
-      <div className="max-w-56">
-        <FilterSidebar
-          label="Sample filter rail"
-          allItem={{
-            key: "all",
-            label: "All items",
-            active: !selected,
-            onSelect: () => setSelected(undefined),
-            count: "12",
-          }}
-          groups={[
-            {
-              key: "colors",
-              label: "Colors",
-              items: [
-                {
-                  key: "black",
-                  label: "Black",
-                  active: selected === "black",
-                  onSelect: () => setSelected("black"),
-                  count: "5",
-                },
-                {
-                  key: "navy",
-                  label: "Navy",
-                  active: selected === "navy",
-                  onSelect: () => setSelected("navy"),
-                  count: "7",
-                },
-              ],
-            },
-          ]}
-        />
-      </div>
-    </Demo>
-  );
-}
-
 export const surfaceSpecimens: SpecimenRenderers<"surfaces"> = {
   panel: PanelSpecimen,
   section: SectionSpecimen,
@@ -837,7 +794,6 @@ export const surfaceSpecimens: SpecimenRenderers<"surfaces"> = {
   "confirm-dialog": ConfirmDialogSpecimen,
   "bulk-action-dialog": BulkActionDialogSpecimen,
   "peek-popover": PeekPopoverSpecimen,
-  "filter-sidebar": FilterSidebarSpecimen,
   "side-panel": SidePanelSpecimen,
   "floating-inspector": FloatingInspectorSpecimen,
   "panel-drill": PanelDrillSpecimen,

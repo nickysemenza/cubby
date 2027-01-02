@@ -7,11 +7,13 @@ import {
   splitExcluded,
 } from "@cubby/schemas/filter-sentinel-fields";
 import type { ColumnFiltersState } from "@tanstack/react-table";
+import type { ReactNode } from "react";
 
 import type {
   FilterConfig,
   FilterEditorCapabilities,
 } from "~/ui/data-ink/table/table-meta";
+import type { PickerOption } from "~/ui/forms/picker-option-types";
 
 /**
  * What a filter's values are, carried from the declared filter kind so the
@@ -39,6 +41,25 @@ export type FilterBarField = FilterEditorCapabilities & {
   max?: number;
   description?: string;
   unsupportedReason?: string;
+  /** Facet shelf presentation rendered below or inline with the query bar. */
+  shelf?: "index" | "swatches" | "toggles";
+  /** Prominent "All" choice for `"index"` or `"swatches"` shelves. */
+  allOption?: { label: string; count?: string; ariaLabel?: string };
+  /** Eye-toggle solo behavior for `"toggles"` shelves (⌥-click, Alt+Enter, or hold). */
+  solo?: {
+    enabled: true;
+    reserveReset?: boolean;
+    mouseHold?: boolean;
+    prefixOnly?: boolean;
+  };
+  /** Custom leading visual per option on a shelf (e.g. kind dot or member avatar). */
+  renderOptionPrefix?: (option: PickerOption, active: boolean) => ReactNode;
+  /** Custom trailing annotation per option on a shelf (e.g. count badge). */
+  renderOptionSuffix?: (option: PickerOption, active: boolean) => ReactNode;
+  /** Label for the leading scope token in the omnibar when unfiltered (e.g. `"Type"`). */
+  omnibarScopeLabel?: string;
+  /** Accessible label for this facet's shelf landmark or fieldset. */
+  shelfLabel?: string;
 };
 
 export type Filter = {
@@ -141,6 +162,37 @@ export function withSideValues(
 }
 
 /**
+ * Moves one side's values across `is` ↔ `is not`, preserving the opposite
+ * side's values and compatible mode tokens. `FILTER_ANY` stays include-only.
+ */
+export function flipFilterSide(
+  previous: readonly string[],
+  side: FilterSide,
+): string[] {
+  const { included, excluded } = splitExcluded(previous);
+  const modes = included.filter((value) => MODE_TOKENS.has(value));
+  const pickedIncluded = pickerValues(included);
+  if (side === "is") {
+    const movable = pickedIncluded.filter((value) => value !== FILTER_ANY);
+    if (movable.length === 0) return [...previous];
+    const nextExcluded = [...new Set([...excluded, ...movable])];
+    const keptModes = modes.filter((token) => token !== FILTER_ALL);
+    return [
+      ...keptModes,
+      ...nextExcluded.map((value) => `${FILTER_NOT_PREFIX}${value}`),
+    ];
+  }
+  if (excluded.length === 0) return [...previous];
+  const nextIncluded = [
+    ...new Set([
+      ...pickedIncluded.filter((value) => value !== FILTER_ANY),
+      ...excluded,
+    ]),
+  ];
+  return [...nextIncluded, ...modes];
+}
+
+/**
  * A picker change to a value filter, under the Any value rule: picking Any
  * value clears the specific values (it already includes them), and picking
  * anything else clears Any value. No value combines with specific values.
@@ -174,11 +226,37 @@ export const withMode = (
   ...(on ? [token] : []),
 ];
 
+function indexFieldsByKey(fields: readonly FilterBarField[]) {
+  return new Map(fields.map((field) => [field.key, field]));
+}
+
+/** Converts a string key-value record into TanStack column filters. */
+export function stringRecordToColumnFilters(
+  entries: Readonly<Record<string, string | undefined>>,
+): ColumnFiltersState {
+  const out: ColumnFiltersState = [];
+  for (const [id, value] of Object.entries(entries)) {
+    if (value) out.push({ id, value });
+  }
+  return out;
+}
+
+/** Indexes string-valued column filters by column id. */
+export function columnFiltersToStringMap(
+  columnFilters: ColumnFiltersState,
+): Map<string, string | undefined> {
+  const out = new Map<string, string | undefined>();
+  for (const { id, value } of columnFilters) {
+    if (typeof value === "string") out.set(id, value);
+  }
+  return out;
+}
+
 export function filterStateToBarFilters(
   columnFilters: ColumnFiltersState,
   fields: FilterBarField[],
 ): Filter[] {
-  const fieldsByKey = new Map(fields.map((field) => [field.key, field]));
+  const fieldsByKey = indexFieldsByKey(fields);
   return columnFilters.flatMap((columnFilter) => {
     const field = fieldsByKey.get(columnFilter.id);
     if (!field) return [];
@@ -203,19 +281,19 @@ function barFiltersToFilterState(
   filters: Filter[],
   fields: FilterBarField[],
 ): ColumnFiltersState {
-  const fieldsByKey = new Map(fields.map((field) => [field.key, field]));
-  return filters.flatMap((filter) => {
+  const fieldsByKey = indexFieldsByKey(fields);
+  const out: ColumnFiltersState = [];
+  for (const filter of filters) {
     const field = fieldsByKey.get(filter.field);
-    if (!field) return [];
+    if (!field) continue;
     const values = filter.values.filter((value) => value !== "");
-    if (values.length === 0) return [];
-    return [
-      {
-        id: filter.field,
-        value: field.type === "multiselect" ? values : values[0],
-      },
-    ];
-  });
+    if (values.length === 0) continue;
+    out.push({
+      id: filter.field,
+      value: field.type === "multiselect" ? values : values[0],
+    });
+  }
+  return out;
 }
 
 export const filterStateKey = (filters: Filter[]): string =>
