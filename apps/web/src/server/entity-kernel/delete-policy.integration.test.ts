@@ -873,7 +873,7 @@ async function enrichUniverse(
       db,
       { imageId: image.shortcode, targetId: code },
       buildKernelContext(db).actorContext,
-    ).catch(() => undefined);
+    );
   }
 }
 
@@ -983,7 +983,7 @@ async function seedMealChildRows(db: Database, ids: StagingIds) {
       sourceKind: "product",
       amountValue: 1,
       amountUnit: "g",
-    }).catch(() => undefined);
+    });
   if (ingredientId)
     await insertAndReturn(db, mealFoodEntry, {
       mealId,
@@ -992,20 +992,19 @@ async function seedMealChildRows(db: Database, ids: StagingIds) {
       sourceKind: "ingredient",
       amountValue: 1,
       amountUnit: "g",
-    }).catch(() => undefined);
+    });
   if (!recipeId) return;
   const recipe = await insertAndReturn(db, mealRecipe, {
     mealId,
     recipeId,
-  }).catch(() => undefined);
-  if (recipe)
-    await insertAndReturn(db, mealRecipePortion, {
-      mealRecipeId: recipe.id,
-      mealId,
-      ledgerPartyId,
-      amountValue: 1,
-      amountUnit: "g",
-    }).catch(() => undefined);
+  });
+  await insertAndReturn(db, mealRecipePortion, {
+    mealRecipeId: recipe.id,
+    mealId,
+    ledgerPartyId,
+    amountValue: 1,
+    amountUnit: "g",
+  });
 }
 
 /** LedgerSourceClaim: exactly one of expenseId/ledgerTransferId, never both. */
@@ -1030,14 +1029,14 @@ async function seedLedgerSourceClaims(db: Database, ids: StagingIds) {
       expenseId: ids.expenseId,
       source: "delete-policy",
       sourceKey: "delete-policy-expense-claim",
-    }).catch(() => undefined);
+    });
   if (ids.ledgerTransferId)
     await insertAndReturn(db, ledgerSourceClaim, {
       ...claimEvidence,
       ledgerTransferId: ids.ledgerTransferId,
       source: "delete-policy",
       sourceKey: "delete-policy-transfer-claim",
-    }).catch(() => undefined);
+    });
 }
 
 /** Account resolution, explicit supersession, and retained intake memberships. */
@@ -1128,7 +1127,7 @@ async function seedCookbookExpenseAttributionInventory(
         edges: [],
       },
       productId,
-    }).catch(() => undefined);
+    });
 
   if (expenseId && ledgerPartyId)
     await createPurchaseEventRecord(db, "ExpenseAttribution", {
@@ -1136,7 +1135,7 @@ async function seedCookbookExpenseAttributionInventory(
       role: "funder",
       ledgerPartyId,
       weight: 1,
-    }).catch(() => undefined);
+    });
 
   if (productId && locationId && ledgerPartyId)
     await insertWithShortcode(db, "inventory", {
@@ -1146,7 +1145,7 @@ async function seedCookbookExpenseAttributionInventory(
       locationId,
       ownershipMode: "explicit",
       ownerLedgerPartyId: ledgerPartyId,
-    }).catch(() => undefined);
+    });
 }
 
 async function seedOutingAndRankingRows(
@@ -1424,7 +1423,7 @@ async function seedRunEvidenceRows(
       screenshotImageId: imageId,
       targetFingerprint: "delete-policy-prepared-order",
       evidenceFingerprint: "delete-policy-prepared-order",
-    }).catch(() => undefined);
+    });
 
   if (productId && productCategoryId && locationId && ledgerPartyId)
     await insertAndReturn(db, photoGroupProposal, {
@@ -1435,7 +1434,7 @@ async function seedRunEvidenceRows(
       productCreateCategoryId: productCategoryId,
       inventoryLocationId: locationId,
       inventoryOwnerPartyId: ledgerPartyId,
-    }).catch(() => undefined);
+    });
 }
 
 /**
@@ -1454,8 +1453,7 @@ async function seedOrderMailAttachment(db: Database, ids: StagingIds) {
   const orderMailParty = await insertWithShortcode(db, "ledgerParty", {
     name: "Delete policy order mail party",
     kind: "guest",
-  }).catch(() => undefined);
-  if (!orderMailParty) return;
+  });
   const mail = await retainedMailFixture(db, {
     ledgerPartyId: orderMailParty.id,
     mailboxId: "delete-policy-mailbox",
@@ -1464,8 +1462,7 @@ async function seedOrderMailAttachment(db: Database, ids: StagingIds) {
     subject: "Delete policy fixture",
     receivedAt: new Date(),
     checksum: "delete-policy-checksum",
-  }).catch(() => undefined);
-  if (!mail) return;
+  });
   if (ids.purchaseId) {
     const event = await insertAndReturn(db, orderMailEvent, {
       orderMailId: mail.id,
@@ -1488,7 +1485,7 @@ async function seedOrderMailAttachment(db: Database, ids: StagingIds) {
     mimeType: "application/pdf",
     checksum: "delete-policy-attachment-checksum",
     imageId: ids.imageId,
-  }).catch(() => undefined);
+  });
 }
 
 /** ImageProcessingJob.imageId and ImageDerivative.imageId. */
@@ -1501,7 +1498,7 @@ async function seedImageProcessingRows(db: Database, ids: StagingIds) {
     key: "delete-policy-derivative-key",
     sourceContentHash: "delete-policy-hash",
     processorRevision: 1,
-  }).catch(() => undefined);
+  });
   await insertWithShortcode(db, "imageJob", {
     lane: "cloud",
     imageId: ids.imageId,
@@ -1509,24 +1506,24 @@ async function seedImageProcessingRows(db: Database, ids: StagingIds) {
     state: "pending",
     sourceContentHash: "delete-policy-hash",
     processorRevision: 1,
-  }).catch(() => undefined);
+  });
   if (ids.productId) {
     await insertAndReturn(db, entityImagePreference, {
       entityId: ids.productId,
       entityKind: "product",
       coverMode: "pinned",
       coverImageId: ids.imageId,
-    }).catch(() => undefined);
+    });
     await insertAndReturn(db, entityHiddenImage, {
       entityId: ids.productId,
       entityKind: "product",
       imageId: ids.imageId,
-    }).catch(() => undefined);
+    });
     await insertAndReturn(db, imageSubject, {
       imageId: ids.imageId,
       subjectEntityId: ids.productId,
       subjectEntityKind: "product",
-    }).catch(() => undefined);
+    });
   }
 }
 

@@ -221,15 +221,19 @@ export function createOidcJwksVerifier(jwksUrl: URL) {
     const spec = ALGORITHM_PARAMS[alg];
 
     let verified = false;
+    let triedValidCandidate = false;
+    let weakRsaError: Error | null = null;
     for (const jwk of candidates) {
       if (jwk.kty === "RSA") {
         const bits = rsaModulusBits(jwk);
         if (bits === null || bits < MIN_RSA_MODULUS_BITS) {
-          throw new Error(
+          weakRsaError = new Error(
             `RSA JWK modulus length must be at least ${MIN_RSA_MODULUS_BITS} bits`,
           );
+          continue;
         }
       }
+      triedValidCandidate = true;
       const key = await crypto.subtle.importKey(
         "jwk",
         jwk,
@@ -249,7 +253,10 @@ export function createOidcJwksVerifier(jwksUrl: URL) {
         break;
       }
     }
-    if (!verified) throw new Error("ID token signature verification failed");
+    if (!verified) {
+      if (!triedValidCandidate && weakRsaError) throw weakRsaError;
+      throw new Error("ID token signature verification failed");
+    }
 
     const payload = decodeBase64UrlJson(encodedPayload);
     for (const claim of options.requiredClaims) {

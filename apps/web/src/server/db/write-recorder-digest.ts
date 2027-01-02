@@ -154,11 +154,19 @@ export async function computeReferenceDigest(
   }
 
   const roster = writeRecorderTableRoster();
-  const plans: Array<{
-    tableName: string;
-    spec: RecordedWriteTable;
-    whereSql: SQL;
-  }> = [];
+  const plansByTable = new Map<
+    string,
+    { spec: RecordedWriteTable; whereClauses: SQL[] }
+  >();
+  const addPlan = (
+    tableName: string,
+    spec: RecordedWriteTable,
+    whereSql: SQL,
+  ) => {
+    const existing = plansByTable.get(tableName);
+    if (existing) existing.whereClauses.push(whereSql);
+    else plansByTable.set(tableName, { spec, whereClauses: [whereSql] });
+  };
   const idsByKind = new Map<string, string[]>();
   for (const t of targets) {
     const list = idsByKind.get(t.entityKind) ?? [];
@@ -183,21 +191,21 @@ export async function computeReferenceDigest(
         if (edge.scope) {
           whereSql = sql`${whereSql} AND t.${sql.identifier((edge.scope.column as PgColumn).name)} = ${edge.scope.value}`;
         }
-        plans.push({ tableName, spec, whereSql });
+        addPlan(tableName, spec, whereSql);
       }
     }
     for (const dep of NON_ID_TARGET_DEPENDENCIES[kind as Entity] ?? []) {
       const spec = roster.get(dep.tableName);
       if (!spec || spec.mode !== "recorded") continue;
-      plans.push({
-        tableName: dep.tableName,
+      addPlan(
+        dep.tableName,
         spec,
-        whereSql: sql`t.${sql.identifier(dep.columnName)} IN (
+        sql`t.${sql.identifier(dep.columnName)} IN (
           SELECT target.${sql.identifier(dep.targetKeyColumn)}
           FROM ${sql.identifier(dep.targetTable)} AS target
           WHERE target.id = ANY(${uuidArrayParam(ids)}) AND target.${sql.identifier(dep.targetKeyColumn)} IS NOT NULL
         )`,
-      });
+      );
     }
   }
 
@@ -206,37 +214,42 @@ export async function computeReferenceDigest(
       ?.dependents ?? []) {
       const spec = roster.get(dep.tableName);
       if (spec?.mode === "recorded") {
-        plans.push({
-          tableName: dep.tableName,
-          spec,
-          whereSql: dep.whereForParentIds(scope.parentIds),
-        });
+        addPlan(dep.tableName, spec, dep.whereForParentIds(scope.parentIds));
       }
     }
   }
 
-  plans.sort((a, b) => a.tableName.localeCompare(b.tableName));
+  const tablePlans = [...plansByTable.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
   const lockSql = options.forUpdate ? sql`FOR UPDATE OF t` : sql``;
   const rowsByKey = new Map<string, WriteReceiptReferenceDigestRow>();
 
-  for (const plan of plans) {
+  for (const [tableName, plan] of tablePlans) {
     const { pkKeySql, entityIdSql, hashSql, orderBySql } = sqlRowDigestParts(
       plan.spec,
     );
+    const combinedWhere =
+      plan.whereClauses.length === 1
+        ? plan.whereClauses[0]!
+        : sql.join(
+            plan.whereClauses.map((clause) => sql`(${clause})`),
+            sql` OR `,
+          );
     const res = await client.execute<{
       pkKey: string;
       entityId: string | null;
       hash: string;
     }>(sql`
       SELECT ${pkKeySql} AS "pkKey", ${entityIdSql} AS "entityId", ${hashSql} AS hash
-      FROM ${sql.identifier(plan.tableName)} AS t
-      WHERE ${plan.whereSql} ORDER BY ${orderBySql} ${lockSql}
+      FROM ${sql.identifier(tableName)} AS t
+      WHERE ${combinedWhere} ORDER BY ${orderBySql} ${lockSql}
     `);
     for (const row of res.rows) {
-      const key = `${plan.tableName}\0${row.pkKey}`;
+      const key = `${tableName}\0${row.pkKey}`;
       if (!rowsByKey.has(key)) {
         rowsByKey.set(key, {
-          tableName: plan.tableName,
+          tableName,
           pkKey: row.pkKey,
           ...(row.entityId ? { entityId: row.entityId } : {}),
           hash: row.hash,

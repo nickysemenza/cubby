@@ -457,8 +457,12 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       this.env,
     );
     const byokJev = isByokJevEndpoint(input.provider, input.endpoint);
+    // Preserve configuration refusals across the Durable Object boundary so
+    // callers and queues do not mistake them for transient transport failures.
     if (byokJev && !gatewayToken)
-      throw new Error("Jev BYOK requires the AI Gateway token");
+      return new Response("Jev BYOK requires gateway authentication", {
+        status: 401,
+      });
     const credit = subscriberCreditSource(
       input.provider,
       new Headers(input.headers),

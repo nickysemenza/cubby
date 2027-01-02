@@ -983,40 +983,48 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
     const receiptId = latest.status === "undoable" ? latest.receiptId : "";
 
     let releaseConn1!: () => void;
-    const conn1Locked = new Promise<void>((resolve) => {
-      // Connection 1 updates the referencing Purchase and holds its row lock uncommitted.
-      void withTransaction(ctx.db, async (tx1) => {
-        await tx1.execute(sql`
-          UPDATE "Purchase"
-          SET notes = 'concurrent-conn1-edit'
-          WHERE id = ${pur.entityId}::uuid
-        `);
-        resolve();
-        await new Promise<void>((resolve) => {
-          releaseConn1 = resolve;
-        });
+    const conn1Release = new Promise<void>((resolve) => {
+      releaseConn1 = resolve;
+    });
+    const conn1Locked = Promise.withResolvers<void>();
+    // Connection 1 updates the referencing Purchase and holds its row lock uncommitted.
+    const conn1Done = withTransaction(ctx.db, async (tx1) => {
+      await tx1.execute(sql`
+        UPDATE "Purchase"
+        SET notes = 'concurrent-conn1-edit'
+        WHERE id = ${pur.entityId}::uuid
+      `);
+      conn1Locked.resolve();
+      await conn1Release;
+    });
+    conn1Done.catch((error: unknown) => {
+      conn1Locked.reject(error);
+    });
+
+    await conn1Locked.promise;
+
+    try {
+      // Connection 2 starts undo; it must block on `FOR UPDATE OF t` in computeReferenceDigest
+      // until Connection 1 commits, then observe the committed edit and refuse!
+      let undoSettled = false;
+      const undoPromise = runUndoMerge(
+        ctx.db,
+        { id: keep.output.id, receiptId },
+        ctx.actor,
+      ).finally(() => {
+        undoSettled = true;
       });
-    });
 
-    await conn1Locked;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(undoSettled).toBe(false);
 
-    // Connection 2 starts undo; it must block on `FOR UPDATE OF t` in computeReferenceDigest
-    // until Connection 1 commits, then observe the committed edit and refuse!
-    let undoSettled = false;
-    const undoPromise = runUndoMerge(
-      ctx.db,
-      { id: keep.output.id, receiptId },
-      ctx.actor,
-    ).finally(() => {
-      undoSettled = true;
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(undoSettled).toBe(false);
-
-    releaseConn1();
-    const undoRes = await undoPromise;
-    expect(undoRes.status).toBe("refused");
+      releaseConn1();
+      const [undoRes] = await Promise.all([undoPromise, conn1Done]);
+      expect(undoRes.status).toBe("refused");
+    } finally {
+      releaseConn1();
+      await conn1Done;
+    }
   });
 
   it("marks ProductCatalogEntry stale on both survivor and restored donor after product undo", async () => {
@@ -1152,6 +1160,81 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
     expect(conflictErr.conflicts[0]?.reason).toBe("constraint_violation");
     expect(conflictErr.message).not.toContain(secretVal);
     expect(JSON.stringify(conflictErr.conflicts)).not.toContain(secretVal);
+  });
+
+  it("extracts nested PG constraint errors deeper than one cause level during restore", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Deep Cause Keep",
+    });
+    const lose = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Deep Cause Lose",
+    });
+    let receiptId = "";
+    await withTransaction(ctx.db, async (tx) => {
+      const res = await withWriteReceipt(
+        tx,
+        {
+          entityKind: "vendor",
+          survivorId: keep.entityId,
+          donorIds: [lose.entityId],
+          actor: ctx.actor,
+        },
+        async () => {
+          await tx
+            .update(vendor)
+            .set({ notes: "touch-deep-cause" })
+            .where(eq(vendor.id, lose.entityId));
+          await tx.execute(
+            sql`UPDATE "Entity" SET "mergedIntoId" = ${keep.entityId}::uuid, "deletedAt" = now() WHERE id = ${lose.entityId}::uuid`,
+          );
+        },
+      );
+      receiptId = res.receiptId;
+    });
+
+    await expect(
+      withTransaction(ctx.db, async (tx) => {
+        const proto = Object.getPrototypeOf(tx) as {
+          execute: (this: typeof tx, query: unknown) => unknown;
+        };
+        const originalExecute = proto.execute;
+        let injected = false;
+        proto.execute = function (this: typeof tx, query: unknown) {
+          const text = JSON.stringify(query);
+          if (!injected && text.includes("pop_before")) {
+            injected = true;
+            const pgError = Object.assign(
+              new Error("duplicate key value violates unique constraint"),
+              {
+                code: "23505",
+                table: "Vendor",
+                constraint: "Vendor_synthetic_deep_key",
+              },
+            );
+            const middle = new Error("Drizzle query wrapper", {
+              cause: pgError,
+            });
+            throw new Error("Outer wrapper", { cause: middle });
+          }
+          return originalExecute.call(this, query);
+        };
+        try {
+          await undoWriteReceipt(tx, receiptId, ctx.actor);
+        } finally {
+          proto.execute = originalExecute;
+        }
+      }),
+    ).rejects.toMatchObject({
+      name: "WriteReceiptUndoConflictError",
+      conflicts: [
+        expect.objectContaining({
+          reason: "constraint_violation",
+          tableName: "Vendor",
+          label: "Vendor (Vendor_synthetic_deep_key)",
+          detail: "unique_constraint_conflict",
+        }),
+      ],
+    });
   });
 
   // Ensure mergeFinancialTransactionsCore import stays exercised with non-ID booking codes too.

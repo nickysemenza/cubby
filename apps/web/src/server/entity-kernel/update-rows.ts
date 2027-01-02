@@ -19,16 +19,18 @@ import {
 } from "@cubby/schemas/classification-field-policy";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
+import { AppErrors } from "@cubby/schemas/values/error-utils";
 
 import {
   canUpdateColumns,
   type UpdatePolicy,
 } from "~/server/entity-kernel/repo/column-update";
-import { isPolicyRefusal } from "~/server/errors/app-error";
 import {
-  translateDatabaseError,
-  translateDatabaseWriteFailure,
-} from "~/server/errors/db-errors";
+  AppError,
+  appErrorFromUnknown,
+  isPolicyRefusal,
+} from "~/server/errors/app-error";
+import { databaseWriteFailure, findPgError } from "~/server/errors/db-errors";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 type UpdateRoute = "columns" | "set" | "rows";
@@ -105,14 +107,28 @@ export function groupIdenticalPatches(
  * refusal and can be attributed record by record.
  */
 export const isUnsettledWriteFailure = (error: unknown) =>
-  translateDatabaseWriteFailure(error) !== null;
+  !appErrorFromUnknown(error) && databaseWriteFailure(error) !== null;
 
 /** The classification refusal a record's write raised, directly or from SQL. */
 export function policyRefusalOf(error: unknown) {
-  const refusal = isPolicyRefusal(error)
-    ? error
-    : translateDatabaseError(error);
-  return isPolicyRefusal(refusal) ? refusal : null;
+  if (isPolicyRefusal(error)) return error;
+  const pg = findPgError(error);
+  if (
+    pg?.code === "23514" &&
+    pg.constraint &&
+    /_classification_.*_check$/.test(pg.constraint)
+  ) {
+    const entity = pg.table
+      ? pg.table.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase()
+      : "record";
+    return new AppError({
+      code: AppErrors.CLASSIFICATION_POLICY_REFUSED,
+      reason: "CLASSIFICATION_POLICY_REFUSED",
+      message: `This ${entity} fails a classification policy (${pg.constraint}).`,
+      cause: error,
+    });
+  }
+  return null;
 }
 
 export type RowOutcome<T> =

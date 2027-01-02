@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { GatewayQuery } from "~/server/ai/gateway-request";
 
+import { createOidcJwksVerifier } from "./oidc-id-token";
 import {
   ChatGptSession,
   type CredentialStore,
@@ -466,5 +467,46 @@ describe("ChatGPT credential ownership", () => {
       refreshToken: null,
       issue: null,
     });
+  });
+
+  it("skips a weak RSA candidate in multi-candidate JWKS and verifies with a valid matching key", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const validKey = {
+      ...(await exportJWK(publicKey)),
+      kid: "shared-rotation-kid",
+      alg: "RS256",
+    };
+    const weakKey = {
+      kty: "RSA",
+      kid: "shared-rotation-kid",
+      alg: "RS256",
+      n: Buffer.alloc(64, 1).toString("base64url"),
+      e: "AQAB",
+    };
+    const token = await new SignJWT({ nonce: "example-nonce" })
+      .setProtectedHeader({ alg: "RS256", kid: "shared-rotation-kid" })
+      .setIssuer("https://auth.openai.com")
+      .setAudience("oaiapp_example")
+      .setSubject("example-subject")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ keys: [weakKey, validKey] }),
+    );
+    try {
+      const verify = createOidcJwksVerifier(
+        new URL("https://auth.openai.com/jwks"),
+      );
+      const verified = await verify(token, {
+        issuer: "https://auth.openai.com",
+        audience: "oaiapp_example",
+        requiredClaims: ["sub"],
+      });
+      expect(verified.payload.sub).toBe("example-subject");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

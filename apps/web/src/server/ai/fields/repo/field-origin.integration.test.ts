@@ -46,8 +46,9 @@ import {
   fieldResearchHash,
 } from "./field-answer";
 import { createRowClassificationGate } from "./field-classification";
+import { settleFieldEdits } from "./field-decisions";
 import { describeFieldOrigin, readFieldGuess } from "./field-origin";
-import { fieldPlan } from "./plan";
+import { fieldPlan, fieldsPlanOf } from "./plan";
 import { recordScopeKey } from "./provenance-keys";
 import { readStoredRows } from "./stored-field";
 
@@ -1300,5 +1301,64 @@ describe("field-origin provenance and guess isolation", () => {
       field: "spendingCategoryId",
       result: "review",
     });
+  });
+
+  it("records agentId as Decision.actorId and uses brand name on duplicate product collision", async () => {
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Brand Co",
+    });
+    const existingProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Widget",
+      brandId: brand.id,
+    });
+    const otherProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Widget",
+    });
+    const agentProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Agent Product",
+      brandId: brand.id,
+    });
+
+    const plan = fieldsPlanOf("product");
+    await settleFieldEdits(
+      ctx.db,
+      { ...ctx.actor, agentId: "agent-synthetic-42" },
+      plan,
+      agentProduct.id,
+      { brandId: { from: null, to: brand.id } },
+      "update",
+      { enqueueFill: false },
+    );
+
+    const recorded = await getDb(ctx.db)
+      .select({
+        actorKind: decision.actorKind,
+        actorId: decision.actorId,
+      })
+      .from(decision)
+      .where(eq(decision.subject, recordScopeKey("product", agentProduct.id)));
+    expect(recorded).toContainEqual({
+      actorKind: "agent",
+      actorId: "agent-synthetic-42",
+    });
+    expect(
+      recorded.some(
+        (row) => row.actorKind === "agent" && row.actorId === ctx.actor.userId,
+      ),
+    ).toBe(false);
+
+    await expect(
+      settleFieldEdits(
+        ctx.db,
+        ctx.actor,
+        plan,
+        otherProduct.id,
+        { brandId: { from: null, to: brand.id } },
+        "update",
+        { enqueueFill: false },
+      ),
+    ).rejects.toThrow(
+      `A product named “Synthetic Widget” by “Synthetic Brand Co” already exists: ${existingProduct.shortcode}.`,
+    );
   });
 });

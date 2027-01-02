@@ -545,4 +545,27 @@ describe("previewEntity field suggestions", () => {
     expect(autoRemove.suggestions.trade?.applied).toBe(false);
     expect(autoRemove.proposed.trade).toBeNull();
   });
+
+  it("does not emit a seed-override warning when an explicit object/array equals its contextual seed", async () => {
+    const result = await previewEntity(
+      kernelContext,
+      {
+        entity: "financialAccount",
+        data: {
+          name: "Synthetic Card",
+          identity: { network: "visa", kind: "credit_card" },
+          sourceAliases: ["card-a", "card-b"],
+        },
+        context: {
+          suggest: false,
+          seeds: {
+            identity: { kind: "credit_card", network: "visa" },
+            sourceAliases: ["card-a", "card-b"],
+          },
+        },
+      },
+      ports,
+    );
+    expect(result.warnings).toEqual([]);
+  });
 });

@@ -361,7 +361,16 @@ export function responseBodyWithLimit(
   response: Response,
   maxBytes: number,
 ): ReadableStream<Uint8Array> {
-  assertAdvertisedSize(response, maxBytes);
+  try {
+    assertAdvertisedSize(response, maxBytes);
+  } catch (error) {
+    // SILENT: cancellation releases the deadline timer and caller abort listener
+    // without replacing the original size diagnostic.
+    void response.body?.cancel(error).catch(() => {
+      // SILENT: the caller receives the original size diagnostic below.
+    });
+    throw error;
+  }
   if (!response.body) return new ReadableStream({ start: (c) => c.close() });
   let total = 0;
   return response.body.pipeThrough(

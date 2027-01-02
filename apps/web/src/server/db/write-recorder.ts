@@ -56,6 +56,7 @@ import {
   tableNameForEntityKind,
   writeRecorderTableRoster,
 } from "~/server/db/write-recorder-tables";
+import { findPgError } from "~/server/errors/db-errors";
 
 export type UndoTouchedSummary = {
   readonly touchedIdsByTable: ReadonlyMap<string, readonly string[]>;
@@ -1490,19 +1491,12 @@ export async function inspectLatestUndoableMerge(
 // --- Set-based SQL restore engine ---
 
 function extractPgConstraintError(error: unknown) {
-  const obj =
-    error && typeof error === "object"
-      ? "cause" in error && error.cause && typeof error.cause === "object"
-        ? (error.cause as Record<string, unknown>)
-        : (error as Record<string, unknown>)
-      : null;
-  const code = typeof obj?.code === "string" ? obj.code : null;
-  if (code !== "23505" && code !== "23503") return null;
+  const pg = findPgError(error);
+  if (pg?.code !== "23505" && pg?.code !== "23503") return null;
   return {
-    code,
-    table: typeof obj?.table === "string" ? obj.table : undefined,
-    constraint:
-      typeof obj?.constraint === "string" ? obj.constraint : undefined,
+    code: pg.code,
+    table: pg.table,
+    constraint: pg.constraint,
   };
 }
 

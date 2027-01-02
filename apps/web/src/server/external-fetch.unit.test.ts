@@ -225,4 +225,39 @@ describe("external fetch policy", () => {
       vi.useRealTimers();
     }
   });
+
+  it("cancels the response body and clears its deadline when responseBodyWithLimit rejects oversized content-length", async () => {
+    vi.useFakeTimers();
+    try {
+      const caller = new AbortController();
+      let fetchSignal: AbortSignal | undefined;
+      let canceled = false;
+      const response = await fetchExternalResponse("https://example.com/big", {
+        fetcher: async (_input, init) => {
+          fetchSignal = init?.signal ?? undefined;
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              pull: () => new Promise(() => undefined),
+              cancel: () => {
+                canceled = true;
+              },
+            }),
+            { headers: { "content-length": "2048" } },
+          );
+        },
+        signal: caller.signal,
+        timeoutMs: 25,
+      });
+
+      expect(() => responseBodyWithLimit(response, 1024)).toThrow(
+        /exceeds 1024 bytes/,
+      );
+      await Promise.resolve();
+      expect(canceled).toBe(true);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(fetchSignal?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

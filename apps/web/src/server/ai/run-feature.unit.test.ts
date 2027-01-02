@@ -1078,6 +1078,102 @@ describe("runStructuredFeature repair", () => {
     }
   });
 
+  // Regression: an internal retry that receives HTTP 200 after an earlier 429
+  // must clear responseFailure so a subsequent parse failure does not pause
+  // the Run or report the stale 429 status/body.
+  it("clears stale responseFailure when a subsequent 2xx response fails parsing", async () => {
+    const usageSpy = vi
+      .spyOn(usageModule, "recordFeatureUsage")
+      .mockResolvedValue(undefined);
+    const stopSpy = vi
+      .spyOn(fundingWait, "stopForFunding")
+      .mockRejectedValue(new Error("unexpected stopForFunding"));
+    try {
+      const ports: StructuredRunPorts = {
+        callTarget: (model, call, policy) => {
+          const models = createModels();
+          for (const provider of cubbyPiProviders(
+            () => async () => new Response(),
+            { policy },
+          ))
+            models.setProvider(provider);
+          const resolved = models.getModel(
+            getChatModelConfig(model).gatewayProvider,
+            model,
+          )!;
+          return {
+            model: resolved,
+            complete: async () => {
+              // Attempt 1 failed with 429 credit refusal, then an internal retry got 200.
+              call.onResponse?.(
+                { gatewayLogId: "log-429", gatewayCacheStatus: null },
+                {
+                  status: 429,
+                  contentType: "application/json",
+                  requestId: null,
+                },
+              );
+              call.onErrorResponse?.({
+                status: 429,
+                statusText: "Too Many Requests",
+                body: '{"error":{"code":"credit_balance_exhausted"}}',
+                retryAfter: null,
+              });
+              call.onResponse?.(
+                { gatewayLogId: "log-200", gatewayCacheStatus: null },
+                {
+                  status: 200,
+                  contentType: "application/json",
+                  requestId: null,
+                },
+              );
+              return {
+                role: "assistant",
+                content: [{ type: "text", text: "not a tool call" }],
+                api: resolved.api,
+                provider: resolved.provider,
+                model: resolved.id,
+                usage: {
+                  input: 10,
+                  output: 5,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  totalTokens: 15,
+                  cost: {
+                    input: 0,
+                    output: 0,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                    total: 0,
+                  },
+                },
+                stopReason: "stop",
+                timestamp: Date.now(),
+              };
+            },
+          };
+        },
+      };
+
+      await expect(
+        runStructuredFeature(
+          RECIPE_FLOW_PRIMARY_FEATURE,
+          request,
+          { db, runId, ownAsk: true, operation: "recipeFlow" },
+          ports,
+        ),
+      ).rejects.toThrow(/tool call/i);
+
+      expect(stopSpy).not.toHaveBeenCalled();
+      const outcome = usageSpy.mock.calls[0]?.[2];
+      expect(outcome?.httpStatus).toBeUndefined();
+      expect(outcome?.failure).not.toContain("credit_balance_exhausted");
+    } finally {
+      usageSpy.mockRestore();
+      stopSpy.mockRestore();
+    }
+  });
+
   // Regression: a caller that selects one funding source per attempt (e.g.,
   // image descriptions retrying another provider) must see the refusal instead
   // of having the Run paused before other sources are tried.

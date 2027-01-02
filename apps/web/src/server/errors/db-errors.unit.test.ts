@@ -358,4 +358,17 @@ describe("lock contention", () => {
       });
     });
   });
+
+  it("skips malformed outer wrappers when matching dropped connections and transaction timeouts", () => {
+    const droppedWrapped = {
+      code: 500,
+      cause: new Error("Connection terminated unexpectedly"),
+    };
+    const txTimeoutWrapped = {
+      message: 12345,
+      cause: new Error("terminating connection due to transaction timeout"),
+    };
+    expect(isTransientConnectionError(droppedWrapped)).toBe(true);
+    expect(isTransactionTimeout(txTimeoutWrapped)).toBe(true);
+  });
 });

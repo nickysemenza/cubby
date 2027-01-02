@@ -578,19 +578,30 @@ export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
     for (let i = 0; i < updates.length; i += chunkSize) {
       const batch = updates.slice(i, i + chunkSize);
 
-      const columnNames = Object.keys(batch[0]!).filter((k) => k !== "id");
+      const columnNames = [
+        ...new Set(
+          batch.flatMap((update) =>
+            Object.keys(update).filter((k) => k !== "id"),
+          ),
+        ),
+      ];
 
       const caseStatements: SQL[] = [];
 
       for (const columnName of columnNames) {
-        // When all values are NULL, use simple SET column = NULL.
+        // When all rows set the column to NULL, use simple SET column = NULL.
         // CASE WHEN with only NULL branches produces an untyped expression
         // that can fail type resolution for typed columns like real/float4.
-        const cells = batch.map((update) => ({
-          id: update.id,
-          value: updateValueAt(update, columnName),
-        }));
-        const allNull = cells.every(({ value }) => value === null);
+        const presentCells = batch.flatMap((update) => {
+          if (!Object.hasOwn(update, columnName)) return [];
+          const value = updateValueAt(update, columnName);
+          return value === undefined ? [] : [{ id: update.id, value }];
+        });
+        if (presentCells.length === 0) continue;
+
+        const allPresent = presentCells.length === batch.length;
+        const allNull =
+          allPresent && presentCells.every(({ value }) => value === null);
 
         if (allNull) {
           caseStatements.push(sql`${sql.identifier(columnName)} = NULL`);
@@ -599,7 +610,7 @@ export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
 
         const cases: SQL[] = [];
 
-        for (const { id, value } of cells) {
+        for (const { id, value } of presentCells) {
           // Cast values to head off Postgres type inference issues inside CASE:
           //   - numbers → ::double precision (preserves sparse ranks; float4 columns coerce on assignment)
           //   - objects/arrays → JSON-encoded ::jsonb (jsonb columns, e.g.
@@ -619,12 +630,17 @@ export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
         }
 
         caseStatements.push(
-          sql`${sql.identifier(columnName)} = CASE ${sql.join(cases, sql` `)} END`,
+          sql`${sql.identifier(columnName)} = CASE ${sql.join(cases, sql` `)} ELSE ${sql.identifier(columnName)} END`,
         );
       }
 
       if (touchUpdatedAt)
         caseStatements.push(sql`${sql.identifier("updatedAt")} = NOW()`);
+
+      if (caseStatements.length === 0) {
+        totalUpdated += batch.length;
+        continue;
+      }
 
       const ids = batch.map((u) => u.id);
 

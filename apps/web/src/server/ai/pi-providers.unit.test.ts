@@ -1422,4 +1422,27 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       local: false,
     });
   });
+
+  it("maps subscription funding to billingReason plan in piTokenUsage", async () => {
+    const models = createModels();
+    for (const provider of cubbyPiProviders(
+      (_route, markUnbilled, funding, onTransport) => async () => {
+        expect(funding).toBe("subscription");
+        onTransport?.("chatgpt");
+        markUnbilled?.();
+        return openAiCompleted();
+      },
+      { policy: { mode: "direct", funding: "subscription" } },
+    ))
+      models.setProvider(provider);
+    const model = models.getModel("openai", QUALITY_MODEL);
+    if (!model) throw new Error("Missing Sol");
+    const result = await models.complete(model, syntheticContext, {
+      maxRetries: 0,
+    });
+    expect(piTokenUsage(result)).toMatchObject({
+      chargedCost: 0,
+      costEvidence: { billingReason: "plan" },
+    });
+  });
 });

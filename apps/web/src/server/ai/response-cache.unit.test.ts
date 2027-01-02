@@ -733,5 +733,121 @@ describe("AI response cache", () => {
         r2Mock.mockRestore();
       }
     });
+
+    // Regression: an ambiguous RPC error after the DO already committed the R2
+    // pointer caused retry attempt 2 to get `false` and delete the live R2 blob.
+    it("retains the live R2 blob and succeeds when retry sees an already-committed pointer", async () => {
+      const { bucket, store } = createMemoryR2Bucket();
+      const { namespace, rows, stub } = createMemoryDoNamespace();
+      stub.publish.mockImplementationOnce(
+        async (key: string, token: string, value: string) => {
+          const row = rows.get(key);
+          if (row?.token !== token) return false;
+          // Commit succeeds on DO SQLite (clearing claim_token), then RPC fails ambiguously.
+          rows.set(key, { value, token: null });
+          throw new Error("synthetic ambiguous rpc reset");
+        },
+      );
+      const nsMock = vi
+        .spyOn(cfEnv, "getAiResponseCacheNamespace")
+        .mockReturnValue(namespace);
+      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
+      try {
+        const keyInput = input(`r2-ambiguous-publish-${crypto.randomUUID()}`);
+        const key = await aiResponseCacheKey(keyInput);
+        const largeChoice = "A".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
+        const result = await withAiResponseCache({
+          enabled: true,
+          keyInput,
+          validate,
+          compute: async () => ({ choice: largeChoice }),
+        });
+        expect(result).toEqual({ choice: largeChoice });
+        const pointer = parseR2CachePointer(rows.get(key)!.value!)!;
+        expect(store.has(pointer.key)).toBe(true);
+        // Subsequent read hits the committed R2 blob cleanly without recomputing.
+        const computeAgain = vi.fn();
+        expect(
+          await withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute: computeAgain,
+          }),
+        ).toEqual({ choice: largeChoice });
+        expect(computeAgain).not.toHaveBeenCalled();
+      } finally {
+        nsMock.mockRestore();
+        r2Mock.mockRestore();
+      }
+    });
+
+    // Regression: publishUnwritten skipped deleting pre-uploaded R2 blobs on
+    // claim expiry and left the expired token cached in `unwritten`.
+    it("deletes leaked R2 blobs and clears expired tokens in publishUnwritten", async () => {
+      const { bucket, store } = createMemoryR2Bucket();
+      const { namespace, rows, stub } = createMemoryDoNamespace();
+      const rpcError = new Error("synthetic publish outage");
+      // All 3 publish attempts throw after R2 upload -> kept in `unwritten` with storedValue.
+      stub.publish
+        .mockRejectedValueOnce(rpcError)
+        .mockRejectedValueOnce(rpcError)
+        .mockRejectedValueOnce(rpcError)
+        // On retry call 2, claim expired (another worker holds lease) -> publish returns false.
+        .mockResolvedValueOnce(false);
+      const nsMock = vi
+        .spyOn(cfEnv, "getAiResponseCacheNamespace")
+        .mockReturnValue(namespace);
+      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
+      try {
+        const keyInput = input(`r2-unwritten-expiry-${crypto.randomUUID()}`);
+        const key = await aiResponseCacheKey(keyInput);
+        const largeChoice = "U".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
+        const compute = vi.fn(async () => ({ choice: largeChoice }));
+
+        await expect(
+          withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute,
+          }),
+        ).rejects.toBeInstanceOf(WorkDeferredError);
+        expect(store.size).toBe(1);
+
+        // Simulate another worker holding the lease when the next job page retries.
+        rows.set(key, { value: null, token: "other-worker-lease" });
+        await expect(
+          withWorkContext(() =>
+            withAiResponseCache({
+              enabled: true,
+              keyInput,
+              validate,
+              compute,
+            }),
+          ),
+        ).rejects.toBeInstanceOf(WorkDeferredError);
+        // The pre-uploaded uncommitted R2 blob was deleted.
+        expect(store.size).toBe(0);
+        const publishCallsAfterExpiry = stub.publish.mock.calls.length;
+
+        // A subsequent call while still busy must not waste another publish RPC
+        // with the expired token.
+        await expect(
+          withWorkContext(() =>
+            withAiResponseCache({
+              enabled: true,
+              keyInput,
+              validate,
+              compute,
+            }),
+          ),
+        ).rejects.toBeInstanceOf(WorkDeferredError);
+        expect(stub.publish.mock.calls.length).toBe(publishCallsAfterExpiry);
+      } finally {
+        nsMock.mockRestore();
+        r2Mock.mockRestore();
+      }
+    });
   });
 });

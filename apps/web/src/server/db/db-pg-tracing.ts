@@ -513,6 +513,12 @@ const traceQuery = (
  * per client so pg never sees a second one in flight. Callback and stream
  * queries are not chained; nothing in the app issues them concurrently.
  */
+/** Maps a client-side raced timeout promise to the underlying pg query settlement. */
+const underlyingQuerySettlement = new WeakMap<
+  Promise<unknown>,
+  Promise<unknown>
+>();
+
 const serializeQueries = (
   run: QueryBridge,
   role: RequestDbRole,
@@ -535,7 +541,10 @@ const serializeQueries = (
         inFlight = 0;
         throw error;
       }
-      tail = response.then(settle, settle);
+      tail = (underlyingQuerySettlement.get(response) ?? response).then(
+        settle,
+        settle,
+      );
       return response;
     }
     inFlight += 1;
@@ -556,8 +565,18 @@ const serializeQueries = (
         }
       }
     });
-    const response = ready.then(() => run(...args));
-    tail = response.then(settle, settle);
+    let underlying: Promise<unknown> | undefined;
+    const response = ready.then(() => {
+      const queryPromise = run(...args);
+      underlying = underlyingQuerySettlement.get(queryPromise);
+      return queryPromise;
+    });
+    tail = response
+      .then(
+        () => underlying,
+        () => underlying,
+      )
+      .then(settle, settle);
     return response;
   };
   return queryBridge(implementation);
@@ -628,8 +647,8 @@ const budgetClientQuery = (
     // if it overruns; the origin timeout still caps the Postgres backend
     // server-side.
     if (originStatementTimeoutMs > 0) {
-      return (async () => {
-        const pending = query(...args);
+      const pending = query(...args);
+      const raced = (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false;
         const timeout = new Promise<never>((_resolve, reject) => {
@@ -649,6 +668,8 @@ const budgetClientQuery = (
           }
         }
       })();
+      underlyingQuerySettlement.set(raced, pending);
+      return raced;
     }
     // Without an origin login timeout (local/CI Postgres), wrap standalone
     // reads so PostgreSQL enforces statement_timeout server-side and cancels
@@ -943,9 +964,14 @@ export const tracePool = (
     });
 
   const queryImplementation: PgQueryImplementation = (...args) => {
-    observeDatabaseWriteStatement(observableStatement(args[0]));
-    if (isCallbackQuery(args)) return rawQuery(...args);
-    if (isStreamQuery(args)) return rawQuery(...args);
+    if (isCallbackQuery(args)) {
+      observeDatabaseWriteStatement(observableStatement(args[0]));
+      return rawQuery(...args);
+    }
+    if (isStreamQuery(args)) {
+      observeDatabaseWriteStatement(observableStatement(args[0]));
+      return rawQuery(...args);
+    }
     return acquire(false).then(async (client) => {
       let failed: unknown;
       try {

@@ -561,12 +561,6 @@ const buildUpdateOperation =
                       submittedFields,
                     )
                   : null;
-                const previousEmoji = await recordEmojiBeforeUpdate(
-                  writeContext.db,
-                  binding.entity,
-                  idString,
-                  validatedData,
-                );
                 const patches = await resolveCollectionPatches(
                   writeContext,
                   binding,
@@ -583,6 +577,15 @@ const buildUpdateOperation =
                         ...Object.fromEntries(patches),
                       })
                     : repositoryData,
+                );
+                // Read the surviving row's emoji after `run` (which strips the
+                // emoji field from repositoryData) so folded/redirected updates
+                // compare against `result.entityId` rather than the input row.
+                const previousEmoji = await recordEmojiBeforeUpdate(
+                  writeContext.db,
+                  binding.entity,
+                  result.output.id,
+                  validatedData,
                 );
                 const writtenEmoji = await writeRecordEmoji(
                   writeContext.db,

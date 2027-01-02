@@ -1029,11 +1029,12 @@ export function piTokenUsage(message: {
       ? {
           standard: unknown ? null : standardEvidence,
           charged: unknown ? null : standardEvidence,
-          billingReason: isCreditFunding(
-            accounting?.attempt?.funding ?? undefined,
-          )
-            ? ("subscriber_credit" as const)
-            : ("standard" as const),
+          billingReason:
+            accounting?.attempt?.funding === "subscription"
+              ? ("plan" as const)
+              : isCreditFunding(accounting?.attempt?.funding ?? undefined)
+                ? ("subscriber_credit" as const)
+                : ("standard" as const),
         }
       : null,
     standardCost: unknown

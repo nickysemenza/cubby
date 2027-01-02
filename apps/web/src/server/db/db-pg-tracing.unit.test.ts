@@ -351,6 +351,56 @@ describe("node-postgres tracing adapters", () => {
     expect(hangingRelease).toHaveBeenCalledWith(true);
   });
 
+  // Regression: a client-side read timeout on a checked-out client must not
+  // release serializeQueries until the underlying pg query settles.
+  it("keeps subsequent queries queued on a direct client after a client-side read timeout", async () => {
+    const firstQuery = Promise.withResolvers<pg.QueryResult>();
+    const started: string[] = [];
+    const executed = vi.fn((statement: string) => {
+      started.push(statement);
+      if (statement === "SELECT pg_sleep(1)") return firstQuery.promise;
+      return Promise.resolve(queryResult());
+    });
+    const release = vi.fn();
+    const client = fromPartial<pg.PoolClient>({
+      query: executed,
+      release,
+      getTransactionStatus: () => "I",
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(),
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+      30_000,
+    );
+
+    const checkedOut = await pool.connect();
+    await expect(
+      withOperationReadBudget(true, 1_020, () =>
+        checkedOut.query("SELECT pg_sleep(1)"),
+      ),
+    ).rejects.toMatchObject({ code: "57014" });
+
+    // Issuing another query on the same checked-out client must wait until the
+    // abandoned underlying pg query settles instead of overlapping on the socket.
+    let secondDone = false;
+    const second = checkedOut.query("SELECT 2").then((res) => {
+      secondDone = true;
+      return res;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(started).toEqual(["SELECT pg_sleep(1)"]);
+    expect(secondDone).toBe(false);
+
+    firstQuery.resolve(queryResult());
+    await second;
+    expect(started).toEqual(["SELECT pg_sleep(1)", "SELECT 2"]);
+    checkedOut.release();
+    expect(release).toHaveBeenCalledWith(true);
+  });
+
   it("wraps bounded standalone reads with SET LOCAL statement_timeout when origin has no timeout", async () => {
     const executed = vi.fn(async (_statement?: unknown) => queryResult());
     const release = vi.fn();

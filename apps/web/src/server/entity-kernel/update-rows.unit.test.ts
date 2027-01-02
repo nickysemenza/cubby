@@ -1,7 +1,8 @@
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { canUpdateColumns } from "~/server/entity-kernel/repo/column-update";
+import * as appErrorModule from "~/server/errors/app-error";
 import { createAppError } from "~/server/errors/app-error";
 
 import {
@@ -237,5 +238,44 @@ describe("runUpdatePlan", () => {
       { ok: true, value: "row-A" },
       { ok: true, value: "row-B" },
     ]);
+  });
+});
+
+describe("error probe helpers", () => {
+  it("classifies unsettled write failures and policy refusals without logging or span error annotations", () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const createAppErrorSpy = vi.spyOn(appErrorModule, "createAppError");
+    try {
+      const statementTimeout = Object.assign(
+        new Error("canceling statement due to statement timeout"),
+        { code: "57014" },
+      );
+      const lockWait = Object.assign(new Error("canceling lock wait"), {
+        code: "55P03",
+      });
+      const policyCheck = Object.assign(new Error("policy failed"), {
+        code: "23514",
+        table: "Expense",
+        constraint: "Expense_classification_trade_check",
+      });
+
+      expect(isUnsettledWriteFailure(statementTimeout)).toBe(true);
+      expect(isUnsettledWriteFailure(lockWait)).toBe(true);
+      expect(isUnsettledWriteFailure(policyCheck)).toBe(false);
+
+      expect(policyRefusalOf(statementTimeout)).toBeNull();
+      expect(policyRefusalOf(lockWait)).toBeNull();
+      expect(policyRefusalOf(policyCheck)).toMatchObject({
+        reason: "CLASSIFICATION_POLICY_REFUSED",
+        message:
+          "This expense fails a classification policy (Expense_classification_trade_check).",
+      });
+
+      expect(errorLog).not.toHaveBeenCalled();
+      expect(createAppErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorLog.mockRestore();
+      createAppErrorSpy.mockRestore();
+    }
   });
 });

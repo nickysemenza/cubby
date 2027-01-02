@@ -895,14 +895,9 @@ export async function verifyRestoredDecisions(
       exact,
       expectedId,
     });
-  const sealedByKey = new Map(plan.sealedSlots.map((s) => [slotKey(s), s]));
   for (const r of plan.physicalRows) {
     const oldKey = slotKey(r.oldSlot);
-    const newKey = slotKey(r.newSlot);
     if (!expected.has(oldKey)) setExp(r.oldSlot, false, null);
-    if (oldKey !== newKey && sealedByKey.get(newKey)?.sealedWinnerId === r.id) {
-      setExp(r.oldSlot, true, r.id);
-    }
   }
   for (const s of plan.sealedSlots) {
     if (s.rekeyNew) setExp(s, true, s.priorDecisionId ?? null);

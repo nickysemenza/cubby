@@ -1008,10 +1008,13 @@ async function structuredFeature<T>(
       onResponse: (info, wire) => {
         gateway = info;
         responseWire = wire;
+        if (wire && wire.status >= 200 && wire.status < 300)
+          responseFailure = undefined;
       },
       onTransport: (selected) => {
         transport = selected;
         responseWire = undefined;
+        responseFailure = undefined;
       },
     };
     let startedAt = performance.now();
