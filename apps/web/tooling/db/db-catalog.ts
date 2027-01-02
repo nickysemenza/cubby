@@ -108,10 +108,14 @@ const CATALOG_QUERIES: CatalogQueries = {
 export async function readSchemaCatalog(
   connectionString: string,
 ): Promise<SchemaCatalog> {
-  const client = new Client({ connectionString });
+  const client = new Client({
+    connectionString,
+    connectionTimeoutMillis: 15_000,
+  });
   await client.connect();
   try {
     await client.query("SET default_transaction_read_only = on");
+    await client.query("SET statement_timeout = 60000");
     const archived = await client.query<{ view: string; relation: string }>(`
       SELECT DISTINCT view.relname AS view, source.relname AS relation
       FROM pg_rewrite rewrite

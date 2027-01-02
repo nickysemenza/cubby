@@ -1,3 +1,4 @@
+import { Pool } from "pg";
 import { createPostgresPool } from "./postgres-pool";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -608,6 +609,9 @@ export async function migrateDatabase(
       return withLockDiagnostics(
         db,
         async (tx) => {
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:db-migrate', 0))`,
+          );
           const applied = new Set(
             await assertMigrationBookkeeping(tx, migrations, migrationsFolder),
           );
@@ -750,52 +754,160 @@ export async function migrateDatabase(
   // with `CREATE INDEX CONCURRENTLY IF NOT EXISTS` so live reads and writes on
   // large tables are never blocked behind index builds, and self-heal any
   // missing or invalid index left behind by an earlier interrupted build.
-  const allPostTxIndexes = migrations
-    .slice(0, boundary + 1)
-    .flatMap((entry) => entry.sql)
-    .filter((statement) =>
-      statement.trimStart().startsWith("-- cubby:post-tx-index\n"),
-    );
-  const quotePgIdent = (ident: string) => `"${ident.replaceAll('"', '""')}"`;
-  const postTxIndexPattern =
-    /CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(?:"((?:[^"]|"")+)"|([A-Za-z_][\w$]*))(?:\s*\.\s*(?:"((?:[^"]|"")+)"|([A-Za-z_][\w$]*)))?/i;
-  for (const source of allPostTxIndexes) {
-    const match = source.match(postTxIndexPattern);
-    const first =
-      match?.[1] !== undefined
-        ? match[1].replaceAll('""', '"')
-        : match?.[2]?.toLowerCase();
-    const second =
-      match?.[3] !== undefined
-        ? match[3].replaceAll('""', '"')
-        : match?.[4]?.toLowerCase();
-    const quotedTarget =
-      first && second
-        ? `${quotePgIdent(first)}.${quotePgIdent(second)}`
-        : first
-          ? quotePgIdent(first)
-          : undefined;
-    if (!quotedTarget) {
-      throw new Error(
-        "Could not parse index name from -- cubby:post-tx-index statement.",
-      );
-    }
+  const allPostTxIndexes = resolveActivePostTxIndexes(
+    migrations.slice(0, boundary + 1),
+  );
+  for (const { source, quotedTarget } of allPostTxIndexes) {
     remainingBudgetMs();
     await retryingLockContention(async () => {
       remainingBudgetMs();
-      const status = await db.execute<{ valid: boolean }>(sql`
-        SELECT i.indisvalid AS valid
-        FROM pg_index i
-        WHERE i.indexrelid = to_regclass(${quotedTarget})
-      `);
-      if (status.rows[0]?.valid) return;
-      if (status.rows.length > 0) {
-        await db.execute(
-          sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS ${quotedTarget}`),
-        );
-      }
-      await db.execute(sql.raw(source));
+      await withPostTxSession(db, remainingBudgetMs, async (sessionDb) => {
+        const status = await sessionDb.execute<{ valid: boolean }>(sql`
+          SELECT i.indisvalid AS valid
+          FROM pg_index i
+          WHERE i.indexrelid = to_regclass(${quotedTarget})
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_stat_progress_create_index p
+              WHERE p.index_relid = i.indexrelid
+            )
+        `);
+        if (status.rows[0]?.valid) return;
+        if (status.rows.length > 0) {
+          await sessionDb.execute(
+            sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS ${quotedTarget}`),
+          );
+        }
+        await sessionDb.execute(sql.raw(source));
+      });
     });
+  }
+}
+
+const quotePgIdent = (ident: string) => `"${ident.replaceAll('"', '""')}"`;
+
+function parseQualifiedPgIdent(raw: string): {
+  key: string;
+  quoted: string;
+} | null {
+  const match = raw
+    .trim()
+    .match(
+      /^(?:"((?:[^"]|"")+)"|([A-Za-z_][\w$]*))(?:\s*\.\s*(?:"((?:[^"]|"")+)"|([A-Za-z_][\w$]*)))?$/,
+    );
+  if (!match) return null;
+  const first =
+    match[1] !== undefined
+      ? match[1].replaceAll('""', '"')
+      : match[2]?.toLowerCase();
+  const second =
+    match[3] !== undefined
+      ? match[3].replaceAll('""', '"')
+      : match[4]?.toLowerCase();
+  if (!first) return null;
+  if (second) {
+    return {
+      key: `${first}.${second}`,
+      quoted: `${quotePgIdent(first)}.${quotePgIdent(second)}`,
+    };
+  }
+  return {
+    key: `public.${first}`,
+    quoted: quotePgIdent(first),
+  };
+}
+
+const POST_TX_INDEX_PATTERN =
+  /CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+((?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*))?)(?:\s+ON\s+(?:ONLY\s+)?((?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*))?))?/i;
+
+export interface ActivePostTxIndex {
+  source: string;
+  quotedTarget: string;
+  tableKey?: string;
+}
+
+/**
+ * Walk migrations in order and return post-tx concurrent index statements that
+ * remain active at the boundary, removing any index later dropped by
+ * `DROP INDEX` or whose table is dropped by `DROP TABLE`.
+ */
+export function resolveActivePostTxIndexes(
+  migrations: readonly Pick<MigrationMeta, "sql">[],
+): ActivePostTxIndex[] {
+  const active = new Map<string, ActivePostTxIndex>();
+  for (const migration of migrations) {
+    for (const source of migration.sql) {
+      if (source.trimStart().startsWith("-- cubby:post-tx-index\n")) {
+        const match = source.match(POST_TX_INDEX_PATTERN);
+        const indexIdent = match?.[1] ? parseQualifiedPgIdent(match[1]) : null;
+        if (!indexIdent) {
+          throw new Error(
+            "Could not parse index name from -- cubby:post-tx-index statement.",
+          );
+        }
+        const tableIdent = match?.[2] ? parseQualifiedPgIdent(match[2]) : null;
+        active.delete(indexIdent.key);
+        active.set(indexIdent.key, {
+          source,
+          quotedTarget: indexIdent.quoted,
+          tableKey: tableIdent?.key,
+        });
+        continue;
+      }
+      const stripped = source.replace(/--[^\n]*/g, "");
+      for (const list of matches(
+        stripped,
+        String.raw`\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(${NAMES})`,
+      )) {
+        for (const raw of names(list)) {
+          const dropped = parseQualifiedPgIdent(raw);
+          if (dropped) active.delete(dropped.key);
+        }
+      }
+      for (const list of matches(
+        stripped,
+        String.raw`\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(${NAMES})`,
+      )) {
+        for (const raw of names(list)) {
+          const droppedTable = parseQualifiedPgIdent(raw);
+          if (!droppedTable) continue;
+          for (const [key, entry] of active) {
+            if (entry.tableKey === droppedTable.key) active.delete(key);
+          }
+        }
+      }
+    }
+  }
+  return [...active.values()];
+}
+
+async function withPostTxSession<T>(
+  db: NodePgDatabase,
+  remainingBudgetMs: () => number,
+  run: (sessionDb: Pick<NodePgDatabase, "execute">) => Promise<T>,
+): Promise<T> {
+  const pool =
+    "$client" in db && db.$client instanceof Pool ? db.$client : undefined;
+  const checkedOut = pool ? await pool.connect() : undefined;
+  const sessionDb = checkedOut
+    ? drizzle({ client: checkedOut, paramsInErrors: true })
+    : db;
+  let resetFailed = false;
+  try {
+    const budgetMs = remainingBudgetMs();
+    await sessionDb.execute(sql.raw("SET lock_timeout = 0"));
+    await sessionDb.execute(sql.raw(`SET statement_timeout = '${budgetMs}ms'`));
+    return await run(sessionDb);
+  } finally {
+    try {
+      await sessionDb.execute(sql.raw("RESET lock_timeout"));
+      await sessionDb.execute(sql.raw("RESET statement_timeout"));
+    } catch {
+      resetFailed = true;
+    }
+    if (checkedOut) {
+      checkedOut.release(resetFailed);
+    }
   }
 }
 
@@ -1239,7 +1351,9 @@ async function main(): Promise<void> {
   });
   const pool = createPostgresPool({
     connectionString: resolveTargetUrl(values.target),
+    connectionTimeoutMillis: 15_000,
   });
+  pool.on("error", (err) => console.warn("[db-migrate] idle pool error:", err));
   // A data migration reports what it changed with RAISE NOTICE; the Deploy
   // log is where an operator reads it.
   pool.on("connect", (client) =>

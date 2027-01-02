@@ -4,7 +4,7 @@ import { z } from "zod";
 export const durableSqlBinding = z.enum([
   "AI_GATEWAY_EGRESS",
   "AI_RESPONSE_CACHE",
-  "CALENDAR_FEED",
+  // CALENDAR_FEED stays out: its SQLite holds the plaintext feed bearer token.
   "CHATGPT_PLAN",
   "CRON_GATE",
   "DB_FRESHNESS",

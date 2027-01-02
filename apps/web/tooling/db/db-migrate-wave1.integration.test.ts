@@ -6,6 +6,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it } from "vite-plus/test";
 
 import { migrateDatabase } from "./db-migrate";
+import { createPostgresPool } from "./postgres-pool";
 import { withMigrationDatabase } from "../test/test-database-lease";
 
 const DRIZZLE_DIR = resolve(import.meta.dirname, "../../drizzle");
@@ -333,6 +334,116 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
           }),
         ).rejects.toThrow(/timed out/i);
         expect(performance.now() - started).toBeLessThan(1000);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("serializes two concurrent migrateDatabase calls on a pending CREATE OR REPLACE TRIGGER migration into one receipt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cubby-migrate-concurrent-"));
+    try {
+      writeCustomMigration(dir, "20261218000050_concurrent_base", [
+        `CREATE TABLE concurrent_trigger_target (id int PRIMARY KEY);`,
+        `CREATE FUNCTION concurrent_trigger_noop() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RETURN NEW; END $$;`,
+      ]);
+
+      await withMigrationDatabase(async (client, databaseUrl) => {
+        const baseDb = drizzle({ client, paramsInErrors: true });
+        await migrateDatabase(baseDb, { migrationsFolder: dir });
+
+        writeCustomMigration(dir, "20261218000051_concurrent_trigger", [
+          `SELECT pg_sleep(0.15);`,
+          `CREATE OR REPLACE TRIGGER concurrent_trigger_check
+            AFTER INSERT ON concurrent_trigger_target
+            FOR EACH ROW EXECUTE FUNCTION concurrent_trigger_noop();`,
+        ]);
+
+        const poolA = createPostgresPool({ connectionString: databaseUrl });
+        const poolB = createPostgresPool({ connectionString: databaseUrl });
+        try {
+          const dbA = drizzle({ client: poolA, paramsInErrors: true });
+          const dbB = drizzle({ client: poolB, paramsInErrors: true });
+          await Promise.all([
+            migrateDatabase(dbA, {
+              migrationsFolder: dir,
+              lockRetryDelayMs: 50,
+            }),
+            migrateDatabase(dbB, {
+              migrationsFolder: dir,
+              lockRetryDelayMs: 50,
+            }),
+          ]);
+        } finally {
+          await Promise.all([poolA.end(), poolB.end()]);
+        }
+
+        const receipts = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations WHERE name = '20261218000051_concurrent_trigger'`,
+        );
+        expect(receipts.rows[0]?.count).toBe(1);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a dropped -- cubby:post-tx-index dropped after a later DROP INDEX or DROP TABLE migration", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cubby-migrate-post-tx-drop-"));
+    try {
+      writeCustomMigration(dir, "20261218000060_create_post_tx_indexes", [
+        `CREATE TABLE "PostTxDropIndexTarget" (id int PRIMARY KEY, code text NOT NULL);`,
+        `-- cubby:post-tx-index\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "PostTxDropIndexTarget_code_idx" ON "PostTxDropIndexTarget" ("code");`,
+        `CREATE TABLE "PostTxDropTableTarget" (id int PRIMARY KEY, label text NOT NULL);`,
+        `-- cubby:post-tx-index\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "PostTxDropTableTarget_label_idx" ON "PostTxDropTableTarget" ("label");`,
+      ]);
+      writeCustomMigration(dir, "20261218000061_drop_post_tx_indexes", [
+        `DROP INDEX IF EXISTS "PostTxDropIndexTarget_code_idx";`,
+        `DROP TABLE IF EXISTS "PostTxDropTableTarget";`,
+      ]);
+
+      await withMigrationDatabase(async (client, databaseUrl) => {
+        const pool = createPostgresPool({ connectionString: databaseUrl });
+        try {
+          const db = drizzle({ client: pool, paramsInErrors: true });
+          // First migrate through Migration 1 and confirm both post-tx indexes build cleanly.
+          await migrateDatabase(db, {
+            migrationsFolder: dir,
+            through: "20261218000060_create_post_tx_indexes",
+          });
+          const built = await client.query<{
+            idx1: string | null;
+            idx2: string | null;
+          }>(`
+            SELECT
+              to_regclass('"PostTxDropIndexTarget_code_idx"')::text AS idx1,
+              to_regclass('"PostTxDropTableTarget_label_idx"')::text AS idx2
+          `);
+          expect(built.rows[0]?.idx1).toBe('"PostTxDropIndexTarget_code_idx"');
+          expect(built.rows[0]?.idx2).toBe('"PostTxDropTableTarget_label_idx"');
+
+          // Advance through Migration 2, then re-run migrateDatabase; both dropped indexes must stay gone.
+          await migrateDatabase(db, { migrationsFolder: dir });
+          await migrateDatabase(db, { migrationsFolder: dir });
+          const afterDrop = await client.query<{
+            idx1: string | null;
+            idx2: string | null;
+            tbl2: string | null;
+          }>(`
+            SELECT
+              to_regclass('"PostTxDropIndexTarget_code_idx"')::text AS idx1,
+              to_regclass('"PostTxDropTableTarget_label_idx"')::text AS idx2,
+              to_regclass('"PostTxDropTableTarget"')::text AS tbl2
+          `);
+          expect(afterDrop.rows[0]).toEqual({
+            idx1: null,
+            idx2: null,
+            tbl2: null,
+          });
+        } finally {
+          await pool.end();
+        }
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

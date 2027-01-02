@@ -128,6 +128,14 @@ export async function terminateOtherPostgresConnections(
 export function createPostgresPool(config: PoolConfig): Pool {
   // Match production (src/server/db.ts): raw `execute` keeps date/time text.
   const pool = new Pool({ types: nodePgRawTextTypes, ...config });
+  // Prevent unhandled idle-client error crashes when a caller does not attach
+  // its own listener, while staying silent when a caller (such as test setup)
+  // installs a dedicated error collector.
+  pool.on("error", (error: Error) => {
+    if (isExpectedResetPoolError(error)) return;
+    if (pool.listenerCount("error") > 1) return;
+    console.error("[postgres-pool] idle client error:", error);
+  });
   const openSockets = new Set<Promise<void>>();
   registeredPools.add(pool);
   pool.on("connect", (client) => {

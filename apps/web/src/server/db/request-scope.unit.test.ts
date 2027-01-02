@@ -14,6 +14,7 @@ import {
   getRequestDbScope,
   withInvocationDb,
   withInvocationDbReleased,
+  withRequestDb,
 } from "./request-scope";
 
 const connection = "postgresql://background.example/cubby";
@@ -192,5 +193,68 @@ describe("withInvocationDbReleased", () => {
 
     expect(created).toBe(2);
     expect(inserts).toBe(1);
+  });
+});
+
+describe("withRequestDb", () => {
+  it("closes a lazily opened runtime on HTTP 101 upgrades while returning the exact original Response", async () => {
+    const events: string[] = [];
+    let scope: ReturnType<typeof getRequestDbScope>;
+    const upgradeResponse = fromPartial<Response>({ status: 101 });
+
+    const returned = await withRequestDb(
+      { connectionString: "postgresql://interactive.example/cubby" },
+      async () => {
+        scope = getRequestDbScope();
+        scope!.runtime = fromPartial<DatabaseRuntime>({
+          close: async () => {
+            events.push("closed");
+          },
+        });
+        return upgradeResponse;
+      },
+    );
+
+    expect(returned).toBe(upgradeResponse);
+    expect(events).toEqual(["closed"]);
+    expect(scope?.closed).toBe(true);
+    expect(scope?.runtime).toBeUndefined();
+  });
+
+  it("defers HTTP 101 runtime close until waitUntil work settles without wrapping the Response", async () => {
+    const waitUntil: Promise<unknown>[] = [];
+    const deferred = Promise.withResolvers<void>();
+    const events: string[] = [];
+    let scope: ReturnType<typeof getRequestDbScope>;
+    const upgradeResponse = fromPartial<Response>({ status: 101 });
+
+    const returned = await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntil.push(task) },
+      () =>
+        withRequestDb(
+          { connectionString: "postgresql://interactive.example/cubby" },
+          async () => {
+            scope = getRequestDbScope();
+            scope!.runtime = fromPartial<DatabaseRuntime>({
+              close: async () => {
+                events.push("closed");
+              },
+            });
+            await afterResponse(async () => {
+              await deferred.promise;
+              events.push("afterResponse");
+            });
+            return upgradeResponse;
+          },
+        ),
+    );
+
+    expect(returned).toBe(upgradeResponse);
+    expect(events).toEqual([]);
+    expect(scope?.closed).toBeUndefined();
+    deferred.resolve();
+    await Promise.all(waitUntil);
+    expect(events).toEqual(["afterResponse", "closed"]);
+    expect(scope?.closed).toBe(true);
   });
 });

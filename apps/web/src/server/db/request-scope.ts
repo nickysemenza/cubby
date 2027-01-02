@@ -65,8 +65,9 @@ export const withInvocationDbReleased = async <T>(
  * Pool construction remains lazy: requests that never resolve a Database
  * handle never create a local pg pool or wake the origin database. The pool
  * closes once the response body finishes (or the handler throws) and every
- * `waitUntil` task the request registered has settled; an upgraded socket
- * keeps pg's idle timeout instead.
+ * `waitUntil` task the request registered has settled; HTTP 101 upgrades close
+ * the pool without wrapping the Response so Cloudflare's `webSocket` slot stays
+ * intact.
  */
 export const withRequestDb = async (
   connections: RequestDbConnections,
@@ -86,7 +87,11 @@ export const withRequestDb = async (
       await closeScope(holder);
     throw error;
   }
-  if (response.status === 101) return response;
+  if (response.status === 101) {
+    if (!afterExecutionTasks(undefined, () => closeScope(holder)))
+      await closeScope(holder);
+    return response;
+  }
   const finished = Promise.withResolvers<void>();
   if (!afterExecutionTasks(finished.promise, () => closeScope(holder))) {
     await closeScope(holder);

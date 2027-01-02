@@ -197,7 +197,7 @@ export const productionWorker = defineWorker({
     HYPERDRIVE: bindings.hyperdrive({
       id: "adc9757dfffd45bc94d5c2a66b2ad410",
     }),
-    HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: bindings.text("30000"),
+    HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: bindings.text("20000"),
     HYPERDRIVE_BACKGROUND: bindings.hyperdrive({
       id: "ae175626356f4317bdfd88f2ce1faa8f",
     }),
