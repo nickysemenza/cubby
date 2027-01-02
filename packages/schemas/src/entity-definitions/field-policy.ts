@@ -1,11 +1,5 @@
 import { z } from "zod";
 import { timestampedFields } from "../base-entity";
-import type { EntityFieldKind } from "./definition/primitives";
-import type { EntityDeclaration } from "./definition";
-
-type EntityFieldControlInput = NonNullable<
-  NonNullable<EntityDeclaration["model"]>["fields"][number]["control"]
->;
 
 /** Read projections are never accepted as member-authored create or update values. */
 export const readOnly = <const Schema extends z.ZodType>(read: Schema) => ({
@@ -48,41 +42,33 @@ export const defaultVal = <
 /** Read-only field with optional extra metadata (display, nullable, label, provenance, etc.). */
 export function readField<
   const Key extends string,
-  const Kind extends EntityFieldKind,
   const Schema extends z.ZodType,
 >(
   key: Key,
-  kind: Kind,
   read: Schema,
 ): {
   key: Key;
-  kind: Kind;
   validation: { read: Schema; create: null; update: null };
 };
 export function readField<
   const Key extends string,
-  const Kind extends EntityFieldKind,
   const Schema extends z.ZodType,
   const Extra extends Record<string, unknown>,
 >(
   key: Key,
-  kind: Kind,
   read: Schema,
   extra: Extra,
 ): {
   key: Key;
-  kind: Kind;
   validation: { read: Schema; create: null; update: null };
 } & Extra;
 export function readField(
   key: string,
-  kind: EntityFieldKind,
   read: z.ZodType,
   extra?: Record<string, unknown>,
 ) {
   return {
     key,
-    kind,
     validation: readOnly(read),
     ...extra,
   };
@@ -91,57 +77,40 @@ export function readField(
 /** Read-only field hidden from both list and detail surfaces. */
 export function hiddenField<
   const Key extends string,
-  const Kind extends EntityFieldKind,
   const Schema extends z.ZodType,
 >(
   key: Key,
-  kind: Kind,
   read: Schema,
 ): {
   display: { detail: false; list: false };
   key: Key;
-  kind: Kind;
   validation: { read: Schema; create: null; update: null };
 };
 export function hiddenField<
   const Key extends string,
-  const Kind extends EntityFieldKind,
   const Schema extends z.ZodType,
   const Extra extends Record<string, unknown>,
 >(
   key: Key,
-  kind: Kind,
   read: Schema,
   extra: Extra,
 ): {
   display: { detail: false; list: false };
   key: Key;
-  kind: Kind;
   validation: { read: Schema; create: null; update: null };
 } & Extra;
 export function hiddenField(
   key: string,
-  kind: EntityFieldKind,
   read: z.ZodType,
   extra?: Record<string, unknown>,
 ) {
   return {
     display: { detail: false as const, list: false as const },
     key,
-    kind,
     validation: readOnly(read),
     ...extra,
   };
 }
-
-/** Specialized entity-picker control, with optional width/suggest/placeholder overrides. */
-export const entitySelect = (
-  extra?: Omit<EntityFieldControlInput, "kind" | "renderer">,
-): EntityFieldControlInput => ({
-  kind: "specialized",
-  renderer: "entity-select",
-  ...extra,
-});
 
 /** Standard soft-deletable shortcode entity base fields (`id`, timestamps, storage-only `shortcode`/`deletedAt`). */
 export const recordBaseFields = <const Schema extends z.ZodType>(
@@ -235,6 +204,84 @@ export const normalizeAliases = (aliases: readonly string[]): string[] => [
 
 /** Apply only to write inputs; stored read projections preserve historical values. */
 export const aliasList = z.array(z.string()).transform(normalizeAliases);
+
+/** Non-empty string on read; trimmed non-empty on create and optional on update. */
+export const trimmedNameVal = () => ({
+  read: z.string().min(1),
+  create: z.string().trim().min(1),
+  update: z.string().trim().min(1).optional(),
+});
+
+/** Defaulted to null on read and create, optional nullable on update. */
+export const nullableDefaultVal = <const Schema extends z.ZodType>(
+  schema: Schema,
+) => ({
+  read: schema.nullable().default(null),
+  create: schema.nullable().default(null),
+  update: schema.nullable().optional(),
+});
+
+/** Primary identity name field shared by named catalog entities. */
+export const identityNameField = () => ({
+  key: "name" as const,
+  column: true as const,
+  control: true as const,
+  display: {
+    columnGroup: "Identity",
+    priority: "essential" as const,
+    mobile: { slot: "title" as const, priority: 1 },
+  },
+  validation: requiredVal(z.string().trim().min(1).max(200)),
+});
+
+/** Optional notes textarea under the Details group. */
+export const detailsNotesField = <const Schema extends z.ZodType>(
+  schema: Schema,
+) => ({
+  key: "notes" as const,
+  column: true as const,
+  control: { kind: "textarea" as const },
+  display: {
+    columnGroup: "Details",
+    list: false as const,
+  },
+  validation: defaultVal(schema, null as Exclude<z.output<Schema>, undefined>),
+});
+
+/** Alias list field backed by `text[]` with normalized write inputs. */
+export const aliasesField = <const Display extends Record<string, unknown>>(
+  display: Display,
+  options?: { readonly textArray?: true; readonly defaultRead?: true },
+) => ({
+  key: "aliases" as const,
+  column: {
+    defaultValue: "'{}'::text[]" as const,
+    ...(options?.textArray ? { specialized: "text-array" as const } : {}),
+  },
+  collection: { key: "value" as const },
+  control: true as const,
+  display,
+  validation: {
+    read: options?.defaultRead
+      ? z.array(z.string()).default([])
+      : z.array(z.string()),
+    create: aliasList.default([]),
+    update: aliasList.optional(),
+  },
+});
+
+/** Hidden audit timestamps plus storage-only shortcode and soft-delete columns. */
+export const softDeleteAuditTail = (): [
+  ReturnType<typeof timestampField<"createdAt">>,
+  ReturnType<typeof timestampField<"updatedAt">>,
+  { output: false; key: "shortcode"; kind: "text" },
+  { output: false; key: "deletedAt"; kind: "timestamp"; nullable: true },
+] => [
+  timestampField("createdAt", { detail: false, list: false }),
+  timestampField("updatedAt", { detail: false, list: false }),
+  { output: false, key: "shortcode", kind: "text" },
+  { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+];
 
 const inheritanceMode = z.enum(["inherit", "explicit"]);
 

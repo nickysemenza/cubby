@@ -2,11 +2,9 @@ import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
 import {
-  entitySelect,
   hiddenField,
   idField,
   readField,
-  readOnly,
   timestampField,
 } from "./field-policy";
 import { imageReadSchemas } from "../image-processing";
@@ -19,7 +17,7 @@ import {
 } from "../image-capture-fields.js";
 import { imageSightingOut } from "../image-sighting-fields.js";
 import { optionalImageRepresentations } from "../image-summary.js";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { labelField } from "./label-field.js";
 import { imageShortcode, ledgerPartyShortcode } from "../identifier-fields.js";
 import { z } from "zod";
@@ -82,14 +80,13 @@ const CAPTURE_ATTRIBUTION_VALUE_OPTIONS = [
   },
 ] as const;
 
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "image",
     edges: [
       fkEdge({
         column: "ImageProcessingJob.imageId",
         from: "imageJob",
-        to: "image",
         toEnd: {
           role: "metadata",
           label: "image processing jobs",
@@ -144,7 +141,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityAttachment.imageId",
         from: "row:EntityAttachment",
-        to: "image",
         ownership: { kind: "identity", column: "EntityAttachment.entityId" },
         toEnd: {
           role: "media",
@@ -168,7 +164,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "PhotoRunImage.imageId",
         from: "row:PhotoRunImage",
-        to: "image",
         ownership: { kind: "column", column: "PhotoRunImage.runId" },
         toEnd: {
           role: "history",
@@ -192,7 +187,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ImageDerivative.imageId",
         from: "row:ImageDerivative",
-        to: "image",
         ownership: { kind: "column", column: "ImageDerivative.imageId" },
         toEnd: {
           role: "media",
@@ -216,7 +210,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ImportPreparedOrder.primaryDocumentImageId",
         from: "row:ImportPreparedOrder",
-        to: "image",
         ownership: {
           kind: "excluded",
           reason:
@@ -244,7 +237,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ImportPreparedOrder.screenshotImageId",
         from: "row:ImportPreparedOrder",
-        to: "image",
         ownership: {
           kind: "excluded",
           reason:
@@ -272,7 +264,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "OrderMailAttachment.imageId",
         from: "row:OrderMailAttachment",
-        to: "image",
         ownership: {
           kind: "excluded",
           reason:
@@ -299,7 +290,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ImageSighting.imageId",
         from: "row:ImageSighting",
-        to: "image",
         ownership: { kind: "column", column: "ImageSighting.imageId" },
         toEnd: {
           role: "owned-child",
@@ -322,7 +312,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityImagePreference.coverImageId",
         from: "row:EntityImagePreference",
-        to: "image",
         ownership: {
           kind: "identity",
           column: "EntityImagePreference.entityId",
@@ -348,7 +337,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityHiddenImage.imageId",
         from: "row:EntityHiddenImage",
-        to: "image",
         ownership: {
           kind: "identity",
           column: "EntityHiddenImage.entityId",
@@ -375,7 +363,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ImageSubject.imageId",
         from: "row:ImageSubject",
-        to: "image",
         ownership: { kind: "column", column: "ImageSubject.imageId" },
         toEnd: {
           role: "metadata",
@@ -399,7 +386,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ProductExperience.imageId",
         from: "row:ProductExperience",
-        to: "image",
         ownership: { kind: "column", column: "ProductExperience.productId" },
         toEnd: {
           role: "media",
@@ -419,19 +405,14 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
     ],
-
-    names: { singular: "Image", plural: "Images" },
     route: {
       listColumns: {
         module: "~/domains/image/ui/list-columns",
         export: "imageListOverride",
       },
-      basePath: "images",
       // The upload dialog owns this route's create trigger.
       list: null,
     },
-    table: "Image",
-    identifiers: { brand: "ImageId", shortcode: "IMG-" },
     presentation: {
       edit: {
         sections: [
@@ -580,8 +561,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "filename",
           column: true,
-          kind: "text",
-          control: { kind: "text" },
+          control: true,
           display: {},
           validation: {
             read: z.string(),
@@ -590,11 +570,8 @@ const { definition, readSchemas } = defineEntityModel(
           },
         },
         idField(imageShortcode),
-        hiddenField("representations", "json", optionalImageRepresentations, {
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Original and validated image derivatives" }],
-          },
+        hiddenField("representations", optionalImageRepresentations, {
+          provenance: "Original and validated image derivatives",
           explanation: {
             ruleId: "image.representations",
             description:
@@ -614,14 +591,9 @@ const { definition, readSchemas } = defineEntityModel(
             ],
           },
         }),
-        {
-          key: "url",
-          kind: "text",
+        readField("url", z.url(), {
           display: { columnGroup: "File", listHidden: true },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Image storage" }],
-          },
+          provenance: "Image storage",
           explanation: {
             ruleId: "image.url",
             description:
@@ -629,13 +601,12 @@ const { definition, readSchemas } = defineEntityModel(
             readPath: "url",
             sourceDependencies: [{ path: "key", label: "Image storage key" }],
           },
-          validation: readOnly(z.url()),
-        },
-        readField("key", "text", z.string(), {
+        }),
+        readField("key", z.string(), {
           column: true,
           display: { columnGroup: "File", listHidden: true },
         }),
-        readField("size", "number", z.number().int().positive(), {
+        readField("size", z.number().int().positive(), {
           column: true,
           display: {
             columnGroup: "File",
@@ -646,7 +617,7 @@ const { definition, readSchemas } = defineEntityModel(
             listHidden: true,
           },
         }),
-        readField("contentType", "text", z.string(), {
+        readField("contentType", z.string(), {
           searchKeyword: true,
           column: true,
           display: {
@@ -656,7 +627,7 @@ const { definition, readSchemas } = defineEntityModel(
             listHidden: true,
           },
         }),
-        readField("status", "enum", z.enum(generatedImageStatusValues), {
+        readField("status", z.enum(generatedImageStatusValues), {
           column: {
             defaultValue: "'PENDING'",
             specialized: "enum:ImageStatus",
@@ -687,14 +658,12 @@ const { definition, readSchemas } = defineEntityModel(
             optionColor: "neutral-status",
           },
         }),
-        readField("width", "number", z.number().int().positive().nullable(), {
+        readField("width", z.number().int().positive().nullable(), {
           column: true,
-          nullable: true,
           display: { columnGroup: "File", listHidden: true },
         }),
-        readField("height", "number", z.number().int().positive().nullable(), {
+        readField("height", z.number().int().positive().nullable(), {
           column: true,
-          nullable: true,
           display: { columnGroup: "File", listHidden: true },
         }),
         {
@@ -716,28 +685,19 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "json",
           nullable: true,
         },
-        {
-          key: "detectedContentType",
+        readField("detectedContentType", z.string().nullable(), {
           column: true,
-          kind: "text",
-          nullable: true,
-          // Hidden by default: it repeats Type except when sniffing disagrees
-          // with the stored content type, which the detail page shows.
           display: { columnGroup: "File", listHidden: true },
-          validation: readOnly(z.string().nullable()),
-        },
-        readField("sha256", "text", z.string().nullable(), {
+        }),
+        readField("sha256", z.string().nullable(), {
           column: true,
-          nullable: true,
           display: { columnGroup: "File", listHidden: true },
         }),
         readField(
           "renderStatus",
-          "enum",
           z.enum(generatedImageRenderStatusValues).nullable(),
           {
             column: { specialized: "enum:ImageRenderStatus" },
-            nullable: true,
             display: {
               columnGroup: "Processing",
               columnLabel: "Render",
@@ -758,11 +718,9 @@ const { definition, readSchemas } = defineEntityModel(
         ),
         readField(
           "storageStatus",
-          "enum",
           z.enum(generatedImageStorageStatusValues).nullable(),
           {
             column: { specialized: "enum:ImageStorageStatus" },
-            nullable: true,
             display: {
               columnGroup: "Processing",
               columnLabel: "Storage",
@@ -780,9 +738,7 @@ const { definition, readSchemas } = defineEntityModel(
             specialized: "enum:source",
             defaultValue: "unknown",
           },
-          kind: "enum",
           control: {
-            kind: "select",
             options: [
               {
                 value: "own",
@@ -821,9 +777,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "sourcePageUrl",
           column: true,
-          control: { kind: "text" },
-          kind: "text",
-          nullable: true,
+          control: true,
           display: { list: false },
           validation: {
             read: z.url().nullable(),
@@ -835,9 +789,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "sourceAssetUrl",
           column: true,
-          control: { kind: "text" },
-          kind: "text",
-          nullable: true,
+          control: true,
           display: { list: false },
           validation: {
             read: z.url().nullable(),
@@ -849,9 +801,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "sourceName",
           column: true,
-          control: { kind: "text" },
-          kind: "text",
-          nullable: true,
+          control: true,
           display: { list: false },
           validation: {
             read: z.string().nullable(),
@@ -863,8 +813,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "useOriginal",
           column: { defaultValue: false },
-          control: { kind: "checkbox" },
-          kind: "boolean",
+          control: true,
           display: { columnGroup: "Processing", listHidden: true },
           validation: {
             read: z.boolean(),
@@ -872,18 +821,15 @@ const { definition, readSchemas } = defineEntityModel(
             update: z.boolean().optional(),
           },
         },
-        readField("verifiedAt", "timestamp", dateTime.nullable(), {
+        readField("verifiedAt", dateTime.nullable(), {
           column: true,
-          nullable: true,
           display: { columnGroup: "Processing", listOrder: 3 },
         }),
         {
           audit: false,
           key: "capturedAt",
           column: true,
-          control: { kind: "text", placeholder: "ISO date and time" },
-          kind: "timestamp",
-          nullable: true,
+          control: { placeholder: "ISO date and time" },
           display: {
             columnGroup: "Provenance",
             format: "timestamp",
@@ -895,18 +841,11 @@ const { definition, readSchemas } = defineEntityModel(
             update: dateTime.nullable().optional(),
           },
         },
-        readField(
-          "capturedAtOffsetMinutes",
-          "number",
-          z.number().int().nullable(),
-          {
-            column: true,
-            nullable: true,
-            display: { list: false },
-          },
-        ),
-        {
-          key: "captureLocation",
+        readField("capturedAtOffsetMinutes", z.number().int().nullable(), {
+          column: true,
+          display: { list: false },
+        }),
+        readField("captureLocation", imageCaptureLocation.nullable(), {
           column: {
             specialized: "json:captureLocation",
             type: {
@@ -914,34 +853,25 @@ const { definition, readSchemas } = defineEntityModel(
               export: "ImageCaptureLocation",
             },
           },
-          kind: "json",
-          nullable: true,
-          // Detail-only by design (no `list: true`) — GPS coordinates never
-          // belong in a list column.
           display: {
             list: false,
             renderer: { detail: "image-capture-location" },
           },
-          validation: readOnly(imageCaptureLocation.nullable()),
-        },
-        readField("capturePlaceName", "text", z.string().nullable(), {
+        }),
+        readField("capturePlaceName", z.string().nullable(), {
           column: true,
-          nullable: true,
           display: { list: false },
         }),
-        readField("captureDeviceLabel", "text", z.string().nullable(), {
+        readField("captureDeviceLabel", z.string().nullable(), {
           column: true,
-          nullable: true,
           display: { list: false },
         }),
         {
           audit: false,
           key: "capturedByPartyId",
           column: true,
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "ledgerParty" },
-          control: entitySelect(),
+          control: true,
           display: {
             columnGroup: "Provenance",
             columnLabel: "Captured by",
@@ -960,23 +890,15 @@ const { definition, readSchemas } = defineEntityModel(
             update: ledgerPartyShortcode.nullable().optional(),
           },
         },
-        hiddenField("capturedByName", "text", z.string().nullable(), {
-          nullable: true,
-          provenance: {
-            kind: "derived",
-            sources: [
-              { label: "Photo library sightings" },
-              { label: "Embedded EXIF" },
-              { label: "Manual" },
-            ],
-          },
+        hiddenField("capturedByName", z.string().nullable(), {
+          provenance: ["Photo library sightings", "Embedded EXIF", "Manual"],
           explanation: {
             ruleId: "image.capturedByName",
             description:
               "The current name of the derived capturing member, if set.",
           },
         }),
-        readField("captureAttribution", "enum", imageCaptureAttribution, {
+        readField("captureAttribution", imageCaptureAttribution, {
           column: {
             specialized: "enum:captureAttribution",
             defaultValue: "none",
@@ -990,42 +912,27 @@ const { definition, readSchemas } = defineEntityModel(
             valueOptions: [...CAPTURE_ATTRIBUTION_VALUE_OPTIONS],
           },
         }),
-        readField(
-          "provenanceEvidence",
-          "json",
-          imageProvenanceEvidence.nullable(),
-          {
-            column: {
-              specialized: "json:provenanceEvidence",
-              type: {
-                module: "@cubby/schemas/image-capture-fields",
-                export: "ImageProvenanceEvidence",
-              },
-            },
-            nullable: true,
-            display: {
-              list: false,
-              detailLabelPath: "provenanceEvidenceLabel",
+        readField("provenanceEvidence", imageProvenanceEvidence.nullable(), {
+          column: {
+            specialized: "json:provenanceEvidence",
+            type: {
+              module: "@cubby/schemas/image-capture-fields",
+              export: "ImageProvenanceEvidence",
             },
           },
-        ),
-        readField("sourceEvidence", "json", imageSourceEvidence.nullable(), {
+          display: {
+            list: false,
+            detailLabelPath: "provenanceEvidenceLabel",
+          },
+        }),
+        readField("sourceEvidence", imageSourceEvidence.nullable(), {
           column: { specialized: "json:sourceEvidence" },
-          nullable: true,
           display: { list: false, detailLabelPath: "sourceEvidence.model" },
         }),
-        {
-          // Detail-only: the live rows of the `ImageSighting` child table
-          // (not an entity), each naming its owner and reporting device.
-          key: "sightings",
-          kind: "json",
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Photo library sightings" }],
-          },
+        readField("sightings", z.array(imageSightingOut).optional(), {
+          provenance: "Photo library sightings",
           display: { list: false, renderer: { detail: "image-sightings" } },
-          validation: readOnly(z.array(imageSightingOut).optional()),
-        },
+        }),
         {
           output: false,
           key: "metadataRevision",
@@ -1067,24 +974,17 @@ const { definition, readSchemas } = defineEntityModel(
         },
         timestampField("createdAt"),
         timestampField("updatedAt"),
-        {
+        readField("images", z.array(z.unknown()), {
           output: false,
-          key: "images",
-          kind: "json",
           label: "Image",
-          // A row IS an image: the thumbnail renders once its file is uploaded.
           display: {
             standard: "image",
             listOrder: 0,
             renderer: { list: "uploaded-image" },
             readFields: ["url", "status", "filename"],
           },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Image storage" }],
-          },
-          validation: readOnly(z.array(z.unknown())),
-        },
+          provenance: "Image storage",
+        }),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
         {
@@ -1217,9 +1117,7 @@ const { definition, readSchemas } = defineEntityModel(
       descriptors: [
         {
           columnId: "metadataOutcome",
-          kind: "multiselect",
           deriveSchema: true,
-          placeholder: "Filter by metadata outcome...",
           schemaRef: {
             module: "@cubby/schemas/image-capture-fields",
             export: "imageMetadataOutcome",
@@ -1231,28 +1129,14 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "renderStatus",
-          kind: "multiselect",
           deriveSchema: true,
-          placeholder: "Filter by render status...",
-          options: [
-            { value: "unverified", label: "Unverified" },
-            { value: "verified", label: "Verified" },
-            { value: "failed", label: "Failed" },
-          ],
         },
         {
           columnId: "storageStatus",
-          kind: "multiselect",
           deriveSchema: true,
-          placeholder: "Filter by storage status...",
-          options: STORAGE_STATUS_VALUE_OPTIONS.map(({ value, label }) => ({
-            value,
-            label,
-          })),
         },
         {
           columnId: "useOriginal",
-          kind: "boolean",
           deriveSchema: true,
           placeholder: "Filter by original use...",
           options: booleanOptions("Uses original", "Uses processed"),
@@ -1260,7 +1144,6 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "verifiedAt",
           label: "Verified at",
-          kind: "range",
           deriveSchema: true,
           stored: true,
           range: { kind: "date" },
@@ -1270,21 +1153,18 @@ const { definition, readSchemas } = defineEntityModel(
             to: "verifiedAtTo",
             presence: "verifiedAtPresenceFilter",
           },
-          placeholder: "Filter by verified at...",
           options: presenceOptions("Has date"),
         },
         {
           columnId: "filename",
           field: "nameFilter",
           kind: "text",
-          placeholder: "Filter by filename...",
           deriveSchema: true,
           anyOf: ["filename"],
           schemaDescription: "Filter by filename (substring)",
         },
         {
           columnId: "status",
-          kind: "multiselect",
           placeholder: "Filter by upload status...",
           deriveSchema: true,
           schemaFromRead: true,
@@ -1319,7 +1199,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "createdAt",
-          kind: "range",
           placeholder: "Filter by created date...",
           options: [...historicalDateRangePresets],
           expandRef: {
@@ -1330,7 +1209,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "updatedAt",
-          kind: "range",
           placeholder: "Filter by updated date...",
           options: [...historicalDateRangePresets],
           expandRef: {
@@ -1377,8 +1255,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "source",
-          kind: "multiselect",
-          placeholder: "Filter by source...",
           deriveSchema: true,
           schemaFromRead: true,
           options: [
@@ -1390,17 +1266,11 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "captureAttribution",
-          kind: "multiselect",
-          placeholder: "Filter by capture attribution...",
           deriveSchema: true,
           schemaFromRead: true,
-          options: CAPTURE_ATTRIBUTION_VALUE_OPTIONS.map(
-            ({ value, label }) => ({ value, label }),
-          ),
         },
         {
           columnId: "capturedAt",
-          kind: "range",
           placeholder: "Filter by captured date...",
           deriveSchema: true,
           stored: true,
@@ -1409,9 +1279,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "capturedByPartyId",
-          kind: "idMulti",
           placeholder: "Filter by captured by...",
-          brandRef: { entity: "ledgerParty" },
           currentMember: true,
           deriveSchema: true,
         },
@@ -1447,9 +1315,7 @@ const { definition, readSchemas } = defineEntityModel(
     },
     capabilities: {
       auditable: false,
-      images: { storage: false },
       delete: { mode: "hard", bulk: true },
-      merge: false,
       dataQuality: {
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
@@ -1526,6 +1392,7 @@ const { definition, readSchemas } = defineEntityModel(
             message: "This image is not attached to any record yet.",
           },
         ],
+        displayImage: true,
       },
     },
     extensions: {
@@ -1535,11 +1402,6 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
   },
-  imageReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .path("device", "many", [
@@ -1555,7 +1417,8 @@ export default defineEntity(
       .named("sighting-members", "Observed by"),
     r.field("capturedByPartyId").named("captured-by", "Captured by"),
   ],
-  readSchemas,
+  imageReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

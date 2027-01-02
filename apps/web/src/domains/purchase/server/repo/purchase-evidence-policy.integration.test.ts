@@ -844,7 +844,6 @@ describe("vendor itemization default from order evidence", () => {
     expect(unknownRead.fieldResolutions?.itemizationExpectation).toMatchObject({
       mode: "explicit",
       fallbackValue: null,
-      matchesFallback: false,
     });
     await clear(explicitUnknown.id);
     expect(await unknownPolicy()).toEqual({
@@ -856,7 +855,7 @@ describe("vendor itemization default from order evidence", () => {
     const matchingPolicy = await downstream(matchingOverride.id);
     const matchingRead = await readVendorById(ctx.db, matchingOverride.id);
     expect(matchingRead.fieldResolutions?.itemizationExpectation).toMatchObject(
-      { mode: "explicit", fallbackValue: "required", matchesFallback: true },
+      { mode: "explicit", fallbackValue: "required" },
     );
     const required = { purchase: "required", transaction: "required" };
     expect(await matchingPolicy()).toEqual(required);
@@ -884,7 +883,6 @@ describe("vendor itemization default from order evidence", () => {
     expect(onlineRead.fieldResolutions?.itemizationExpectation).toMatchObject({
       mode: "inherit",
       value: "required",
-      source: "vendor policy",
       sourceEntity: expect.objectContaining({
         entityKind: "vendor",
         entityId: online.shortcode,
@@ -894,7 +892,6 @@ describe("vendor itemization default from order evidence", () => {
     const receiptRead = await readPurchaseById(ctx.db, receiptPurchase.id);
     expect(receiptRead.fieldResolutions?.itemizationExpectation).toMatchObject({
       value: "not_expected",
-      source: "spending category policy",
     });
 
     const account = await insertWithShortcode(ctx.db, "financialAccount", {

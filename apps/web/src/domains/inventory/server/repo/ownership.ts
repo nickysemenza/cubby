@@ -919,13 +919,6 @@ const resolveEntryOwnership = async (
   };
 };
 
-const INHERITED_SOURCE_PHRASES = {
-  acquisition: "Acquisition context",
-  inherited_beneficiary: "Purchase beneficiary",
-  inherited_vendor_account: "Vendor account default",
-  inherited_payment_account: "Payment account",
-} satisfies Record<InventoryOwnershipStep["source"], string>;
-
 /**
  * The shared field resolution for an entry's Owner (`ownerLedgerPartyId`),
  * the same contract Project/Task assignees carry: explicit owner wins, an
@@ -951,14 +944,6 @@ export const inventoryOwnerResolution = (
     storedValue: ownership.explicitOwner?.id ?? null,
     value: ownership.effectiveOwner?.id ?? null,
     fallbackValue: ownership.inheritedOwner?.id ?? null,
-    source:
-      mode === "inherit"
-        ? winner
-          ? INHERITED_SOURCE_PHRASES[winner.source]
-          : "No unambiguous acquisition evidence"
-        : mode === "none"
-          ? "Household stock"
-          : "Set on this entry",
     sourceEntity:
       mode === "inherit" && winner?.ref
         ? {
@@ -967,7 +952,6 @@ export const inventoryOwnerResolution = (
             name: null,
           }
         : null,
-    matchesFallback: ownership.matchesInheritedOwner,
     canReset: mode !== "inherit",
   };
 };
@@ -989,18 +973,10 @@ export const inventoryAcquisitionPurchaseResolution = (args: {
     storedValue: explicit,
     value: explicit ?? inferred,
     fallbackValue: inferred,
-    source:
-      mode === "explicit"
-        ? "Linked on this entry"
-        : inferred !== null
-          ? "Inferred from the only recorded acquisition"
-          : "No single recorded acquisition purchase",
     sourceEntity:
       mode === "inherit" && inferred !== null
         ? { entityKind: "purchase", entityId: inferred, name: null }
         : null,
-    matchesFallback:
-      explicit !== null && inferred !== null && explicit === inferred,
     canReset: mode === "explicit",
   };
 };

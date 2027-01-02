@@ -395,7 +395,6 @@ describe("AI suggestion as the last Expense category source", () => {
       mode: "explicit",
       value: f.guess.shortcode,
       fallbackValue: null,
-      matchesFallback: false,
     });
     expect(await readDecisionRedundancy(ctx.db)).toMatchObject({
       "expense.spendingCategoryId": 0,

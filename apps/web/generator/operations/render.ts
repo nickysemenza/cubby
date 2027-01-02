@@ -134,14 +134,26 @@ const renderOperationDomains = async (): Promise<EntityArtifacts[]> => {
       .filter((file) => file.endsWith(".ts"))
       .map((file) => file.replace(/\.ts$/u, "")),
   );
-  const contracts = await loadContracts();
+  const contracts = (await loadContracts()).filter(
+    ({ exportName, contract }) => {
+      if (contract.browserDomain !== false) return true;
+      const commandOp = Object.entries(contract.ops).find(
+        ([, def]) => def.command !== undefined,
+      );
+      if (commandOp)
+        throw new Error(
+          `${exportName}.${commandOp[0]} declares command metadata but sets browserDomain: false.`,
+        );
+      return false;
+    },
+  );
   const names = new Set(
     contracts.map(({ exportName }) => exportName.replace(/Contract$/u, "")),
   );
   for (const override of overrides)
     if (!names.has(override))
       throw new Error(
-        `operation-overrides/${override}.ts does not match a contract.`,
+        `operation-overrides/${override}.ts does not match a browser contract.`,
       );
   return contracts.map(({ exportName, module }) => {
     const name = exportName.replace(/Contract$/u, "");

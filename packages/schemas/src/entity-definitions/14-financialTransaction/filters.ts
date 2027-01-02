@@ -7,7 +7,6 @@ import {
 } from "../filter-helpers";
 
 export const financialTransactionFilters = defineEntityFilters({
-  audit: true,
   schema: {
     module: "@cubby/schemas/financial-transaction",
     export: "financialTransactionFilterFields",
@@ -15,9 +14,7 @@ export const financialTransactionFilters = defineEntityFilters({
   descriptors: [
     {
       columnId: "itemizationExpectation",
-      kind: "multiselect",
       deriveSchema: true,
-      placeholder: "Filter by itemization expectation...",
     },
 
     {
@@ -50,8 +47,6 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "kind",
-      kind: "multiselect",
-      placeholder: "Filter by kind...",
       deriveSchema: true,
       schemaFromRead: true,
       options: [
@@ -68,8 +63,6 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "status",
-      kind: "multiselect",
-      placeholder: "Filter by status...",
       deriveSchema: true,
       schemaFromRead: true,
       options: [
@@ -82,8 +75,6 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "proofTier",
-      kind: "multiselect",
-      placeholder: "Filter by proof...",
       deriveSchema: true,
       schemaFromRead: true,
       options: [
@@ -95,8 +86,6 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "postedDate",
-      kind: "range",
-      placeholder: "Filter by posted date...",
       deriveSchema: true,
       stored: true,
       options: [...historicalDateRangePresets],
@@ -107,16 +96,10 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "accountId",
-      kind: "idMulti",
-      placeholder: "Filter by account...",
-      brandRef: { entity: "financialAccount" },
       deriveSchema: true,
     },
     {
       columnId: "merchantVendorId",
-      kind: "idMulti",
-      placeholder: "Filter by merchant vendor...",
-      brandRef: { entity: "vendor" },
       deriveSchema: true,
     },
     {
@@ -124,7 +107,6 @@ export const financialTransactionFilters = defineEntityFilters({
       urlKey: "cardholder",
       kind: "idMulti",
       label: "Cardholder",
-      placeholder: "Filter by cardholder...",
       brandRef: { entity: "ledgerParty" },
       currentMember: true,
       deriveSchema: true,
@@ -139,7 +121,6 @@ export const financialTransactionFilters = defineEntityFilters({
       urlKey: "accountOwner",
       kind: "idMulti",
       label: "Account owner",
-      placeholder: "Filter by account owner...",
       brandRef: { entity: "ledgerParty" },
       currentMember: true,
       deriveSchema: true,
@@ -167,9 +148,6 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "purchaseId",
-      kind: "idMulti",
-      placeholder: "Filter by purchase...",
-      brandRef: { entity: "purchase" },
       derived: "purchase",
     },
     {
@@ -182,15 +160,7 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "itemization",
-      kind: "multiselect",
       placeholder: "Filter itemization...",
-      options: [
-        { value: "bare", label: "No purchase" },
-        { value: "lump", label: "Lump order" },
-        { value: "itemized_match", label: "Itemized, matches" },
-        { value: "itemized_mismatch", label: "Itemized, differs" },
-        { value: "shared", label: "Shared charge" },
-      ],
     },
     {
       columnId: "sourceRefs",
@@ -204,12 +174,10 @@ export const financialTransactionFilters = defineEntityFilters({
     {
       columnId: "externalId",
       kind: "multiselect",
-      placeholder: "Filter by external id...",
     },
     {
       columnId: "merchant",
       kind: "text",
-      placeholder: "Filter by merchant...",
       deriveSchema: true,
       anyOf: ["merchant"],
     },
@@ -217,7 +185,6 @@ export const financialTransactionFilters = defineEntityFilters({
       columnId: "merchantExact",
       kind: "multiselect",
       label: "Exact merchant",
-      placeholder: "Filter by exact merchant...",
       deriveSchema: true,
       derived: true,
       nullable: { field: "merchantExactPresenceFilter", label: "merchant" },
@@ -226,15 +193,11 @@ export const financialTransactionFilters = defineEntityFilters({
     },
     {
       columnId: "transactionDate",
-      kind: "range",
-      placeholder: "Filter by transaction date...",
       deriveSchema: true,
       stored: true,
     },
     {
       columnId: "amount",
-      kind: "range",
-      placeholder: "Filter by amount...",
       deriveSchema: true,
       stored: true,
       options: [

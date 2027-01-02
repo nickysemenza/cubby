@@ -2,12 +2,11 @@ import { fkEdge } from "./edges";
 import { evidenceCoverageFields } from "./evidence-coverage-fields";
 import {
   defaultVal,
-  entitySelect,
   hiddenField,
   idField,
-  readOnly,
   requiredVal,
-  timestampField,
+  readField,
+  softDeleteAuditTail,
 } from "./field-policy";
 import {
   attachedImageInputs,
@@ -23,7 +22,7 @@ import {
   itemizationExpectationOverride,
 } from "../purchase-evidence-policy";
 import { spendingCategoryShortcode } from "../identifier-fields";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { financialTransactionFilters } from "./14-financialTransaction/filters.js";
 import { financialTransactionPresentation } from "./14-financialTransaction/presentation.js";
 import { displayItemsField, labelField } from "./label-field.js";
@@ -66,14 +65,13 @@ const captureFields = [
   "notes",
 ] as const;
 
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "financialTransaction",
     edges: [
       fkEdge({
         column: "SourceTransactionRecord.acceptedTransactionId",
         from: "sourceTransactionRecord",
-        to: "financialTransaction",
         toEnd: {
           role: "history",
           label: "accepted source reservation",
@@ -102,7 +100,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "FinancialEvidenceAlias.historicalTransactionId",
         from: "row:FinancialEvidenceAlias",
-        to: "financialTransaction",
         ownership: {
           kind: "excluded",
           reason: "Retained financial provenance, never current ownership.",
@@ -134,7 +131,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "FinancialTransactionAllocation.transactionId",
         from: "row:FinancialTransactionAllocation",
-        to: "financialTransaction",
         ownership: {
           kind: "column",
           column: "FinancialTransactionAllocation.transactionId",
@@ -182,12 +178,6 @@ const { definition, readSchemas } = defineEntityModel(
         module: "~/domains/finance/ui/list-columns",
         export: "financialTransactionListOverride",
       },
-      basePath: "financial-transactions",
-    },
-    table: "FinancialTransaction",
-    identifiers: {
-      brand: "FinancialTransactionId",
-      shortcode: "FTX-",
     },
     // Financial transactions have no name field and `merchant` is nullable;
     // `displayName` falls back through `rawDescription` and `kind` for a
@@ -223,25 +213,17 @@ const { definition, readSchemas } = defineEntityModel(
             sources: [{ label: "Source evidence and booked expenses" }],
           },
         }),
-        hiddenField("coverage", "json", financialTransactionCoverage, {
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Source evidence and booked expenses" }],
-          },
+        hiddenField("coverage", financialTransactionCoverage, {
+          provenance: "Source evidence and booked expenses",
           explanation: {
             ruleId: "financialTransaction.coverage",
             description:
               "Booking, itemization, and Product coverage are evaluated independently against household expectations; documents are optional.",
           },
         }),
-        {
-          key: "spendingCategorySummary",
-          kind: "json",
+        readField("spendingCategorySummary", spendingCategorySummarySchema, {
           label: "Expense categories",
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Live Expense category allocations" }],
-          },
+          provenance: "Live Expense category allocations",
           display: {
             columnGroup: "Booking",
             listOrder: 5,
@@ -256,15 +238,12 @@ const { definition, readSchemas } = defineEntityModel(
             description:
               "Category context comes from linked live Expense lines. Settlement allocations identify Purchases; they do not attribute this transaction amount to individual categories.",
           },
-          validation: readOnly(spendingCategorySummarySchema),
-        },
+        }),
         hiddenField(
           "spendingCategoryId",
-          "identifier",
           spendingCategoryShortcode.nullable().default(null),
           {
             column: true,
-            nullable: true,
             reference: { entity: "spendingCategory" },
           },
         ),
@@ -275,10 +254,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           description:
             "Leave blank to use the effective policy from linked records and the spending category.",
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             suggest: {
               basis: [
                 "purchaseId",
@@ -333,9 +309,8 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "accountId",
           column: true,
-          kind: "identifier",
           reference: { entity: "financialAccount" },
-          control: entitySelect(),
+          control: true,
           display: {
             columnGroup: "Transaction",
             listOrder: 3,
@@ -347,10 +322,8 @@ const { definition, readSchemas } = defineEntityModel(
         {
           audit: false,
           key: "purchaseId",
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "purchase" },
-          control: entitySelect(),
+          control: true,
           // Detail shows `allocations` instead: this mirror is NULL exactly
           // when a charge settles more than one purchase.
           display: {
@@ -361,11 +334,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           validation: defaultVal(purchaseShortcode.nullable(), null),
         },
-        {
-          // Live-allocation purchase presence (true for single and split
-          // charges alike, false when all linked Purchases are soft-deleted).
-          key: "purchasePresence",
-          kind: "boolean",
+        readField("purchasePresence", z.boolean().default(false), {
           label: "Linked",
           display: {
             columnGroup: "Booking",
@@ -397,14 +366,11 @@ const { definition, readSchemas } = defineEntityModel(
             description:
               "True when the transaction settles at least one live Purchase, including split charges.",
           },
-          validation: readOnly(z.boolean().default(false)),
-        },
+        }),
         {
           key: "kind",
           column: { specialized: "enum:kind" },
-          kind: "enum",
           control: {
-            kind: "select",
             initial: { value: "purchase" },
             options: [
               {
@@ -475,9 +441,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "status",
           column: { specialized: "enum:status" },
-          kind: "enum",
           control: {
-            kind: "select",
             initial: { value: "pending" },
             options: [
               {
@@ -520,11 +484,9 @@ const { definition, readSchemas } = defineEntityModel(
             specialized: "enum:proofTier",
             defaultValue: "proven",
           },
-          kind: "enum",
           description:
             "How firmly Cubby knows this booking: a member's answer, proven by matching evidence, inferred by the model, or assumed at best guess.",
           control: {
-            kind: "select",
             initial: { value: "proven" },
             options: [
               {
@@ -562,12 +524,9 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "amount",
           column: { specialized: "minor-unit-money" },
-          kind: "number",
           // The canonical non-zero refinement reports a blank or zero amount
           // with its own message, so the generic required check steps aside.
           control: {
-            kind: "number",
-            renderer: "money",
             initial: { value: 0 },
             required: false,
           },
@@ -584,9 +543,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "transactionDate",
           column: true,
-          kind: "date",
-          nullable: true,
-          control: { kind: "date" },
+          control: true,
           display: {
             columnGroup: "Transaction",
             detail: false,
@@ -600,9 +557,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "postedDate",
           column: true,
-          kind: "date",
-          nullable: true,
-          control: { kind: "date" },
+          control: true,
           display: {
             columnGroup: "Transaction",
             listHidden: true,
@@ -614,9 +569,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "merchant",
           column: true,
-          kind: "text",
-          nullable: true,
-          control: { kind: "text" },
+          control: true,
           display: {
             columnGroup: "Transaction",
             width: "md",
@@ -627,12 +580,10 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "merchantVendorId",
           column: true,
-          kind: "identifier",
-          nullable: true,
           description:
             "The Vendor behind the statement label when no Purchase links one, such as the bank whose ATM gave the cash. Identity only: it never settles a Purchase, books spending or confirms a merchant label.",
           reference: { entity: "vendor" },
-          control: entitySelect(),
+          control: true,
           display: {
             columnGroup: "Transaction",
             listHidden: true,
@@ -642,8 +593,6 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "rawDescription",
           column: true,
-          kind: "text",
-          nullable: true,
           control: { kind: "textarea" },
           display: {
             columnGroup: "Transaction",
@@ -655,9 +604,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "sourceCategory",
           column: true,
-          kind: "text",
-          nullable: true,
-          control: { kind: "text" },
+          control: true,
           display: { columnGroup: "Evidence", detail: false, listHidden: true },
           validation: defaultVal(z.string().nullable(), null),
         },
@@ -665,7 +612,6 @@ const { definition, readSchemas } = defineEntityModel(
           key: "sourceRefs",
           label: "Source references",
           semanticRole: "externalIdentifier",
-          kind: "json",
           // Explicit occurrence handles plus retained evidence aliases; aliases do not resolve acceptance.
           provenance: {
             kind: "relation",
@@ -693,8 +639,6 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "notes",
           column: true,
-          kind: "text",
-          nullable: true,
           control: { kind: "textarea" },
           display: {
             columnGroup: "Evidence",
@@ -709,7 +653,7 @@ const { definition, readSchemas } = defineEntityModel(
           key: "allocations",
           kind: "text-array",
           collection: { key: ["purchaseId"] },
-          control: { kind: "specialized", renderer: "structured-field" },
+          control: { renderer: "structured-field" },
           display: {
             list: false,
             renderer: { detail: "financial-transaction-allocations" },
@@ -730,9 +674,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           validation: defaultVal(financialTransactionAllocations, []),
         },
-        {
-          key: "itemization",
-          kind: "enum",
+        readField("itemization", financialTransactionItemization, {
           display: {
             columnGroup: "Booking",
             detail: false,
@@ -781,85 +723,59 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "allocations", label: "Confirmed allocations" },
             ],
           },
-          validation: readOnly(financialTransactionItemization),
-        },
+        }),
         idField(financialTransactionShortcode),
-        hiddenField(
-          "ledgerTransferId",
-          "identifier",
-          ledgerTransferShortcode.nullable(),
+        hiddenField("ledgerTransferId", ledgerTransferShortcode.nullable(), {
+          column: true,
+          reference: { entity: "ledgerTransfer" },
+        }),
+        hiddenField("spendingCategoryName", z.string().nullable()),
+        hiddenField("accountName", z.string().nullable()),
+        hiddenField("merchantVendorName", z.string().nullable()),
+        readField(
+          "vendorInference",
+          merchantVendorInference
+            .nullable()
+            .default(null)
+            .describe(
+              "Vendor identification from confirmed history for the exact normalized statement label. A single candidate identifies the Vendor; multiple candidates are ambiguous. Null when suppressed. Booking may use the identified Vendor without creating new confirmation evidence; allocations remain the confirmed relationship.",
+            ),
           {
-            column: true,
-            nullable: true,
-            reference: { entity: "ledgerTransfer" },
+            display: {
+              columnGroup: "Evidence",
+              labelPath: "vendorInference.candidates[].vendorName",
+              detailLabelPath: "possibleVendorLabel",
+              renderer: {
+                list: "possible-vendor",
+                detail: "financial-transaction-vendor-inference",
+              },
+              listHidden: true,
+            },
+            provenance: {
+              kind: "derived",
+              sources: [{ entity: "vendor", relation: "vendor" }],
+            },
+            explanation: {
+              ruleId: "financial-transaction.vendor-inference",
+              description:
+                "Statement labels identify Vendors from independently confirmed purchase allocations across the household. One distinct Vendor is a match; competing Vendors stay ambiguous. Allocated, transfer, and void transactions suppress this fallback.",
+              resolver: "merchantVendorInference",
+              readPath: "vendorInference",
+              sourceDependencies: [
+                { path: "merchant", label: "Merchant label" },
+                { path: "status", label: "Transaction status" },
+                { path: "allocations", label: "Confirmed allocations" },
+                { path: "ledgerTransferId", label: "Transfer link" },
+                {
+                  path: "vendorInference",
+                  label: "Matching settled transactions",
+                },
+              ],
+            },
           },
         ),
-        hiddenField("spendingCategoryName", "text", z.string().nullable(), {
-          nullable: true,
-        }),
-        hiddenField("accountName", "text", z.string().nullable(), {
-          nullable: true,
-        }),
-        hiddenField("merchantVendorName", "text", z.string().nullable(), {
-          nullable: true,
-        }),
-        {
-          key: "vendorInference",
-          kind: "json",
-          nullable: true,
-          display: {
-            columnGroup: "Evidence",
-            labelPath: "vendorInference.candidates[].vendorName",
-            detailLabelPath: "possibleVendorLabel",
-            renderer: {
-              list: "possible-vendor",
-              detail: "financial-transaction-vendor-inference",
-            },
-            listHidden: true,
-          },
-          provenance: {
-            kind: "derived",
-            sources: [{ entity: "vendor", relation: "vendor" }],
-          },
-          explanation: {
-            ruleId: "financial-transaction.vendor-inference",
-            description:
-              "Statement labels identify Vendors from independently confirmed purchase allocations across the household. One distinct Vendor is a match; competing Vendors stay ambiguous. Allocated, transfer, and void transactions suppress this fallback.",
-            resolver: "merchantVendorInference",
-            readPath: "vendorInference",
-            sourceDependencies: [
-              { path: "merchant", label: "Merchant label" },
-              { path: "status", label: "Transaction status" },
-              { path: "allocations", label: "Confirmed allocations" },
-              { path: "ledgerTransferId", label: "Transfer link" },
-              {
-                path: "vendorInference",
-                label: "Matching settled transactions",
-              },
-            ],
-          },
-          validation: readOnly(
-            merchantVendorInference
-              .nullable()
-              .default(null)
-              .describe(
-                "Vendor identification from confirmed history for the exact normalized statement label. A single candidate identifies the Vendor; multiple candidates are ambiguous. Null when suppressed. Booking may use the identified Vendor without creating new confirmation evidence; allocations remain the confirmed relationship.",
-              ),
-          ),
-        },
-        {
-          display: { detail: false, list: false },
-          // `merchant?.trim() || rawDescription?.trim() || capitalize(kind)` —
-          // the canonical non-null title for a row whose name-shaped fields are
-          // all nullable.
-          key: "displayName",
-          kind: "text",
-          validation: readOnly(z.string()),
-        },
-        timestampField("createdAt", { detail: false, list: false }),
-        timestampField("updatedAt", { detail: false, list: false }),
-        { output: false, key: "shortcode", kind: "text" },
-        { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+        hiddenField("displayName", z.string()),
+        ...softDeleteAuditTail(),
         // Server-composed text for the structured detail field above (`display.detailLabelPath`).
         labelField("sourceRefsLabel", "Settlement references"),
         displayItemsField(
@@ -1102,7 +1018,6 @@ const { definition, readSchemas } = defineEntityModel(
     capabilities: {
       suggestions: ["transfer_pair"],
       images: {
-        storage: false,
         displaySources: [
           {
             relationPath: ["purchase"],
@@ -1150,11 +1065,9 @@ const { definition, readSchemas } = defineEntityModel(
           abstention: { minimumScore: 0.8, minimumMargin: 0.16 },
         },
       },
-      delete: { mode: "soft", bulk: true },
       merge: true,
       mergeUndo: true,
       dataQuality: {
-        displayImage: false,
         inputs: [
           {
             table: "SourceTransactionRecord",
@@ -1595,11 +1508,6 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
   },
-  financialTransactionReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .derived("sourceTransactionRecord", "many", "transactionId", [
@@ -1698,7 +1606,8 @@ export default defineEntity(
         ],
       }),
   ],
-  readSchemas,
+  financialTransactionReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

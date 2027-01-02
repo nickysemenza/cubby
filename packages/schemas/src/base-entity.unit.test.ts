@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { dateBound, plainDate } from "./base-entity";
-import { entityManifest } from "./entity-manifest";
+import { allEntities, entityManifest } from "./entity-manifest";
 
 type FieldSchemaMap = {
   readonly update: Readonly<Record<string, z.ZodType>>;
@@ -15,7 +15,9 @@ type FieldSchemaMap = {
 // declared update map itself must leave an omitted key undefined.
 describe("generated update field maps", () => {
   it("never supply a value for an omitted key", async () => {
-    const entities = Object.keys(entityManifest);
+    const entities = allEntities.filter(
+      (entity) => entityManifest[entity].dbTable !== null,
+    );
     const visited = new Set<string>();
     const defaulted: string[] = [];
     for (const entity of entities) {

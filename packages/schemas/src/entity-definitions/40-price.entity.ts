@@ -8,25 +8,20 @@ import {
   vendorShortcode,
 } from "../identifier-fields.js";
 import { settledMoney } from "../money";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import {
   defaultVal,
-  entitySelect,
   optionalVal,
-  readOnly,
   recordBaseFields,
   requiredVal,
+  readField,
 } from "./field-policy";
 import { borrowedImagesField } from "./image-fields";
 
 const sourceUrl = z.url({ protocol: /^https?$/ });
 
-const { definition, readSchemas } = defineEntityModel({
+export default defineEntity({
   key: "price",
-  names: { singular: "Price", plural: "Prices" },
-  route: { basePath: "prices" },
-  table: "Price",
-  identifiers: { brand: "PriceId", shortcode: "PRC-" },
   presentation: {
     titleField: "displayName",
     domain: "purchases",
@@ -64,7 +59,6 @@ const { definition, readSchemas } = defineEntityModel({
         ],
       },
     ],
-    detail: {},
     list: {
       embeddedColumns: [
         "productId",
@@ -94,9 +88,8 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "productId",
         column: true,
-        kind: "identifier",
         reference: { entity: "product" },
-        control: entitySelect(),
+        control: true,
         display: {
           columnGroup: "Price",
           width: "md",
@@ -107,11 +100,9 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "vendorId",
         column: true,
-        kind: "identifier",
         label: "Seller",
-        nullable: true,
         reference: { entity: "vendor" },
-        control: entitySelect(),
+        control: true,
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Price",
@@ -129,9 +120,8 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "seenOn",
         column: true,
-        kind: "date",
         label: "Seen",
-        control: { kind: "date", width: "half" },
+        control: { width: "half" },
         display: {
           columnGroup: "Price",
           format: "plainDate",
@@ -144,8 +134,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "price",
         column: { specialized: "minor-unit-money" },
-        kind: "number",
-        control: { kind: "number", renderer: "money", width: "half" },
+        control: { width: "half" },
         display: {
           columnGroup: "Price",
           format: "currency",
@@ -164,7 +153,6 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "amount",
         column: { specialized: "amount-columns" },
-        kind: "json",
         label: "For",
         control: { kind: "specialized", renderer: "amount" },
         display: {
@@ -184,11 +172,10 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "estimated",
         column: { defaultValue: false },
-        kind: "boolean",
         label: "Estimate",
         description:
           "Worked out from something similar because no seller lists this Product alone. The note says how.",
-        control: { kind: "checkbox" },
+        control: true,
         display: { columnGroup: "Price", width: "sm", listHidden: true },
         validation: {
           read: z.boolean(),
@@ -199,10 +186,8 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "sourceUrl",
         column: true,
-        kind: "text",
         label: "Source",
-        nullable: true,
-        control: { kind: "text", renderer: "url", placeholder: "https://…" },
+        control: { renderer: "url", placeholder: "https://…" },
         display: {
           columnGroup: "Evidence",
           format: "external-link",
@@ -214,8 +199,6 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "note",
         column: true,
-        kind: "text",
-        nullable: true,
         control: {
           kind: "textarea",
           placeholder: "Shelf tag, or how an estimate was worked out…",
@@ -223,57 +206,37 @@ const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Evidence", listHidden: true },
         validation: optionalVal(z.string().trim().max(500).nullable()),
       },
-      {
-        key: "displayName",
-        kind: "text",
+      readField("displayName", z.string().min(1), {
         label: "Price",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Seller" }, { label: "Seen" }],
-        },
+        provenance: ["Seller", "Seen"],
         explanation: {
           ruleId: "price.displayName",
           description: "The seller and date this price was seen.",
         },
         display: { detail: false },
-        validation: readOnly(z.string().min(1)),
-      },
-      {
-        key: "productName",
-        kind: "text",
-        nullable: true,
-        provenance: { kind: "derived", sources: [{ label: "Product" }] },
+      }),
+      readField("productName", z.string().nullable(), {
+        provenance: "Product",
         explanation: {
           ruleId: "price.productName",
           description: "The current name of the priced Product.",
         },
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "vendorName",
-        kind: "text",
-        nullable: true,
-        provenance: { kind: "derived", sources: [{ label: "Seller" }] },
+      }),
+      readField("vendorName", z.string().nullable(), {
+        provenance: "Seller",
         explanation: {
           ruleId: "price.vendorName",
           description: "The current name of the seller.",
         },
-        validation: readOnly(z.string().nullable()),
-      },
-      {
-        key: "unitPrice",
-        kind: "text",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Price" }, { label: "For" }],
-        },
+      }),
+      readField("unitPrice", z.string(), {
+        provenance: ["Price", "For"],
         explanation: {
           ruleId: "price.unitPrice",
           description: "The price divided by the amount it buys.",
         },
         display: { columnGroup: "Price", width: "sm", listOrder: 4 },
-        validation: readOnly(z.string()),
-      },
+      }),
       borrowedImagesField([{ entity: "product", relation: "product" }]),
       ...recordBaseFields(priceShortcode),
     ],
@@ -295,28 +258,17 @@ const { definition, readSchemas } = defineEntityModel({
     ],
   },
   filters: {
-    audit: true,
     descriptors: [
       {
         columnId: "productId",
-        kind: "idMulti",
-        placeholder: "Filter by product...",
-        brandRef: { entity: "product" },
-        deriveSchema: true,
       },
       {
         columnId: "vendorId",
-        kind: "idMulti",
-        placeholder: "Filter by seller...",
-        brandRef: { entity: "vendor" },
-        deriveSchema: true,
       },
     ],
   },
-  search: false,
   capabilities: {
     images: {
-      storage: false,
       displaySources: [
         {
           relationPath: ["product"],
@@ -325,11 +277,8 @@ const { definition, readSchemas } = defineEntityModel({
         },
       ],
     },
-    delete: { mode: "soft", bulk: true },
-    merge: false,
     dataQuality: {
       listHidden: true,
-      displayImage: false,
       checks: [
         {
           id: "price_source",
@@ -346,12 +295,3 @@ const { definition, readSchemas } = defineEntityModel({
     ports: { repository: "~/domains/price/server/repo/price" },
   },
 });
-
-export default defineEntity(
-  definition,
-  (r) => [
-    r.field("productId").named("product", "Product"),
-    r.field("vendorId").named("vendor", "Seller"),
-  ],
-  readSchemas,
-);

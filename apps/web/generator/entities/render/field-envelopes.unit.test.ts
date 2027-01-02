@@ -239,7 +239,7 @@ describe("recursive field projections", () => {
     const recipe = artifacts.find((artifact) =>
       artifact.relativePath.endsWith("entity-field-envelopes.recipe.gen.ts"),
     );
-    expect(location?.source).toContain("export type LocationDetailNode =");
+    expect(location?.source).toContain("type LocationDetailNode =");
     expect(location?.source).toContain("children?: LocationDetailNode[];");
     expect(location?.source).toContain("parent?: LocationDetailNode;");
     expect(location?.source).toContain(

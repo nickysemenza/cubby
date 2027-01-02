@@ -1,6 +1,7 @@
 import { suggestFieldKeys } from "@cubby/schemas/entity-fields";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { fieldResolutionSchema } from "@cubby/schemas/field-resolution";
 import { sql, type SQL } from "drizzle-orm";
 
 import { redundantExpenseCategoriesSql } from "~/domains/expense/server/repo/expense-category-resolution";
@@ -16,7 +17,11 @@ import {
 } from "~/server/db/computed/effective-field";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+
+const { mode } = fieldResolutionSchema.shape;
+const explicitMode = sqlEnumConstant(mode, mode.enum.explicit);
 
 // Only the inspector's explicit overrides qualify. An allocated value can
 // match its fallback while a different, dormant override sits underneath.
@@ -26,7 +31,8 @@ function redundantItemization(
 ) {
   return sql`(SELECT count(*)::int FROM ${sql.identifier(table)} r
     WHERE ${notDeleted("r")} AND r."itemizationExpectation" IS NOT NULL
-      AND ${resolution} @> '{"itemizationExpectation":{"mode":"explicit","matchesFallback":true}}'::jsonb)`;
+      AND EXISTS (SELECT 1 FROM jsonb_to_record(${resolution}->'itemizationExpectation') AS field(mode text, "value" jsonb, "fallbackValue" jsonb)
+        WHERE field.mode = ${explicitMode} AND field."value" = field."fallbackValue"))`;
 }
 
 /** Missing keys have no measured fallback. They must not display as zero. */

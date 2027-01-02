@@ -11,7 +11,6 @@ import { type CategoryDecision } from "~/server/db/computed/product-category-sql
 export const resolveCategoryDecisionField = (
   stored: boolean | null,
   fallback: CategoryDecision | null,
-  ownSource: string,
   sourceKind: "productCategory" | "spendingCategory" = "productCategory",
 ): FieldResolution => {
   const fallbackValue = fallback?.value ?? null;
@@ -28,7 +27,6 @@ export const resolveCategoryDecisionField = (
     storedValue: stored,
     value: stored ?? fallbackValue,
     fallbackValue,
-    source: stored !== null ? ownSource : (fallback?.name ?? "undecided"),
     sourceEntity: stored === null ? fallbackSource : null,
     fallbackSource,
     evaluation:
@@ -36,7 +34,6 @@ export const resolveCategoryDecisionField = (
       (fallbackSource
         ? [{ ...fallbackSource, value: fallbackValue, assigned: true }]
         : []),
-    matchesFallback: stored !== null && stored === fallbackValue,
     canReset: stored !== null,
   };
 };

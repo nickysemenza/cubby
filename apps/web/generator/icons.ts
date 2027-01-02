@@ -251,6 +251,8 @@ export const renderIconArtifacts = (): EntityArtifacts[] => {
   // only modules the app actually imports reach the browser bundle.
   const web: EntityArtifacts[] = [];
   for (const [name, resolved] of glyphs) {
+    const spec: IconSpec = ICONS[name];
+    if (spec.web === false) continue;
     const body =
       "regular" in resolved
         ? `export const ${iconExportName(name)}: Icon = ({\n` +

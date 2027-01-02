@@ -87,6 +87,16 @@ describe("entity manifest", () => {
     expect(titleSchema!.safeParse(null).success).toBe(false);
   }
 
+  async function expectUsdaFoodTitleSchemaRejectsNull(titleField: string) {
+    const { default: usdaFoodEntity } =
+      await import("./entity-definitions/17-usda-food.entity");
+    const usdaReadSchemas: Record<string, ParseableSchema> =
+      usdaFoodEntity.readSchemas.output.shape;
+    const titleSchema = usdaReadSchemas[titleField];
+    expect(titleSchema).toBeDefined();
+    expect(titleSchema!.safeParse(null).success).toBe(false);
+  }
+
   it("no entity has a nullable title: every titleField resolves to a non-null text field", async () => {
     for (const entity of allEntities) {
       const titleField = entitySummary[entity].titleField;
@@ -107,7 +117,12 @@ describe("entity manifest", () => {
         continue;
       }
 
-      // Every entity has a `generated/entity-contracts.<entity>.gen.ts`
+      if (entity === "usda-food") {
+        await expectUsdaFoodTitleSchemaRejectsNull(titleField);
+        continue;
+      }
+
+      // Every table-backed entity has a `generated/entity-contracts.<entity>.gen.ts`
       // exporting `<name>RawOut`, whose `.shape` is keyed by readKey.
       const contractModuleNamespace: unknown = await import(
         /* @vite-ignore */ `./generated/entity-contracts.${entity}.gen`

@@ -139,6 +139,8 @@ export async function declaredInheritanceSteps(
   );
   return {
     steps,
-    fallbackSource: fallback?.ref ? { ...fallback.ref, name: null } : null,
+    fallbackSource: fallback?.ref
+      ? { ...fallback.ref, name: fallback.title }
+      : null,
   };
 }

@@ -22,7 +22,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { entityAttachment, image, project } from "~/server/db/schema";
 import { storedDerivedSql } from "~/server/generic/derived/repo/read";
-import { dependencyReads } from "~/server/generic/list/repo/declared-reads";
+import {
+  dependencyReads,
+  inheritedReads,
+} from "~/server/generic/list/repo/declared-reads";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -33,11 +36,7 @@ import {
   projectAttentionFilterTypes,
 } from "./attention";
 import { dashboardProjectDateCondition } from "./dashboard-shared";
-import {
-  EMPTY_PROJECT_DATE_WINDOW,
-  projectSettingsFields,
-  type ProjectContentDates,
-} from "./helpers";
+import { EMPTY_PROJECT_DATE_WINDOW, type ProjectContentDates } from "./helpers";
 import { aggregateSubtreeDates, loadProjectTree } from "./subtree";
 
 const qb = new QueryBuilder();
@@ -130,39 +129,8 @@ export const projectScaffold = listScaffold("project", project, {
       const hierarchy = bind.batch(({ db }) =>
         loadProjectTree(projectReadDatabase(db)),
       );
-      const settings = bind.batch(async (page) => {
-        const loaded = await hierarchy.load(page);
-        return new Map(
-          page.rows.map((row) => [
-            row.id,
-            projectSettingsFields(row, loaded.rowsById, loaded.rowsByShortcode),
-          ]),
-        );
-      });
       return [
-        settings.fields(
-          rawProjectListItemOut.pick({ locations: true }),
-          (row, loaded) => {
-            const value = loaded.get(row.id);
-            if (!value) throw new Error("Project settings were not loaded");
-            return { locations: value.locations };
-          },
-        ),
-        settings.fields(
-          rawProjectListItemOut.pick({
-            assigneeId: true,
-            assigneeName: true,
-            defaultTrade: true,
-            fieldResolutions: true,
-          }),
-          (row, loaded) => {
-            const value = loaded.get(row.id);
-            if (!value)
-              throw new Error("Project field resolution was not loaded");
-            const { locations: _locations, ...derived } = value;
-            return derived;
-          },
-        ),
+        inheritedReads(bind, "project", rawProjectListItemOut),
         hierarchy.fields(
           rawProjectListItemOut.pick({
             parentProjectId: true,

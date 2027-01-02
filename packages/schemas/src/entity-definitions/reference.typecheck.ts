@@ -4,8 +4,8 @@ import { projectShortcode, taskShortcode } from "../identifier-fields";
 import project from "./09-project.entity";
 import { defineEntity, type EntityDeclaration } from "./definition";
 import { createRelationships } from "./relationships";
-import { definition as plantingDefinition } from "./19-planting.entity";
-import { definition as plantDefinition } from "./26-plant.entity";
+import plantingDefinition from "./19-planting.entity";
+import plantDefinition from "./26-plant.entity";
 
 const fixture = <
   const Field extends NonNullable<EntityDeclaration["model"]>["fields"][number],

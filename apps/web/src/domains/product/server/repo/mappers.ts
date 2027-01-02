@@ -203,7 +203,6 @@ export const productFieldResolutions = (
   stockTracked: resolveCategoryDecisionField(
     productData.stockTracked,
     productData.categoryStockTracking,
-    "product decision",
   ),
 });
 

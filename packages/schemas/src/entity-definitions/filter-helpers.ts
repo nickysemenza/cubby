@@ -34,17 +34,20 @@ export const relatedFilterTriplet = (spec: {
     field: spec.field,
     urlKey: spec.urlKey,
     kind: "text" as const,
+    deriveSchema: false as const,
     placeholder: spec.searchPlaceholder ?? `Search ${spec.label}...`,
   },
   {
     columnId: spec.idColumnId,
     kind: "idMulti" as const,
+    deriveSchema: false as const,
     placeholder: spec.idPlaceholder ?? `Filter by ${spec.label} id...`,
     brandRef: { entity: spec.entity },
   },
   {
     columnId: spec.presenceColumnId,
     kind: "presence" as const,
+    deriveSchema: false as const,
     placeholder: spec.presencePlaceholder ?? `Filter ${spec.label} presence...`,
   },
 ];

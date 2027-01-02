@@ -48,7 +48,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
         .string()
         .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/u, {
           error: "must be lowercase slug segments joined by /",
-        }),
+        })
+        .optional(),
       detailParamOverride: nonEmptyString().optional(),
       nativeRead: z.literal("usdaFood").optional(),
       /** Replaces the capture-dialog default; null opts out. */
@@ -91,9 +92,9 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
     );
 
   const entityIdentifiersMetadataSchema = z.strictObject({
-    brand: nonEmptyString().nullable(),
+    brand: nonEmptyString().nullable().optional(),
     storageBrandOverride: nonEmptyString().optional(),
-    shortcode: nonEmptyString().nullable(),
+    shortcode: nonEmptyString().nullable().optional(),
     /** References to this entity may select the requesting member. */
     currentMember: z.literal(true).optional(),
   });
@@ -214,101 +215,103 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
     sections: sectionSchemas.sections,
     sameOutput: sectionSchemas.sameOutput,
     leftOut: sectionSchemas.leftOut,
-    detail: z.strictObject({
-      hero: z
-        .strictObject({
-          /** An enum or boolean field rendered as the title chip. */
-          chip: orNull(fieldKey),
-          /**
-           * The field the detail read's `breadcrumb` projection walks: a
-           * reference (a location's ancestry, else the one record), or a
-           * placement object carrying `locationId`.
-           */
-          breadcrumb: orNull(fieldKey),
-          /**
-           * A date or timestamp field recording when the thing happened,
-           * shown before the ingest `createdAt`. `label` defaults to the
-           * field's label; `futureLabel` replaces it while the value is
-           * still ahead of today (a meal is "Planned", then "Eaten").
-           */
-          when: orNull(
+    detail: z
+      .strictObject({
+        hero: z
+          .strictObject({
+            /** An enum or boolean field rendered as the title chip. */
+            chip: orNull(fieldKey),
+            /**
+             * The field the detail read's `breadcrumb` projection walks: a
+             * reference (a location's ancestry, else the one record), or a
+             * placement object carrying `locationId`.
+             */
+            breadcrumb: orNull(fieldKey),
+            /**
+             * A date or timestamp field recording when the thing happened,
+             * shown before the ingest `createdAt`. `label` defaults to the
+             * field's label; `futureLabel` replaces it while the value is
+             * still ahead of today (a meal is "Planned", then "Eaten").
+             */
+            when: orNull(
+              z.strictObject({
+                field: fieldKey,
+                label: z.string().optional(),
+                futureLabel: z.string().optional(),
+              }),
+            ),
+            /** Workflow verbs after the derived `edit` (present with an update contract). */
+            extraActions: list(actionKey),
+          })
+          .prefault({})
+          .transform(({ chip, breadcrumb, when, extraActions }) => ({
+            chip,
+            breadcrumb,
+            when,
+            actions: extraActions,
+          })),
+        /**
+         * Up to four `hero.extraActions` verbs every client offers as the
+         * record's leading buttons, ahead of the More menu.
+         */
+        quickActions: z.array(actionKey).max(4).optional().default([]),
+        /**
+         * Updatable fields offered as tonal action-bar tiles after the quick
+         * actions (four tiles in all); each opens the field's inline editor.
+         */
+        quickFields: list(fieldKey),
+        /** Native phone hero image: a tile beside the title, or a full-width banner. */
+        heroMedia: z.enum(["tile", "banner"]).optional().default("tile"),
+        /** Only these relations contribute dated records to merged activity. */
+        activityRelations: z
+          .array(
             z.strictObject({
-              field: fieldKey,
-              label: z.string().optional(),
-              futureLabel: z.string().optional(),
+              relation: nonEmptyString(),
+              dateField: fieldKey,
             }),
-          ),
-          /** Workflow verbs after the derived `edit` (present with an update contract). */
-          extraActions: list(actionKey),
-        })
-        .prefault({})
-        .transform(({ chip, breadcrumb, when, extraActions }) => ({
-          chip,
-          breadcrumb,
-          when,
-          actions: extraActions,
-        })),
-      /**
-       * Up to four `hero.extraActions` verbs every client offers as the
-       * record's leading buttons, ahead of the More menu.
-       */
-      quickActions: z.array(actionKey).max(4).optional().default([]),
-      /**
-       * Updatable fields offered as tonal action-bar tiles after the quick
-       * actions (four tiles in all); each opens the field's inline editor.
-       */
-      quickFields: list(fieldKey),
-      /** Native phone hero image: a tile beside the title, or a full-width banner. */
-      heroMedia: z.enum(["tile", "banner"]).optional().default("tile"),
-      /** Only these relations contribute dated records to merged activity. */
-      activityRelations: z
-        .array(
-          z.strictObject({
-            relation: nonEmptyString(),
-            dateField: fieldKey,
-          }),
-        )
-        .optional()
-        .default([]),
-      /**
-       * Labelled lines under the record's title, in order. Each `field` is a
-       * text, `labelField` or `displayItem` value; references stay links.
-       */
-      lines: z
-        .array(z.strictObject({ label: nonEmptyString(), field: fieldKey }))
-        .max(MAX_DETAIL_LINES)
-        .optional()
-        .default([]),
-      /** A stored AI-written summary of the record, drawn under the lines. */
-      aiSummary: orNull(fieldKey),
-      /** Ambiguous relation back-filters, keyed by relation name. */
-      relationFilterOverrides: z
-        .record(
-          nonEmptyString(),
-          z.strictObject({
-            descriptor: nonEmptyString(),
-            prefill: z
-              .strictObject({
-                field: nonEmptyString(),
-                intent: nonEmptyString().optional(),
-              })
-              .nullable()
-              .optional(),
-          }),
-        )
-        .optional()
-        .default({}),
-      /**
-       * `many` relations this page deliberately renders no table for,
-       * each with the reason. Every other `many` relation onto a list
-       * entity gets a derived relation section; a relation whose target
-       * has no list is recorded here by the compiler.
-       */
-      omitRelations: z
-        .record(nonEmptyString(), nonEmptyString("must give a reason"))
-        .optional()
-        .default({}),
-    }),
+          )
+          .optional()
+          .default([]),
+        /**
+         * Labelled lines under the record's title, in order. Each `field` is a
+         * text, `labelField` or `displayItem` value; references stay links.
+         */
+        lines: z
+          .array(z.strictObject({ label: nonEmptyString(), field: fieldKey }))
+          .max(MAX_DETAIL_LINES)
+          .optional()
+          .default([]),
+        /** A stored AI-written summary of the record, drawn under the lines. */
+        aiSummary: orNull(fieldKey),
+        /** Ambiguous relation back-filters, keyed by relation name. */
+        relationFilterOverrides: z
+          .record(
+            nonEmptyString(),
+            z.strictObject({
+              descriptor: nonEmptyString(),
+              prefill: z
+                .strictObject({
+                  field: nonEmptyString(),
+                  intent: nonEmptyString().optional(),
+                })
+                .nullable()
+                .optional(),
+            }),
+          )
+          .optional()
+          .default({}),
+        /**
+         * `many` relations this page deliberately renders no table for,
+         * each with the reason. Every other `many` relation onto a list
+         * entity gets a derived relation section; a relation whose target
+         * has no list is recorded here by the compiler.
+         */
+        omitRelations: z
+          .record(nonEmptyString(), nonEmptyString("must give a reason"))
+          .optional()
+          .default({}),
+      })
+      .prefault({}),
     list: z
       .strictObject({
         /** The first view is the default; `table` when omitted. */

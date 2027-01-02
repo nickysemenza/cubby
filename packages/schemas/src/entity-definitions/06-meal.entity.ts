@@ -2,20 +2,19 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
-  entitySelect,
   idField,
   optionalVal,
   readField,
-  readOnly,
   requiredVal,
   timestampField,
+  hiddenField,
 } from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { mealReadSchemas } from "../meal-fields";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import { mealShortcode, placeShortcode } from "../identifier-fields.js";
 import { plainDate } from "../base-entity";
@@ -61,14 +60,13 @@ const MEAL_KIND_FILTER_COLORS = {
   other: "var(--slate)",
 } as const satisfies Record<MealKind, string>;
 
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "meal",
     edges: [
       fkEdge({
         column: "MealFoodEntry.mealId",
         from: "row:MealFoodEntry",
-        to: "meal",
         ownership: { kind: "column", column: "MealFoodEntry.mealId" },
         toEnd: {
           role: "composition",
@@ -87,7 +85,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "MealRecipe.mealId",
         from: "row:MealRecipe",
-        to: "meal",
         ownership: { kind: "column", column: "MealRecipe.mealId" },
         toEnd: {
           role: "composition",
@@ -110,7 +107,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "MealRecipePortion.mealId",
         from: "row:MealRecipePortion",
-        to: "meal",
         ownership: { kind: "column", column: "MealRecipePortion.mealId" },
         toEnd: {
           role: "association",
@@ -129,7 +125,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
-        to: "meal",
         partitioned: true,
         toEnd: {
           role: "media",
@@ -145,8 +140,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
     ],
-
-    names: { singular: "Meal", plural: "Meals" },
     route: {
       listColumns: {
         module: "~/domains/meal/ui/list-columns",
@@ -156,10 +149,7 @@ const { definition, readSchemas } = defineEntityModel(
         module: "~/domains/meal/ui/list-read",
         export: "mealListReadProjection",
       },
-      basePath: "meals",
     },
-    table: "Meal",
-    identifiers: { brand: "MealId", shortcode: "MEL-" },
     presentation: {
       searchFacts: ["date", "mealType"],
       titleField: "displayName",
@@ -270,9 +260,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "date",
           column: true,
-          kind: "date",
           control: {
-            kind: "date",
             initial: "today",
           },
           display: {
@@ -286,9 +274,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "name",
           column: true,
-          kind: "text",
-          nullable: true,
-          control: { kind: "text", placeholder: "Meal name (optional)" },
+          control: { placeholder: "Meal name (optional)" },
           display: { list: false, detail: false },
           validation: optionalVal(z.string().nullable()),
         },
@@ -296,9 +282,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "sortOrder",
           column: true,
-          kind: "number",
-          nullable: true,
-          control: { kind: "number" },
+          control: true,
           display: { columnGroup: "Meal", listHidden: true, detail: false },
           validation: optionalVal(z.number().int().nullable()),
         },
@@ -306,10 +290,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "mealType",
           column: { specialized: "enum:mealType" },
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             width: "half",
             placeholder: "Which meal of the day?",
             options: selectControlOptions.mealType,
@@ -342,9 +323,7 @@ Rules:
             defaultValue: "'cooked'",
             specialized: "enum:mealKind",
           },
-          kind: "enum",
           control: {
-            kind: "select",
             width: "half",
             options: selectControlOptions.mealKind,
             suggest: {
@@ -376,7 +355,6 @@ Rules:
         {
           audit: false,
           key: "recipes",
-          kind: "json",
           control: { kind: "specialized", renderer: "structured-field" },
           display: {
             columnGroup: "Food",
@@ -402,11 +380,8 @@ Rules:
             update: null,
           },
         },
-        {
+        hiddenField("foodEntries", z.array(rawMealFoodEntryOut), {
           audit: false,
-          key: "foodEntries",
-          kind: "json",
-          display: { detail: false, list: false },
           provenance: {
             kind: "relation",
             sources: [
@@ -423,24 +398,14 @@ Rules:
               { path: "foodEntries", label: "Direct food entries" },
             ],
           },
-          validation: readOnly(z.array(rawMealFoodEntryOut)),
-        },
+        }),
         ...galleryWriteFields(),
         galleryImagesField("meal", "Meal", z.array(imageOut)),
-        {
-          // `name` is nullable, so this is the canonical non-null title: the
-          // name, else the recipe names, else the slot, else the date.
-          key: "displayName",
-          kind: "text",
+        readField("displayName", z.string(), {
           display: { detail: false, list: false, width: "lg" },
-          validation: readOnly(z.string()),
-        },
+        }),
         idField(mealShortcode),
-        {
-          display: { detail: false, list: false },
-          key: "totals",
-          kind: "json",
-          // Rendered by the `nutrition` detail slot.
+        hiddenField("totals", mealTotals, {
           explanation: {
             ruleId: "meal.totals",
             description:
@@ -448,20 +413,17 @@ Rules:
             readPath: "totals",
             sourceDependencies: [{ path: "recipes", label: "Recipe servings" }],
           },
-          validation: readOnly(mealTotals),
-        },
+        }),
         // Flat preview projections of `totals` (`totalsPreview`): a partial
         // estimate shows what is known, anything else reads as absent.
         readField(
           "cost",
-          "number",
           z
             .number()
             .nullable()
             .default(null)
             .describe("Known cost of the totals, in dollars"),
           {
-            nullable: true,
             display: {
               detail: false,
               list: false,
@@ -472,14 +434,12 @@ Rules:
         ),
         readField(
           "calories",
-          "number",
           z
             .number()
             .nullable()
             .default(null)
             .describe("Known kilocalories of the totals"),
           {
-            nullable: true,
             display: { detail: false, list: false, preview: true },
           },
         ),
@@ -519,12 +479,7 @@ Rules:
           },
         },
         { ...labelField("costTotalLabel", "Meal cost total"), output: false },
-        {
-          // The names of `recipes[].recipe`, so a generic row or facts list can
-          // show what the meal is without decoding the composition.
-          key: "recipeNames",
-          kind: "text-array",
-          display: { list: false, detail: false },
+        hiddenField("recipeNames", z.array(z.string()), {
           provenance: {
             kind: "derived",
             sources: [{ entity: "recipe", relation: "recipes" }],
@@ -538,41 +493,33 @@ Rules:
               { path: "recipes", label: "Recipe composition" },
             ],
           },
-          validation: readOnly(z.array(z.string())),
-        },
+        }),
         {
           key: "placeId",
           label: "Restaurant",
           column: true,
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "place" },
-          control: entitySelect(),
+          control: true,
           display: { labelPath: "placeName", listHidden: true },
           validation: optionalVal(placeShortcode.nullable()),
         },
-        readField("placeName", "text", z.string().nullable(), {
-          nullable: true,
-          provenance: { kind: "derived", sources: [{ label: "Restaurant" }] },
+        readField("placeName", z.string().nullable(), {
+          provenance: "Restaurant",
         }),
         {
           key: "sourceTransactionRecordId",
           label: "Card charge",
           column: true,
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "sourceTransactionRecord" },
           display: { listHidden: true },
           validation: optionalVal(sourceTransactionRecordShortcode.nullable()),
         },
-        readField("chargeAmount", "number", z.number().nullable(), {
-          nullable: true,
-          provenance: { kind: "derived", sources: [{ label: "Card charge" }] },
+        readField("chargeAmount", z.number().nullable(), {
+          provenance: "Card charge",
           display: { format: "currency", listHidden: true },
         }),
-        readField("chargeDate", "date", plainDate.nullable(), {
-          nullable: true,
-          provenance: { kind: "derived", sources: [{ label: "Card charge" }] },
+        readField("chargeDate", plainDate.nullable(), {
+          provenance: "Card charge",
           display: { format: "plainDate", listHidden: true },
         }),
         {
@@ -676,21 +623,16 @@ Rules:
       },
     },
     filters: {
-      audit: true,
       schema: { module: "@cubby/schemas/meal", export: "mealFilterFields" },
       descriptors: [
         {
           columnId: "placeId",
-          kind: "idMulti",
-          placeholder: "Filter by restaurant...",
           optionsKey: "place",
-          brandRef: { entity: "place" },
           deriveSchema: true,
         },
         {
           columnId: "date",
           urlKey: "mealDate",
-          kind: "range",
           wire: { kind: "range", from: "from", to: "to" },
           deriveSchema: true,
           stored: true,
@@ -698,8 +640,6 @@ Rules:
         },
         {
           columnId: "mealType",
-          kind: "multiselect",
-          placeholder: "Filter by meal type...",
           deriveSchema: true,
           schemaRef: {
             module: "@cubby/schemas/meal-classification",
@@ -712,7 +652,6 @@ Rules:
         },
         {
           columnId: "mealKind",
-          kind: "multiselect",
           placeholder: "Filter by kind...",
           deriveSchema: true,
           schemaRef: {
@@ -802,7 +741,6 @@ Rules:
     },
     capabilities: {
       images: {
-        storage: "gallery",
         displaySources: [
           {
             relationPath: ["sourceMeals"],
@@ -838,8 +776,6 @@ Rules:
           abstention: { minimumScore: 0.74, minimumMargin: 0.14 },
         },
       },
-      delete: { mode: "soft", bulk: true },
-      merge: false,
       dataQuality: {
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
@@ -1011,11 +947,6 @@ Rules:
       ],
     },
   },
-  mealReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .path("recipe", "many", [
@@ -1093,7 +1024,8 @@ export default defineEntity(
       .named("leftoverMeals", "Leftover meals"),
     r.images(),
   ],
-  readSchemas,
+  mealReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

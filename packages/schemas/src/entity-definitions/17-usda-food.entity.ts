@@ -1,6 +1,6 @@
 import { booleanOptions } from "./filter-helpers";
-import { readOnly } from "./field-policy";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { readField, hiddenField } from "./field-policy";
+import { defineEntity } from "./definition.js";
 import { unitMappingWithMetadata } from "@cubby/schemas/unitmapping";
 import {
   brandedFoodInfo,
@@ -15,19 +15,17 @@ import {
 } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { rawProductOutput as productTopLevelOut } from "../product-raw-read.js";
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "usda-food",
-    names: { singular: "USDA Food", plural: "USDA Foods" },
+    names: "USDA Food",
     route: {
-      basePath: "usda",
       detailParamOverride: "id",
       nativeRead: "usdaFood",
       list: null,
       detail: null,
     },
     table: null,
-    identifiers: { brand: null, shortcode: null },
     presentation: {
       titleField: "description",
       domain: "cook",
@@ -79,7 +77,6 @@ const { definition, readSchemas } = defineEntityModel(
           fields: ["fdc_id", "foodInfo", "legacyFoodInfo"],
         },
       ],
-      detail: {},
       list: {
         primarySearch: {
           key: "nameFilter",
@@ -89,14 +86,10 @@ const { definition, readSchemas } = defineEntityModel(
     },
     model: {
       fields: [
-        {
-          key: "fdc_id",
+        readField("fdc_id", fdcId, {
           kind: "identifier",
           display: { mobile: { slot: "meta", priority: 20 } },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "USDA identifiers" }],
-          },
+          provenance: "USDA identifiers",
           explanation: {
             ruleId: "usda-food.fdc-id",
             description:
@@ -106,26 +99,11 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "fdc_id", label: "USDA food identifier" },
             ],
           },
-          validation: readOnly(fdcId),
-        },
-        {
-          display: { detail: false, list: false },
-          // The food's name, lifted out of `foodInfo` when the web layer enriches
-          // a USDA row so a generic surface (native row titles, `titleField`, the
-          // `description` sort) can read it without knowing the JSON shape.
-          key: "description",
-          kind: "text",
-          validation: readOnly(z.string()),
-        },
-        {
-          key: "brandedFoodInfo",
-          kind: "json",
-          nullable: true,
+        }),
+        hiddenField("description", z.string()),
+        readField("brandedFoodInfo", brandedFoodInfo.nullable(), {
           display: { list: false },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "USDA food record" }],
-          },
+          provenance: "USDA food record",
           explanation: {
             ruleId: "usda-food.branded-food-info",
             description:
@@ -138,16 +116,10 @@ const { definition, readSchemas } = defineEntityModel(
               },
             ],
           },
-          validation: readOnly(brandedFoodInfo.nullable()),
-        },
-        {
-          key: "foodInfo",
-          kind: "json",
+        }),
+        readField("foodInfo", foodInfo, {
           display: { columnGroup: "Food" },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "USDA food record" }],
-          },
+          provenance: "USDA food record",
           explanation: {
             ruleId: "usda-food.food-info",
             description:
@@ -157,17 +129,10 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "foodInfo", label: "Current USDA food record" },
             ],
           },
-          validation: readOnly(foodInfo),
-        },
-        {
-          key: "legacyFoodInfo",
-          kind: "json",
-          nullable: true,
+        }),
+        readField("legacyFoodInfo", legacyFoodInfo.nullable(), {
           display: { list: false },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "USDA food record" }],
-          },
+          provenance: "USDA food record",
           explanation: {
             ruleId: "usda-food.legacy-food-info",
             description:
@@ -180,16 +145,10 @@ const { definition, readSchemas } = defineEntityModel(
               },
             ],
           },
-          validation: readOnly(legacyFoodInfo.nullable()),
-        },
-        {
-          key: "nutritionInfo",
-          kind: "json",
+        }),
+        readField("nutritionInfo", nutritionInfo, {
           display: { list: false },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "USDA food record" }],
-          },
+          provenance: "USDA food record",
           explanation: {
             ruleId: "usda-food.nutrition",
             description:
@@ -199,16 +158,10 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "nutritionInfo", label: "Current USDA nutrient values" },
             ],
           },
-          validation: readOnly(nutritionInfo),
-        },
-        {
-          key: "portionInfoRaw",
-          kind: "json",
+        }),
+        readField("portionInfoRaw", z.array(foodPortion), {
           display: { list: false },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "USDA food record" }],
-          },
+          provenance: "USDA food record",
           explanation: {
             ruleId: "usda-food.portions",
             description:
@@ -218,16 +171,10 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "portionInfoRaw", label: "Current USDA portions" },
             ],
           },
-          validation: readOnly(z.array(foodPortion)),
-        },
-        {
-          key: "inferredUnitMappings",
-          kind: "json",
+        }),
+        readField("inferredUnitMappings", z.array(unitMappingWithMetadata), {
           display: { list: false },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "USDA portion inference" }],
-          },
+          provenance: "USDA portion inference",
           explanation: {
             ruleId: "usda-food.inferred-unit-mappings",
             description:
@@ -237,10 +184,8 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "portionInfoRaw", label: "USDA portions" },
             ],
           },
-          validation: readOnly(z.array(unitMappingWithMetadata)),
-        },
-        {
-          key: "linkedProducts",
+        }),
+        readField("linkedProducts", z.array(productTopLevelOut), {
           kind: "json",
           reference: { entity: "product", multiple: true },
           display: {
@@ -257,8 +202,7 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "linkedProducts", label: "Linked Cubby products" },
             ],
           },
-          validation: readOnly(z.array(productTopLevelOut)),
-        },
+        }),
       ],
 
       // Declared exception: a USDA list reads the external USDA release, not a
@@ -290,6 +234,7 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "text",
           placeholder: "Search USDA foods...",
           wire: { kind: "param", name: "nameFilter" },
+          deriveSchema: false,
         },
         {
           columnId: "dataTypeFilter",
@@ -304,6 +249,7 @@ const { definition, readSchemas } = defineEntityModel(
           // USDA's standalone read keeps dataTypeFilter scalar and uses dataTypes
           // for plural values; the generic derived select schema is one-or-many.
           wire: { kind: "param", name: "dataTypeFilter" },
+          deriveSchema: false,
         },
         {
           columnId: "foodsOnly",
@@ -312,30 +258,27 @@ const { definition, readSchemas } = defineEntityModel(
           placeholder: "Filter to foods...",
           options: booleanOptions("Foods only", "All records"),
           wire: { kind: "param", name: "foodsOnly" },
+          deriveSchema: false,
         },
         {
           columnId: "linkedProductsOnly",
           label: "Linked products",
           kind: "boolean",
-          placeholder: "Filter by linked products...",
           options: booleanOptions("Linked to products", "Any linkage"),
           wire: { kind: "param", name: "linkedProductsOnly" },
+          deriveSchema: false,
         },
       ],
     },
-
-    search: false,
     capabilities: {
       auditable: false,
-      images: { storage: false },
       countable: false,
       softDelete: false,
-      delete: null,
-      merge: false,
       mcp: ["get", "list"],
     },
     extensions: { ports: {} },
   },
+  undefined,
   (base) => ({
     output: base,
     list: base.extend({
@@ -345,6 +288,4 @@ const { definition, readSchemas } = defineEntityModel(
   }),
 );
 
-export default defineEntity(definition, () => [], readSchemas);
-
-export { readSchemas };
+export default entity;

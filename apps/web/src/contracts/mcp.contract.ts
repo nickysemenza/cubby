@@ -133,5 +133,5 @@ export const playbookContract = defineContract(
       }),
     }),
   },
-  { exposure: "capability" },
+  { exposure: "capability", browserDomain: false },
 );

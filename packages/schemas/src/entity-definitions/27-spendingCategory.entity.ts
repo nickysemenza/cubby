@@ -1,9 +1,8 @@
 import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
-  aliasList,
+  aliasesField,
   defaultVal,
-  entitySelect,
   optionalVal,
   readField,
   recordBaseFields,
@@ -18,169 +17,254 @@ import {
   itemizationExpectationOptions,
   itemizationExpectation,
 } from "../purchase-evidence-policy";
-import { defineEntity, defineEntityModel } from "./definition";
+import { defineEntity } from "./definition";
 
-const { definition, readSchemas } = defineEntityModel({
-  key: "spendingCategory",
-  edges: [
-    fkEdge({
-      column: "Vendor.defaultSpendingCategoryId",
-      from: "vendor",
-      to: "spendingCategory",
-      toEnd: {
-        role: "reference",
-        label: "Merchant spending defaults",
-        description:
-          "A reviewed merchant context defaults spending to this category.",
-      },
-      order: 0,
-      onDelete: {
-        code: "block-vendor-defaults",
-        effect: "block",
-        description:
-          "Update merchant spending defaults before deleting their target.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description:
-          "Merchant spending defaults move to the surviving category.",
-      },
-    }),
-    fkEdge({
-      column: "Purchase.spendingCategoryId",
-      from: "purchase",
-      to: "spendingCategory",
-      toEnd: {
-        role: "reference",
-        label: "Spending category",
-        description: "The spending classification selected for this record.",
-      },
-      order: 1,
-      onDelete: {
-        code: "block-purchases",
-        effect: "block",
-        description:
-          "Reclassify purchases before deleting their spending category.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description: "Purchase defaults move to the surviving category.",
-      },
-    }),
-    fkEdge({
-      column: "FinancialTransaction.spendingCategoryId",
-      from: "financialTransaction",
-      to: "spendingCategory",
-      toEnd: {
-        role: "reference",
-        label: "Spending category",
-        description: "The spending classification selected for this record.",
-      },
-      order: 2,
-      onDelete: {
-        code: "clear-transactions",
-        effect: "detach",
-        description:
-          "Deleting a category clears the hidden legacy category link on bank transactions; transaction spending summaries derive from linked Expenses.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description: "Transaction categories move to the surviving category.",
-      },
-    }),
-    fkEdge({
-      column: "Expense.spendingCategoryId",
-      from: "expense",
-      to: "spendingCategory",
-      toEnd: {
-        role: "reference",
-        label: "Spending category",
-        description: "The spending classification selected for this record.",
-      },
-      order: 3,
-      onDelete: {
-        code: "block-expenses",
-        effect: "block",
-        description:
-          "Reclassify expenses before deleting their spending category.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description:
-          "Explicit Expense categories move to the surviving category.",
-      },
-    }),
-    fkEdge({
-      column: "ProductCategory.spendingCategoryId",
-      from: "productCategory",
-      to: "spendingCategory",
-      toEnd: {
-        role: "reference",
-        label: "Product category mappings",
-        description:
-          "A reviewed Product Category maps spending to this category.",
-      },
-      order: 4,
-      onDelete: {
-        code: "block-product-mappings",
-        effect: "block",
-        description:
-          "Update Product Category spending mappings before deleting their target.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description:
-          "Product Category mappings move to the surviving category.",
-      },
-    }),
-    fkEdge({
-      column: "SpendingCategory.parentId",
-      from: "spendingCategory",
-      to: "spendingCategory",
-      toEnd: {
-        role: "hierarchy",
-        label: "Spending category",
-        description: "The spending classification selected for this record.",
-      },
-      order: 5,
-      onDelete: {
-        code: "block-children",
-        effect: "block",
-        description: "Reparent child categories before deleting their parent.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description: "Child categories move under the surviving category.",
-      },
-    }),
-  ],
+export default defineEntity(
+  {
+    key: "spendingCategory",
+    edges: [
+      fkEdge({
+        column: "Vendor.defaultSpendingCategoryId",
+        from: "vendor",
+        toEnd: {
+          role: "reference",
+          label: "Merchant spending defaults",
+          description:
+            "A reviewed merchant context defaults spending to this category.",
+        },
+        order: 0,
+        onDelete: {
+          code: "block-vendor-defaults",
+          effect: "block",
+          description:
+            "Update merchant spending defaults before deleting their target.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Merchant spending defaults move to the surviving category.",
+        },
+      }),
+      fkEdge({
+        column: "Purchase.spendingCategoryId",
+        from: "purchase",
+        toEnd: {
+          role: "reference",
+          label: "Spending category",
+          description: "The spending classification selected for this record.",
+        },
+        order: 1,
+        onDelete: {
+          code: "block-purchases",
+          effect: "block",
+          description:
+            "Reclassify purchases before deleting their spending category.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description: "Purchase defaults move to the surviving category.",
+        },
+      }),
+      fkEdge({
+        column: "FinancialTransaction.spendingCategoryId",
+        from: "financialTransaction",
+        toEnd: {
+          role: "reference",
+          label: "Spending category",
+          description: "The spending classification selected for this record.",
+        },
+        order: 2,
+        onDelete: {
+          code: "clear-transactions",
+          effect: "detach",
+          description:
+            "Deleting a category clears the hidden legacy category link on bank transactions; transaction spending summaries derive from linked Expenses.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description: "Transaction categories move to the surviving category.",
+        },
+      }),
+      fkEdge({
+        column: "Expense.spendingCategoryId",
+        from: "expense",
+        toEnd: {
+          role: "reference",
+          label: "Spending category",
+          description: "The spending classification selected for this record.",
+        },
+        order: 3,
+        onDelete: {
+          code: "block-expenses",
+          effect: "block",
+          description:
+            "Reclassify expenses before deleting their spending category.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Explicit Expense categories move to the surviving category.",
+        },
+      }),
+      fkEdge({
+        column: "ProductCategory.spendingCategoryId",
+        from: "productCategory",
+        toEnd: {
+          role: "reference",
+          label: "Product category mappings",
+          description:
+            "A reviewed Product Category maps spending to this category.",
+        },
+        order: 4,
+        onDelete: {
+          code: "block-product-mappings",
+          effect: "block",
+          description:
+            "Update Product Category spending mappings before deleting their target.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Product Category mappings move to the surviving category.",
+        },
+      }),
+      fkEdge({
+        column: "SpendingCategory.parentId",
+        from: "spendingCategory",
+        toEnd: {
+          role: "hierarchy",
+          label: "Spending category",
+          description: "The spending classification selected for this record.",
+        },
+        order: 5,
+        onDelete: {
+          code: "block-children",
+          effect: "block",
+          description:
+            "Reparent child categories before deleting their parent.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description: "Child categories move under the surviving category.",
+        },
+      }),
+    ],
 
-  names: { singular: "Spending category", plural: "Spending categories" },
-  route: {
-    basePath: "spending-categories",
-    listColumns: {
-      module: "~/domains/spending-category/ui/list-columns",
-      export: "spendingCategoryListOverride",
+    names: "Spending category",
+    route: {
+      listColumns: {
+        module: "~/domains/spending-category/ui/list-columns",
+        export: "spendingCategoryListOverride",
+      },
+      listReadProjection: {
+        module: "~/domains/spending-category/ui/list-read",
+        export: "spendingCategoryListReadProjection",
+      },
     },
-    listReadProjection: {
-      module: "~/domains/spending-category/ui/list-read",
-      export: "spendingCategoryListReadProjection",
-    },
-  },
-  table: "SpendingCategory",
-  identifiers: { brand: "SpendingCategoryId", shortcode: "SPC-" },
-  presentation: {
-    edit: {
+    presentation: {
+      edit: {
+        sections: [
+          {
+            id: "defaults",
+            title: "Defaults",
+            fields: [
+              "itemizationExpectation",
+              "productExpectation",
+              "stockTracked",
+            ],
+          },
+          {
+            id: "organization",
+            title: "Organization",
+            fields: ["parentId", "emoji", "groupOnly"],
+          },
+        ],
+      },
+      recordEmojiField: "emoji",
+      titleField: "name",
+      domain: "finance",
+      description:
+        "Spending classification and household itemization expectations.",
+      emptyState: {
+        title: "No spending categories yet",
+        description:
+          "Classify spending and decide which purchases should be itemized.",
+        actionLabel: "Add spending category",
+      },
       sections: [
         {
-          id: "defaults",
-          title: "Defaults",
+          kind: "relation",
+          id: "children",
+          title: "Subcategories",
+          relation: "children",
+          weight: "answer",
+          filter: { descriptor: "parentId" },
+          whenEmpty: "create:spendingCategory",
+        },
+        {
+          kind: "relation",
+          id: "purchases",
+          title: "Purchases",
+          relation: "purchases",
+          filter: { descriptor: "spendingCategoryId" },
+        },
+        {
+          // Only expenses filed here themselves, not through their purchase.
+          kind: "relation",
+          id: "expenses",
+          title: "Expense overrides",
+          relation: "expenses",
+          filter: { descriptor: "spendingCategoryId" },
+        },
+        {
+          kind: "relation",
+          id: "transactions",
+          title: "Transactions",
+          relation: "transactions",
+          filter: { descriptor: "spendingCategoryId" },
+        },
+        {
+          kind: "relation",
+          id: "vendors",
+          title: "Vendors",
+          relation: "vendors",
+          filter: { descriptor: "defaultSpendingCategoryId" },
+        },
+        {
+          kind: "relation",
+          id: "item-categories",
+          title: "Item categories",
+          relation: "item-categories",
+          filter: { descriptor: "effectiveSpendingCategory" },
+        },
+        {
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            {
+              title: "Purchases",
+              show: "relation:purchases",
+              jump: "purchases",
+            },
+            {
+              title: "Expense overrides",
+              show: "relation:expenses",
+              jump: "expenses",
+            },
+            { title: "Spend over 12 months", show: "chart:relation:expenses" },
+          ],
+        },
+        {
+          kind: "facts",
+          id: "policy",
+          title: "Expectations",
           fields: [
             "itemizationExpectation",
             "productExpectation",
@@ -188,476 +272,343 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         {
-          id: "organization",
-          title: "Organization",
-          fields: ["parentId", "emoji", "groupOnly"],
+          kind: "facts",
+          id: "about",
+          title: "About",
+          fields: ["parentId", "aliases", "groupOnly"],
         },
       ],
-    },
-    recordEmojiField: "emoji",
-    titleField: "name",
-    domain: "finance",
-    description:
-      "Spending classification and household itemization expectations.",
-    emptyState: {
-      title: "No spending categories yet",
-      description:
-        "Classify spending and decide which purchases should be itemized.",
-      actionLabel: "Add spending category",
-    },
-    sections: [
-      {
-        kind: "relation",
-        id: "children",
-        title: "Subcategories",
-        relation: "children",
-        weight: "answer",
-        filter: { descriptor: "parentId" },
-        whenEmpty: "create:spendingCategory",
-      },
-      {
-        kind: "relation",
-        id: "purchases",
-        title: "Purchases",
-        relation: "purchases",
-        filter: { descriptor: "spendingCategoryId" },
-      },
-      {
-        // Only expenses filed here themselves, not through their purchase.
-        kind: "relation",
-        id: "expenses",
-        title: "Expense overrides",
-        relation: "expenses",
-        filter: { descriptor: "spendingCategoryId" },
-      },
-      {
-        kind: "relation",
-        id: "transactions",
-        title: "Transactions",
-        relation: "transactions",
-        filter: { descriptor: "spendingCategoryId" },
-      },
-      {
-        kind: "relation",
-        id: "vendors",
-        title: "Vendors",
-        relation: "vendors",
-        filter: { descriptor: "defaultSpendingCategoryId" },
-      },
-      {
-        kind: "relation",
-        id: "item-categories",
-        title: "Item categories",
-        relation: "item-categories",
-        filter: { descriptor: "effectiveSpendingCategory" },
-      },
-      {
-        kind: "figures",
-        id: "totals",
-        title: "Totals",
-        figures: [
-          { title: "Purchases", show: "relation:purchases", jump: "purchases" },
-          {
-            title: "Expense overrides",
-            show: "relation:expenses",
-            jump: "expenses",
-          },
-          { title: "Spend over 12 months", show: "chart:relation:expenses" },
+      sameOutput: [["relation:item-categories", "field:productCategories"]],
+      detail: {
+        activityRelations: [
+          { relation: "purchases", dateField: "date" },
+          { relation: "expenses", dateField: "date" },
         ],
       },
-      {
-        kind: "facts",
-        id: "policy",
-        title: "Expectations",
-        fields: [
+      list: {
+        embeddedColumns: [
           "itemizationExpectation",
           "productExpectation",
-          "stockTracked",
+          "productCategories",
         ],
+        savedViews: [
+          {
+            id: "needs-policies",
+            label: "Needs policies",
+            description:
+              "Categories missing an itemization or Product expectation",
+            filters: [
+              {
+                id: "dataGaps",
+                value: [
+                  "spending_category_itemization_expectation",
+                  "spending_category_product_expectation",
+                ],
+              },
+            ],
+          },
+        ],
+        primarySearch: {
+          key: "name",
+          placeholder: "Search spending categories...",
+        },
+        tree: { toggle: true, defaultNested: true },
       },
-      {
-        kind: "facts",
-        id: "about",
-        title: "About",
-        fields: ["parentId", "aliases", "groupOnly"],
-      },
-    ],
-    sameOutput: [["relation:item-categories", "field:productCategories"]],
-    detail: {
-      activityRelations: [
-        { relation: "purchases", dateField: "date" },
-        { relation: "expenses", dateField: "date" },
-      ],
     },
-    list: {
-      embeddedColumns: [
-        "itemizationExpectation",
-        "productExpectation",
-        "productCategories",
-      ],
-      savedViews: [
-        {
-          id: "needs-policies",
-          label: "Needs policies",
-          description:
-            "Categories missing an itemization or Product expectation",
-          filters: [
-            {
-              id: "dataGaps",
-              value: [
-                "spending_category_itemization_expectation",
-                "spending_category_product_expectation",
+    model: {
+      hierarchy: { parentField: "parentId", maxDepth: 10 },
+      fields: [
+        readField(
+          "productCategories",
+          z
+            .array(
+              z.object({
+                id: productCategoryShortcode,
+                name: z.string(),
+                emoji: z.string().nullable(),
+                inherited: z.boolean(),
+              }),
+            )
+            .optional(),
+          {
+            reference: {
+              entity: "productCategory",
+              multiple: true,
+              scope: [
+                {
+                  sourceField: "id",
+                  targetField: "effectiveSpendingCategoryId",
+                },
               ],
             },
-          ],
-        },
-      ],
-      primarySearch: {
-        key: "name",
-        placeholder: "Search spending categories...",
-      },
-      tree: { toggle: true, defaultNested: true },
-    },
-  },
-  model: {
-    hierarchy: { parentField: "parentId", maxDepth: 10 },
-    fields: [
-      readField(
-        "productCategories",
-        "identifier",
-        z
-          .array(
-            z.object({
-              id: productCategoryShortcode,
-              name: z.string(),
-              emoji: z.string().nullable(),
-              inherited: z.boolean(),
-            }),
-          )
-          .optional(),
+            display: {
+              listHidden: true,
+              mobile: { slot: "meta", priority: 20 },
+              columnGroup: "Catalog",
+              width: "lg",
+              referencePreviewLimit: 2,
+            },
+          },
+        ),
         {
-          reference: {
-            entity: "productCategory",
-            multiple: true,
-            scope: [
-              { sourceField: "id", targetField: "effectiveSpendingCategoryId" },
+          column: true,
+          audit: false,
+          ...recordEmojiField,
+          control: {
+            ...recordEmojiField.control,
+            suggest: {
+              ...recordEmojiField.control.suggest,
+              basis: ["name", "parentId"],
+            },
+          },
+        },
+
+        {
+          key: "name",
+          column: true,
+          control: true,
+          display: {},
+          validation: {
+            read: z.string(),
+            create: z.string().trim().min(1),
+            update: z.string().trim().min(1).optional(),
+          },
+        },
+        aliasesField({ list: false }),
+        {
+          key: "parentId",
+          column: true,
+          reference: { entity: "spendingCategory" },
+          control: true,
+          display: { list: false },
+          validation: defaultVal(code.nullable(), null),
+        },
+        {
+          key: "itemizationExpectation",
+          column: {
+            specialized: "enum:itemizationExpectation",
+            defaultValue: "unknown",
+          },
+          control: {
+            suggest: {
+              basis: ["name", "parentId"],
+              apply: "review",
+              rules: [
+                `${ITEMIZATION_SUGGEST_RULE} Return a reviewed proposal only; never overwrite explicit decisions.`,
+              ],
+            },
+            options: [...itemizationExpectationOptions],
+          },
+          display: {
+            listHidden: true,
+            mobile: { slot: "meta", priority: 30 },
+            columnGroup: "Policy",
+            columnLabel: "Evidence",
+            optionRole: "status",
+            optionColor: "neutral-status",
+          },
+          validation: defaultVal(itemizationExpectation, "unknown"),
+        },
+        {
+          key: "productExpectation",
+          column: {
+            specialized: "enum:productExpectation",
+            defaultValue: "unknown",
+          },
+          control: {
+            suggest: {
+              basis: ["name", "parentId"],
+              apply: "review",
+              rules: [
+                `Suggest Product expectation independently from itemization expectation using the spending category and parent context. Durable goods such as tools, furniture, clothing and tracked software require Product records (required). Groceries, services and friend reimbursements do not require one but may link one (not_expected). Restaurant meals, event tickets, rides and donations can never be a Product (not_allowed); choose not_allowed only when every Expense in the category is such spending. A mixed or unclear category must remain unknown. Do not infer that every itemized purchase requires Products. Return a reviewed proposal only; never overwrite explicit decisions.`,
+              ],
+            },
+            options: [
+              {
+                value: "unknown",
+                label: "Unclassified",
+                description:
+                  "Insufficient or mixed evidence; leave Product expectation unclassified",
+                color: "neutral-status",
+                glyph: "unknown",
+              },
+              {
+                value: "required",
+                label: "Expected",
+                description:
+                  "Durable goods such as tools, furniture, clothing, and tracked software need a Product record",
+                color: "info",
+              },
+              {
+                value: "not_expected",
+                label: "Not expected",
+                description:
+                  "Groceries, services, and friend reimbursements do not need a Product record, but may link one",
+                color: "neutral-status",
+              },
+              {
+                value: "not_allowed",
+                label: "Not allowed",
+                description:
+                  "Restaurant meals, event tickets, rides and donations never link a Product",
+                color: "neutral-status",
+                glyph: "blocked",
+              },
             ],
           },
           display: {
             listHidden: true,
-            mobile: { slot: "meta", priority: 20 },
-            columnGroup: "Catalog",
-            width: "lg",
-            referencePreviewLimit: 2,
+            columnGroup: "Policy",
+            columnLabel: "Products",
+            optionRole: "status",
+            optionColor: "neutral-status",
           },
+          validation: defaultVal(productExpectation, "unknown"),
         },
-      ),
-      {
-        column: true,
-        audit: false,
-        ...recordEmojiField,
-        control: {
-          ...recordEmojiField.control,
-          suggest: {
-            ...recordEmojiField.control.suggest,
-            basis: ["name", "parentId"],
+        {
+          // Gates only the import arrival prompt for Products whose own stock
+          // tracking is undecided (ADR 0013).
+          key: "stockTracked",
+          column: true,
+          label: "Stock tracking",
+          control: true,
+          display: { list: false },
+          resolution: {
+            inherit: { from: ["hierarchy"] },
+            reset: { stockTracked: null },
+            redundancy: "eligible",
           },
-        },
-      },
-
-      {
-        key: "name",
-        column: true,
-        kind: "text",
-        control: { kind: "text" },
-        display: {},
-        validation: {
-          read: z.string(),
-          create: z.string().trim().min(1),
-          update: z.string().trim().min(1).optional(),
-        },
-      },
-      {
-        key: "aliases",
-        column: { defaultValue: "'{}'::text[]" },
-        kind: "text-array",
-        collection: { key: "value" },
-        control: { kind: "specialized", renderer: "tag-list" },
-        display: { list: false },
-        validation: {
-          read: z.array(z.string()),
-          create: aliasList.default([]),
-          update: aliasList.optional(),
-        },
-      },
-      {
-        key: "parentId",
-        column: true,
-        kind: "identifier",
-        nullable: true,
-        reference: { entity: "spendingCategory" },
-        control: entitySelect(),
-        display: { list: false },
-        validation: defaultVal(code.nullable(), null),
-      },
-      {
-        key: "itemizationExpectation",
-        column: {
-          specialized: "enum:itemizationExpectation",
-          defaultValue: "unknown",
-        },
-        kind: "enum",
-        control: {
-          kind: "select",
-          suggest: {
-            basis: ["name", "parentId"],
-            apply: "review",
-            rules: [
-              `${ITEMIZATION_SUGGEST_RULE} Return a reviewed proposal only; never overwrite explicit decisions.`,
+          explanation: {
+            ruleId: "spendingCategory.effective-stock-tracking",
+            description:
+              "A spending category's own stock-tracking decision wins; otherwise the nearest live ancestor with a decision supplies it. With neither, the category is undecided.",
+            resolver: "field",
+            projections: {
+              list: "stockTracked",
+              detail: "stockTracked",
+              summary: "stockTracked",
+            },
+            sourceDependencies: [
+              {
+                path: "fields.stockTracked.current.assignment.value",
+                label: "Category decision",
+              },
+              {
+                path: "fields.stockTracked.current.controls.reset.preview.result.decision.outcome.value",
+                label: "Ancestor decision",
+              },
+              {
+                path: "fields.stockTracked.result.decision.provenance.source",
+                label: "Source category",
+              },
             ],
           },
-          options: [...itemizationExpectationOptions],
+          validation: optionalVal(z.boolean().nullable()),
         },
-        display: {
-          listHidden: true,
-          mobile: { slot: "meta", priority: 30 },
-          columnGroup: "Policy",
-          columnLabel: "Evidence",
-          optionRole: "status",
-          optionColor: "neutral-status",
-        },
-        validation: defaultVal(itemizationExpectation, "unknown"),
-      },
-      {
-        key: "productExpectation",
-        column: {
-          specialized: "enum:productExpectation",
-          defaultValue: "unknown",
-        },
-        kind: "enum",
-        control: {
-          kind: "select",
-          suggest: {
-            basis: ["name", "parentId"],
-            apply: "review",
-            rules: [
-              `Suggest Product expectation independently from itemization expectation using the spending category and parent context. Durable goods such as tools, furniture, clothing and tracked software require Product records (required). Groceries, services and friend reimbursements do not require one but may link one (not_expected). Restaurant meals, event tickets, rides and donations can never be a Product (not_allowed); choose not_allowed only when every Expense in the category is such spending. A mixed or unclear category must remain unknown. Do not infer that every itemized purchase requires Products. Return a reviewed proposal only; never overwrite explicit decisions.`,
-            ],
-          },
-          options: [
-            {
-              value: "unknown",
-              label: "Unclassified",
-              description:
-                "Insufficient or mixed evidence; leave Product expectation unclassified",
-              color: "neutral-status",
-              glyph: "unknown",
-            },
-            {
-              value: "required",
-              label: "Expected",
-              description:
-                "Durable goods such as tools, furniture, clothing, and tracked software need a Product record",
-              color: "info",
-            },
-            {
-              value: "not_expected",
-              label: "Not expected",
-              description:
-                "Groceries, services, and friend reimbursements do not need a Product record, but may link one",
-              color: "neutral-status",
-            },
-            {
-              value: "not_allowed",
-              label: "Not allowed",
-              description:
-                "Restaurant meals, event tickets, rides and donations never link a Product",
-              color: "neutral-status",
-              glyph: "blocked",
-            },
-          ],
-        },
-        display: {
-          listHidden: true,
-          columnGroup: "Policy",
-          columnLabel: "Products",
-          optionRole: "status",
-          optionColor: "neutral-status",
-        },
-        validation: defaultVal(productExpectation, "unknown"),
-      },
-      {
-        // Gates only the import arrival prompt for Products whose own stock
-        // tracking is undecided (ADR 0013).
-        key: "stockTracked",
-        column: true,
-        kind: "boolean",
-        nullable: true,
-        label: "Stock tracking",
-        control: { kind: "checkbox" },
-        display: { list: false },
-        resolution: {
-          inherit: { from: ["hierarchy"] },
-          reset: { stockTracked: null },
-          redundancy: "eligible",
-        },
-        explanation: {
-          ruleId: "spendingCategory.effective-stock-tracking",
+        {
+          key: "groupOnly",
+          column: { defaultValue: false },
           description:
-            "A spending category's own stock-tracking decision wins; otherwise the nearest live ancestor with a decision supplies it. With neither, the category is undecided.",
-          resolver: "field",
-          projections: {
-            list: "stockTracked",
-            detail: "stockTracked",
-            summary: "stockTracked",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.stockTracked.current.assignment.value",
-              label: "Category decision",
-            },
-            {
-              path: "fields.stockTracked.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Ancestor decision",
-            },
-            {
-              path: "fields.stockTracked.result.decision.provenance.source",
-              label: "Source category",
-            },
+            "Organizes child categories without accepting direct assignments from expenses, purchases, vendors, or item categories.",
+          control: true,
+          display: { list: false },
+          validation: defaultVal(z.boolean(), false),
+        },
+        ...recordBaseFields(code, { detail: false, list: false }),
+      ],
+
+      sort: { fields: ["name", "updatedAt"] },
+      intents: {
+        fields: {
+          capture: [
+            "emoji",
+            "name",
+            "itemizationExpectation",
+            "productExpectation",
           ],
+          full: "all-updates",
         },
-        validation: optionalVal(z.boolean().nullable()),
+        create: ["capture", "full"],
+        update: ["full"],
       },
-      {
-        key: "groupOnly",
-        column: { defaultValue: false },
-        kind: "boolean",
-        description:
-          "Organizes child categories without accepting direct assignments from expenses, purchases, vendors, or item categories.",
-        control: { kind: "checkbox" },
-        display: { list: false },
-        validation: defaultVal(z.boolean(), false),
-      },
-      ...recordBaseFields(code, { detail: false, list: false }),
-    ],
-
-    sort: { fields: ["name", "updatedAt"] },
-    intents: {
-      fields: {
-        capture: [
-          "emoji",
-          "name",
-          "itemizationExpectation",
-          "productExpectation",
-        ],
-        full: "all-updates",
-      },
-      create: ["capture", "full"],
-      update: ["full"],
     },
-  },
 
-  storage: {
-    checks: [
-      { column: "itemizationExpectation" },
-      { column: "productExpectation" },
-    ],
-  },
-  filters: {
-    audit: true,
-    descriptors: [
-      {
-        columnId: "itemizationExpectation",
-        kind: "multiselect",
-        deriveSchema: true,
-        placeholder: "Filter by itemization expectation...",
-      },
-      {
-        columnId: "productExpectation",
-        kind: "multiselect",
-        deriveSchema: true,
-        placeholder: "Filter by product expectation...",
-      },
-      {
-        columnId: "stockTracked",
-        kind: "boolean",
-        deriveSchema: true,
-        placeholder: "Filter by stock tracking...",
-        options: booleanOptions("Tracked", "Not tracked"),
-      },
-      {
-        columnId: "groupOnly",
-        kind: "boolean",
-        deriveSchema: true,
-        placeholder: "Filter by group-only...",
-        options: booleanOptions("Group only", "Assignable"),
-      },
-      {
-        columnId: "name",
-        field: "search",
-        urlKey: "q",
-        kind: "text",
-        placeholder: "Search spending categories...",
-        deriveSchema: true,
-        anyOf: ["name"],
-      },
-      {
-        columnId: "parentId",
-        placeholder: "Filter by parent...",
-        kind: "idMulti",
-        brandRef: { entity: "spendingCategory" },
-        deriveSchema: true,
-      },
-    ],
-  },
-
-  search: false,
-  capabilities: {
-    suggestions: [],
-    images: { storage: false },
-    countable: false,
-    delete: { mode: "soft", bulk: true },
-    merge: true,
-    // A category merge reclassifies past spending; web reviews that preview first.
-    mergeFlow: "specialized",
-    dataQuality: {
-      // A spending category is a taxonomy label, not a thing to picture.
-      displayImage: false,
+    storage: {
       checks: [
+        { column: "itemizationExpectation" },
+        { column: "productExpectation" },
+      ],
+    },
+    filters: {
+      descriptors: [
         {
-          id: "spending_category_itemization_expectation",
-          satisfiedLabel: "Itemization expectation classified",
-          placement: { field: "itemizationExpectation" },
-          facet: "paperwork",
-          kind: "defect",
-          exceptions: "forbidden",
-          label: "Itemization expectation",
-          message:
-            "Whether spending in this category should be itemized is unclassified.",
+          columnId: "itemizationExpectation",
         },
         {
-          id: "spending_category_product_expectation",
-          satisfiedLabel: "Product expectation classified",
-          placement: { field: "productExpectation" },
-          facet: "identity",
-          kind: "defect",
-          exceptions: "forbidden",
-          label: "Product expectation",
-          message:
-            "Whether lines in this category need a Product identity is unclassified.",
+          columnId: "productExpectation",
+        },
+        {
+          columnId: "stockTracked",
+          options: booleanOptions("Tracked", "Not tracked"),
+        },
+        {
+          columnId: "groupOnly",
+          placeholder: "Filter by group-only...",
+          options: booleanOptions("Group only", "Assignable"),
+        },
+        {
+          columnId: "name",
+          field: "search",
+          urlKey: "q",
+          kind: "text",
+          placeholder: "Search spending categories...",
+          anyOf: ["name"],
+        },
+        {
+          columnId: "parentId",
         },
       ],
     },
-  },
-  extensions: {
-    ports: {
-      repository: "~/domains/spending-category/server/repo/spending-category",
+    capabilities: {
+      suggestions: [],
+      countable: false,
+      merge: true,
+      // A category merge reclassifies past spending; web reviews that preview first.
+      mergeFlow: "specialized",
+      dataQuality: {
+        // A spending category is a taxonomy label, not a thing to picture.
+        checks: [
+          {
+            id: "spending_category_itemization_expectation",
+            satisfiedLabel: "Itemization expectation classified",
+            placement: { field: "itemizationExpectation" },
+            facet: "paperwork",
+            kind: "defect",
+            exceptions: "forbidden",
+            label: "Itemization expectation",
+            message:
+              "Whether spending in this category should be itemized is unclassified.",
+          },
+          {
+            id: "spending_category_product_expectation",
+            satisfiedLabel: "Product expectation classified",
+            placement: { field: "productExpectation" },
+            facet: "identity",
+            kind: "defect",
+            exceptions: "forbidden",
+            label: "Product expectation",
+            message:
+              "Whether lines in this category need a Product identity is unclassified.",
+          },
+        ],
+      },
+    },
+    extensions: {
+      ports: {
+        repository: "~/domains/spending-category/server/repo/spending-category",
+      },
     },
   },
-});
-
-export default defineEntity(
-  definition,
   (r) => [
     r.field("parentId").named("parent", "Parent category"),
     r
@@ -686,5 +637,4 @@ export default defineEntity(
         view: { order: "newest", defaultVisible: true },
       }),
   ],
-  readSchemas,
 );

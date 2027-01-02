@@ -3,11 +3,9 @@ import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import {
   defaultVal,
-  entitySelect,
   hiddenField,
   readField,
   optionalVal,
-  readOnly,
   recordBaseFields,
   requiredVal,
 } from "./field-policy";
@@ -18,7 +16,7 @@ import {
   devicePushRegistration,
 } from "../device-fields.js";
 import { deviceShortcode, shortcodeSchema } from "../identifier-fields.js";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 
 const bundleOptions = [
   {
@@ -48,13 +46,12 @@ const bundleOptions = [
   },
 ] as const;
 
-const { definition, readSchemas } = defineEntityModel({
+export default defineEntity({
   key: "deviceInstall",
   edges: [
     fkEdge({
       column: "HealthConnection.installId",
       from: "row:HealthConnection",
-      to: "deviceInstall",
       ownership: {
         kind: "excluded",
         reason:
@@ -85,7 +82,6 @@ const { definition, readSchemas } = defineEntityModel({
     fkEdge({
       column: "DeviceAlertDelivery.deviceId",
       from: "row:DeviceAlertDelivery",
-      to: "deviceInstall",
       inverse: "deviceInstall.DeviceAlertDelivery",
       ownership: {
         kind: "excluded",
@@ -121,7 +117,6 @@ const { definition, readSchemas } = defineEntityModel({
     fkEdge({
       column: "RunPushRegistration.deviceId",
       from: "row:RunPushRegistration",
-      to: "deviceInstall",
       inverse: "deviceInstall.RunPushRegistration",
       ownership: {
         kind: "excluded",
@@ -159,7 +154,6 @@ const { definition, readSchemas } = defineEntityModel({
     fkEdge({
       column: "DeliveryLiveActivityRegistration.deviceId",
       from: "row:DeliveryLiveActivityRegistration",
-      to: "deviceInstall",
       inverse: "deviceInstall.DeliveryLiveActivityRegistration",
       ownership: {
         kind: "excluded",
@@ -195,13 +189,10 @@ const { definition, readSchemas } = defineEntityModel({
       ),
     }),
   ],
-  names: { singular: "Device install", plural: "Device installs" },
+  names: "Device install",
   route: {
-    basePath: "device-installs",
     createOverride: null,
   },
-  table: "DeviceInstall",
-  identifiers: { brand: "DeviceInstallId", shortcode: "DVI-" },
   presentation: {
     edit: {
       sections: [
@@ -283,15 +274,11 @@ const { definition, readSchemas } = defineEntityModel({
         fields: ["installationId"],
       },
     ],
-    detail: {},
   },
   model: {
     fields: [
-      hiddenField("displayName", "text", z.string().min(1), {
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Bundle" }, { label: "App version" }],
-        },
+      hiddenField("displayName", z.string().min(1), {
+        provenance: ["Bundle", "App version"],
         explanation: {
           ruleId: "deviceInstall.displayName",
           description: "The install's bundle kind and reported app version.",
@@ -300,37 +287,28 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "deviceId",
         column: true,
-        kind: "identifier",
         reference: { entity: "device" },
-        control: entitySelect(),
+        control: true,
         display: {
           columnGroup: "Device",
           labelPath: "deviceName",
         },
         validation: requiredVal(deviceShortcode),
       },
-      {
-        key: "deviceName",
-        kind: "text",
-        nullable: true,
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Device" }],
-        },
+      readField("deviceName", z.string().nullable(), {
+        provenance: "Device",
         explanation: {
           ruleId: "deviceInstall.deviceName",
           description:
             "The current name of the physical device this install belongs to.",
         },
-        validation: readOnly(z.string().nullable()),
-      },
+      }),
       {
         audit: false,
         key: "installationId",
         column: true,
         semanticRole: "externalIdentifier",
-        kind: "text",
-        control: { kind: "text", placeholder: "Installation identifier" },
+        control: { placeholder: "Installation identifier" },
         display: { list: false },
         validation: {
           read: z.string().min(1),
@@ -341,10 +319,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "bundle",
         column: { specialized: "enum:bundle" },
-        kind: "enum",
-        nullable: true,
         control: {
-          kind: "select",
           options: [...bundleOptions],
         },
         display: {
@@ -358,9 +333,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "appVersion",
         column: true,
-        control: { kind: "text" },
-        kind: "text",
-        nullable: true,
+        control: true,
         display: {
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Install",
@@ -374,9 +347,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "osVersion",
         column: true,
-        control: { kind: "text" },
-        kind: "text",
-        nullable: true,
+        control: true,
         display: { list: false },
         validation: {
           read: z.string().nullable(),
@@ -387,9 +358,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "lastSeenAt",
         column: true,
-        control: { kind: "text", placeholder: "ISO date and time" },
-        kind: "timestamp",
-        nullable: true,
+        control: { placeholder: "ISO date and time" },
         display: { columnGroup: "Background work", format: "timestamp" },
         validation: {
           read: dateTime.nullable(),
@@ -400,75 +369,53 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "automaticWork",
         column: { defaultValue: true },
-        kind: "boolean",
-        control: { kind: "checkbox" },
+        control: true,
         display: { columnGroup: "Background work", columnLabel: "Automatic" },
         validation: defaultVal(z.boolean(), true),
       },
       {
         key: "remotePaused",
         column: { defaultValue: false },
-        kind: "boolean",
-        control: { kind: "checkbox" },
+        control: true,
         display: { columnGroup: "Background work", columnLabel: "Paused" },
         validation: defaultVal(z.boolean(), false),
       },
-      {
-        // Written by the companion hello; null until a hello reports it.
-        key: "appleIntelligenceAvailable",
+      readField("appleIntelligenceAvailable", z.boolean().nullable(), {
         column: true,
-        kind: "boolean",
-        nullable: true,
         label: "Apple Intelligence",
         display: { columnGroup: "Background work" },
-        validation: readOnly(z.boolean().nullable()),
-      },
-      {
-        key: "updateRequired",
-        kind: "boolean",
+      }),
+      readField("updateRequired", z.boolean().default(false), {
         display: { columnGroup: "Background work", columnLabel: "Update" },
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "App version" }],
-        },
+        provenance: "App version",
         explanation: {
           ruleId: "deviceInstall.update-required",
           description:
             "The install's app version is older than the oldest app build Cubby accepts writes from. An app install cannot process images until it updates; a CLI companion keeps working but should be rebuilt from a current checkout.",
         },
-        validation: readOnly(z.boolean().default(false)),
-      },
-      {
-        key: "inactive",
-        kind: "boolean",
+      }),
+      readField("inactive", z.boolean().default(false), {
         display: { columnGroup: "Background work" },
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Last seen" }],
-        },
+        provenance: "Last seen",
         explanation: {
           ruleId: "deviceInstall.inactive",
           description:
             "Not seen for 7 days, or never. Inactive installs are left out of active device counts.",
         },
-        validation: readOnly(z.boolean().default(false)),
-      },
-      hiddenField("pushRegistered", "boolean", z.boolean().default(false)),
-      readField("backgroundAlerts", "boolean", z.boolean().default(false), {
+      }),
+      hiddenField("pushRegistered", z.boolean().default(false)),
+      readField("backgroundAlerts", z.boolean().default(false), {
         column: { defaultValue: false },
         display: { list: false },
       }),
-      hiddenField("pushLastError", "text", z.string().nullable(), {
+      hiddenField("pushLastError", z.string().nullable(), {
         column: true,
         audit: false,
-        nullable: true,
       }),
       {
         key: "pushRegistration",
         column: true,
         audit: false,
-        kind: "json",
-        nullable: true,
         output: false,
         validation: {
           read: devicePushRegistration.nullable(),
@@ -507,20 +454,15 @@ const { definition, readSchemas } = defineEntityModel({
     checks: [{ column: "bundle", nullClause: true }],
   },
   filters: {
-    audit: true,
     descriptors: [
       {
         columnId: "installationId",
         kind: "text",
         placeholder: "Filter by installation ID...",
-        deriveSchema: true,
         anyOf: ["installationId"],
       },
       {
         columnId: "bundle",
-        kind: "multiselect",
-        placeholder: "Filter by bundle...",
-        deriveSchema: true,
         schemaRef: {
           module: "@cubby/schemas/device-fields",
           export: "deviceInstallBundle",
@@ -529,30 +471,21 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         columnId: "automaticWork",
-        kind: "boolean",
-        placeholder: "Filter by automatic work...",
-        deriveSchema: true,
         options: booleanOptions("Automatic work on", "Automatic work off"),
       },
       {
         columnId: "remotePaused",
-        kind: "boolean",
         placeholder: "Filter by paused state...",
-        deriveSchema: true,
         options: booleanOptions("Paused", "Not paused"),
       },
       {
         columnId: "appleIntelligenceAvailable",
-        kind: "boolean",
-        deriveSchema: true,
         placeholder: "Filter by Apple Intelligence...",
         options: booleanOptions("Available", "Unavailable"),
       },
       {
         columnId: "lastSeenAt",
         label: "Last seen",
-        kind: "range",
-        deriveSchema: true,
         stored: true,
         wire: {
           kind: "range",
@@ -560,15 +493,12 @@ const { definition, readSchemas } = defineEntityModel({
           to: "lastSeenAtTo",
           presence: "lastSeenAtPresenceFilter",
         },
-        placeholder: "Filter by last seen...",
         options: presenceOptions("Seen"),
       },
     ],
   },
-  search: false,
   capabilities: {
     images: {
-      storage: false,
       displaySources: [
         {
           relationPath: ["device", "hardware"],
@@ -577,7 +507,6 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     dataQuality: {
-      displayImage: false,
       inputs: [
         {
           table: "Device",
@@ -610,8 +539,6 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     countable: false,
-    delete: { mode: "soft", bulk: true },
-    merge: false,
   },
   extensions: {
     ports: {
@@ -620,5 +547,3 @@ const { definition, readSchemas } = defineEntityModel({
     },
   },
 });
-
-export default defineEntity(definition, () => [], readSchemas);

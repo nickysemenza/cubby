@@ -4,13 +4,12 @@ import { borrowedImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
 import {
   defaultVal,
-  entitySelect,
   idField,
   optionalVal,
   readField,
-  readOnly,
   requiredVal,
   timestampField,
+  hiddenField,
 } from "./field-policy";
 import { INVENTORY_OWNERSHIP_INPUTS } from "./ownership-inputs";
 import { storedInventoryOwnership } from "@cubby/schemas/inventory-ownership";
@@ -22,7 +21,7 @@ import {
 } from "./image-description-inputs";
 import { garmentType } from "@cubby/schemas/garment";
 import { inventoryReadSchemas } from "../inventory-fields";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { amount, positivePointAmount } from "@cubby/schemas/codec";
 import {
   expenseShortcode,
@@ -48,14 +47,13 @@ import {
   OWNER_FILTER_UNKNOWN,
 } from "@cubby/schemas/values/filter";
 import { z } from "zod";
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "inventory",
     edges: [
       fkEdge({
         column: "InventoryStockCare.inventoryEntryId",
         from: "row:InventoryStockCare",
-        to: "inventory",
         ownership: {
           kind: "excluded",
           reason: "Inventory transactions own stock care transfers and undo.",
@@ -74,7 +72,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "InventoryTagTask.inventoryEntryId",
         from: "row:InventoryTagTask",
-        to: "inventory",
         ownership: {
           kind: "excluded",
           reason: "Inventory transactions own tag task transfers and undo.",
@@ -101,13 +98,10 @@ const { definition, readSchemas } = defineEntityModel(
         module: "~/domains/inventory/ui/list-read",
         export: "inventoryListReadProjection",
       },
-      basePath: "inventory",
     },
     table: "InventoryEntry",
     identifiers: {
       storageBrandOverride: "InventoryItemId",
-      brand: "InventoryId",
-      shortcode: "INV-",
     },
     presentation: {
       edit: {
@@ -456,9 +450,8 @@ const { definition, readSchemas } = defineEntityModel(
           output: false,
           key: "productId",
           column: true,
-          kind: "identifier",
           reference: { entity: "product" },
-          control: entitySelect(),
+          control: true,
           display: { list: false },
           validation: {
             read: null,
@@ -469,11 +462,8 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "locationId",
           column: true,
-          kind: "identifier",
           reference: { entity: "location" },
           control: {
-            kind: "specialized",
-            renderer: "entity-select",
             // A placement move: never automatic (README tenet 1).
             suggest: { basis: ["productId"], apply: "review" },
           },
@@ -485,7 +475,6 @@ const { definition, readSchemas } = defineEntityModel(
 
           // Stored as amountValue + amountUnit. The wire shape stays { value, unit }.
           column: { specialized: "amount-columns" },
-          kind: "json",
           control: { kind: "specialized", renderer: "amount" },
           display: {
             columnGroup: "Stock",
@@ -505,9 +494,7 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'stock'",
             specialized: "enum:InventoryPlacement",
           },
-          kind: "enum",
           control: {
-            kind: "select",
             options: [
               {
                 value: "stock",
@@ -572,8 +559,6 @@ const { definition, readSchemas } = defineEntityModel(
           storedKey: "ownership",
           storedPath: ["effectiveOwnerId"],
           storedProjection: true,
-          kind: "identifier",
-          nullable: true,
           label: "Owner",
           description:
             "Current explicit owner, otherwise the owner resolved from acquisition evidence. No resolved individual owner combines Household, Unknown and pending resolution; its presence filter's none selects and excludes exactly that section.",
@@ -581,7 +566,7 @@ const { definition, readSchemas } = defineEntityModel(
             entity: "ledgerParty",
             filters: [{ field: "kind", values: ["member", "guest"] }],
           },
-          control: entitySelect(),
+          control: true,
           display: {
             columnGroup: "Ownership",
             // Owner leads; the Stock band (valuation, verified) follows it.
@@ -632,8 +617,6 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "sourceExpenseId",
           column: true,
-          kind: "identifier",
-          nullable: true,
           label: "Acquisition expense",
           description:
             "Durable link to the acquisition Expense line that accounts for this physical copy without double-counting stock.",
@@ -651,13 +634,11 @@ const { definition, readSchemas } = defineEntityModel(
           storedKey: "ownership",
           storedPath: ["ownership", "evidence", "purchaseId"],
           storedProjection: true,
-          kind: "identifier",
-          nullable: true,
           label: "Acquisition purchase",
           description:
             "Linked acquisition Purchase, otherwise inferred from the product's single recorded acquisition.",
           reference: { entity: "purchase" },
-          control: entitySelect(),
+          control: true,
           display: {
             columnGroup: "Acquisition",
             listHidden: true,
@@ -694,77 +675,66 @@ const { definition, readSchemas } = defineEntityModel(
           },
           validation: optionalVal(purchaseShortcode.nullable()),
         },
-        {
-          display: { detail: false, list: false },
-          // Full ownership trace for the expense-beneficiary confirmation flow;
-          // the Owner field above is what every client displays.
-          key: "effectiveOwnership",
-          storedKey: "ownership",
-          storedPath: ["ownership"],
-          kind: "json",
-          validation: readOnly(effectiveInventoryOwnership.nullable()),
-        },
+        hiddenField(
+          "effectiveOwnership",
+          effectiveInventoryOwnership.nullable(),
+          {
+            storedKey: "ownership",
+            storedPath: ["ownership"],
+            nullable: false,
+          },
+        ),
         idField(inventoryShortcode),
-        {
-          key: "valuation",
-          kind: "json",
-          nullable: true,
-          // The list row carries the valuation as a plain amount of money.
-          display: {
-            columnGroup: "Stock",
-            detail: false,
-            width: "md",
-            readPath: "valuation",
-            format: "currency",
-            mobile: { slot: "trailing", priority: 30 },
-          },
-          provenance: {
-            kind: "derived",
-            sources: [
-              { label: "Inventory amount" },
-              { entity: "expense", relation: null },
-              { label: "Unit mappings" },
-            ],
-          },
-          explanation: {
-            ruleId: "inventory.valuation",
-            description:
-              "Cubby values the remaining quantity using its receipt, then the average paid for this product, then its share of a purchased kit. Replacement cost is estimated separately, from the latest price seen or paid.",
-            resolver: "productValuation",
-            readPath: "valuation",
-            sourceDependencies: [
-              { path: "storedEvidence.amount", label: "Inventory amount" },
-              {
-                path: "storedEvidence.unitMappings",
-                label: "Published conversion and price mappings",
-              },
-            ],
-          },
-          validation: readOnly(
-            inventoryValuation.describe(
-              "Published acquisition value from the linked receipt, average paid for this product or allocated kit cost. May be awaiting background recomputation",
-            ),
+        readField(
+          "valuation",
+          inventoryValuation.describe(
+            "Published acquisition value from the linked receipt, average paid for this product or allocated kit cost. May be awaiting background recomputation",
           ),
-        },
-        {
+          {
+            kind: "json",
+            display: {
+              columnGroup: "Stock",
+              detail: false,
+              width: "md",
+              readPath: "valuation",
+              format: "currency",
+              mobile: { slot: "trailing", priority: 30 },
+            },
+            provenance: {
+              kind: "derived",
+              sources: [
+                { label: "Inventory amount" },
+                { entity: "expense", relation: null },
+                { label: "Unit mappings" },
+              ],
+            },
+            explanation: {
+              ruleId: "inventory.valuation",
+              description:
+                "Cubby values the remaining quantity using its receipt, then the average paid for this product, then its share of a purchased kit. Replacement cost is estimated separately, from the latest price seen or paid.",
+              resolver: "productValuation",
+              readPath: "valuation",
+              sourceDependencies: [
+                { path: "storedEvidence.amount", label: "Inventory amount" },
+                {
+                  path: "storedEvidence.unitMappings",
+                  label: "Published conversion and price mappings",
+                },
+              ],
+            },
+          },
+        ),
+        hiddenField("displayName", z.string(), {
           output: false,
-          display: { detail: false, list: false },
-          // List and detail reads derive the name from product and location
-          // via `inventoryDisplayNameSql`. The bare read omits those joins.
-          key: "displayName",
-          kind: "text",
-          validation: readOnly(z.string()),
-        },
+        }),
         readField(
           "verifiedAt",
-          "timestamp",
           z
             .date()
             .nullable()
             .describe("When last verified in an audit session (null = never)"),
           {
             column: true,
-            nullable: true,
             display: {
               columnGroup: "Stock",
               format: "timestamp",
@@ -999,15 +969,11 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
     filters: {
-      audit: true,
       descriptors: [
         {
           columnId: "productId",
           field: "productIdFilter",
-          kind: "idMulti",
           placeholder: "Filter by product id...",
-          brandRef: { entity: "product" },
-          deriveSchema: true,
           schemaDescription: "Filter by exact product IDs",
         },
         // Includes stock in sub-locations unless `includeSubLocations` is false
@@ -1015,11 +981,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "locationId",
           field: "locationIdFilter",
-          kind: "idMulti",
-          placeholder: "Filter by location...",
-          brandRef: { entity: "location" },
           label: "Location",
-          deriveSchema: true,
           schemaDescription:
             "Filter to stock in the selected Locations and, unless includeSubLocations is false, their descendants",
         },
@@ -1027,18 +989,14 @@ const { definition, readSchemas } = defineEntityModel(
           columnId: "product",
           field: "productNameFilter",
           kind: "text",
-          placeholder: "Filter by product...",
           derived: true,
-          deriveSchema: true,
           schemaDescription: "Filter by product name (substring)",
         },
         {
           columnId: "location",
           field: "locationNameFilter",
           kind: "text",
-          placeholder: "Filter by location...",
           derived: true,
-          deriveSchema: true,
           schemaDescription: "Filter by location name (substring)",
         },
         {
@@ -1047,7 +1005,6 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "text",
           placeholder: "Filter by brand...",
           derived: true,
-          deriveSchema: true,
           schemaDescription: "Filter by product brand name (substring)",
         },
         {
@@ -1055,9 +1012,7 @@ const { definition, readSchemas } = defineEntityModel(
           field: "sizeFilter",
           kind: "text",
           label: "Size",
-          placeholder: "Filter by size...",
           derived: true,
-          deriveSchema: true,
           schemaDescription: "Filter by product size label (substring)",
         },
         {
@@ -1065,9 +1020,7 @@ const { definition, readSchemas } = defineEntityModel(
           field: "colorFilter",
           kind: "text",
           label: "Color",
-          placeholder: "Filter by color...",
           derived: true,
-          deriveSchema: true,
           schemaDescription: "Filter by product color label (substring)",
         },
         {
@@ -1077,7 +1030,6 @@ const { definition, readSchemas } = defineEntityModel(
           label: "Type",
           placeholder: "Filter by garment type...",
           derived: true,
-          deriveSchema: true,
           options: garmentType.options.map((value) => ({
             value,
             label: value,
@@ -1088,7 +1040,6 @@ const { definition, readSchemas } = defineEntityModel(
           columnId: "category",
           field: "categoryFilter",
           kind: "idMulti",
-          deriveSchema: true,
           schemaDescription: "Filter by product category",
           label: "Category",
           placeholder: "Filter classification...",
@@ -1102,7 +1053,6 @@ const { definition, readSchemas } = defineEntityModel(
           label: "Category family",
           placeholder: "Filter category family...",
           optionsKey: "productCategoryFamilies",
-          deriveSchema: true,
           schemaRef: {
             module: "@cubby/schemas/product-category-fields",
             export: "productCategoryFeature",
@@ -1115,12 +1065,8 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "ownerLedgerPartyId",
           urlKey: "owner",
-          kind: "idMulti",
           label: "Owner",
-          placeholder: "Filter by owner...",
-          brandRef: { entity: "ledgerParty" },
           currentMember: true,
-          deriveSchema: true,
           derived: "effectiveOwner",
           // No owner is the grouping's no-value section: Household, Unknown
           // and an unpublished inherited owner.
@@ -1137,10 +1083,8 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "ownershipMode",
-          kind: "multiselect",
           label: "Ownership",
           placeholder: "Filter ownership...",
-          deriveSchema: true,
           options: [
             { value: "inherit", label: "Inherited" },
             { value: "explicit", label: "Direct" },
@@ -1151,11 +1095,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "sourcePurchaseId",
           urlKey: "sourcePurchase",
-          kind: "idMulti",
           label: "Acquisition purchase",
-          placeholder: "Filter by acquisition purchase...",
-          brandRef: { entity: "purchase" },
-          deriveSchema: true,
           derived: "sourcePurchaseId",
           nullable: {
             field: "sourcePurchaseIdPresenceFilter",
@@ -1167,8 +1107,6 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "verifiedAt",
           field: "verified",
-          kind: "range",
-          deriveSchema: true,
           stored: true,
           wire: {
             kind: "range",
@@ -1189,9 +1127,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "placement",
           field: "placementFilter",
-          kind: "multiselect",
           placeholder: "Filter placement...",
-          deriveSchema: true,
           schemaDescription:
             "Filter by placement: 'stock' (movable stock) and/or 'installed' (fixtures). Omitted returns both.",
           options: [
@@ -1204,7 +1140,6 @@ const { definition, readSchemas } = defineEntityModel(
           field: "locationRole",
           kind: "boolean",
           placeholder: "Filter location role...",
-          deriveSchema: true,
           schemaDescription:
             "true: stock parked in the household-wide Unknown location; false: stock with a real location.",
           options: [{ value: "true", label: "Global Unknown" }],
@@ -1220,7 +1155,6 @@ const { definition, readSchemas } = defineEntityModel(
             { value: "priceable", label: "Missing despite product price" },
             { value: "unpriceable", label: "Missing, product unpriced" },
           ],
-          deriveSchema: true,
         },
         ...relatedFilterTriplet({
           columnId: "related:inventory.ingredient",
@@ -1274,7 +1208,6 @@ const { definition, readSchemas } = defineEntityModel(
     },
     capabilities: {
       images: {
-        storage: false,
         displaySources: [
           {
             relationPath: ["product"],
@@ -1316,8 +1249,6 @@ const { definition, readSchemas } = defineEntityModel(
           abstention: { minimumScore: 0.8, minimumMargin: 0.16 },
         },
       },
-      delete: { mode: "soft", bulk: true },
-      merge: false,
       dataQuality: {
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
@@ -1434,6 +1365,7 @@ const { definition, readSchemas } = defineEntityModel(
               "No acquisition purchase or expense is recorded for this inventory entry.",
           },
         ],
+        displayImage: true,
       },
     },
     extensions: {
@@ -1463,11 +1395,6 @@ const { definition, readSchemas } = defineEntityModel(
       ],
     },
   },
-  inventoryReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r.field("ownerLedgerPartyId").named("owner", "Owner"),
     r.field("sourceExpenseId").named("sourceExpense", "Source expense"),
@@ -1484,7 +1411,8 @@ export default defineEntity(
         view: { columnGroup: "Catalog" },
       }),
   ],
-  readSchemas,
+  inventoryReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

@@ -1,10 +1,10 @@
 import { fkEdge, unsupported } from "./edges";
 import {
   defaultVal,
-  entitySelect,
   readField,
   readOnly,
   recordBaseFields,
+  hiddenField,
 } from "./field-policy";
 import {
   attachedImageInputs,
@@ -13,7 +13,7 @@ import {
 } from "./image-description-inputs";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import { imageOut } from "./field-primitives.js";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { ingredientShortcode, plantShortcode } from "../identifier-fields.js";
 import { plantBreeding, plantVerdict } from "@cubby/schemas/garden-fields";
 import {
@@ -136,436 +136,419 @@ const searchFields = [
   breeding,
 ] as const;
 
-const { definition, readSchemas } = defineEntityModel({
-  key: "plant",
-  edges: [
-    fkEdge({
-      column: "Planting.plantId",
-      from: "planting",
-      to: "plant",
-      inverse: "plant.plantings",
-      fromEnd: {
-        role: "reference",
-        label: "plants",
-        description: "The plant named by this record.",
+export default defineEntity(
+  {
+    key: "plant",
+    edges: [
+      fkEdge({
+        column: "Planting.plantId",
+        from: "planting",
+        inverse: "plant.plantings",
+        fromEnd: {
+          role: "reference",
+          label: "plants",
+          description: "The plant named by this record.",
+        },
+        toEnd: {
+          role: "history",
+          label: "plantings",
+          description: "A garden planting retains the plant it grew.",
+        },
+        order: 0,
+        onDelete: {
+          code: "block-live-planting",
+          effect: "block",
+          description: "A plant grown by a live planting cannot be deleted.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Plantings of a merged plant move to the surviving plant.",
+        },
+        fromPolicies: unsupported(
+          "This is an outgoing column; the source operation owns its row.",
+        ),
+      }),
+      fkEdge({
+        column: "Product.growsPlantId",
+        from: "product",
+        inverse: "plant.products",
+        fromEnd: {
+          role: "reference",
+          label: "plants",
+          description: "The plant named by this record.",
+        },
+        toEnd: {
+          role: "reference",
+          label: "seeds and plants",
+          description:
+            "A seed packet, seedling, or plant product names the plant it grows without becoming edible inventory.",
+        },
+        order: 1,
+        onDelete: {
+          code: "block-live-garden-source-product",
+          effect: "block",
+          description:
+            "A plant named by a live seed or plant product cannot be deleted.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description: "Seed and plant products move to the surviving plant.",
+        },
+        fromPolicies: unsupported(
+          "This is an outgoing column; the source operation owns its row.",
+        ),
+      }),
+    ],
+    presentation: {
+      edit: {
+        sections: [
+          {
+            id: "variety",
+            title: "Variety",
+            fields: searchFields.map(({ key }) => key),
+          },
+          {
+            id: "harvest",
+            title: "Days to harvest",
+            fields: harvestFields.map(({ key }) => key),
+          },
+          { id: "notes", title: "Notes", fields: ["notes"] },
+        ],
       },
-      toEnd: {
-        role: "history",
-        label: "plantings",
-        description: "A garden planting retains the plant it grew.",
-      },
-      order: 0,
-      onDelete: {
-        code: "block-live-planting",
-        effect: "block",
-        description: "A plant grown by a live planting cannot be deleted.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description: "Plantings of a merged plant move to the surviving plant.",
-      },
-      fromPolicies: unsupported(
-        "This is an outgoing column; the source operation owns its row.",
-      ),
-    }),
-    fkEdge({
-      column: "Product.growsPlantId",
-      from: "product",
-      to: "plant",
-      inverse: "plant.products",
-      fromEnd: {
-        role: "reference",
-        label: "plants",
-        description: "The plant named by this record.",
-      },
-      toEnd: {
-        role: "reference",
-        label: "seeds and plants",
+      searchFacts: searchFields.map(({ key }) => key),
+      titleField: "displayName",
+      domain: "garden",
+      description:
+        "Cultivars and species the household sows or buys as transplants, with verdicts.",
+      emptyState: {
+        title: "No plants yet",
         description:
-          "A seed packet, seedling, or plant product names the plant it grows without becoming edible inventory.",
+          "Plants appear here as cultivars are planted, bought, or judged worth growing.",
+        actionLabel: "New Plant",
       },
-      order: 1,
-      onDelete: {
-        code: "block-live-garden-source-product",
-        effect: "block",
-        description:
-          "A plant named by a live seed or plant product cannot be deleted.",
-      },
-      onMerge: {
-        code: "repoint-to-survivor",
-        effect: "repoint",
-        description: "Seed and plant products move to the surviving plant.",
-      },
-      fromPolicies: unsupported(
-        "This is an outgoing column; the source operation owns its row.",
-      ),
-    }),
-  ],
-  names: { singular: "Plant", plural: "Plants" },
-  route: { basePath: "garden/plants" },
-  table: "Plant",
-  identifiers: { brand: "PlantId", shortcode: "PLANT-" },
-  presentation: {
-    edit: {
       sections: [
         {
-          id: "variety",
-          title: "Variety",
-          fields: searchFields.map(({ key }) => key),
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            {
+              title: "Plantings",
+              show: "relation:plantings",
+              jump: "plantings",
+            },
+            {
+              title: "Seeds & plants",
+              show: "relation:products",
+              jump: "products",
+            },
+          ],
         },
         {
-          id: "harvest",
-          title: "Days to harvest",
-          fields: harvestFields.map(({ key }) => key),
+          kind: "relation",
+          id: "plantings",
+          title: "Plantings",
+          relation: "plantings",
+          weight: "answer",
+          whenEmpty: "create:planting",
+          filter: { descriptor: "plantId" },
         },
-        { id: "notes", title: "Notes", fields: ["notes"] },
+        {
+          kind: "relation",
+          id: "products",
+          title: "Seeds and plants",
+          relation: "products",
+          filter: { descriptor: "growsPlant" },
+        },
+        {
+          kind: "facts",
+          id: "growing",
+          title: "Growing guide",
+          fields: [
+            "gardenGuideKey",
+            "verdict",
+            "guideSowWindow",
+            "guideTransplantWindow",
+            "routes",
+          ],
+        },
+        {
+          kind: "facts",
+          id: "variety",
+          title: "Variety & harvest",
+          fields: [
+            "latinName",
+            "breeding",
+            "daysFromSowMin",
+            "daysFromSowMax",
+            "daysFromTransplantMin",
+            "daysFromTransplantMax",
+          ],
+        },
+        {
+          kind: "facts",
+          id: "notes",
+          title: "Notes",
+          weight: "content",
+          fields: ["notes"],
+        },
+        {
+          kind: "facts",
+          id: "about",
+          title: "About",
+          fields: "stored-updates",
+        },
       ],
+      sameOutput: [["field:displayName", "field:name"]],
+      detail: {
+        activityRelations: [{ relation: "plantings", dateField: "sowedOn" }],
+      },
+      list: {
+        embeddedColumns: ["verdict", "gardenGuideKey"],
+      },
     },
-    searchFacts: searchFields.map(({ key }) => key),
-    titleField: "displayName",
-    domain: "garden",
-    description:
-      "Cultivars and species the household sows or buys as transplants, with verdicts.",
-    emptyState: {
-      title: "No plants yet",
-      description:
-        "Plants appear here as cultivars are planted, bought, or judged worth growing.",
-      actionLabel: "New Plant",
-    },
-    sections: [
-      {
-        kind: "figures",
-        id: "totals",
-        title: "Totals",
-        figures: [
-          {
-            title: "Plantings",
-            show: "relation:plantings",
-            jump: "plantings",
+    model: {
+      fields: [
+        {
+          key: "name",
+          column: true,
+          control: true,
+          display: {},
+          validation: {
+            read: z.string(),
+            create: z.string().trim().min(1, "Plant name is required"),
+            update: z
+              .string()
+              .trim()
+              .min(1, "Plant name is required")
+              .optional(),
           },
-          {
-            title: "Seeds & plants",
-            show: "relation:products",
-            jump: "products",
-          },
-        ],
-      },
-      {
-        kind: "relation",
-        id: "plantings",
-        title: "Plantings",
-        relation: "plantings",
-        weight: "answer",
-        whenEmpty: "create:planting",
-        filter: { descriptor: "plantId" },
-      },
-      {
-        kind: "relation",
-        id: "products",
-        title: "Seeds and plants",
-        relation: "products",
-        filter: { descriptor: "growsPlant" },
-      },
-      {
-        kind: "facts",
-        id: "growing",
-        title: "Growing guide",
-        fields: [
-          "gardenGuideKey",
-          "verdict",
-          "guideSowWindow",
-          "guideTransplantWindow",
-          "routes",
-        ],
-      },
-      {
-        kind: "facts",
-        id: "variety",
-        title: "Variety & harvest",
-        fields: [
-          "latinName",
-          "breeding",
-          "daysFromSowMin",
-          "daysFromSowMax",
-          "daysFromTransplantMin",
-          "daysFromTransplantMax",
-        ],
-      },
-      {
-        kind: "facts",
-        id: "notes",
-        title: "Notes",
-        weight: "content",
-        fields: ["notes"],
-      },
-      {
-        kind: "facts",
-        id: "about",
-        title: "About",
-        fields: "stored-updates",
-      },
-    ],
-    sameOutput: [["field:displayName", "field:name"]],
-    detail: {
-      activityRelations: [{ relation: "plantings", dateField: "sowedOn" }],
-    },
-    list: {
-      embeddedColumns: ["verdict", "gardenGuideKey"],
-    },
-  },
-  model: {
-    fields: [
-      {
-        key: "name",
-        column: true,
-        kind: "text",
-        control: { kind: "text" },
-        display: {},
-        validation: {
-          read: z.string(),
-          create: z.string().trim().min(1, "Plant name is required"),
-          update: z.string().trim().min(1, "Plant name is required").optional(),
         },
+        {
+          key: "gardenGuideKey",
+          label: "Guide",
+          searchKeyword: true,
+          column: true,
+          control: {
+            options: gardenCropOptions,
+          },
+          display: {
+            columnGroup: "Garden plan",
+            columnLabel: "Guide",
+            optionRole: "category",
+            optionColor: "domain-garden",
+            optionGlyph: "planting",
+          },
+          validation: defaultVal(gardenCropKey.nullable(), null),
+        },
+        {
+          key: "verdict",
+          column: true,
+          control: {
+            options: [...verdictOptions],
+          },
+          display: {
+            preview: true,
+            columnGroup: "Garden plan",
+            mobile: { slot: "trailing", priority: 10 },
+            optionRole: "status",
+            optionColor: "neutral-status",
+          },
+          validation: defaultVal(plantVerdict.nullable(), null),
+        },
+        {
+          key: "ingredientId",
+          column: true,
+          reference: { entity: "ingredient" },
+          control: true,
+          display: { list: false, labelPath: "ingredientName" },
+          validation: defaultVal(ingredientShortcode.nullable(), null),
+        },
+        ...searchFields,
+        // Cultivar days to first harvest, from the packet or vendor listing only;
+        // crop-level estimates live in `garden-practice.ts`.
+        ...harvestFields,
+        {
+          key: "notes",
+          column: true,
+          control: { kind: "textarea" },
+          display: { list: false },
+          validation: defaultVal(optionalText, null),
+        },
+
+        readField("ingredientName", z.string().nullable()),
+        derivedText(
+          "guideSowWindow",
+          "The sowing window comes from this plant's crop guide adjusted to the household microclimate.",
+        ),
+        derivedText(
+          "guideTransplantWindow",
+          "The transplanting window comes from this plant's crop guide adjusted to the household microclimate.",
+        ),
+        derivedText(
+          "routes",
+          "Each way the household starts this crop, read against this month's guide windows.",
+        ),
+        hiddenField("displayName", z.string()),
+        ...galleryWriteFields(),
+        galleryImagesField("plant", "Plant", z.array(imageOut)),
+        ...recordBaseFields(plantShortcode, { detail: false, list: false }),
+      ],
+
+      sort: {
+        fields: ["name", "createdAt", "updatedAt"],
       },
-      {
-        key: "gardenGuideKey",
-        label: "Guide",
-        searchKeyword: true,
-        column: true,
-        kind: "enum",
-        nullable: true,
-        control: {
-          kind: "select",
+      intents: {
+        fields: {
+          capture: ["name", "gardenGuideKey", "pendingImageIds"],
+          full: "all-updates",
+        },
+        create: ["full", "capture"],
+        update: ["full"],
+      },
+    },
+
+    storage: {
+      indexes: [{ on: ["gardenGuideKey"] }],
+      relations: {
+        plantings: { many: "planting" },
+        products: { many: "product" },
+        images: { many: "entityAttachment" },
+      },
+    },
+    filters: {
+      descriptors: [
+        {
+          columnId: breeding.key,
+          kind: "multiselect",
+          deriveSchema: true,
+          placeholder: "Filter by breeding...",
+        },
+        {
+          columnId: "name",
+          field: "search",
+          urlKey: "q",
+          kind: "text",
+          placeholder: "Search plants...",
+          anyOf: ["name"],
+        },
+        {
+          columnId: "gardenGuideKey",
+          placeholder: "Filter by crop...",
+          schemaRef: {
+            module: "@cubby/schemas/garden-guide",
+            export: "gardenCropKey",
+          },
           options: gardenCropOptions,
         },
-        display: {
-          columnGroup: "Garden plan",
-          columnLabel: "Guide",
-          optionRole: "category",
-          optionColor: "domain-garden",
-          optionGlyph: "planting",
-        },
-        validation: defaultVal(gardenCropKey.nullable(), null),
-      },
-      {
-        key: "verdict",
-        column: true,
-        kind: "enum",
-        nullable: true,
-        control: {
-          kind: "select",
-          options: [...verdictOptions],
-        },
-        display: {
-          preview: true,
-          columnGroup: "Garden plan",
-          mobile: { slot: "trailing", priority: 10 },
-          optionRole: "status",
-          optionColor: "neutral-status",
-        },
-        validation: defaultVal(plantVerdict.nullable(), null),
-      },
-      {
-        key: "ingredientId",
-        column: true,
-        kind: "identifier",
-        nullable: true,
-        reference: { entity: "ingredient" },
-        control: entitySelect(),
-        display: { list: false, labelPath: "ingredientName" },
-        validation: defaultVal(ingredientShortcode.nullable(), null),
-      },
-      ...searchFields,
-      // Cultivar days to first harvest, from the packet or vendor listing only;
-      // crop-level estimates live in `garden-practice.ts`.
-      ...harvestFields,
-      {
-        key: "notes",
-        column: true,
-        kind: "text",
-        nullable: true,
-        control: { kind: "textarea" },
-        display: { list: false },
-        validation: defaultVal(optionalText, null),
-      },
-
-      readField("ingredientName", "text", z.string().nullable(), {
-        nullable: true,
-      }),
-      derivedText(
-        "guideSowWindow",
-        "The sowing window comes from this plant's crop guide adjusted to the household microclimate.",
-      ),
-      derivedText(
-        "guideTransplantWindow",
-        "The transplanting window comes from this plant's crop guide adjusted to the household microclimate.",
-      ),
-      derivedText(
-        "routes",
-        "Each way the household starts this crop, read against this month's guide windows.",
-      ),
-      {
-        display: { detail: false, list: false },
-        // `"<name> · <crop label>"`, or `name` alone without a crop or when the
-        // name already is the crop label.
-        key: "displayName",
-        kind: "text",
-        validation: readOnly(z.string()),
-      },
-      ...galleryWriteFields(),
-      galleryImagesField("plant", "Plant", z.array(imageOut)),
-      ...recordBaseFields(plantShortcode, { detail: false, list: false }),
-    ],
-
-    sort: {
-      fields: ["name", "createdAt", "updatedAt"],
-    },
-    intents: {
-      fields: {
-        capture: ["name", "gardenGuideKey", "pendingImageIds"],
-        full: "all-updates",
-      },
-      create: ["full", "capture"],
-      update: ["full"],
-    },
-  },
-
-  storage: {
-    indexes: [{ on: ["gardenGuideKey"] }],
-    relations: {
-      plantings: { many: "planting" },
-      products: { many: "product" },
-      images: { many: "entityAttachment" },
-    },
-  },
-  filters: {
-    audit: true,
-    descriptors: [
-      {
-        columnId: breeding.key,
-        kind: "multiselect",
-        deriveSchema: true,
-        placeholder: "Filter by breeding...",
-      },
-      {
-        columnId: "name",
-        field: "search",
-        urlKey: "q",
-        kind: "text",
-        placeholder: "Search plants...",
-        deriveSchema: true,
-        anyOf: ["name"],
-      },
-      {
-        columnId: "gardenGuideKey",
-        kind: "multiselect",
-        placeholder: "Filter by crop...",
-        deriveSchema: true,
-        schemaRef: {
-          module: "@cubby/schemas/garden-guide",
-          export: "gardenCropKey",
-        },
-        options: gardenCropOptions,
-      },
-      {
-        columnId: "verdict",
-        kind: "multiselect",
-        placeholder: "Filter by verdict...",
-        deriveSchema: true,
-        schemaRef: {
-          module: "@cubby/schemas/garden-fields",
-          export: "plantVerdict",
-        },
-        options: verdictOptions.map(({ value, label }) => ({ value, label })),
-      },
-    ],
-  },
-
-  search: {
-    mode: "semantic",
-    inputs: [
-      ...imageDescriptionInputs("plant"),
-      ...borrowedProductCoverInputs({
-        path: [{ table: "Product", from: "id", to: "growsPlantId" }],
-      }),
-    ],
-  },
-  capabilities: {
-    images: {
-      storage: "gallery",
-      ingress: [
-        { kind: "self", routeId: "plant-self" },
         {
-          kind: "createSelf",
-          routeId: "plant-new",
-          enabled: false,
-          disabledReason:
-            "Plants are named from a seed packet or catalog; add one in Garden first",
-        },
-      ],
-      routing: {
-        category: "plants",
-        candidateFields: ["name", "latinName"],
-        temporalFields: [],
-        lifecycleFilters: [],
-        signals: { ocrFields: ["name"], classifierLabels: [] },
-        abstention: { minimumScore: 0.78, minimumMargin: 0.15 },
-      },
-      displaySources: [
-        {
-          relationPath: ["plantings", "entries"],
-          sourceClass: "subject-evidence",
-          ordering: "newest",
-          orderByField: "observedOn",
-          galleryEligible: true,
-        },
-        {
-          relationPath: ["products"],
-          sourceClass: "catalog-reference",
-        },
-        {
-          relationPath: ["products", "brand"],
-          sourceClass: "brand-mark",
+          columnId: "verdict",
+          schemaRef: {
+            module: "@cubby/schemas/garden-fields",
+            export: "plantVerdict",
+          },
+          options: verdictOptions.map(({ value, label }) => ({ value, label })),
         },
       ],
     },
-    delete: { mode: "soft", bulk: true },
-    merge: true,
-    resolve: { match: ["name"], createMissing: true },
-    dataQuality: {
+
+    search: {
+      mode: "semantic",
       inputs: [
-        {
-          table: "Product",
-          match: { growsPlantId: "id" },
-          columns: ["deletedAt", "id", "brandId"],
-          path: [{ table: "Plant", from: "id", to: "id" }],
+        ...imageDescriptionInputs("plant"),
+        ...borrowedProductCoverInputs({
+          path: [{ table: "Product", from: "id", to: "growsPlantId" }],
+        }),
+      ],
+    },
+    capabilities: {
+      images: {
+        ingress: [
+          { kind: "self", routeId: "plant-self" },
+          {
+            kind: "createSelf",
+            routeId: "plant-new",
+            enabled: false,
+            disabledReason:
+              "Plants are named from a seed packet or catalog; add one in Garden first",
+          },
+        ],
+        routing: {
+          category: "plants",
+          candidateFields: ["name", "latinName"],
+          temporalFields: [],
+          lifecycleFilters: [],
+          signals: { ocrFields: ["name"], classifierLabels: [] },
+          abstention: { minimumScore: 0.78, minimumMargin: 0.15 },
         },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "growsPlantId" },
-          { table: "Plant", from: "id", to: "id" },
-        ]),
-        {
-          table: "Planting",
-          match: { plantId: "id" },
-          columns: ["deletedAt", "id"],
-          path: [{ table: "Plant", from: "id", to: "id" }],
-        },
-        {
-          table: "EntityLink",
-          match: { toEntityId: "id" },
-          columns: ["deletedAt", "fromEntityId"],
-          path: [
-            { table: "Planting", from: "id", to: "plantId" },
+        displaySources: [
+          {
+            relationPath: ["plantings", "entries"],
+            sourceClass: "subject-evidence",
+            ordering: "newest",
+            orderByField: "observedOn",
+            galleryEligible: true,
+          },
+          {
+            relationPath: ["products"],
+            sourceClass: "catalog-reference",
+          },
+          {
+            relationPath: ["products", "brand"],
+            sourceClass: "brand-mark",
+          },
+        ],
+      },
+      merge: true,
+      resolve: { match: ["name"], createMissing: true },
+      dataQuality: {
+        inputs: [
+          {
+            table: "Product",
+            match: { growsPlantId: "id" },
+            columns: ["deletedAt", "id", "brandId"],
+            path: [{ table: "Plant", from: "id", to: "id" }],
+          },
+          ...attachedImageInputs([
+            { table: "Product", from: "id", to: "growsPlantId" },
             { table: "Plant", from: "id", to: "id" },
-          ],
-          where: { kind: "gardenEntryPlanting" },
-        },
-        {
-          table: "GardenEntry",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
+          ]),
+          {
+            table: "Planting",
+            match: { plantId: "id" },
+            columns: ["deletedAt", "id"],
+            path: [{ table: "Plant", from: "id", to: "id" }],
+          },
+          {
+            table: "EntityLink",
+            match: { toEntityId: "id" },
+            columns: ["deletedAt", "fromEntityId"],
+            path: [
+              { table: "Planting", from: "id", to: "plantId" },
+              { table: "Plant", from: "id", to: "id" },
+            ],
+            where: { kind: "gardenEntryPlanting" },
+          },
+          {
+            table: "GardenEntry",
+            match: { id: "id" },
+            columns: ["deletedAt", "id"],
+            path: [
+              {
+                table: "EntityLink",
+                from: "fromEntityId",
+                to: "toEntityId",
+                where: { kind: "gardenEntryPlanting" },
+              },
+              { table: "Planting", from: "id", to: "plantId" },
+              { table: "Plant", from: "id", to: "id" },
+            ],
+          },
+          ...attachedImageInputs([
+            { table: "GardenEntry", from: "id", to: "id" },
             {
               table: "EntityLink",
               from: "fromEntityId",
@@ -574,58 +557,43 @@ const { definition, readSchemas } = defineEntityModel({
             },
             { table: "Planting", from: "id", to: "plantId" },
             { table: "Plant", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "GardenEntry", from: "id", to: "id" },
+          ]),
           {
-            table: "EntityLink",
-            from: "fromEntityId",
-            to: "toEntityId",
-            where: { kind: "gardenEntryPlanting" },
+            table: "Vendor",
+            match: { id: "id" },
+            columns: ["deletedAt", "id"],
+            path: [
+              { table: "Product", from: "brandId", to: "growsPlantId" },
+              { table: "Plant", from: "id", to: "id" },
+            ],
           },
-          { table: "Planting", from: "id", to: "plantId" },
-          { table: "Plant", from: "id", to: "id" },
-        ]),
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
+          ...attachedImageInputs([
+            { table: "Vendor", from: "id", to: "id" },
             { table: "Product", from: "brandId", to: "growsPlantId" },
             { table: "Plant", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "growsPlantId" },
-          { table: "Plant", from: "id", to: "id" },
-        ]),
-      ],
+          ]),
+        ],
 
-      // An off-guide crop records why it has no guide key.
-      exceptions: true,
-      checks: [
-        {
-          id: "plant_crop",
-          satisfiedLabel: "Crop recorded",
-          placement: { field: "gardenGuideKey" },
-          facet: "linkage",
-          label: "Crop",
-          message: "No crop is recorded for this plant.",
-        },
-      ],
+        // An off-guide crop records why it has no guide key.
+        exceptions: true,
+        checks: [
+          {
+            id: "plant_crop",
+            satisfiedLabel: "Crop recorded",
+            placement: { field: "gardenGuideKey" },
+            facet: "linkage",
+            label: "Crop",
+            message: "No crop is recorded for this plant.",
+          },
+        ],
+      },
+    },
+    extensions: {
+      ports: {
+        repository: "~/domains/plant/server/repo/plant.repository",
+      },
     },
   },
-  extensions: {
-    ports: {
-      repository: "~/domains/plant/server/repo/plant.repository",
-    },
-  },
-});
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .path("product", "many", [
@@ -634,7 +602,4 @@ export default defineEntity(
       .named("products", "Seeds and plants"),
     r.images(),
   ],
-  readSchemas,
 );
-
-export { definition };

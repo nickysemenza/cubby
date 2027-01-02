@@ -33,5 +33,5 @@ export const utilityContract = defineContract(
       invalidates: ["utility"],
     }),
   },
-  { exposure: "capability", mcpToolGroup: "utility" },
+  { exposure: "capability", mcpToolGroup: "utility", browserDomain: false },
 );

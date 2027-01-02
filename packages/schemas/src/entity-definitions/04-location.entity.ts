@@ -3,11 +3,9 @@ import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
   aliasList,
-  entitySelect,
   optionalVal,
   idField,
   readField,
-  readOnly,
   timestampField,
 } from "./field-policy";
 import {
@@ -18,7 +16,7 @@ import {
 import { MAX_LOCATION_TREE_DEPTH } from "../location-fields";
 import { locationReadSchemas } from "./location-read-schemas";
 import { labelField } from "./label-field.js";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import {
   imageShortcode,
@@ -33,14 +31,13 @@ import {
 } from "@cubby/schemas/location-fields";
 import { z } from "zod";
 import { dateTime } from "../codec";
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "location",
     edges: [
       fkEdge({
         column: "PhotoInventoryEvidence.locationId",
         from: "row:PhotoInventoryEvidence",
-        to: "location",
         ownership: {
           kind: "excluded",
           reason: "Immutable workflow evidence retains its source references.",
@@ -74,7 +71,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Location.parentId",
         from: "location",
-        to: "location",
         toEnd: {
           role: "hierarchy",
           label: "sub-locations",
@@ -100,7 +96,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "InventoryEntry.locationId",
         from: "inventory",
-        to: "location",
         toEnd: {
           role: "contents",
           label: "inventory entries",
@@ -117,7 +112,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Planting.locationId",
         from: "planting",
-        to: "location",
         toEnd: {
           role: "contents",
           label: "current plantings",
@@ -135,7 +129,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "GardenEntry.locationId",
         from: "gardenEntry",
-        to: "location",
         toEnd: {
           role: "history",
           label: "garden entries",
@@ -153,7 +146,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
-        to: "location",
         partitioned: true,
         toEnd: {
           role: "media",
@@ -171,7 +163,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "PhotoGroupProposal.inventoryLocationId",
         from: "row:PhotoGroupProposal",
-        to: "location",
         ownership: { kind: "column", column: "PhotoGroupProposal.runId" },
         toEnd: {
           role: "reference",
@@ -188,8 +179,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
     ],
-
-    names: { singular: "Location", plural: "Locations" },
     route: {
       listColumns: {
         module: "~/domains/location/ui/list-columns",
@@ -199,10 +188,7 @@ const { definition, readSchemas } = defineEntityModel(
         module: "~/domains/location/ui/list-read",
         export: "locationListReadProjection",
       },
-      basePath: "locations",
     },
-    table: "Location",
-    identifiers: { brand: "LocationId", shortcode: "LOC-" },
     presentation: {
       edit: {
         sections: [
@@ -377,8 +363,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "name",
           column: true,
-          kind: "text",
-          control: { kind: "text" },
+          control: true,
           display: { detail: false },
           validation: {
             read: z.string().describe("name of location"),
@@ -401,9 +386,8 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: true,
           display: { list: false },
           validation: {
             read: z
@@ -426,11 +410,8 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
           control: {
-            kind: "specialized",
-            renderer: "tag-list",
             // A tag restating the location's own name, an alias, its type or
             // its parent is proposed for removal. Deterministic only: the
             // registry spends no decision call on the remaining tags.
@@ -459,13 +440,11 @@ const { definition, readSchemas } = defineEntityModel(
           key: "type",
           searchKeyword: true,
           column: { specialized: "enum:type" },
-          kind: "enum",
           // Auto-suggest is manifest-driven (`control.suggest`) now, not the
           // hand-rendered AI-suggest widget. A Product-linked location has no
           // form factor of its own; the server stores `furniture` for it when
           // the request omits `type`. `furniture` requires a `productId`.
           control: {
-            kind: "select",
             options: selectControlOptions.locationType,
             suggest: {
               basis: ["name", "notes", "parentId", "productId"],
@@ -493,8 +472,6 @@ Rules:
           audit: false,
           key: "notes",
           column: true,
-          kind: "text",
-          nullable: true,
           control: { kind: "textarea" },
           display: { list: false },
           validation: {
@@ -508,11 +485,10 @@ Rules:
           audit: false,
           key: "productId",
           column: true,
-          kind: "identifier",
           nullable: true,
           readKey: "product",
           reference: { entity: "product" },
-          control: entitySelect(),
+          control: true,
           display: { list: false },
           validation: {
             read: null,
@@ -524,10 +500,9 @@ Rules:
           output: false,
           key: "parentId",
           column: true,
-          kind: "identifier",
           nullable: true,
           reference: { entity: "location" },
-          control: entitySelect(),
+          control: true,
           display: { list: false },
           validation: {
             read: null,
@@ -543,10 +518,7 @@ Rules:
             .describe("existing image ids in display order; first = cover"),
         }),
         idField(locationShortcode),
-        {
-          key: "product",
-          kind: "json",
-          nullable: true,
+        readField("product", locationIdentityProductOut.nullable(), {
           label: "Is a",
           display: {
             columnGroup: "Place",
@@ -569,11 +541,9 @@ Rules:
               { path: "product", label: "Installed product" },
             ],
           },
-          validation: readOnly(locationIdentityProductOut.nullable()),
-        },
-        readField("lastBulkInventory", "timestamp", dateTime.nullable(), {
+        }),
+        readField("lastBulkInventory", dateTime.nullable(), {
           column: true,
-          nullable: true,
           display: {
             columnGroup: "Stock",
             columnLabel: "Last counted",
@@ -581,17 +551,8 @@ Rules:
             mobile: { slot: "meta", priority: 90 },
           },
         }),
-        {
-          key: "aiDescription",
-          kind: "text",
-          nullable: true,
-          // Rendered (and regenerated) by the `ai-description` detail slot.
-          // Read from the latest live `location-description` AiAnalysis; the
-          // location row stores nothing.
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Latest location-description AI analysis" }],
-          },
+        readField("aiDescription", z.string().nullable(), {
+          provenance: "Latest location-description AI analysis",
           display: {
             columnGroup: "Place",
             detail: false,
@@ -599,18 +560,14 @@ Rules:
             width: "xl",
             mobile: { slot: "meta", priority: 70 },
           },
-          validation: readOnly(z.string().nullable()),
-        },
+        }),
         galleryImagesField("location", "Location", z.array(imageOut)),
         {
           ...labelField("valuationLabel", "Inventory valuation"),
           output: false,
         },
-        {
-          key: "valuation",
+        readField("valuation", locationValuation.nullable(), {
           storedKey: "valuationRollup",
-          kind: "json",
-          nullable: true,
           display: {
             columnGroup: "Stock",
             detail: false,
@@ -655,8 +612,7 @@ Rules:
               },
             ],
           },
-          validation: readOnly(locationValuation.nullable()),
-        },
+        }),
         timestampField("createdAt", { detail: false }),
         timestampField("updatedAt", { detail: false }),
         { output: false, key: "shortcode", kind: "text" },
@@ -866,7 +822,6 @@ Rules:
       },
     },
     filters: {
-      audit: true,
       schema: {
         module: "@cubby/schemas/location",
         export: "locationFilterFields",
@@ -895,7 +850,6 @@ Rules:
           // "Not counted in N days" is the bound `@today-Nd` ORed with No
           // value: a bin nobody has ever counted is the worst offender.
           columnId: "lastBulkInventory",
-          kind: "range",
           wire: {
             kind: "range",
             from: "lastBulkInventoryFrom",
@@ -942,8 +896,6 @@ Rules:
         {
           columnId: "type",
           field: "itemTypeFilter",
-          kind: "multiselect",
-          placeholder: "Filter by type...",
           deriveSchema: true,
           schemaRef: {
             module: "@cubby/schemas/location-fields",
@@ -1092,7 +1044,6 @@ Rules:
     },
     capabilities: {
       images: {
-        storage: "gallery",
         displaySources: [
           {
             relationPath: ["product"],
@@ -1134,8 +1085,6 @@ Rules:
           abstention: { minimumScore: 0.7, minimumMargin: 0.12 },
         },
       },
-      delete: { mode: "soft", bulk: true },
-      merge: false,
       classificationPolicies: [
         // `furniture` marks a Product-instance location (the bin or rack
         // itself). One direction only: a garden bed or planter may link a
@@ -1230,11 +1179,6 @@ Rules:
       },
     },
   },
-  locationReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .path("location", "many", [
@@ -1258,7 +1202,8 @@ export default defineEntity(
       ])
       .named("garden-entries", "Garden log"),
   ],
-  readSchemas,
+  locationReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

@@ -1,4 +1,5 @@
 import { isPurchaseAdjustmentExpense } from "@cubby/schemas/expense-line-kind";
+import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import type {
   ExpenseId,
   OutingId,
@@ -16,8 +17,11 @@ import { minorToMoney } from "@cubby/schemas/values/money";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
 
-import { isStandaloneExpenseDiscard } from "~/domains/expense/server/policy/expense-discard";
 import { parseExpenseCategoryResolution } from "~/domains/expense/server/repo/expense-category-resolution";
+import {
+  allocatedResolution,
+  expenseFieldResolutions,
+} from "~/domains/expense/server/repo/expense-field-resolution";
 import {
   resolveLiveJoinName,
   resolveLiveJoinShortcode,
@@ -113,8 +117,6 @@ type ExpenseRow = {
   spendingCategoryId?: SpendingCategoryId | null;
   spendingCategoryShortcode?: string | null;
   spendingCategoryName?: string | null;
-  storedSpendingCategoryShortcode?: string | null;
-  fallbackSpendingCategoryShortcode?: string | null;
   economicRole?: RawExpenseOut["economicRole"];
   bookingTransactionCode?: string | null;
   lineKind: RawExpenseOut["lineKind"];
@@ -132,12 +134,11 @@ type ExpenseRow = {
   effectiveOutingShortcode?: string | null;
   effectiveOutingName?: string | null;
   fallbackOutingShortcode?: string | null;
-  outingResolutionSource?: string;
   effectiveTrade?: RawExpenseOut["trade"];
   fallbackProjectShortcode?: string | null;
   fallbackTrade?: RawExpenseOut["trade"];
-  projectResolutionSource?: string;
-  tradeResolutionSource?: string;
+  projectFromPurchase?: boolean;
+  tradeFromPurchase?: boolean;
   projectAllocations?: ExpenseProjectAllocationRow[];
   spendingCategoryAllocations?: ExpenseSpendingAllocationRow[];
   productId: ProductId | null;
@@ -243,16 +244,6 @@ export const expenseAuditChildren = (
   sourceClaims: expenseSourceClaims(row),
 });
 
-const expenseSpendingCategoryAllocationSource = (
-  hasSingleCategory: boolean,
-  fromPurchase: boolean,
-) =>
-  !hasSingleCategory
-    ? "Follows items"
-    : fromPurchase
-      ? "purchase default"
-      : "Principal line allocation";
-
 const purchaseSourceEntity = (purchaseRow: ExpenseRow["purchase"]) =>
   purchaseRow
     ? {
@@ -262,278 +253,23 @@ const purchaseSourceEntity = (purchaseRow: ExpenseRow["purchase"]) =>
       }
     : null;
 
+/** An adjustment shares its principals' categories; any other line reads the
+ * category chain. */
 const expenseSpendingCategoryFieldResolution = (
   row: ExpenseComputationRow,
   purchaseRow: ExpenseRow["purchase"],
-): NonNullable<RawExpenseOut["fieldResolutions"]>[string] => {
-  if (
-    isPurchaseAdjustmentExpense({ lineKind: row.lineKind }) &&
-    row.spendingCategoryAllocations?.length
-  ) {
-    const categories = [
-      ...new Set(
-        row.spendingCategoryAllocations
-          .map((a) => a.spendingCategoryShortcode)
-          .filter(Boolean),
-      ),
-    ];
-    // An order with no item line lends its own category (basis "default").
-    const fromPurchase = row.spendingCategoryAllocations.every(
-      (a) => a.basis === "default",
-    );
-    return {
-      mode: "allocated",
-      storedValue: null,
-      value: categories.length === 1 ? categories[0]! : null,
-      ...(categories.length !== 1
-        ? { emptyReason: categories.length === 0 ? "unset" : "mixed" }
-        : {}),
-      fallbackValue: null,
-      source: expenseSpendingCategoryAllocationSource(
-        categories.length === 1,
-        fromPurchase,
-      ),
-      sourceEntity:
-        fromPurchase && categories.length === 1
-          ? purchaseSourceEntity(purchaseRow)
-          : null,
-      matchesFallback: true,
-      canReset: false,
-    };
-  }
-  if (row.spendingCategoryResolution !== undefined)
+): FieldResolution => {
+  const shares = row.spendingCategoryAllocations;
+  if (!isPurchaseAdjustmentExpense(row) || !shares?.length)
     return parseExpenseCategoryResolution(row.spendingCategoryResolution);
-  const value = row.spendingCategoryShortcode ?? null;
-  const storedValue = row.storedSpendingCategoryShortcode ?? null;
-  const fallbackValue = row.fallbackSpendingCategoryShortcode ?? null;
-  return {
-    mode: storedValue ? "explicit" : value ? "inherit" : "none",
-    storedValue,
-    value,
-    fallbackValue,
-    source: storedValue
-      ? "expense override"
-      : value
-        ? "purchase default"
-        : "none",
-    sourceEntity: storedValue
-      ? {
-          entityKind: "spendingCategory",
-          entityId: storedValue,
-          name: row.spendingCategoryName ?? null,
-        }
-      : value
-        ? purchaseSourceEntity(purchaseRow)
-        : null,
-    matchesFallback: value === fallbackValue,
-    canReset: storedValue !== null,
-  };
-};
-
-const expenseProjectResolutionSource = (
-  row: ExpenseComputationRow,
-  mode: "allocated" | "explicit" | "inherit" | "none",
-  storedProjectShortcode: string | null,
-  effectiveProjectShortcode: string | null,
-): string => {
-  if (mode === "allocated" && effectiveProjectShortcode === null)
-    return "Follows items";
-  return (
-    row.projectResolutionSource ??
-    (isPurchaseAdjustmentExpense({ lineKind: row.lineKind })
-      ? "purchase allocation"
-      : storedProjectShortcode
-        ? "expense override"
-        : effectiveProjectShortcode
-          ? "inherited default"
-          : "none")
+  const resolution = allocatedResolution(
+    shares.flatMap((share) => share.spendingCategoryShortcode ?? []),
   );
-};
-
-const expenseProjectFieldResolution = (
-  row: ExpenseComputationRow,
-  purchaseRow: ExpenseRow["purchase"],
-  storedProjectShortcode: string | null,
-  effectiveProjectShortcode: string | null,
-): NonNullable<RawExpenseOut["fieldResolutions"]>[string] => {
-  let mode: "allocated" | "explicit" | "inherit" | "none" = "inherit";
-  if (row.lineKind === "unclassified") mode = "none";
-  else if (isPurchaseAdjustmentExpense({ lineKind: row.lineKind }))
-    mode = "allocated";
-  else if (storedProjectShortcode) mode = "explicit";
-
-  const source = expenseProjectResolutionSource(
-    row,
-    mode,
-    storedProjectShortcode,
-    effectiveProjectShortcode,
-  );
-  const allocatedProjects = new Set(
-    row.projectAllocations?.flatMap((allocation) =>
-      allocation.projectShortcode ? [allocation.projectShortcode] : [],
-    ),
-  );
-  let sourceEntity: NonNullable<
-    RawExpenseOut["fieldResolutions"]
-  >[string]["sourceEntity"] = effectiveProjectShortcode
-    ? {
-        entityKind: "project" as const,
-        entityId: effectiveProjectShortcode,
-        name: row.effectiveProjectName ?? null,
-      }
-    : null;
-  if ((source === "purchase default" || mode === "allocated") && purchaseRow) {
-    sourceEntity = purchaseSourceEntity(purchaseRow);
-  }
-  return {
-    mode,
-    storedValue: storedProjectShortcode,
-    value: effectiveProjectShortcode,
-    ...(mode === "allocated" && effectiveProjectShortcode === null
-      ? { emptyReason: allocatedProjects.size > 1 ? "mixed" : "unset" }
-      : {}),
-    fallbackValue: row.fallbackProjectShortcode ?? null,
-    source,
-    sourceEntity,
-    matchesFallback:
-      effectiveProjectShortcode === (row.fallbackProjectShortcode ?? null),
-    canReset: storedProjectShortcode !== null,
-  };
-};
-
-const expenseOutingFieldResolution = (
-  row: ExpenseComputationRow,
-  purchaseRow: ExpenseRow["purchase"],
-  storedOutingShortcode: string | null,
-  effectiveOutingShortcode: string | null,
-): NonNullable<RawExpenseOut["fieldResolutions"]>[string] => {
-  const mode: "explicit" | "inherit" | "none" = storedOutingShortcode
-    ? "explicit"
-    : effectiveOutingShortcode
-      ? "inherit"
-      : "none";
-  const source =
-    row.outingResolutionSource ??
-    (storedOutingShortcode
-      ? "expense override"
-      : effectiveOutingShortcode
-        ? "purchase default"
-        : "none");
-  let sourceEntity: NonNullable<
-    RawExpenseOut["fieldResolutions"]
-  >[string]["sourceEntity"] = effectiveOutingShortcode
-    ? {
-        entityKind: "outing" as const,
-        entityId: effectiveOutingShortcode,
-        name: row.effectiveOutingName ?? resolveLiveJoinName(row.outing),
-      }
-    : null;
-  if (source === "purchase default" && purchaseRow) {
-    sourceEntity = purchaseSourceEntity(purchaseRow);
-  }
-  return {
-    mode,
-    storedValue: storedOutingShortcode,
-    value: effectiveOutingShortcode,
-    fallbackValue: row.fallbackOutingShortcode ?? null,
-    source,
-    sourceEntity,
-    matchesFallback:
-      effectiveOutingShortcode === (row.fallbackOutingShortcode ?? null),
-    canReset: storedOutingShortcode !== null,
-  };
-};
-
-/**
- * An adjustment without its own trade follows its principals' shares, like
- * spending category: one shared value reads as that value, several as none.
- * A typed trade on the adjustment keeps it (and its cost type) explicit.
- */
-const allocatedShareResolution = <K extends "trades" | "costTypes">(
-  row: ExpenseComputationRow,
-  key: K,
-): NonNullable<RawExpenseOut["fieldResolutions"]>[string] | null => {
-  if (
-    !isPurchaseAdjustmentExpense({ lineKind: row.lineKind }) ||
-    row.trade !== null
-  )
-    return null;
-  const allocations = row.spendingCategoryAllocations;
-  if (!allocations?.length) return null;
-  // With no item line to follow, an adjustment keeps its own cost type.
-  if (key === "costTypes" && allocations.every((a) => a.basis === "default"))
-    return null;
-  const values = [...new Set(allocations.flatMap((a) => a[key]))];
-  return {
-    mode: "allocated",
-    // Every Expense keeps a stored cost type; editors seed from it.
-    storedValue: key === "costTypes" ? row.costType : null,
-    value: values.length === 1 ? values[0]! : null,
-    ...(values.length !== 1
-      ? { emptyReason: values.length === 0 ? "unset" : "mixed" }
-      : {}),
-    fallbackValue: null,
-    // Purchases carry no trade or cost-type default to name as a source.
-    source: expenseSpendingCategoryAllocationSource(values.length === 1, false),
-    sourceEntity: null,
-    matchesFallback: true,
-    canReset: false,
-  };
-};
-
-const expenseCostTypeFieldResolution = (
-  row: ExpenseComputationRow,
-): NonNullable<RawExpenseOut["fieldResolutions"]>[string] =>
-  allocatedShareResolution(row, "costTypes") ?? {
-    mode: "explicit",
-    storedValue: row.costType,
-    value: row.costType,
-    fallbackValue: null,
-    source: "expense",
-    sourceEntity: null,
-    matchesFallback: false,
-    canReset: false,
-  };
-
-const expenseTradeFieldResolution = (
-  row: ExpenseComputationRow,
-  purchaseRow: ExpenseRow["purchase"],
-  effectiveProjectShortcode: string | null,
-  effectiveTrade: RawExpenseOut["trade"],
-): NonNullable<RawExpenseOut["fieldResolutions"]>[string] => {
-  const allocated = allocatedShareResolution(row, "trades");
-  if (allocated) return allocated;
-  const source =
-    row.tradeResolutionSource ??
-    (row.trade !== null
-      ? "expense override"
-      : effectiveTrade
-        ? "inherited default"
-        : "none");
-  let sourceEntity = null;
-  if (source === "purchase default") {
-    sourceEntity = purchaseSourceEntity(purchaseRow);
-  } else if (source === "project default" && effectiveProjectShortcode) {
-    sourceEntity = {
-      entityKind: "project" as const,
-      entityId: effectiveProjectShortcode,
-      name: row.effectiveProjectName ?? null,
-    };
-  }
-  return {
-    mode: row.trade !== null ? "explicit" : effectiveTrade ? "inherit" : "none",
-    storedValue: row.trade,
-    value: effectiveTrade,
-    fallbackValue: row.fallbackTrade ?? null,
-    source,
-    sourceEntity,
-    matchesFallback: effectiveTrade === (row.fallbackTrade ?? null),
-    canReset:
-      row.trade !== null &&
-      (row.lineKind !== "principal" ||
-        (row.fallbackTrade ?? null) !== null ||
-        isStandaloneExpenseDiscard(row)),
-  };
+  // An order with no item line lends its own category (basis "default").
+  return resolution.value !== null &&
+    shares.every((share) => share.basis === "default")
+    ? { ...resolution, sourceEntity: purchaseSourceEntity(purchaseRow) }
+    : resolution;
 };
 
 const expenseProjectAllocations = (
@@ -666,49 +402,53 @@ export const expenseDerivedFields = (row: ExpenseComputationRow) => {
 };
 
 export const expenseResolutionFields = (row: ExpenseComputationRow) => {
+  if (row.effectiveProjectShortcode === undefined)
+    return { fieldResolutions: undefined };
   const purchaseRow = row.purchase?.deletedAt === null ? row.purchase : null;
-
-  const effectiveProjectShortcode =
-    row.effectiveProjectShortcode === undefined
-      ? resolveLiveJoinShortcode(row.project)
-      : row.effectiveProjectShortcode;
-  const effectiveTrade =
-    row.effectiveTrade === undefined ? row.trade : row.effectiveTrade;
-  const storedProjectShortcode = resolveLiveJoinShortcode(row.project);
-  const storedOutingShortcode = resolveLiveJoinShortcode(row.outing);
-  const effectiveOutingShortcode =
-    row.effectiveOutingShortcode === undefined
-      ? storedOutingShortcode
-      : row.effectiveOutingShortcode;
-
   return {
-    fieldResolutions:
-      row.effectiveProjectShortcode === undefined
-        ? undefined
-        : {
-            spendingCategoryId: expenseSpendingCategoryFieldResolution(
-              row,
-              purchaseRow,
-            ),
-            projectId: expenseProjectFieldResolution(
-              row,
-              purchaseRow,
-              storedProjectShortcode,
-              effectiveProjectShortcode,
-            ),
-            outingId: expenseOutingFieldResolution(
-              row,
-              purchaseRow,
-              storedOutingShortcode,
-              effectiveOutingShortcode,
-            ),
-            trade: expenseTradeFieldResolution(
-              row,
-              purchaseRow,
-              effectiveProjectShortcode,
-              effectiveTrade,
-            ),
-            costType: expenseCostTypeFieldResolution(row),
-          },
+    fieldResolutions: {
+      spendingCategoryId: expenseSpendingCategoryFieldResolution(
+        row,
+        purchaseRow,
+      ),
+      // Every saved line stores a cost type; only an allocated one shares it.
+      costType: {
+        mode: "explicit" as const,
+        storedValue: row.costType,
+        value: row.costType,
+        fallbackValue: null,
+        sourceEntity: null,
+        canReset: false,
+      },
+      ...expenseFieldResolutions({
+        line: row,
+        purchase: purchaseSourceEntity(purchaseRow),
+        project: {
+          stored: resolveLiveJoinShortcode(row.project),
+          value: row.effectiveProjectShortcode,
+          fallback: row.fallbackProjectShortcode ?? null,
+          name: row.effectiveProjectName ?? null,
+          fromPurchase: row.projectFromPurchase ?? false,
+        },
+        outing: {
+          stored: resolveLiveJoinShortcode(row.outing),
+          value: row.effectiveOutingShortcode ?? null,
+          fallback: row.fallbackOutingShortcode ?? null,
+          name: row.effectiveOutingName ?? null,
+        },
+        trade: {
+          stored: row.trade,
+          value: row.effectiveTrade ?? null,
+          fallback: row.fallbackTrade ?? null,
+          fromPurchase: row.tradeFromPurchase ?? false,
+        },
+        shares: {
+          projects:
+            row.projectAllocations?.map((share) => share.projectShortcode) ??
+            [],
+          lines: row.spendingCategoryAllocations ?? [],
+        },
+      }),
+    },
   };
 };

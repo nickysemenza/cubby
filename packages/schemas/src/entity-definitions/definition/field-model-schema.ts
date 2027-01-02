@@ -4,6 +4,7 @@ import {
   enumRoles,
 } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
+import { plainDate } from "../../base-entity";
 import {
   moneySummaryKind,
   recordStage as kernelStage,
@@ -19,8 +20,129 @@ import {
   entityStorageDefaultKindsList as entityStorageDefaultKinds,
   flag,
   orNull,
+  type EntityFieldKind,
   type SchemaPrimitives,
 } from "./primitives";
+
+const unwrapZod = (schema: z.ZodType): z.ZodType => {
+  let current: z.ZodType = schema;
+  while (true) {
+    if (
+      current instanceof z.ZodOptional ||
+      current instanceof z.ZodNullable ||
+      current instanceof z.ZodDefault
+    ) {
+      current = current.unwrap() as z.ZodType;
+    } else if (current instanceof z.ZodPipe) {
+      current = current._zod.def.in as z.ZodType;
+    } else {
+      return current;
+    }
+  }
+};
+
+/** Inspect the Zod AST for nullability (never `safeParse(null)`, which false-positives `z.coerce.date()`). */
+const isZodNullable = (schema: z.ZodType): boolean => {
+  let current: z.ZodType = schema;
+  while (true) {
+    if (current instanceof z.ZodNullable) return true;
+    if (current instanceof z.ZodOptional || current instanceof z.ZodDefault) {
+      current = current.unwrap() as z.ZodType;
+    } else if (current instanceof z.ZodUnion) {
+      return current.options.some(
+        (opt) => opt instanceof z.ZodNull || isZodNullable(opt as z.ZodType),
+      );
+    } else if (current instanceof z.ZodPipe) {
+      current = current._zod.def.in as z.ZodType;
+    } else {
+      return false;
+    }
+  }
+};
+
+const inferFieldKind = (field: {
+  reference: unknown;
+  dateRange: unknown;
+  column?: true | { specialized?: string | null };
+  validation: { read: z.ZodType | null };
+}): EntityFieldKind => {
+  if (field.reference !== null) return "identifier";
+  if (field.dateRange !== null) return "dateRange";
+  if (typeof field.column === "object" && field.column !== null) {
+    const spec = field.column.specialized;
+    if (
+      spec === "minor-unit-money" ||
+      spec === "bigint" ||
+      spec === "double-precision"
+    )
+      return "number";
+    if (spec === "text-array") return "text-array";
+  }
+  const read = field.validation.read;
+  if (!read)
+    throw new Error("Field without validation.read must declare kind.");
+  const inner = unwrapZod(read);
+  if (inner === plainDate) return "date";
+  const def = (inner as unknown as { _zod?: { def?: Record<string, unknown> } })
+    ._zod?.def;
+  const type = def?.type;
+  if (type === "boolean") return "boolean";
+  if (type === "number") return "number";
+  if (type === "enum") return "enum";
+  if (type === "date") return "timestamp";
+  if (type === "lazy") return "json";
+  if (type === "array") {
+    const elemType = (
+      def?.element as { _zod?: { def?: { type?: string } } } | undefined
+    )?._zod?.def?.type;
+    return elemType === "string" ? "text-array" : "json";
+  }
+  if (
+    type === "object" ||
+    type === "record" ||
+    type === "union" ||
+    type === "discriminatedUnion"
+  )
+    return "json";
+  if (type === "string") {
+    if (def?.format === "date") return "date";
+    if (def?.format === "datetime") return "timestamp";
+    const checks =
+      (def?.checks as Array<{ _zod?: { def?: { format?: string } } }>) ?? [];
+    for (const check of checks) {
+      if (check?._zod?.def?.format === "date") return "date";
+      if (check?._zod?.def?.format === "datetime") return "timestamp";
+    }
+    return "text";
+  }
+  throw new Error(`Cannot infer kind from Zod type ${String(type)}.`);
+};
+
+const defaultControlForField = (
+  kind: EntityFieldKind,
+  reference: { multiple: boolean } | null,
+  column?: true | { specialized?: string | null },
+): {
+  kind: (typeof entityFieldControlKinds)[number];
+  renderer: string | null;
+} => {
+  if (reference && !reference.multiple)
+    return { kind: "specialized", renderer: "entity-select" };
+  if (kind === "enum") return { kind: "select", renderer: null };
+  if (kind === "boolean") return { kind: "checkbox", renderer: null };
+  if (kind === "date") return { kind: "date", renderer: null };
+  if (kind === "dateRange") return { kind: "dateRange", renderer: null };
+  if (kind === "text-array")
+    return { kind: "specialized", renderer: "tag-list" };
+  if (kind === "number") {
+    return typeof column === "object" &&
+      column !== null &&
+      column.specialized === "minor-unit-money"
+      ? { kind: "number", renderer: "money" }
+      : { kind: "number", renderer: null };
+  }
+  return { kind: "text", renderer: null };
+};
 
 export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
   const {
@@ -87,8 +209,8 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       .optional(),
   };
 
-  const entityFieldControlMetadataSchema = z.strictObject({
-    kind: z.enum(entityFieldControlKinds),
+  const entityFieldControlObjectSchema = z.strictObject({
+    kind: z.enum(entityFieldControlKinds).optional(),
     renderer: orNull(nonEmptyString()),
     options: orNull(
       z.array(
@@ -200,6 +322,11 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       }),
     ),
   });
+
+  const entityFieldControlMetadataSchema = z.union([
+    z.literal(true),
+    entityFieldControlObjectSchema,
+  ]);
 
   const entityFieldDisplayMetadataSchema = z
     .strictObject({
@@ -387,10 +514,23 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
     z.strictObject({ label: nonEmptyString() }),
   ]);
 
-  const entityFieldProvenanceMetadataSchema = z.strictObject({
-    kind: z.enum(["relation", "derived"]),
-    sources: z.array(entityFieldProvenanceSourceMetadataSchema).min(1),
-  });
+  const entityFieldProvenanceMetadataSchema = z.union([
+    nonEmptyString().transform((label) => ({
+      kind: "derived" as const,
+      sources: [{ label }],
+    })),
+    z
+      .array(nonEmptyString())
+      .min(1)
+      .transform((labels) => ({
+        kind: "derived" as const,
+        sources: labels.map((label) => ({ label })),
+      })),
+    z.strictObject({
+      kind: z.enum(["relation", "derived"]),
+      sources: z.array(entityFieldProvenanceSourceMetadataSchema).min(1),
+    }),
+  ]);
 
   const columnOptions = z.strictObject({
     nullableOverride: bool().optional(),
@@ -437,7 +577,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
   const entityFieldMetadataSchema = z
     .strictObject({
       key: nonEmptyString(),
-      kind: z.enum(entityFieldKinds),
+      kind: z.enum(entityFieldKinds).optional(),
       /** Store this field on the entity row. Write permissions come only from validation. */
       column: z.union([z.literal(true), columnOptions]).optional(),
       /** Include this public text column in the search document's keywords. */
@@ -458,7 +598,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       semanticRole: z.enum(["externalIdentifier", "attachment"]).optional(),
       /** `false` keeps an updateable field out of bulk edit. */
       bulk: z.literal(false).optional(),
-      nullable: flag(false),
+      nullable: bool().optional(),
       label: nonEmptyString().optional(),
       description: orNull(nonEmptyString()),
       readKey: optText(),
@@ -624,13 +764,12 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
            * eligibility rules. The first rung that decides wins. Each rung
            * names the record it reads (`reads`: `"self"`, or a dotted path of
            * to-one references, optionally walking the last record's
-           * `hierarchy`), the stored `field` it reads there, and the
-           * `label` an explanation shows. A `blocks` rung reads a boolean that,
+           * `hierarchy`), the stored `field` it reads there. A `blocks` rung reads a boolean that,
            * when true, decides a deliberate empty value. `explain` picks the
            * record an explanation names: the record read, or the record the
            * field references.
            * The generator compiles the paths; runtime helpers render the
-           * precedence, the "inherited from" label and record, and the set
+           * precedence, the record an explanation names, and the set
            * of rows a change to any record on a path can reach. Eligibility
            * guards stay in the repository and may read only records on a
            * declared path.
@@ -644,14 +783,6 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
                     reads: nonEmptyString(),
                     hierarchy: z.literal(true).optional(),
                     field: nonEmptyString(),
-                    label: nonEmptyString(),
-                    labelWhen: z
-                      .strictObject({
-                        field: nonEmptyString(),
-                        value: nonEmptyString(),
-                        label: nonEmptyString(),
-                      })
-                      .optional(),
                     blocks: z.literal(true).optional(),
                     explain: z.enum(["record", "reference"]).optional(),
                   }),
@@ -683,15 +814,59 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       validation: entityFieldValidationMetadataSchema.prefault({}),
     })
     .transform(
-      ({ key, kind, nullable, label, description, readKey, ...field }) => ({
-        key,
-        kind,
-        nullable,
-        label: label,
-        description,
-        readKey: readKey,
-        ...field,
-      }),
+      ({ key, kind, nullable, label, description, readKey, ...field }) => {
+        const resolvedKind =
+          kind ??
+          inferFieldKind({
+            reference: field.reference,
+            dateRange: field.dateRange,
+            column: field.column,
+            validation: field.validation,
+          });
+        const resolvedNullable =
+          nullable ??
+          (field.validation.read !== null
+            ? isZodNullable(field.validation.read)
+            : false);
+        const resolvedControl = (() => {
+          if (field.control === null) return null;
+          if (field.control === true) {
+            const base = defaultControlForField(
+              resolvedKind,
+              field.reference,
+              field.column,
+            );
+            return {
+              kind: base.kind,
+              ...entityFieldControlObjectSchema.parse({}),
+              renderer: base.renderer,
+            };
+          }
+          if (field.control.kind !== undefined) {
+            return { ...field.control, kind: field.control.kind };
+          }
+          const base = defaultControlForField(
+            resolvedKind,
+            field.reference,
+            field.column,
+          );
+          return {
+            kind: base.kind,
+            ...field.control,
+            renderer: field.control.renderer ?? base.renderer,
+          };
+        })();
+        return {
+          key,
+          kind: resolvedKind,
+          nullable: resolvedNullable,
+          label: label,
+          description,
+          readKey: readKey,
+          ...field,
+          control: resolvedControl,
+        };
+      },
     );
 
   /**

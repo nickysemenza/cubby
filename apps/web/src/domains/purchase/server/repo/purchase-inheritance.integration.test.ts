@@ -1,9 +1,13 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type ProductCategoryId,
+} from "@cubby/schemas/identifiers";
+import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { expenseChargeContextOut } from "@cubby/schemas/project";
 import { purchaseUpdateData } from "@cubby/schemas/purchase";
 import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
-import { eq, asc } from "drizzle-orm";
+import { eq, asc, sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -18,11 +22,12 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { purchaseHandlers } from "~/domains/purchase/server/operations/purchase.server";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
-import { purchase, expense } from "~/server/db/schema";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { purchase, expense, project } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { systemPrincipal } from "~/server/http/authenticate";
+import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
@@ -181,9 +186,7 @@ describe("purchase inheritance lifecycle", () => {
           storedValue: null,
           value: inherited.shortcode,
           fallbackValue: inherited.shortcode,
-          source: "purchase default",
           sourceEntity: { entityKind: "purchase", entityId: source.shortcode },
-          matchesFallback: true,
           canReset: false,
         },
       },
@@ -216,8 +219,6 @@ describe("purchase inheritance lifecycle", () => {
           storedValue: override.shortcode,
           value: override.shortcode,
           fallbackValue: inherited.shortcode,
-          source: "expense override",
-          matchesFallback: false,
           canReset: true,
         },
       },
@@ -253,7 +254,6 @@ describe("purchase inheritance lifecycle", () => {
           mode: "inherit",
           storedValue: null,
           fallbackValue: override.shortcode,
-          source: "purchase default",
         },
       },
     });
@@ -728,5 +728,105 @@ describe("purchase inheritance lifecycle", () => {
           .limit(1)
       )[0],
     ).toMatchObject({ deletedAt: null });
+  });
+
+  it("inherits the household food project through saved reads, drafts, and explanations", async () => {
+    await insertEntityFixtures(ctx.db, project, "project", [
+      { shortcode: "PRJ-HSHD", name: "Synthetic household" },
+    ]);
+    const existingFood = await unwrapDb(ctx.db).execute<{
+      id: ProductCategoryId;
+    }>(
+      sql`SELECT id FROM "ProductCategory" WHERE feature = ${productCategoryFeature.enum.food} AND "deletedAt" IS NULL LIMIT 1`,
+    );
+    const foodCategoryId =
+      existingFood.rows[0]?.id ??
+      (
+        await insertWithShortcode(ctx.db, "productCategory", {
+          name: "Synthetic food root",
+          feature: productCategoryFeature.enum.food,
+        })
+      ).id;
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic grocer brand",
+    });
+    const foodProduct = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic pantry oats",
+      brandId: brand.id,
+      categoryId: foodCategoryId,
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic food shop",
+    });
+    const order = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: fixtureDate,
+    });
+    const line = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic pantry oats",
+      date: fixtureDate,
+      cost: 800n,
+      costType: "materials",
+      lineKind: "principal",
+      trade: "other",
+      purchaseId: order.id,
+      productId: foodProduct.id,
+    });
+    const expenseCode = parseShortcodeFor("expense", line.shortcode);
+    const householdCode = parseShortcodeFor("project", "PRJ-HSHD");
+
+    expect(await readExpense(ctx.db, expenseCode)).toMatchObject({
+      projectId: householdCode,
+      projectName: "Synthetic household",
+      fieldResolutions: {
+        projectId: {
+          mode: "inherit",
+          storedValue: null,
+          value: householdCode,
+          fallbackValue: householdCode,
+          sourceEntity: {
+            entityKind: "project",
+            entityId: householdCode,
+            name: "Synthetic household",
+          },
+          canReset: false,
+        },
+      },
+    });
+
+    expect(
+      await resolveDraftExpenseFields(ctx.db, {
+        lineKind: "principal",
+        purchaseId: order.shortcode,
+        productId: foodProduct.shortcode,
+      }),
+    ).toMatchObject({
+      projectId: {
+        mode: "inherit",
+        storedValue: null,
+        value: householdCode,
+        fallbackValue: householdCode,
+        sourceEntity: {
+          entityKind: "project",
+          entityId: householdCode,
+          name: "Synthetic household",
+        },
+      },
+    });
+
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const explanation = await explainField(context, {
+      entityKind: "expense",
+      entityId: expenseCode,
+      field: "projectId",
+      surface: "detail",
+    });
+    expect(explanation.resolutionEvidence?.fallbackSource).toEqual({
+      entityKind: "project",
+      entityId: householdCode,
+      name: "Synthetic household",
+    });
   });
 });

@@ -1,24 +1,23 @@
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
-import { idField, readOnly, timestampField } from "./field-policy";
+import { idField, timestampField, readField } from "./field-policy";
 import {
   attachedImageInputs,
   borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { cookbookReadSchemas } from "../cookbook-fields";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { cookbookProductSummary } from "@cubby/schemas/cookbook-fields";
 import { cookbookShortcode } from "../identifier-fields.js";
 import { z } from "zod";
-const { definition, readSchemas } = defineEntityModel(
+export default defineEntity(
   {
     key: "cookbook",
     edges: [
       fkEdge({
         column: "Recipe.cookbookId",
         from: "recipe",
-        to: "cookbook",
         toEnd: {
           role: "owned-child",
           label: "recipes",
@@ -41,7 +40,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
-        to: "cookbook",
         partitioned: true,
         toEnd: {
           role: "media",
@@ -58,17 +56,12 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
     ],
-
-    names: { singular: "Cookbook", plural: "Cookbooks" },
     route: {
       listColumns: {
         module: "~/domains/cookbook/ui/list-columns",
         export: "cookbookListOverride",
       },
-      basePath: "cookbooks",
     },
-    table: "Cookbook",
-    identifiers: { brand: "CookbookId", shortcode: "CKB-" },
     presentation: {
       searchFacts: ["recipeCount"],
       titleField: "name",
@@ -159,9 +152,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "name",
           column: true,
-          kind: "text",
           control: {
-            kind: "text",
             placeholder: "Cookbook title",
             required: true,
           },
@@ -178,9 +169,8 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: true,
           display: {
             columnGroup: "Publication",
             mobile: { slot: "subtitle", priority: 10 },
@@ -197,9 +187,8 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: true,
           display: { columnGroup: "Publication" },
           validation: {
             read: z.array(z.string()),
@@ -238,12 +227,9 @@ const { definition, readSchemas } = defineEntityModel(
           display: { detail: false, list: false, readPath: "product.id" },
           key: "productId",
           column: true,
-          kind: "identifier",
           nullable: true,
           reference: { entity: "product" },
           control: {
-            kind: "specialized",
-            renderer: "entity-select",
             // The Product link identifies the owned copy of this cookbook.
             suggest: { basis: ["name", "author"], apply: "review" },
           },
@@ -257,9 +243,7 @@ const { definition, readSchemas } = defineEntityModel(
         timestampField("createdAt", { detail: false, list: false }),
         timestampField("updatedAt", { detail: false, list: false }),
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-        {
-          key: "recipeCount",
-          kind: "number",
+        readField("recipeCount", z.number().int().min(0), {
           display: {
             columnGroup: "Contents",
             readFields: ["sourceRecipeCount", "needsReextract"],
@@ -276,14 +260,9 @@ const { definition, readSchemas } = defineEntityModel(
               "Recipe count is the number of live recipes imported from this cookbook.",
             readPath: "recipeCount",
           },
-          validation: readOnly(z.number().int().min(0)),
-        },
-        {
-          key: "coverUrl",
+        }),
+        readField("coverUrl", z.string().nullable(), {
           semanticRole: "attachment",
-          kind: "text",
-          nullable: true,
-          // The list shows the cover as the standard image column (`images`).
           display: { list: false },
           provenance: {
             kind: "derived",
@@ -298,33 +277,21 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "displayImages", label: "Selected cookbook cover" },
             ],
           },
-          validation: readOnly(z.string().nullable()),
-        },
+        }),
         borrowedImagesField([{ entity: "image", relation: "cover" }]),
-        {
-          key: "sourceRecipeCount",
-          kind: "number",
+        readField("sourceRecipeCount", z.number().int().min(0), {
           display: { list: false },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Imported cookbook source" }],
-          },
+          provenance: "Imported cookbook source",
           explanation: {
             ruleId: "cookbook.source-recipe-count",
             description:
               "Source recipes counts recipe entries present in the cookbook's imported source data.",
             readPath: "sourceRecipeCount",
           },
-          validation: readOnly(z.number().int().min(0)),
-        },
-        {
-          key: "needsReextract",
-          kind: "boolean",
+        }),
+        readField("needsReextract", z.boolean(), {
           display: { list: false },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Imported cookbook source format" }],
-          },
+          provenance: "Imported cookbook source format",
           explanation: {
             ruleId: "cookbook.needs-reextract",
             description:
@@ -334,16 +301,12 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "sourceRecipeCount", label: "Source recipe count" },
             ],
           },
-          validation: readOnly(z.boolean()),
-        },
-        {
-          key: "product",
+        }),
+        readField("product", cookbookProductSummary.nullable(), {
           kind: "json",
-          nullable: true,
           reference: { entity: "product" },
           display: { columnGroup: "Publication" },
-          validation: readOnly(cookbookProductSummary.nullable()),
-        },
+        }),
       ],
 
       derived: { recipeCount: { type: "number" } },
@@ -381,24 +344,16 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
     filters: {
-      audit: true,
       descriptors: [
         {
           columnId: "productId",
-          kind: "idMulti",
-          deriveSchema: true,
-          brandRef: { entity: "product" },
-          placeholder: "Filter by product...",
         },
         {
           columnId: "importedAt",
           label: "Imported at",
-          kind: "range",
-          deriveSchema: true,
           stored: true,
           range: { kind: "date" },
           wire: { kind: "range", from: "importedAtFrom", to: "importedAtTo" },
-          placeholder: "Filter by imported at...",
         },
         {
           columnId: "subjects",
@@ -406,7 +361,6 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "multiselect",
           placeholder: "Filter by subject...",
           optionsKey: "subjects",
-          deriveSchema: true,
           stored: { array: true },
         },
       ],
@@ -424,7 +378,6 @@ const { definition, readSchemas } = defineEntityModel(
     },
     capabilities: {
       images: {
-        storage: "cover",
         displaySources: [
           {
             relationPath: ["product"],
@@ -451,7 +404,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
       },
       delete: { mode: "soft", bulk: false },
-      merge: false,
       operationOwners: { delete: "workflow", merge: null },
       mcpExclude: {
         delete:
@@ -530,11 +482,6 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
   },
-  cookbookReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .path("image", "one", [
@@ -550,5 +497,5 @@ export default defineEntity(
         "The product page's cookbooks slot already lists the cookbooks this product is.",
     }),
   ],
-  readSchemas,
+  cookbookReadSchemas,
 );

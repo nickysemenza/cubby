@@ -23,7 +23,6 @@ const EXPENSE_LINE_KIND_FILTER_COLORS = {
 } as const satisfies Record<ExpenseLineKind, string>;
 
 export const expenseFilters = defineEntityFilters({
-  audit: true,
   schema: {
     module: "@cubby/schemas/project",
     export: "expenseFilterFields",
@@ -39,9 +38,7 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "economicRole",
-      kind: "multiselect",
       deriveSchema: true,
-      placeholder: "Filter by economic role...",
     },
     {
       columnId: "name",
@@ -58,8 +55,6 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "date",
-      kind: "range",
-      placeholder: "Filter by date...",
       deriveSchema: true,
       stored: true,
       range: {
@@ -86,8 +81,6 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "costType",
-      kind: "multiselect",
-      placeholder: "Filter by cost type...",
       deriveSchema: true,
       derived: "costTypeFilter",
       schemaRef: {
@@ -102,8 +95,6 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "lineKind",
-      kind: "multiselect",
-      placeholder: "Filter by line kind...",
       deriveSchema: true,
       schemaRef: {
         module: "@cubby/schemas/expense-line-kind",
@@ -117,7 +108,6 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "lineBasis",
-      kind: "multiselect",
       placeholder: "Filter by itemization...",
       deriveSchema: true,
       schemaRef: {
@@ -135,8 +125,6 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "trade",
-      kind: "multiselect",
-      placeholder: "Filter by trade...",
       deriveSchema: true,
       derived: "tradeFilter",
       nullable: { field: "tradePresenceFilter", label: "trade" },
@@ -151,15 +139,12 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "future",
-      kind: "boolean",
       placeholder: "Filter by status...",
       deriveSchema: true,
       options: booleanOptions("Planned", "Already made"),
     },
     {
       columnId: "cost",
-      kind: "range",
-      placeholder: "Filter by cost...",
       deriveSchema: true,
       stored: true,
       wire: {
@@ -221,7 +206,6 @@ export const expenseFilters = defineEntityFilters({
     },
     {
       columnId: "productQuantity",
-      kind: "range",
       placeholder: "Filter by quantity...",
       deriveSchema: true,
       stored: true,
@@ -336,10 +320,7 @@ export const expenseFilters = defineEntityFilters({
       columnId: "spendingCategoryId",
       urlKey: "spendingCategory",
       field: "spendingCategoryId",
-      kind: "idMulti",
-      placeholder: "Filter by spending category...",
       optionsKey: "spendingCategory",
-      brandRef: { entity: "spendingCategory" },
       derived: "spendingCategoryFilter",
       nullable: {
         field: "spendingCategoryPresenceFilter",
@@ -350,10 +331,7 @@ export const expenseFilters = defineEntityFilters({
       columnId: "projectId",
       urlKey: "project",
       field: "projectId",
-      kind: "idMulti",
-      placeholder: "Filter by project...",
       optionsKey: "project",
-      brandRef: { entity: "project" },
       derived: "projectFilter",
       nullable: { field: "projectPresenceFilter", label: "project" },
     },
@@ -361,10 +339,7 @@ export const expenseFilters = defineEntityFilters({
       columnId: "outingId",
       urlKey: "outing",
       field: "outingId",
-      kind: "idMulti",
-      placeholder: "Filter by outing...",
       optionsKey: "outing",
-      brandRef: { entity: "outing" },
       deriveSchema: true,
     },
     {
@@ -384,14 +359,12 @@ export const expenseFilters = defineEntityFilters({
       field: "productPresenceFilter",
       kind: "presence",
       deriveSchema: true,
-      placeholder: "Filter by product...",
       options: presenceOptions("Has product"),
     },
     {
       columnId: "purchaseId",
       urlKey: "vendor",
       field: "vendorId",
-      kind: "idMulti",
       placeholder: "Filter by vendor...",
       optionsKey: "vendor",
       brandRef: { entity: "vendor" },
@@ -402,7 +375,6 @@ export const expenseFilters = defineEntityFilters({
       columnId: "orderId",
       field: "orderIdPresenceFilter",
       kind: "presence",
-      placeholder: "Filter by order id...",
       options: presenceOptions("Has order id"),
     },
     {
@@ -416,10 +388,7 @@ export const expenseFilters = defineEntityFilters({
     {
       columnId: "purchaserId",
       urlKey: "purchaser",
-      kind: "idMulti",
       label: "Purchaser",
-      placeholder: "Filter by purchaser...",
-      brandRef: { entity: "ledgerParty" },
       currentMember: true,
       deriveSchema: true,
       derived: true,

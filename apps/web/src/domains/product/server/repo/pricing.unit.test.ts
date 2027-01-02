@@ -133,7 +133,6 @@ describe("resolveProductPricing", () => {
       value: 14.5,
       assignmentAllowed: true,
       fallbackValue: 14.5,
-      source: "saved price",
       sourceEntity: {
         entityKind: "price",
         entityId: saved.id,
@@ -144,7 +143,6 @@ describe("resolveProductPricing", () => {
         entityId: saved.id,
         name: "Synthetic Depot",
       },
-      matchesFallback: false,
       canReset: false,
     });
 
@@ -161,7 +159,6 @@ describe("resolveProductPricing", () => {
     expect(resolveProductPriceField(free)).toMatchObject({
       value: 0,
       fallbackValue: 0,
-      source: "saved price estimate",
       sourceEntity: { entityKind: "price", entityId: saved.id, name: null },
     });
 
@@ -183,7 +180,6 @@ describe("resolveProductPricing", () => {
     expect(resolveProductPriceField(bought)).toMatchObject({
       value: 10,
       fallbackValue: 10,
-      source: "average paid per item",
       sourceEntity: null,
       fallbackSource: null,
     });
@@ -207,7 +203,6 @@ describe("resolveProductPricing", () => {
     expect(resolveProductPriceField(service, true)).toMatchObject({
       value: null,
       emptyReason: "not_applicable",
-      source: "not applicable to services",
       sourceEntity: null,
       fallbackSource: null,
     });

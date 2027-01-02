@@ -3,7 +3,6 @@ import { defineEntityFilters } from "../definition.js";
 import { presenceOptions, relatedFilterTriplet } from "../filter-helpers";
 
 export const purchaseFilters = defineEntityFilters({
-  audit: true,
   schema: {
     module: "@cubby/schemas/purchase",
     export: "purchaseFilterFields",
@@ -11,7 +10,6 @@ export const purchaseFilters = defineEntityFilters({
   descriptors: [
     {
       columnId: "spendingCategoryOrigin",
-      kind: "multiselect",
       deriveSchema: true,
       placeholder: "Filter by fallback provenance...",
       options: [
@@ -22,63 +20,37 @@ export const purchaseFilters = defineEntityFilters({
     },
     {
       columnId: "lifecycleDisposition",
-      kind: "multiselect",
       deriveSchema: true,
-      placeholder: "Filter by lifecycle...",
-      options: [
-        { value: "active", label: "Active" },
-        { value: "cancelled", label: "Cancelled" },
-        { value: "refunded", label: "Refunded" },
-      ],
     },
     {
       columnId: "itemizationExpectation",
-      kind: "multiselect",
       deriveSchema: true,
-      placeholder: "Filter by itemization expectation...",
     },
     {
       columnId: "defaultProjectId",
-      kind: "idMulti",
       deriveSchema: true,
-      brandRef: { entity: "project" },
-      placeholder: "Filter by default project...",
     },
     {
       columnId: "defaultOutingId",
-      kind: "idMulti",
       deriveSchema: true,
-      brandRef: { entity: "outing" },
-      placeholder: "Filter by default outing...",
     },
     {
       columnId: "pointsAccountId",
-      kind: "idMulti",
       deriveSchema: true,
-      brandRef: { entity: "financialAccount" },
-      placeholder: "Filter by points program...",
     },
     {
       columnId: "defaultTrade",
-      kind: "multiselect",
       deriveSchema: true,
-      placeholder: "Filter by default trade...",
     },
     {
       columnId: "purchaserOverrideId",
-      placeholder: "Filter by purchaser override...",
-      kind: "idMulti",
-      brandRef: { entity: "ledgerParty" },
       currentMember: true,
       deriveSchema: true,
     },
     {
       columnId: "purchaserId",
       urlKey: "purchaser",
-      kind: "idMulti",
       label: "Purchaser",
-      placeholder: "Filter by purchaser...",
-      brandRef: { entity: "ledgerParty" },
       currentMember: true,
       deriveSchema: true,
       derived: "effectivePurchaser",
@@ -116,10 +88,7 @@ export const purchaseFilters = defineEntityFilters({
       columnId: "vendorId",
       urlKey: "vendor",
       field: "vendorId",
-      kind: "idMulti",
-      placeholder: "Filter by vendor...",
       optionsKey: "vendor",
-      brandRef: { entity: "vendor" },
       deriveSchema: true,
     },
     {
@@ -127,13 +96,10 @@ export const purchaseFilters = defineEntityFilters({
       field: "orderIdPresenceFilter",
       kind: "presence",
       deriveSchema: true,
-      placeholder: "Filter by order id...",
       options: presenceOptions("Has order id"),
     },
     {
       columnId: "date",
-      kind: "range",
-      placeholder: "Filter by date...",
       deriveSchema: true,
       stored: true,
       range: {
@@ -152,7 +118,6 @@ export const purchaseFilters = defineEntityFilters({
       columnId: "statedTotal",
       field: "statedTotalPresenceFilter",
       kind: "presence",
-      placeholder: "Filter by stated total...",
       deriveSchema: true,
       options: presenceOptions("Has stated total"),
     },
@@ -172,9 +137,7 @@ export const purchaseFilters = defineEntityFilters({
     {
       columnId: "expenseTotal",
       urlKey: "lineTotal",
-      kind: "range",
       derived: "pricedExpenseTotal",
-      placeholder: "Filter by expense total...",
       deriveSchema: true,
       options: [
         {
@@ -224,7 +187,6 @@ export const purchaseFilters = defineEntityFilters({
       field: "financialTransactionPresenceFilter",
       urlKey: "transactions",
       kind: "presence",
-      placeholder: "Filter by transactions...",
       options: presenceOptions("Has transactions"),
     },
     {
@@ -288,7 +250,6 @@ export const purchaseFilters = defineEntityFilters({
     {
       columnId: "projectId",
       kind: "idMulti",
-      placeholder: "Filter by project id...",
       brandRef: { entity: "project" },
     },
     {

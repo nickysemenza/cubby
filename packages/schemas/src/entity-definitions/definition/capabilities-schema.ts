@@ -220,7 +220,7 @@ export const buildCapabilitiesSchemas = (
   });
   const imagePolicyMetadataSchema = z
     .strictObject({
-      storage: imageStorageSchema,
+      storage: imageStorageSchema.optional(),
       /** Attachment purpose omitted from the ranked display chain. */
       excludedDisplayPurpose: orNull(z.literal("label")),
       /** The domain-shaped gallery keeps its own attachment fields. */
@@ -296,8 +296,8 @@ export const buildCapabilitiesSchemas = (
 
   const entityDataQualityMetadataSchema = z.strictObject({
     checks: z.array(entityDataQualityCheckMetadataSchema).min(1),
-    /** Disable when quality measures evidence completeness independently of imagery. */
-    displayImage: flag(true),
+    /** Defaults to whether direct image storage is enabled; set explicitly to override. */
+    displayImage: bool().optional(),
     /**
      * True where the entity may record `DataException` rows: durable member
      * waivers that hold until cleared.
@@ -394,13 +394,13 @@ export const buildCapabilitiesSchemas = (
        * Direct image storage only. Display imagery is universal and resolved
        * independently from this storage declaration.
        */
-      images: imagePolicyMetadataSchema,
+      images: imagePolicyMetadataSchema.prefault({}),
       /** Contributes a live row count; opt out with `false`. */
       countable: flag(true),
       /** Rows carry `deletedAt`; opt out with `false`. */
       softDelete: flag(true),
-      delete: entityDeleteMetadataSchema.nullable(),
-      merge: bool(),
+      delete: entityDeleteMetadataSchema.nullable().optional(),
+      merge: flag(false),
       /**
        * `specialized`: web merges through its own flow (a reviewed preview, a
        * domain merge operation or an extra rule) rather than the generic kernel
@@ -475,10 +475,7 @@ export const buildCapabilitiesSchemas = (
     })
     .transform(({ operationOwners, ...capabilities }) => ({
       ...capabilities,
-      operationOwners: operationOwners ?? {
-        delete: capabilities.delete === null ? null : ("kernel" as const),
-        merge: capabilities.merge ? ("kernel" as const) : null,
-      },
+      operationOwners,
     }));
 
   const entityContractMetadataSchema = z.strictObject({

@@ -6,8 +6,8 @@
  * explanation says and names when a rung decides, and the records a rung
  * reads; a repository resolver owns only each rung's guarded candidate.
  * Every helper takes one input per declared rung, so a resolver that misses
- * or invents a rung fails typecheck, and the precedence, the "inherited from"
- * label, the record it names, and the rows a change can reach are all read
+ * or invents a rung fails typecheck, and the precedence, the record it
+ * names, and the rows a change can reach are all read
  * from the same declaration.
  */
 import type { Entity } from "@cubby/schemas/entity";
@@ -26,7 +26,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 type ChainField<E extends Entity> = GeneratedChainField<E>;
 
 /** The declared rung keys of a chain, in no particular order. */
-type ChainRungKey<
+export type ChainRungKey<
   E extends Entity,
   F extends ChainField<E>,
 > = GeneratedChainRungKey<E, F>;
@@ -35,13 +35,11 @@ type ChainRungKey<
  * One rung's guarded candidate. `value` is what the rung would decide, NULL
  * when it does not decide (for a `blocks` rung, whether it decides
  * its empty value). `ref` is the shortcode and name of the record the
- * explanation names; `labelField` is the value of the rung's `labelWhen`
- * field.
+ * explanation names.
  */
 type ChainRungInput = {
   readonly value: SQL;
   readonly ref?: { readonly code: SQL; readonly name: SQL };
-  readonly labelField?: SQL;
 };
 
 export type ChainInputs<E extends Entity, F extends ChainField<E>> = {
@@ -72,20 +70,9 @@ const inputOf = (
   return input;
 };
 
-// Declared labels and values are checked plain text; inline them so a
+// Declared keys are checked plain text; inline them so a
 // SELECT and its GROUP BY render identical text.
 const literal = (value: string) => sql.raw(`'${value.replaceAll("'", "''")}'`);
-
-/** The declared rung of a chain, for a resolver that formats in TypeScript. */
-export const chainRung = <E extends Entity, F extends ChainField<E>>(
-  entity: E,
-  field: F,
-  key: ChainRungKey<E, F>,
-): GeneratedChainRung => {
-  const rung = rungsOf(entity, field).find((item) => item.key === key);
-  if (rung === undefined) throw new Error(`${entity}.${field} has no ${key}`);
-  return rung;
-};
 
 /**
  * The chain's decision: the first rung, in declared order, that decides.
@@ -127,26 +114,17 @@ export const chainValueSql = <E extends Entity, F extends ChainField<E>>(
 const decides = (rung: GeneratedChainRung, input: ChainRungInput): SQL =>
   rung.blocks ? input.value : sql`${input.value} IS NOT NULL`;
 
-/**
- * The "inherited from" label of the rung that decides: its declared label,
- * or its `labelWhen` label when that field holds the declared value; `none`
- * when nothing decides.
- */
-export const chainSourceLabelSql = <E extends Entity, F extends ChainField<E>>(
+/** The key of the rung that decides, or NULL. */
+export const chainWinnerSql = <E extends Entity, F extends ChainField<E>>(
   entity: E,
   field: F,
   inputs: ChainInputs<E, F>,
-  none: SQL,
-): SQL => {
-  const arms = rungsOf(entity, field).map((rung) => {
-    const input = inputOf(inputs, rung);
-    const label =
-      rung.labelWhen === null || input.labelField === undefined
-        ? literal(rung.label)
-        : sql`CASE WHEN ${input.labelField}=${literal(rung.labelWhen.value)} THEN ${literal(rung.labelWhen.label)} ELSE ${literal(rung.label)} END`;
-    return sql`WHEN ${decides(rung, input)} THEN ${label}`;
-  });
-  return sql`CASE ${sql.join(arms, sql` `)} ELSE ${none} END`;
+): SQL<ChainRungKey<E, F> | null> => {
+  const arms = rungsOf(entity, field).map(
+    (rung) =>
+      sql`WHEN ${decides(rung, inputOf(inputs, rung))} THEN ${literal(rung.key)}`,
+  );
+  return sql`CASE ${sql.join(arms, sql` `)} ELSE NULL END`;
 };
 
 /**

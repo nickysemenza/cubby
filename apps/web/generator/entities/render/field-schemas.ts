@@ -246,6 +246,7 @@ export const renderFieldSchemaArtifacts = (
   ) => keys.every((key) => fieldByKey(entity, key).validation[mode] !== null);
 
   return entities.flatMap((entity) => {
+    if (entity.contract === null) return [];
     const { fieldModel } = entity;
     if (
       fieldModel.create.length +

@@ -42,11 +42,9 @@ export const fieldResolutionSchema = z.object({
   /** Internal resolver fact; the public envelope owns its outcome representation. */
   emptyReason: fieldEmptyReason.optional(),
   fallbackValue: z.json(),
-  source: z.string(),
   sourceEntity: fieldResolutionSourceSchema.nullable(),
   fallbackSource: fieldResolutionSourceSchema.nullable().optional(),
   evaluation: z.array(fieldResolutionEvaluationSchema).optional(),
-  matchesFallback: z.boolean(),
   canReset: z.boolean(),
 });
 

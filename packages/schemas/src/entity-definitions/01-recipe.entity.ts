@@ -6,11 +6,9 @@ import {
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
-  entitySelect,
   hiddenField,
   idField,
   readField,
-  readOnly,
   timestampField,
 } from "./field-policy";
 import {
@@ -18,7 +16,7 @@ import {
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { recipeReadSchemas } from "../recipe-fields";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import type { DerivedStoredInput } from "./definition/primitives";
 import {
   cookbookShortcode,
@@ -65,14 +63,13 @@ const ingredientRecipePaths = [
   ],
 ] satisfies NonNullable<DerivedStoredInput["paths"]>;
 
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "recipe",
     edges: [
       fkEdge({
         column: "Recipe.forkedFromRecipeId",
         from: "recipe",
-        to: "recipe",
         toEnd: {
           role: "hierarchy",
           label: "forks",
@@ -90,7 +87,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RecipeSectionIngredient.subRecipeId",
         from: "row:RecipeSectionIngredient",
-        to: "recipe",
         ownership: {
           kind: "via",
           column: "RecipeSectionIngredient.recipeSectionId",
@@ -119,7 +115,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RecipeSectionIngredientOption.subRecipeId",
         from: "row:RecipeSectionIngredientOption",
-        to: "recipe",
         ownership: {
           kind: "excluded",
           reason:
@@ -147,7 +142,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RecipeSection.recipeId",
         from: "row:RecipeSection",
-        to: "recipe",
         ownership: { kind: "column", column: "RecipeSection.recipeId" },
         toEnd: {
           role: "composition",
@@ -170,7 +164,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "MealRecipe.recipeId",
         from: "row:MealRecipe",
-        to: "recipe",
         ownership: { kind: "column", column: "MealRecipe.mealId" },
         toEnd: {
           role: "association",
@@ -189,7 +182,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
-        to: "recipe",
         partitioned: true,
         toEnd: {
           role: "media",
@@ -207,7 +199,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RankingComparison.recipeAId",
         from: "row:RankingComparison",
-        to: "recipe",
         ownership: {
           kind: "excluded",
           reason: "Append-only pairwise ranking vote, not entity ownership.",
@@ -234,7 +225,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RankingComparison.recipeBId",
         from: "row:RankingComparison",
-        to: "recipe",
         ownership: {
           kind: "excluded",
           reason: "Append-only pairwise ranking vote, not entity ownership.",
@@ -259,19 +249,14 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
     ],
-
-    names: { singular: "Recipe", plural: "Recipes" },
     route: {
       listColumns: {
         module: "~/domains/recipe/ui/list-columns",
         export: "recipeListOverride",
       },
-      basePath: "recipes",
       createOverride: "page",
       detail: null,
     },
-    table: "Recipe",
-    identifiers: { brand: "RecipeId", shortcode: "RCP-" },
     presentation: {
       searchFacts: ["totalMinutes", "servings"],
       edit: {
@@ -423,8 +408,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "name",
           column: true,
-          kind: "text",
-          control: { kind: "text" },
+          control: true,
           display: { standard: "name" },
           validation: {
             read: rawRecipeTopLevelFields.name,
@@ -446,9 +430,7 @@ const { definition, readSchemas } = defineEntityModel(
               export: "RecipeStoredMeta",
             },
           },
-          kind: "json",
           label: "Source URL",
-          nullable: true,
           control: { kind: "specialized", renderer: "structured-field" },
           // The detail row is the source URL: read from the structured value, drawn as a link.
           display: {
@@ -472,8 +454,6 @@ const { definition, readSchemas } = defineEntityModel(
               export: "RecipeYield",
             },
           },
-          kind: "json",
-          nullable: true,
           control: { kind: "specialized", renderer: "structured-field" },
           display: { list: false, format: "amount" },
           validation: {
@@ -486,9 +466,7 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "servings",
           column: true,
-          kind: "number",
-          nullable: true,
-          control: { kind: "number" },
+          control: true,
           display: {
             columnGroup: "Recipe",
             width: "xs",
@@ -534,10 +512,8 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
-          nullable: true,
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: true,
           display: { columnGroup: "Recipe", detail: false },
           validation: {
             read: rawRecipeTopLevelFields.tags,
@@ -549,8 +525,6 @@ const { definition, readSchemas } = defineEntityModel(
           audit: false,
           key: "notes",
           column: true,
-          kind: "text",
-          nullable: true,
           description: "Optional. Supports Markdown.",
           control: { kind: "textarea" },
           display: {
@@ -624,11 +598,9 @@ const { definition, readSchemas } = defineEntityModel(
             ],
           },
         },
-        {
+        readField("meals", z.number().int(), {
           output: false,
-          key: "meals",
           kind: "number",
-          // A live MealRecipe count in the list response, not a stored column.
           reference: { entity: "meal", multiple: true },
           display: {
             columnGroup: "Source & use",
@@ -637,18 +609,16 @@ const { definition, readSchemas } = defineEntityModel(
             format: "count",
             mobile: { slot: "meta", priority: 40 },
           },
-          validation: readOnly(z.number().int()),
           explanation: {
             ruleId: "recipe.meal-count",
             description:
               "Meal count is the number of live meal-recipe links that currently include this recipe.",
             readPath: "meals",
           },
-        },
+        }),
         {
           audit: false,
           key: "sections",
-          kind: "json",
           label: "Composition",
           control: { kind: "specialized", renderer: "structured-field" },
           // The body renders in the workflow slot.
@@ -679,21 +649,12 @@ const { definition, readSchemas } = defineEntityModel(
         idField(rawRecipeTopLevelFields.id),
         timestampField("createdAt"),
         timestampField("updatedAt"),
-        {
-          key: "source",
-          // Object-valued (a discriminated union of book/website/other
-          // sources) — not a text field. The list column always renders
-          // through recipelist.tsx's override (cookbook link or external URL).
-          kind: "json",
-          nullable: true,
+        readField("source", rawRecipeTopLevelFields.source, {
           display: {
             columnGroup: "Source & use",
             renderer: { list: "recipe-source", detail: "recipe-source" },
           },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Recipe source" }],
-          },
+          provenance: "Recipe source",
           explanation: {
             ruleId: "recipe.source",
             description:
@@ -703,10 +664,8 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "source", label: "Normalized recipe source" },
             ],
           },
-          validation: readOnly(rawRecipeTopLevelFields.source),
-        },
-        {
-          key: "totals",
+        }),
+        hiddenField("totals", recipeTotals.nullable().optional(), {
           column: {
             specialized: "json:totals",
             type: {
@@ -716,12 +675,6 @@ const { definition, readSchemas } = defineEntityModel(
           },
           storedKey: "totals",
           storedProjection: true,
-          kind: "json",
-          nullable: true,
-          display: {
-            list: false,
-            detail: false,
-          },
           explanation: {
             ruleId: "recipe.totals",
             description:
@@ -732,20 +685,17 @@ const { definition, readSchemas } = defineEntityModel(
               { path: "storedResult", label: "Published recipe totals" },
             ],
           },
-          validation: readOnly(recipeTotals.nullable().optional()),
-        },
+        }),
         // Scalar previews require complete, single-valued, fully covered
         // estimates. Other totals retain their full estimate representation.
         readField(
           "cost",
-          "number",
           z
             .number()
             .nullable()
             .default(null)
             .describe("Complete single-valued cost of the totals, in dollars"),
           {
-            nullable: true,
             display: {
               detail: false,
               list: false,
@@ -756,55 +706,47 @@ const { definition, readSchemas } = defineEntityModel(
         ),
         readField(
           "calories",
-          "number",
           z
             .number()
             .nullable()
             .default(null)
             .describe("Complete single-valued kilocalories of the totals"),
           {
-            nullable: true,
             display: { detail: false, list: false, preview: true },
           },
         ),
-        {
-          key: "protein",
-          label: "Protein (g)",
-          kind: "number",
-          nullable: true,
-          display: { detail: false, list: false, preview: true },
-          validation: readOnly(
-            z
-              .number()
-              .nullable()
-              .default(null)
-              .describe("Known grams of protein"),
-          ),
-        },
-        {
-          key: "carbs",
-          label: "Carbs (g)",
-          kind: "number",
-          nullable: true,
-          display: { detail: false, list: false, preview: true },
-          validation: readOnly(
-            z
-              .number()
-              .nullable()
-              .default(null)
-              .describe("Known grams of carbohydrate"),
-          ),
-        },
-        {
-          key: "fat",
-          label: "Fat (g)",
-          kind: "number",
-          nullable: true,
-          display: { detail: false, list: false, preview: true },
-          validation: readOnly(
-            z.number().nullable().default(null).describe("Known grams of fat"),
-          ),
-        },
+        readField(
+          "protein",
+          z
+            .number()
+            .nullable()
+            .default(null)
+            .describe("Known grams of protein"),
+          {
+            label: "Protein (g)",
+            display: { detail: false, list: false, preview: true },
+          },
+        ),
+        readField(
+          "carbs",
+          z
+            .number()
+            .nullable()
+            .default(null)
+            .describe("Known grams of carbohydrate"),
+          {
+            label: "Carbs (g)",
+            display: { detail: false, list: false, preview: true },
+          },
+        ),
+        readField(
+          "fat",
+          z.number().nullable().default(null).describe("Known grams of fat"),
+          {
+            label: "Fat (g)",
+            display: { detail: false, list: false, preview: true },
+          },
+        ),
         galleryImagesField("recipe", "Recipe", z.array(imageOut)),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
@@ -847,10 +789,9 @@ const { definition, readSchemas } = defineEntityModel(
           // `source`, so no read schema of its own.
           key: "cookbookId",
           column: true,
-          kind: "identifier",
           nullable: true,
           reference: { entity: "cookbook" },
-          control: entitySelect(),
+          control: true,
           validation: {
             read: null,
             create: null,
@@ -879,10 +820,8 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "forkedFromRecipeId",
           column: true,
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "recipe" },
-          control: entitySelect(),
+          control: true,
           display: { list: false },
           validation: {
             read: rawRecipeTopLevelFields.forkedFromRecipeId,
@@ -895,20 +834,16 @@ const { definition, readSchemas } = defineEntityModel(
         // so the UI can render a real link label instead of a bare shortcode.
         hiddenField(
           "forkedFromRecipeName",
-          "text",
           rawRecipeTopLevelFields.forkedFromRecipeName,
-          { nullable: true },
         ),
         {
           key: "defaultSubstituteIngredientId",
           column: true,
           label: "Default store-bought substitute",
-          kind: "identifier",
-          nullable: true,
           description:
             "Store-bought ingredient used BY DEFAULT whenever another recipe references this recipe as a sub-recipe (overrides homemade in costing, nutrition, availability, and shopping lists unless a meal explicitly selects optionIndex: 0). Leave null to default to homemade; use line options for an alternate that does not override by default.",
           reference: { entity: "ingredient" },
-          control: entitySelect(),
+          control: true,
           display: { list: false },
           validation: {
             read: rawRecipeTopLevelFields.defaultSubstituteIngredientId,
@@ -928,18 +863,15 @@ const { definition, readSchemas } = defineEntityModel(
         },
         hiddenField(
           "defaultSubstituteIngredientName",
-          "text",
           rawRecipeTopLevelFields.defaultSubstituteIngredientName,
-          { nullable: true },
         ),
         {
           key: "isStaple",
           column: { defaultValue: false },
           label: "Staple",
-          kind: "boolean",
           description:
             "Batch-cooked household staple (e.g. steamed rice, stock) regularly made and reused across meals.",
-          control: { kind: "checkbox" },
+          control: true,
           display: { list: false },
           validation: {
             read: rawRecipeTopLevelFields.isStaple,
@@ -1607,20 +1539,16 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
     filters: {
-      audit: true,
       schema: { module: "@cubby/schemas/recipe", export: "recipeFilterFields" },
       descriptors: [
         {
           columnId: "forkedFromRecipeId",
-          kind: "idMulti",
           deriveSchema: true,
-          brandRef: { entity: "recipe" },
           placeholder: "Filter by forked-from recipe...",
         },
         {
           columnId: "isStaple",
           field: "isStaple",
-          kind: "boolean",
           deriveSchema: true,
           placeholder: "Filter staple recipes...",
           schemaDescription: "Filter by batch-cooked staple recipes",
@@ -1683,7 +1611,6 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "sourceType",
           field: "sourceTypeFilter",
-          kind: "multiselect",
           placeholder: "Filter by source...",
           options: [
             { value: "Book", label: "Book" },
@@ -1694,7 +1621,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "costTotal",
-          kind: "range",
           // The hand-written request schema rejects negative bounds.
           range: { kind: "number", nonnegative: true },
           derived: true,
@@ -1719,7 +1645,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "caloriesTotal",
-          kind: "range",
           // The hand-written request schema rejects negative bounds.
           range: { kind: "number", nonnegative: true },
           derived: true,
@@ -1744,7 +1669,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           columnId: "totalMinutes",
-          kind: "range",
           placeholder: "Filter total time...",
           deriveSchema: true,
           stored: true,
@@ -1833,7 +1757,6 @@ const { definition, readSchemas } = defineEntityModel(
     },
     capabilities: {
       images: {
-        storage: "gallery",
         displaySources: [
           {
             relationPath: ["meals"],
@@ -1883,8 +1806,6 @@ const { definition, readSchemas } = defineEntityModel(
           abstention: { minimumScore: 0.74, minimumMargin: 0.14 },
         },
       },
-      delete: { mode: "soft", bulk: true },
-      merge: false,
       dataQuality: {
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
@@ -2010,11 +1931,6 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
   },
-  recipeReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r.field("forkedFromRecipeId").named("forkedFrom", "Forked from", {
       inverseOmit:
@@ -2080,7 +1996,8 @@ export default defineEntity(
         ],
       }),
   ],
-  readSchemas,
+  recipeReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

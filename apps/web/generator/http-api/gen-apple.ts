@@ -12,7 +12,21 @@ import {
 export function renderAppleSwiftArtifacts(
   contract: NativeContract,
 ): EntityArtifacts[] {
-  const models = renderSwiftModels(contract);
+  const allModels = renderSwiftModels(contract);
+  const roots = new Set<string>();
+  const addRef = (key: string | undefined) => {
+    if (!key) return;
+    const swiftType = allModels.types.get(`native://${key}`);
+    if (!swiftType) return;
+    for (const token of swiftType.match(/[A-Z][A-Za-z0-9_]*/gu) ?? [])
+      roots.add(token);
+  };
+  for (const operation of contract.operations) {
+    addRef(operation.body);
+    addRef(operation.output);
+  }
+  for (const record of contract.records) addRef(record);
+  const models = allModels.prune(roots);
   const identifiableByBucket = new Map<SwiftModelBucket, Set<string>>(
     SWIFT_MODEL_BUCKETS.map((bucket) => [bucket, new Set()]),
   );

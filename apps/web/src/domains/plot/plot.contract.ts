@@ -151,7 +151,6 @@ export const plotContract = defineContract(
       exposure: "capability",
       input: plotSparklinesInputSchema,
       output: plotSparklinesOutputSchema,
-      native: { method: "plotSparklines" },
       description: `Read up to ${PLOT_SPARKLINES_MAX_IDS} aligned sparklines by record or purpose, with one shared time spine.`,
       cache: { tags: [...metricTags], profile: "live-status" },
     }),
