@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { test } from "vite-plus/test";
+import { D_OPERATIONS_SQL_RATCHET } from "../../fallow.config.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
 const web = "apps/web/src";
@@ -119,11 +128,35 @@ D/image/server/service/image-storage.service.ts >: S/db/database = -
 D/image/server/service/image-storage.service.ts >: S/generated/identity-storage-tables.gen = serviceDb
 D/image/server/service/image-storage.service.ts >: S/db/external-identifier-tables = serviceDb
 D/image/server/service/image-storage.service.ts >: S/db/repository-access.boundary = serviceDb
+D/image/server/service/image-storage.service.ts >: S/db/helpers/core = serviceDb
+D/image/server/service/image-storage.service.ts >: S/db/money-lock = serviceDb
 D/image/server/service/image-storage.service.ts >: S/db/retained-tables = serviceDb
 D/image/server/service/image-storage.service.ts >: S/db/database-runtime = serviceDb
 D/run/server/service/execution-context.ts >: S/db/auth.schema = serviceDb
 D/recipe/server/service/recipe.service.ts > S/db/freshness/client = -
 D/example/server/service/update > S/db/tables/items = serviceDb
+# Domain operations may compose db-tx, but never value-import db-tables or generated-db.
+D/example/server/operations/run.ts > S/db/helpers/core = -
+D/example/server/operations/run.ts > S/db/repository-access.boundary = -
+D/example/server/operations/run.ts > S/db/money-lock = -
+D/example/server/operations/run.ts > S/db/schema = opsDbTables
+D/example/server/operations/run.ts >: S/db/schema = -
+D/example/server/operations/run.ts > S/db/helpers/query = opsDbTables
+D/example/server/operations/run.ts > S/generated/entity-table-definitions.gen = opsGenDb
+D/example/server/operations/run.ts >: S/generated/entity-table-definitions.gen = -
+# Domain policies stay pure: no DB/repo/platform value imports; type-only DB/repo/core allowed.
+D/example/server/policy/rules.ts > D/product/server/repo/crud = policyImpure
+D/example/server/policy/rules.ts >: D/product/server/repo/crud = -
+D/example/server/policy/rules.ts > S/db/schema = policyImpure
+D/example/server/policy/rules.ts >: S/db/retained-tables = -
+D/example/server/policy/rules.ts >: S/generated/entity-table-definitions.gen = -
+D/example/server/policy/rules.ts > S/db/helpers/core = policyImpure
+D/example/server/policy/rules.ts > S/clients/scraper = policyImpure
+D/example/server/policy/rules.ts > D/vendor/server/policy/other = -
+D/example/server/policy/rules.ts > S/ai/policy/refresh-manifest = -
+D/example/server/policy/rules.ts > S/errors/app-error = -
+D/example/server/policy/rules.ts > S/wasm-capture = -
+D/example/server/policy/rules.ts > D/shop/variant = -
 # ai/repo ranks as repo; ai/policy imports only itself, types included.
 S/ai/repo/ai-refresh.ts > S/ai/decision-model = repoAi
 S/db/computed/relations.ts > S/ai/repo/ai-usage = upward
@@ -166,6 +199,17 @@ src/entity/entities.tsx > D/product/ui/slots = entityUpward
 src/entity/list.ts > D/example/ui/plugin = entityUpward
 src/entity/entities.tsx >: D/product/ui/slots = -
 D/product/ui/slots.tsx > src/entity/entities = -
+# ui/ and entity/ stay off domain-shared and domain-contracts values.
+src/ui/domain/state-badge.tsx > D/run/shop-rate-limit-wait = uiDomainShared
+src/ui/list.ts > D/product/product.contract = uiDomainContract
+src/ui/domain/state-badge.tsx >: D/run/shop-rate-limit-wait = -
+src/entity/entities.tsx > D/inventory/catalog-grouping = entityDomainShared
+src/entity/list.ts > D/product/product.contract = entityDomainContract
+D/run/ui/view.tsx > D/run/shop-rate-limit-wait = -
+# Production code never imports test helpers or fixture modules.
+src/lib/prod.ts > S/testing/mock-db = prodTestHelper
+D/product/server/repo/crud.ts > D/product/server/repo/crud.fixtures.ts = prodTestHelper
+src/ui/surfaces/stack.tsx > src/lib/test/render.ts = prodTestHelper
 `;
 
 function sourceFile(path: string) {
@@ -245,7 +289,7 @@ test.each(["value", "type"])(
   "keeps Worker WASM out of client %s imports",
   (binding) => {
     fixture((root) => {
-      for (const name of ["wasm", "wasm-media", "wasm-html"])
+      for (const name of ["wasm", "wasm-media", "wasm-html", "wasm-capture"])
         write(
           root,
           `${web}/server/${name}.ts`,
@@ -257,6 +301,7 @@ test.each(["value", "type"])(
         "~/server/wasm",
         "~/server/wasm-media",
         "~/server/wasm-html",
+        "~/server/wasm-capture",
         "#web/src/server/wasm.ts",
         "../../../server/wasm",
       ];
@@ -279,7 +324,7 @@ test.each(["value", "type"])(
             .map(({ details }) => details.to_path),
         ),
         new Set(
-          ["wasm", "wasm-media", "wasm-html"].map(
+          ["wasm", "wasm-media", "wasm-html", "wasm-capture"].map(
             (name) => `${web}/server/${name}.ts`,
           ),
         ),
@@ -408,8 +453,13 @@ test("enforces banned imports with the same owner exceptions as the source tree"
       ],
       [
         `${web}/ui/surfaces/overlay.tsx`,
-        'import { Dialog } from "@base-ui/react";\nexport { Dialog } from "@base-ui/react/dialog";',
+        'import { Dialog } from "@base-ui/react";\nexport { Dialog } from "@base-ui/react/dialog";\nexport { Dialog as PrimDialog } from "~/ui/primitives/dialog";\nexport { Sheet } from "~/ui/primitives/sheet";',
         [],
+      ],
+      [
+        `${web}/dialog-caller.tsx`,
+        'import { DialogTrigger } from "~/ui/primitives/dialog";\nimport { Dialog } from "~/ui/primitives/dialog";\nimport { Sheet } from "~/ui/primitives/sheet";\nexport const x = [DialogTrigger, Dialog, Sheet];',
+        ["2:dialog-primitive", "3:dialog-primitive"],
       ],
       [
         `${web}/field.tsx`,
@@ -443,14 +493,28 @@ test("enforces banned imports with the same owner exceptions as the source tree"
       ],
       [
         `${web}/server/pool.ts`,
-        'import { Pool } from "pg";\nimport type { Pool as PoolType } from "pg";',
-        ["1:pool"],
+        'import { Pool } from "pg";\nimport type { Pool as PoolType } from "pg";\nimport pg from "pg";\nexport const p = new pg.Pool();',
+        ["1:pool", "4:pool-call"],
       ],
-      [`${web}/server/db.ts`, 'import { Pool } from "pg";', []],
+      [
+        `${web}/server/db.ts`,
+        'import { Pool } from "pg";\nimport pg from "pg";\nexport const p = [Pool, new pg.Pool()];',
+        [],
+      ],
       [
         "apps/web/tooling/db/postgres-pool.ts",
         'import { Pool } from "pg";',
         [],
+      ],
+      [
+        `${web}/domains/example/server/operations/direct-sql.ts`,
+        'import { eq } from "drizzle-orm";\nimport type { SQL } from "drizzle-orm";\nexport type Q = SQL;\nexport const x = eq;',
+        ["1:operations-drizzle"],
+      ],
+      [
+        `${web}/domains/example/server/policy/direct-sql.ts`,
+        'import { sql } from "drizzle-orm";\nimport type { SQL } from "drizzle-orm";\nexport type Q = SQL;\nexport const x = sql;',
+        ["1:policy-drizzle"],
       ],
       [
         `${web}/lib/specs.ts`,
@@ -577,4 +641,65 @@ test("detects unreachable files, unused dependencies, static cycles and duplicat
       );
     }
   });
+});
+
+test("D_OPERATIONS_SQL_RATCHET stays sorted, unique, and free of stale entries", () => {
+  const sorted = [...D_OPERATIONS_SQL_RATCHET].sort();
+  assert.deepEqual(
+    [...D_OPERATIONS_SQL_RATCHET],
+    sorted,
+    "Keep D_OPERATIONS_SQL_RATCHET sorted alphabetically.",
+  );
+  assert.equal(
+    new Set(D_OPERATIONS_SQL_RATCHET).size,
+    D_OPERATIONS_SQL_RATCHET.length,
+    "D_OPERATIONS_SQL_RATCHET must not contain duplicate entries.",
+  );
+
+  const importPattern =
+    /(?:^|\n)\s*(?:import|export)\s+(type\s+)?([\s\S]*?)\s+from\s+["']([^"']+)["']/gu;
+  const stale: string[] = [];
+  for (const rel of D_OPERATIONS_SQL_RATCHET) {
+    const abs = join(repo, web, rel);
+    if (!existsSync(abs)) {
+      stale.push(`${rel} (file missing)`);
+      continue;
+    }
+    const text = readFileSync(abs, "utf8");
+    let hasSqlOrTableValueImport = false;
+    for (const match of text.matchAll(importPattern)) {
+      const clause = match[2] ?? "";
+      const named = /\{([\s\S]*)\}/u.exec(clause)?.[1];
+      const isTypeOnly =
+        Boolean(match[1]) ||
+        (named !== undefined &&
+          named
+            .replace(/\/\*[\s\S]*?\*\//gu, "")
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean)
+            .every((part) => part.startsWith("type ")));
+      if (isTypeOnly) continue;
+      const spec = match[3] ?? "";
+      if (
+        spec === "drizzle-orm" ||
+        spec.startsWith("drizzle-orm/") ||
+        /^~\/server\/generated\/(?:declared-edges|entity-edges|entity-table-definitions|entity-tables|identity-storage-tables)\.gen$/u.test(
+          spec,
+        ) ||
+        /^~\/server\/db\/(?:schema|database-runtime|tables\/|.*schema.*|.*tables.*|helpers\/(?!core$|deadlock-retry$))/u.test(
+          spec,
+        )
+      ) {
+        hasSqlOrTableValueImport = true;
+        break;
+      }
+    }
+    if (!hasSqlOrTableValueImport) stale.push(rel);
+  }
+  assert.deepEqual(
+    stale,
+    [],
+    `Stale entries in D_OPERATIONS_SQL_RATCHET no longer value-import drizzle-orm, db-tables, or generated-db (remove them from fallow.config.ts):\n${stale.join("\n")}`,
+  );
 });

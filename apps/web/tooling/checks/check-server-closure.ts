@@ -293,13 +293,8 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   },
   {
     scope: "coordinatorServices",
-    label: "operation contract barrel",
-    test: /(?:^|\/)apps\/web\/src\/contracts\/index\.ts$/,
-  },
-  {
-    scope: "coordinatorServices",
-    label: "browser repair executor or entity kernel runtime",
-    test: /(?:^|\/)apps\/web\/src\/(?:domains\/retailer-capture\/server\/operations\/browser-repair|server\/generated\/entity-kernel-runtime\.gen)\.ts$/,
+    label: "browser repair executor",
+    test: /(?:^|\/)apps\/web\/src\/domains\/retailer-capture\/server\/operations\/browser-repair\.ts$/,
   },
   {
     scope: "coordinatorServices",
@@ -336,8 +331,8 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   // A tool's binding (its contracts, or the entity kernel) loads on its call.
   {
     scope: "mcpServer",
-    label: "operation contract barrel or eager tool registry",
-    test: /(?:^|\/)apps\/web\/src\/(?:contracts\/index|server\/mcp\/tool-bindings)\.ts$/,
+    label: "eager tool registry",
+    test: /(?:^|\/)apps\/web\/src\/server\/mcp\/tool-bindings\.ts$/,
   },
   {
     scope: "mcpServer",

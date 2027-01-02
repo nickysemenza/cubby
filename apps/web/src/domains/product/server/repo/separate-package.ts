@@ -10,7 +10,8 @@ import {
   compareNetQuantities,
   extractNetQuantitiesWithSources,
   type NetQuantities,
-} from "./product-identity-variant-guards";
+} from "~/domains/product/server/policy/product-identity-variant-guards";
+
 import {
   extractColorFromText,
   normalizeProvenModel,

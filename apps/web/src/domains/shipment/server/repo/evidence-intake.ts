@@ -51,10 +51,6 @@ import {
 export { assertMemberShipmentAssociation, assertPurchaseSourceOwner };
 import { closePacketReview } from "~/domains/run/server/repo/import-review-gaps";
 import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
-import {
-  carrierNotificationSql,
-  shopTrackingOnlySql,
-} from "~/domains/shipment/server/policy/carrier-notification";
 import { observationTrackingConflict } from "~/domains/shipment/server/policy/observation-tracking";
 import {
   buildCaptureSearchText,
@@ -71,6 +67,10 @@ import {
   resolveCarrierName,
   withoutDeliveryFieldCarrier,
 } from "~/domains/shipment/server/repo/carrier-evidence";
+import {
+  carrierNotificationSql,
+  shopTrackingOnlySql,
+} from "~/domains/shipment/server/repo/carrier-notification";
 import {
   carrierFamilyName,
   normalizeTrackingNumber,

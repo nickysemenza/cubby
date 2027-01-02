@@ -150,16 +150,44 @@ priv fn json_str(value: std.json.Value, key: str) -> str {
     }
 }
 
+priv fn hex_digit(n: u8) -> u8 {
+    // ASCII '0'..'9' (48..57) or 'a'..'f' (97..102).
+    if n < 10 { n + 48 } else { n + 87 }
+}
+
 priv fn json_escape(text: str) -> str {
     let raw: Vec<u8> = []
     for i in 0..text.len() {
         let b = text.byte(i)
-        if b < ' ' {
-            raw.push(' ')
-            continue
+        if b == '"' || b == '\\' {
+            raw.push('\\')
+            raw.push(b)
+        } else if b == 8 {
+            raw.push('\\')
+            raw.push('b')
+        } else if b == 9 {
+            raw.push('\\')
+            raw.push('t')
+        } else if b == 10 {
+            raw.push('\\')
+            raw.push('n')
+        } else if b == 12 {
+            raw.push('\\')
+            raw.push('f')
+        } else if b == 13 {
+            raw.push('\\')
+            raw.push('r')
+        } else if b < 32 {
+            let lo: u8 = if b >= 16 { b - 16 } else { b }
+            raw.push('\\')
+            raw.push('u')
+            raw.push('0')
+            raw.push('0')
+            raw.push(if b >= 16 { '1' } else { '0' })
+            raw.push(hex_digit(lo))
+        } else {
+            raw.push(b)
         }
-        if b == '"' || b == '\\' { raw.push('\\') }
-        raw.push(b)
     }
     std.text.from_utf8_lossy(raw)
 }

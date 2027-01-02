@@ -29,13 +29,7 @@ const toWebRelative = (files: readonly string[]): Set<string> =>
 // code without pulling Drizzle, Better Auth server runtime, MCP, or Worker Env.
 const ALLOWED_BROWSER_SERVER_FILES = new Set([
   "src/domains/product/server/repo/catalog-table-finalize.ts",
-  "src/domains/product/server/repo/identity-review-reason.ts",
-  "src/domains/run/server/repo/import-review-expiry.ts",
-  "src/domains/run/server/repo/purpose-policy-rules.ts",
-  "src/domains/run/server/repo/report-run.ts",
-  "src/domains/run/server/repo/run-report-types.ts",
   "src/domains/run/server/run-control-rules.ts",
-  "src/domains/run/server/run-phrases.ts",
   "src/server/entity-kernel/contracts.ts",
   "src/server/entity-kernel/lazy-schema.ts",
   "src/server/entity-kernel/metadata/loaders.ts",
@@ -43,7 +37,6 @@ const ALLOWED_BROWSER_SERVER_FILES = new Set([
   "src/server/generated/entity-kernel-entities.gen.ts",
   "src/server/generated/entity-relation-contracts.gen.ts",
   "src/server/generic/actions/entity-action-states.ts",
-  "src/server/generic/entity-report/repo/record-items.ts",
   "src/server/generic/problems/repo/problem-filter-semantics.ts",
   "src/server/http/apple-client-gate.ts",
   "src/server/http/routes/route-stubs.gen.ts",
@@ -52,8 +45,6 @@ const ALLOWED_BROWSER_SERVER_FILES = new Set([
   "src/server/observability/tracing.ts",
   "src/server/operation-runtime/middleware/native-workspace.ts",
   "src/server/operation-runtime/middleware/private-server-functions.ts",
-  "src/server/operation-runtime/middleware/tracing.ts",
-  "src/server/worker/response-headers.ts",
   "src/start.ts",
 ]);
 
@@ -107,6 +98,15 @@ test("split browser, server, and tooling tsconfigs cover every apps/web source f
     leakedBrowserServer,
     [],
     `Server implementations or generator files leaked into tsconfig.browser.json (put behind a #web/* boundary or move the test):\n${leakedBrowserServer.join("\n")}`,
+  );
+
+  const staleAllowedBrowserServer = [...ALLOWED_BROWSER_SERVER_FILES]
+    .filter((file) => !browserRel.has(file))
+    .sort();
+  assert.deepEqual(
+    staleAllowedBrowserServer,
+    [],
+    `Stale entries in ALLOWED_BROWSER_SERVER_FILES are no longer in tsconfig.browser.json (remove them to keep the ratchet tight):\n${staleAllowedBrowserServer.join("\n")}`,
   );
 
   const leakedBrowserPackages = browserFiles.filter(

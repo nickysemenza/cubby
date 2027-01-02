@@ -29,11 +29,11 @@ import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { resolveShipmentsPurchasesFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
 import {
   carrierCaptureEvidence,
   deliveryFieldCodes,
 } from "~/domains/shipment/server/repo/carrier-evidence";
+import { carrierNotificationSql } from "~/domains/shipment/server/repo/carrier-notification";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {

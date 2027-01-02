@@ -1,6 +1,7 @@
 import type {
   ApproveDetectedInventoryItemInput,
   ApproveDetectedInventoryItemOut,
+  DetectedInventoryAiResult,
   RawDetectedInventory as DetectedInventory,
   DetectedInventoryItem,
   RawDetectedItem as DetectedItem,
@@ -60,7 +61,8 @@ import {
   readModelAnswer,
   readNewestAnswer,
 } from "~/server/ai/repo/model-answer";
-import { getAiClient } from "~/server/clients/ai";
+import { runStructuredFeature } from "~/server/ai/run-feature";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import {
   databaseForTransaction,
@@ -107,14 +109,31 @@ const SEMANTIC_PRODUCT_RERANK_THRESHOLD = 0.5;
 const SEMANTIC_PRODUCT_COSINE_THRESHOLD = 0.72;
 
 export interface LocationVisionAiPort {
-  describeLocation: ReturnType<typeof getAiClient>["describeLocation"];
-  detectInventoryItems: ReturnType<typeof getAiClient>["detectInventoryItems"];
+  describeLocation: (
+    imageUrls: string[],
+    locationName: string,
+    ctx: AiRunContext,
+  ) => Promise<LocationDescription>;
+  detectInventoryItems: (
+    imageUrls: string[],
+    locationName: string,
+    ctx: AiRunContext,
+  ) => Promise<DetectedInventoryAiResult>;
 }
 
-const productionLocationVisionAiPort: LocationVisionAiPort = {
-  describeLocation: (...args) => getAiClient().describeLocation(...args),
-  detectInventoryItems: (...args) =>
-    getAiClient().detectInventoryItems(...args),
+export const productionLocationVisionAiPort: LocationVisionAiPort = {
+  describeLocation: (imageUrls, locationName, ctx) =>
+    runStructuredFeature(
+      LOCATION_DESCRIPTION_FEATURE,
+      LOCATION_DESCRIPTION_FEATURE.request(imageUrls, locationName),
+      ctx,
+    ),
+  detectInventoryItems: (imageUrls, locationName, ctx) =>
+    runStructuredFeature(
+      LOCATION_INVENTORY_DETECTION_FEATURE,
+      LOCATION_INVENTORY_DETECTION_FEATURE.request(imageUrls, locationName),
+      ctx,
+    ),
 };
 
 /**

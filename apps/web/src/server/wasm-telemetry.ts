@@ -5,6 +5,26 @@ import { setWasmTrapReporter } from "~/lib/wasm-execution";
 import { createLogger } from "~/server/observability/log";
 import { setWasmMemorySnapshotProvider } from "~/server/observability/tracing";
 
+// In `workerd`, `packages/wasm/*-workerd.js` adds linear-memory getters that
+// raw wasm-pack `.d.ts` files do not emit. Augment the 4 server modules here so
+// callers stay strictly typed without `Reflect.get` or eager runtime imports.
+declare module "@cubby/recipebridge" {
+  export const getWasmMemoryBytes: (() => number) | undefined;
+  export const getWasmPeakMemoryBytes: (() => number) | undefined;
+}
+declare module "@cubby/recipebridge/capture" {
+  export const getWasmMemoryBytes: (() => number) | undefined;
+  export const getWasmPeakMemoryBytes: (() => number) | undefined;
+}
+declare module "@cubby/recipebridge/html" {
+  export const getWasmMemoryBytes: (() => number) | undefined;
+  export const getWasmPeakMemoryBytes: (() => number) | undefined;
+}
+declare module "@cubby/recipebridge/media" {
+  export const getWasmMemoryBytes: (() => number) | undefined;
+  export const getWasmPeakMemoryBytes: (() => number) | undefined;
+}
+
 const log = createLogger("wasm-memory");
 
 /** Step thresholds (MiB) at which a module logs a new isolate high-water mark. */
@@ -22,17 +42,18 @@ interface ModuleTelemetry {
   loggedStepMiB: number;
 }
 
+interface WasmTelemetryModule {
+  getWasmMemoryBytes?: () => number;
+  getWasmPeakMemoryBytes?: () => number;
+}
+
 const modules = new Map<WasmModuleName, ModuleTelemetry>();
 let trapCount = 0;
 
-function readBytes(
-  rawModule: object,
-  key: "getWasmMemoryBytes" | "getWasmPeakMemoryBytes",
-): () => number {
-  const getter: unknown = Reflect.get(rawModule, key);
+function safeByteReader(getter: (() => number) | undefined): () => number {
   if (typeof getter !== "function") return () => 0;
   return () => {
-    const value: unknown = Reflect.apply(getter, undefined, []);
+    const value: unknown = getter();
     return typeof value === "number" && Number.isFinite(value) ? value : 0;
   };
 }
@@ -40,12 +61,12 @@ function readBytes(
 /** Register a server WASM module for lazy linear-memory & trap telemetry. */
 export function registerWasmModuleTelemetry(
   name: WasmModuleName,
-  rawModule: object,
+  rawModule: WasmTelemetryModule,
 ): () => number {
-  const getMemoryBytes = readBytes(rawModule, "getWasmMemoryBytes");
+  const getMemoryBytes = safeByteReader(rawModule.getWasmMemoryBytes);
   modules.set(name, {
     getMemoryBytes,
-    getPeakBytes: readBytes(rawModule, "getWasmPeakMemoryBytes"),
+    getPeakBytes: safeByteReader(rawModule.getWasmPeakMemoryBytes),
     peakBytes: 0,
     loggedStepMiB: 0,
   });

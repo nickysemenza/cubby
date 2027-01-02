@@ -33,6 +33,7 @@ import {
 import { readFundingWaits } from "~/server/ai/funding-wait";
 import { listAiModelPricing } from "~/server/ai/model-pricing";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
+import { PRODUCT_IDENTIFICATION_FEATURE } from "~/server/ai/policy/features";
 import {
   buildHouseholdDayBuckets,
   listAiUsageFilterOptions,
@@ -41,7 +42,7 @@ import {
   summarizeAiUsage,
   summarizeRunUsageBenchmarks,
 } from "~/server/ai/repo/ai-usage";
-import { getAiClient } from "~/server/clients/ai";
+import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
@@ -173,12 +174,23 @@ export const aiHandlers = implementOperationDomain(aiContract, {
           )
         ).profile.fields
       : [];
-    return getAiClient().identifyProduct(input.imageUrls, fields, {
-      db: context.db,
-      ...aiCallOwner(context.actorContext),
-      operation: "identifyProduct",
-      cacheStatus: "none",
-    });
+    const read = await runStructuredFeature(
+      PRODUCT_IDENTIFICATION_FEATURE,
+      PRODUCT_IDENTIFICATION_FEATURE.request(input.imageUrls, fields),
+      {
+        db: context.db,
+        ...aiCallOwner(context.actorContext),
+        operation: "identifyProduct",
+        cacheStatus: "none",
+      },
+    );
+    const known = new Set(fields.map(({ key }) => key));
+    return {
+      ...read,
+      attributes: read.attributes.filter(
+        ({ key, value }) => known.has(key) && value.trim() !== "",
+      ),
+    };
   },
   estimateMealFood: async (context, input) =>
     estimateMealFood(input, {

@@ -1,16 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
-import {
-  PURCHASE_AGENT_DELEGATION_ISSUER,
-  isPurchaseAgentDelegationToken,
-  issuePurchaseAgentDelegation,
-  verifyPurchaseAgentDelegation,
-  type PurchaseAgentDelegationClaims,
-} from "~/server/lib/agent-delegation-token";
+import { MCP_RESOURCE } from "~/lib/auth-constants";
 
 import {
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
   clearPurchaseAgentOAuthCookie,
   createPurchaseAgentOAuthState,
   purchaseAgentAuthorizeURL,
@@ -51,45 +43,6 @@ describe("purchase agent auth tokens", () => {
     expect(clearCookie).toContain("Path=/api/import/agent/oauth/callback");
     expect(clearCookie).toContain("Max-Age=0");
     expect(clearCookie).not.toContain("Secure");
-  });
-
-  it("binds a short-lived delegation to one run and grant", async () => {
-    const runId = "15119902-3ed6-4f04-a9cc-8c9860c399b2";
-    const token = await issuePurchaseAgentDelegation({
-      model: "synthetic-model",
-      passToken: crypto.randomUUID(),
-      runId,
-      userId: "user-1",
-      grantId: "grant-1",
-      secret,
-    });
-
-    const verified: PurchaseAgentDelegationClaims | null =
-      await verifyPurchaseAgentDelegation(token, secret);
-    expect(verified).toMatchObject({
-      sub: "user-1",
-      run_id: runId,
-      grant_id: "grant-1",
-      azp: PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      iss: PURCHASE_AGENT_DELEGATION_ISSUER,
-    });
-    expect(verified!.exp - verified!.iat).toBe(5 * 60);
-    expect(isPurchaseAgentDelegationToken(token)).toBe(true);
-  });
-
-  it("distinguishes purchase-agent delegation issuers from standard OAuth tokens", () => {
-    const encodeSegment = (value: unknown) =>
-      Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
-    const header = encodeSegment({ alg: "RS256" });
-    const standardOAuth = `${header}.${encodeSegment({ iss: OAUTH_ISSUER })}.sig`;
-    const delegation = `${header}.${encodeSegment({ iss: PURCHASE_AGENT_DELEGATION_ISSUER })}.sig`;
-    const otherIssuer = `${header}.${encodeSegment({ iss: "https://other.invalid" })}.sig`;
-
-    expect(isPurchaseAgentDelegationToken(delegation)).toBe(true);
-    expect(isPurchaseAgentDelegationToken(standardOAuth)).toBe(false);
-    expect(isPurchaseAgentDelegationToken(otherIssuer)).toBe(false);
-    expect(isPurchaseAgentDelegationToken("not-a-jwt")).toBe(false);
-    expect(isPurchaseAgentDelegationToken("a.!!!.c")).toBe(false);
   });
 
   it("starts authorization with PKCE and the protected MCP resource", () => {

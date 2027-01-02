@@ -2,12 +2,12 @@
 import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { transform } from "esbuild";
 import { pathToFileURL } from "node:url";
 import { initSync, json_ld_schema } from "@cubby/recipebridge/capture-web";
 import { bundleLimits } from "../src/bundle-limits.ts";
 import { chromium, type Page } from "@playwright/test";
-import { compactPageBundle, type PageBundle } from "../src/compact-bundle.ts";
+import type { PageBundle } from "../src/compact-bundle.ts";
+import { buildCompactBundleReader } from "./compact-bundle-reader.ts";
 
 const files = process.argv.slice(2);
 const loop = files[0] === "--loop";
@@ -83,26 +83,13 @@ async function orderEvidence(page: Page, href: string, reader: string) {
   };
 }
 
-// Recompile just the self-contained injected function on each edit.
-async function readSource() {
-  const source = await readFile(
-    new URL("../src/compact-bundle.ts", import.meta.url),
-    "utf8",
-  );
-  const { code } = await transform(source, {
-    loader: "ts",
-    format: "iife",
-    globalName: "reader",
-  });
-  return code + ";const { compactPageBundle } = reader";
-}
 const retained: { page: Page; href: string; baseline: string }[] = [];
 const browser = await chromium.launch({
   channel: "chromium",
   args: ["--host-resolver-rules=MAP * ~NOTFOUND"],
 });
 try {
-  const initial = "const compactPageBundle = " + compactPageBundle.toString();
+  const initial = await buildCompactBundleReader();
   for (const [index, file] of files.entries()) {
     const page = await browser.newPage({
       deviceScaleFactor: scale,
@@ -150,7 +137,7 @@ try {
       const results: string[] = [];
       let archive = 0;
       try {
-        const reader = await readSource();
+        const reader = await buildCompactBundleReader();
         for (const [index, { page, href, baseline }] of retained.entries()) {
           archive = index + 1;
           const orders = await orderEvidence(page, href, reader);

@@ -21,7 +21,6 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { z } from "zod";
 
 import type {
-  RunDecisionStatus,
   RunDetailStep,
   RunDetailStepsOut,
 } from "~/contracts/run-detail.contract";
@@ -399,12 +398,3 @@ export function runOverview(
     })),
   };
 }
-
-/* ——— Decisions ——— */
-
-export const DECISION_STATUS_LABEL = {
-  pending: "Needs you",
-  applied: "Done",
-  rejected: "Ended",
-  superseded: "Ended",
-} as const satisfies Record<RunDecisionStatus, string>;

@@ -1128,6 +1128,30 @@ async function detect(tabId: number): Promise<Detected | null> {
 
 type BridgeResponse = BridgeReply<unknown>;
 
+const CLIP_DESTINATION_SET = new Set<string>(
+  Object.keys({
+    auto: true,
+    order: true,
+    product: true,
+    recipe: true,
+    outing: true,
+  } satisfies Record<ClipDestination, true>),
+);
+
+const CLIP_INTENT_SET = new Set<string>(
+  Object.keys({
+    save: true,
+    itemize: true,
+    enrich: true,
+  } satisfies Record<ClipIntent, true>),
+);
+
+function parseBridgePayload(payload: unknown): Record<string, unknown> {
+  return payload && typeof payload === "object"
+    ? (payload as Record<string, unknown>)
+    : {};
+}
+
 async function bridgeCaptureUrl(
   data: Record<string, unknown>,
 ): Promise<BridgeResponse> {
@@ -1141,17 +1165,13 @@ async function bridgeCaptureUrl(
   }
   const destRaw = data["destination"];
   const destination: ClipDestination =
-    destRaw === "order" ||
-    destRaw === "product" ||
-    destRaw === "recipe" ||
-    destRaw === "outing" ||
-    destRaw === "auto"
-      ? destRaw
+    typeof destRaw === "string" && CLIP_DESTINATION_SET.has(destRaw)
+      ? (destRaw as ClipDestination)
       : "auto";
   const intentRaw = data["intent"];
   const intent: ClipIntent | undefined =
-    intentRaw === "save" || intentRaw === "itemize" || intentRaw === "enrich"
-      ? intentRaw
+    typeof intentRaw === "string" && CLIP_INTENT_SET.has(intentRaw)
+      ? (intentRaw as ClipIntent)
       : undefined;
   const targets: ClipTargets = {};
   if (typeof data["targetProductId"] === "string")
@@ -1184,10 +1204,9 @@ async function bridgeCaptureUrl(
       };
 }
 
-async function originMismatchError(
-  senderOrigin: string | null,
+async function ensureOriginMatches(
+  senderOrigin: string,
 ): Promise<BridgeResponse | null> {
-  if (senderOrigin === null) return null;
   const state = await readState();
   if (
     !state.connection ||
@@ -1202,11 +1221,55 @@ async function originMismatchError(
   return null;
 }
 
-async function inspectChecks(
-  senderOrigin: string | null,
+async function buildBridgeStatus(
+  command: "ping" | "nudgeSync",
+  senderOrigin?: string,
 ): Promise<BridgeResponse> {
-  if (senderOrigin !== null)
-    return { ok: false, error: "Not permitted from web pages." };
+  let state = await readState();
+  if (
+    state.connection &&
+    !state.connection.refusedAt &&
+    (senderOrigin === undefined || state.connection.origin === senderOrigin) &&
+    (state.connection.signedOut || !state.config)
+  ) {
+    await refreshConfig().catch(() => false);
+    state = await readState();
+  }
+  if (command === "nudgeSync") return { ok: true, data: { synced: true } };
+  // Another Cubby learns only that Capture is installed.
+  const { connection } = state;
+  const seen =
+    senderOrigin === undefined ||
+    !connection ||
+    connection.origin === senderOrigin
+      ? state
+      : null;
+  const config = seen?.config?.config;
+  return {
+    ok: true,
+    data: {
+      installed: true,
+      version: runningExtensionVersion(),
+      connected: Boolean(
+        config && connection && !connection.refusedAt && !connection.signedOut,
+      ),
+      origin: seen?.connection?.origin ?? null,
+      grantId: config?.grant.id ?? null,
+      deviceLabel:
+        seen?.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
+      memberName: config?.member.name ?? null,
+      paused: seen?.paused ?? false,
+    } satisfies ChromeBridgeStatus,
+  };
+}
+
+async function wakeAgentCommandsFromBridge(): Promise<BridgeResponse> {
+  wakeAgentCommandsBurst(90_000);
+  await ensureCaptureAlarms().catch(() => {});
+  return { ok: true, data: { polling: true } };
+}
+
+async function inspectChecks(): Promise<BridgeResponse> {
   const state = await readState();
   const { connection, config } = state;
   const grantId = config?.config.grant.id;
@@ -1239,94 +1302,7 @@ async function inspectChecks(
   };
 }
 
-/** Handles typed commands from the Cubby web app bridge or local native host. */
-async function handleBridgeCommand(
-  command: string,
-  payload: unknown,
-  senderOrigin: string | null,
-): Promise<BridgeResponse> {
-  const data =
-    payload && typeof payload === "object"
-      ? (payload as Record<string, unknown>)
-      : {};
-  const runningVersion = runningExtensionVersion();
-
-  switch (command) {
-    case "nudgeSync":
-    case "ping": {
-      let state = await readState();
-      if (
-        state.connection &&
-        !state.connection.refusedAt &&
-        (!senderOrigin || state.connection.origin === senderOrigin) &&
-        (state.connection.signedOut || !state.config)
-      ) {
-        await refreshConfig().catch(() => false);
-        state = await readState();
-      }
-      if (command === "nudgeSync") return { ok: true, data: { synced: true } };
-      // Another Cubby learns only that Capture is installed.
-      const { connection } = state;
-      const seen =
-        !senderOrigin || !connection || connection.origin === senderOrigin
-          ? state
-          : null;
-      const config = seen?.config?.config;
-      return {
-        ok: true,
-        data: {
-          installed: true,
-          version: runningVersion,
-          connected: Boolean(
-            config &&
-            connection &&
-            !connection.refusedAt &&
-            !connection.signedOut,
-          ),
-          origin: seen?.connection?.origin ?? null,
-          grantId: config?.grant.id ?? null,
-          deviceLabel:
-            seen?.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
-          memberName: config?.member.name ?? null,
-          paused: seen?.paused ?? false,
-        } satisfies ChromeBridgeStatus,
-      };
-    }
-
-    case "wakeAgentCommands": {
-      const denied = await originMismatchError(senderOrigin);
-      if (denied) return denied;
-      wakeAgentCommandsBurst(90_000);
-      await ensureCaptureAlarms().catch(() => {});
-      return { ok: true, data: { polling: true } };
-    }
-
-    case "captureUrl": {
-      const denied = await originMismatchError(senderOrigin);
-      if (denied) return denied;
-      return bridgeCaptureUrl(data);
-    }
-
-    case "inspectChecks":
-      return inspectChecks(senderOrigin);
-
-    case "activateUpdate":
-      return handleBridgeActivateUpdate(senderOrigin);
-
-    default:
-      return { ok: false, error: `Unknown bridge command: ${command}` };
-  }
-}
-
-async function handleBridgeActivateUpdate(
-  senderOrigin: string | null,
-): Promise<BridgeResponse> {
-  if (senderOrigin !== null) {
-    return {
-      ok: false,
-      error: "Only the local native host can activate updates.",
-    };
-  }
+async function activateUpdateFromNativeHost(): Promise<BridgeResponse> {
   const result = await tryActivateStagedUpdate(isUpdaterBusy, {
     deferReloadMs: 50,
   });
@@ -1338,6 +1314,72 @@ async function handleBridgeActivateUpdate(
     };
   }
   return { ok: true, data: { reloading: true } };
+}
+
+/** Handles public commands relayed by `cubby-bridge.ts` from a Cubby web tab. */
+async function handleWebBridgeCommand(
+  command: string,
+  payload: unknown,
+  senderOrigin: string,
+): Promise<BridgeResponse> {
+  const data = parseBridgePayload(payload);
+  switch (command) {
+    case "nudgeSync":
+    case "ping":
+      return buildBridgeStatus(command, senderOrigin);
+
+    case "wakeAgentCommands": {
+      const denied = await ensureOriginMatches(senderOrigin);
+      if (denied) return denied;
+      return wakeAgentCommandsFromBridge();
+    }
+
+    case "captureUrl": {
+      const denied = await ensureOriginMatches(senderOrigin);
+      if (denied) return denied;
+      return bridgeCaptureUrl(data);
+    }
+
+    case "inspectChecks":
+      return { ok: false, error: "Not permitted from web pages." };
+
+    case "activateUpdate":
+      return {
+        ok: false,
+        error: "Only the local native host can activate updates.",
+      };
+
+    default:
+      return { ok: false, error: `Unknown bridge command: ${command}` };
+  }
+}
+
+/** Handles local-only commands from the `com.cubby.capture` native host socket. */
+async function handleNativeHostCommand(
+  command: string,
+  payload: unknown,
+): Promise<BridgeResponse> {
+  const data = parseBridgePayload(payload);
+  switch (command) {
+    case "nudgeSync":
+    case "ping":
+      return buildBridgeStatus(command);
+
+    case "wakeAgentCommands":
+      return wakeAgentCommandsFromBridge();
+
+    case "captureUrl":
+      return bridgeCaptureUrl(data);
+
+    case "inspectChecks":
+      return inspectChecks();
+
+    case "activateUpdate":
+      return activateUpdateFromNativeHost();
+
+    default:
+      return { ok: false, error: `Unknown bridge command: ${command}` };
+  }
 }
 
 let nativePort: chrome.runtime.NativePort | null = null;
@@ -1363,7 +1405,7 @@ function connectNativeHost() {
       const command =
         typeof msg?.["command"] === "string" ? msg["command"] : null;
       if (!id || !command) return;
-      void handleBridgeCommand(command, msg?.["payload"], null)
+      void handleNativeHostCommand(command, msg?.["payload"])
         .catch((error: unknown) => ({
           ok: false,
           error: error instanceof Error ? error.message : "Host error.",
@@ -1797,9 +1839,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       reply({ ok: false, error: "Origin not allowed." });
       return;
     }
-    void handleBridgeCommand(typed.command, typed.payload, senderOrigin).then(
-      reply,
-      () => reply({ ok: false, error: "Extension request failed." }),
+    void handleWebBridgeCommand(
+      typed.command,
+      typed.payload,
+      senderOrigin,
+    ).then(reply, () =>
+      reply({ ok: false, error: "Extension request failed." }),
     );
     return true;
   }

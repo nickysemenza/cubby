@@ -1,6 +1,7 @@
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import {
   describeRunWait,
+  SHOP_RATE_LIMIT_WAIT,
   TARGETED_MAIL_SEARCH_WAIT_KIND,
   type RunWaitingOn,
 } from "@cubby/schemas/execution";
@@ -8,7 +9,6 @@ import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 
-import { SHOP_RATE_LIMIT_WAIT } from "~/domains/run/shop-rate-limit-wait";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";

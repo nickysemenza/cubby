@@ -3,6 +3,7 @@
 
 use std::{collections::HashSet, str::FromStr};
 
+use crate::{WAmount, WMeasureOk, WMeasureResult, WUnitMappings};
 use ingredient::unit::{
     ConversionStep, Measure, MeasureConversions, MeasureGraph, MeasureKind,
     convert_measure_with_graph, convert_measure_with_qualifier_explained,
@@ -13,12 +14,6 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
-
-#[cfg(any(feature = "wasm", test))]
-use crate::WMeasureOk;
-use crate::{WAmount, WMeasureResult, WUnitMappings};
-#[cfg(feature = "wasm")]
-use crate::{from_js, to_js};
 
 /// One hop of an explained conversion path (mirrors `ConversionStep`). Units are
 /// the normalized graph nodes (cup amounts enter at `tsp`, money at `cent`).
@@ -56,21 +51,20 @@ pub struct WAmountExplained {
 }
 
 // Hand-authored boundary type that can't be derived: `AmountKind`, a
-// `nutrient:${string}` template-literal union. Only the wasm build has a JS
-// value to carry it, so the exports that take or return it are wasm-only; their
-// native cores below take the kind as a string.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(typescript_type = "AmountKind")]
-    pub type WAmountKind;
-}
-
+// `nutrient:${string}` template-literal union. Wrapping `String` in a
+// `#[serde(transparent)]` Tsify newtype lets the exports take and return it
+// directly without raw `from_js`/`to_js` shims, while emitting
+// `export type WAmountKind = AmountKind` in the generated `.d.ts`.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen(typescript_custom_section)]
 const HAND_AUTHORED_TS: &str = r#"
 type AmountKind = "weight" | "volume" | "money" | "calories" | "time" | "temperature" | "length" | "other" | `nutrient:${string}`;
 "#;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+#[serde(transparent)]
+pub struct WAmountKind(#[cfg_attr(feature = "wasm", tsify(type = "AmountKind"))] pub String);
 
 /// Disconnected components (islands) of a unit-mapping graph: a list of groups,
 /// each a list of unit strings. `transparent` → `type WUnitIslands = string[][]`.
@@ -134,7 +128,6 @@ pub fn unit_graph_bridges(mappings: WUnitMappings) -> WUnitBridges {
 /// the `map_err` is dead today — but keep it: it returns an error rather than
 /// panicking if upstream ever makes the parse fallible. `measure_kind_from_str_contract`
 /// pins the current behavior and would flag that change.
-#[cfg(any(feature = "wasm", test))]
 fn conv_to_kind_core(
     pairs: &[(Measure, Measure)],
     kind_str: &str,
@@ -148,15 +141,13 @@ fn conv_to_kind_core(
         .map(WAmount::from)
 }
 
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn conv_amount_to_kind(
     mappings: WUnitMappings,
-    target_kind_w: WAmountKind,
+    target_kind: WAmountKind,
     amount_w: WAmount,
 ) -> Result<WAmount, String> {
-    let kind_str: String = from_js(target_kind_w, "amount kind")?;
-    conv_to_kind_core(&mappings.to_pairs(), &kind_str, &amount_w.to_measure())
+    conv_to_kind_core(&mappings.to_pairs(), &target_kind.0, &amount_w.to_measure())
 }
 
 /// `WAmount[]` (`transparent` → `type WAmounts = WAmount[]`), the batched input
@@ -184,7 +175,6 @@ pub struct WMeasureResults(pub Vec<WMeasureResult>);
 /// A single unconvertible measure becomes an error result at its index (the same
 /// message `conv_to_kind_core` would return for it alone) rather than aborting
 /// the batch — one bad row must not blank out every other row's valuation.
-#[cfg(any(feature = "wasm", test))]
 fn conv_to_kind_core_batch(
     pairs: &[(Measure, Measure)],
     kind_str: &str,
@@ -217,16 +207,14 @@ fn conv_to_kind_core_batch(
 /// `conv_to_kind_core_batch` for the per-amount error semantics. The outer
 /// `Result` is only for whole-call failures (an invalid `target_kind_w`) — a
 /// per-amount miss is carried in-band as an `Err` element instead.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn conv_amounts_to_kind(
     mappings: WUnitMappings,
-    target_kind_w: WAmountKind,
+    target_kind: WAmountKind,
     amounts: WAmounts,
 ) -> Result<WMeasureResults, String> {
-    let kind_str: String = from_js(target_kind_w, "amount kind")?;
     let measures: Vec<Measure> = amounts.0.iter().map(WAmount::to_measure).collect();
-    conv_to_kind_core_batch(&mappings.to_pairs(), &kind_str, &measures).map(WMeasureResults)
+    conv_to_kind_core_batch(&mappings.to_pairs(), &target_kind.0, &measures).map(WMeasureResults)
 }
 
 fn explain_conversion_to_kind(
@@ -254,17 +242,15 @@ fn explain_conversion_to_kind(
 /// Convert an amount to a target kind AND return the conversion path traversed
 /// (which unit-mapping edges, with their factors). Result/path are null when no
 /// path exists. Powers the costing debug/explain surfaces.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn conv_amount_explain(
     mappings: WUnitMappings,
-    target_kind_w: WAmountKind,
+    target_kind: WAmountKind,
     amount_w: WAmount,
 ) -> Result<WAmountExplained, String> {
     let measure = amount_w.to_measure();
-    let kind_str: String = from_js(target_kind_w, "amount kind")?;
     let graph = make_graph(&mappings.to_pairs());
-    explain_conversion_to_kind(&measure, &kind_str, &graph)
+    explain_conversion_to_kind(&measure, &target_kind.0, &graph)
 }
 
 /// One base-kind directional probe result from [`unit_graph_diagnostics`].
@@ -381,11 +367,9 @@ pub fn is_valid_unit(unit: &str, extra_units: Vec<String>) -> bool {
     is_valid(&HashSet::from_iter(extra_units), unit)
 }
 
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn amount_kind(amount: WAmount) -> Result<WAmountKind, String> {
-    let kind = amount.to_measure().kind();
-    to_js(&kind.to_str(), "amount kind").map(Into::into)
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn amount_kind(amount: WAmount) -> WAmountKind {
+    WAmountKind(amount.to_measure().kind().to_str().into_owned())
 }
 
 /// Multiply an amount by a recipe scale factor, leaving non-scalable kinds
@@ -444,10 +428,8 @@ pub(crate) mod test_fixtures {
 // Golden tests — drift tripwires for the ingredient crate's unit-conversion
 // surface (pinned by exact git rev). `detect_unit_mapping_islands` and
 // `is_valid_unit` take native types and run
-// directly. `amount_kind` / `conv_amount_*` round-trip through `WAmountKind` (a
-// JsValue extern type, `wasm` only) and so can't run natively — instead we pin the upstream
-// engine they wrap (`Measure::kind`, `MeasureKind::from_str`,
-// `convert_measure_with_graph_explained`), which is the actual drift surface.
+// `detect_unit_mapping_islands`, `is_valid_unit`, `amount_kind`, and
+// `conv_amount_*` all take native types now and run directly under `cargo test`.
 // Complementary to the food_mappings.rs graph tests, not duplicative.
 #[cfg(test)]
 mod tests {

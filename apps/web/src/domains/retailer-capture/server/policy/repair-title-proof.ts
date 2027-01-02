@@ -1,4 +1,4 @@
-import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
+import { extractNetQuantities } from "~/domains/product/server/policy/product-identity-variant-guards";
 import {
   isAmbiguousReceiptTitle,
   lineProductName,

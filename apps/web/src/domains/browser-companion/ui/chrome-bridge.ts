@@ -1,9 +1,10 @@
 import {
   BROWSER_BRIDGE_CHANNEL,
+  type BridgeCommandMap,
+  type BridgeCommandName,
   type BridgeReply,
   type ChromeBridgeStatus,
   type ChromeCaptureUrlRequest,
-  type ChromeCaptureUrlResult,
 } from "@cubby/schemas/values/browser-bridge";
 import { useEffect, useState } from "react";
 
@@ -23,11 +24,12 @@ function detectedBridgeProtocol(): number {
 }
 
 /** Sends one typed command over the same-origin `cubby-bridge` content script. */
-function sendChromeBridgeCommand<T>(
-  command: string,
-  payload: Record<string, unknown>,
+function sendChromeBridgeCommand<K extends BridgeCommandName>(
+  command: K,
+  payload: BridgeCommandMap[K]["payload"],
   timeoutMs: number,
-): Promise<BridgeReply<T>> {
+): Promise<BridgeReply<BridgeCommandMap[K]["data"]>> {
+  type T = BridgeCommandMap[K]["data"];
   if (typeof window === "undefined")
     return Promise.resolve({ ok: false, error: "Not running in a browser." });
   const requestId =
@@ -94,17 +96,13 @@ function sendChromeBridgeCommand<T>(
 
 function pingChromeBridge(): Promise<ChromeBridgeStatus | null> {
   if (!detectedExtensionVersion()) return Promise.resolve(null);
-  return sendChromeBridgeCommand<ChromeBridgeStatus>("ping", {}, 2_500).then(
-    (res) => (res.ok ? res.data : null),
+  return sendChromeBridgeCommand("ping", {}, 2_500).then((res) =>
+    res.ok ? res.data : null,
   );
 }
 
 export function captureUrlWithChrome(options: ChromeCaptureUrlRequest) {
-  return sendChromeBridgeCommand<ChromeCaptureUrlResult>(
-    "captureUrl",
-    options,
-    LONG_TIMEOUT_MS,
-  );
+  return sendChromeBridgeCommand("captureUrl", options, LONG_TIMEOUT_MS);
 }
 
 /** Nudge Chrome to start short-polling `/api/capture/commands/next` for active Pi Runs. */
@@ -115,11 +113,7 @@ export function wakeChromeAgentCommands() {
       error: "Cubby Capture extension is not detected.",
     });
   }
-  return sendChromeBridgeCommand<{ polling: boolean }>(
-    "wakeAgentCommands",
-    {},
-    5_000,
-  );
+  return sendChromeBridgeCommand("wakeAgentCommands", {}, 5_000);
 }
 
 /** React hook reporting live Cubby Capture extension status on this browser. */

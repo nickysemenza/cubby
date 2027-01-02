@@ -12,7 +12,7 @@ const lazyModules = Object.entries({
   "entity cover or link":
     /\/src\/entity\/components\/entity-(cover|ref-link)\.tsx$/,
   "picker or filter":
-    /\/src\/(entity\/(filter-manifest|picker)|ui\/combobox\/picker)/,
+    /\/src\/(entity\/(filter-manifest|picker)|ui\/forms\/picker)/,
   "docs registry": /\/src\/domains\/docs\/ui\/docs-registry\.tsx$/,
   "split route component": /[?&]tsr-split=[^&]*component/,
 });

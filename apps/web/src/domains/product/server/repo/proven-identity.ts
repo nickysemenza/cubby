@@ -33,6 +33,14 @@ import { brandNameKey } from "@cubby/schemas/vendor";
 import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
 import { escapeRegExp } from "es-toolkit";
 
+import {
+  compareNetQuantities,
+  compareVariantQualifiers,
+  extractNetQuantities,
+  extractVariantQualifiers,
+  isNetQuantityText,
+  stripNetQuantityText,
+} from "~/domains/product/server/policy/product-identity-variant-guards";
 import { amazonAsin } from "~/domains/product/server/repo/amazon-asin";
 import { splitCamelCase } from "~/domains/product/server/repo/product-identity-overlap";
 import { modelStyleTokens } from "~/domains/purchase-money/server/repo/manufacturer-identity";
@@ -42,15 +50,6 @@ import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityExternalId, product, vendor } from "~/server/db/schema";
-
-import {
-  compareNetQuantities,
-  compareVariantQualifiers,
-  extractNetQuantities,
-  extractVariantQualifiers,
-  isNetQuantityText,
-  stripNetQuantityText,
-} from "./product-identity-variant-guards";
 
 export type VariantRelation = "same" | "different" | "unknown";
 

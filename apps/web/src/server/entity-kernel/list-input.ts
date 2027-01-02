@@ -11,7 +11,7 @@ import {
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
-import { isInventoryCatalogSpecKey } from "~/domains/inventory/catalog-grouping";
+import { isInventoryCatalogSpecKey } from "~/lib/catalog-grouping";
 import { createAppError } from "~/server/errors/app-error";
 
 import type { EntityBindingSchemas, EntityKernelCoreBinding } from "./adapter";

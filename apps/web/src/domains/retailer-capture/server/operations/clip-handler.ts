@@ -20,7 +20,7 @@ import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 
-import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
+import { isMeasureUnit } from "~/domains/product/server/policy/product-identity-variant-guards";
 import {
   canonicalOrderId,
   normalizeOrderKey,

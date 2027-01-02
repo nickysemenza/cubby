@@ -174,7 +174,7 @@ async function seedTestUser(rawDb: ReturnType<typeof drizzle>) {
  * this cache is file-scoped in effect, not because the registry is fresh, but
  * because it is explicitly torn down. That distinction matters for anything
  * that ISN'T reset here — a true per-worker module singleton (`db.ts`'s
- * `moduleRuntime` pool, `cf-env.ts`, `clients/ai.ts`, `ai/models.ts`,
+ * `moduleRuntime` pool, `cf-env.ts`, `ai/models.ts`,
  * `semantic/embeddings.ts`) now persists
  * across files in the same worker, which is exactly what several suites'
  * global "zero" invariants (`findOrphanedEntityEmbeddings`) and recent-N

@@ -68,7 +68,7 @@ import { ProductResearchRunChanges } from "./product-research-run-changes";
 import { RunAnchorPrefix } from "./run-anchor";
 import { RunCommands } from "./run-commands";
 import { useRunConsoleData, type RunOut } from "./run-console-shared";
-import { RunDecisions, RunStepsDetail } from "./run-detail";
+import { RunStepsDetail } from "./run-detail";
 import { RunEvaluations } from "./run-evaluations";
 import { formatCountdown, verdictReason } from "./run-health-model";
 import { RunPhaseWaterfall } from "./run-phase-waterfall";
@@ -693,8 +693,6 @@ function RunOutcomeAndChanges({
           nested
         />
       ) : null}
-
-      {isStepRun ? <RunDecisions record={record} /> : null}
 
       {!isRepair && run.targets.length > 0 ? (
         <section aria-label="Items and outcomes" className="grid min-w-0 gap-2">

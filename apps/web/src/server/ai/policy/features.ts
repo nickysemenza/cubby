@@ -7,7 +7,7 @@
  * the model must return. `run-feature.ts` (or `decision-model.ts`) alone reads a
  * record to actually place a call, so a gateway-wide policy change (a cache
  * TTL, a new middleware, a tier's model) is one edit here or there rather
- * than ten copies of the same block across `clients/ai.ts`.
+ * than repeated copies across feature callers.
  *
  * `model` is DERIVED from `tier` ({@link MODEL_FOR_TIER}): retiering a
  * feature moves its model, and swapping a tier's model moves every feature on

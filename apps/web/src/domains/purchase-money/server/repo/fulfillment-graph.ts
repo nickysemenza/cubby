@@ -54,7 +54,7 @@ import {
   carrierNotificationSql,
   isNotificationSenderSql,
   shopTrackingOnlySql,
-} from "~/domains/shipment/server/policy/carrier-notification";
+} from "~/domains/shipment/server/repo/carrier-notification";
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
   shipmentIdentityCandidatesSql,

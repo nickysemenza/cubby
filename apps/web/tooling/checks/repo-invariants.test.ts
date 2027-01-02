@@ -14,6 +14,7 @@ import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-trans
 import { test } from "vite-plus/test";
 import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
 import { assertOperationDiscoveryInvariants } from "../../generator/operations/collect.ts";
+import { MCP_TOOL_DATA } from "../../src/server/generated/mcp-tool-data.gen.ts";
 import config from "cubby/tooling/vite-config";
 
 const repoRoot = resolve(
@@ -271,4 +272,80 @@ test("documentation and skills stay within word budgets and avoid dated or dupli
     }
   }
   assert.deepEqual(errors, [], errors.join("\n"));
+});
+
+test("MCP_SERVER_INSTRUCTIONS avoids retired ADR 0036/0045 terms and references only live tool.action pairs", () => {
+  const serverSource = read("apps/web/src/server/mcp/server.ts");
+  const marker = "export const MCP_SERVER_INSTRUCTIONS = `";
+  const start = serverSource.indexOf(marker);
+  assert.ok(
+    start >= 0,
+    "Could not locate MCP_SERVER_INSTRUCTIONS in server.ts",
+  );
+  const end = serverSource.indexOf("`;\n", start + marker.length);
+  assert.ok(
+    end > start,
+    "Could not locate end of MCP_SERVER_INSTRUCTIONS in server.ts",
+  );
+  const instructions = serverSource.slice(start + marker.length, end);
+
+  const retiredTerms: ReadonlyArray<readonly [string, RegExp]> = [
+    ["retired Suggestions façade (ADR 0036)", /\bSuggestions\b/gu],
+    [
+      "removed paid household AI budget (ADR 0045)",
+      /\b(?:paid\s+(?:model\s+work|budget)|household\s+AI\s+budget|Unified\s+Billing)\b/giu,
+    ],
+    [
+      "retired ADR 0036/0045 machinery or model",
+      /\b(?:WorkItem|ScopeState|ManualEntry|MachineryLens|previewDrift|approveDrift|clef-flash)\b/gu,
+    ],
+    ["dated historical phrasing", /\b(?:no\s+longer|previously|cutover)\b/giu],
+  ];
+  const staleHits: string[] = [];
+  for (const [label, pattern] of retiredTerms) {
+    for (const match of instructions.matchAll(pattern)) {
+      staleHits.push(`${label}: ${match[0]}`);
+    }
+  }
+  assert.deepEqual(staleHits, [], staleHits.join("\n"));
+
+  const nonToolDottedTokens = new Set([
+    "e.g",
+    "input.actions",
+    "input.entity",
+    "input.includeOutputSchema",
+    "tool.action",
+  ]);
+  const actionsByTool = new Map<string, ReadonlySet<string>>(
+    Object.entries(MCP_TOOL_DATA).map(([tool, binding]) => [
+      tool,
+      new Set(Object.keys(binding.actions)),
+    ]),
+  );
+  assert.ok(actionsByTool.size > 0, "MCP_TOOL_DATA should list live MCP tools");
+
+  const invalidRefs: string[] = [];
+  let checked = 0;
+  for (const match of instructions.matchAll(
+    /\b([a-z][a-z0-9_]*)\.([a-z][a-zA-Z0-9_]*)\b/gu,
+  )) {
+    const token = match[0];
+    const tool = match[1];
+    const action = match[2];
+    if (!tool || !action || nonToolDottedTokens.has(token)) continue;
+    checked++;
+    const allowed = actionsByTool.get(tool);
+    if (!allowed || !allowed.has(action)) {
+      invalidRefs.push(token);
+    }
+  }
+  assert.ok(
+    checked >= 25,
+    `Expected at least 25 tool.action references in MCP_SERVER_INSTRUCTIONS, found ${checked}`,
+  );
+  assert.deepEqual(
+    invalidRefs,
+    [],
+    `Stale or unknown tool.action references in MCP_SERVER_INSTRUCTIONS: ${invalidRefs.join(", ")}`,
+  );
 });

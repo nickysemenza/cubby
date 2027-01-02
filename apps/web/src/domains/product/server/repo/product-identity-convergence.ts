@@ -17,6 +17,14 @@ import {
   type SQLWrapper,
 } from "drizzle-orm";
 
+import {
+  compareNetQuantities,
+  compareVariantQualifiers,
+  extractNetQuantities,
+  extractVariantQualifiers,
+  isNetQuantityText,
+  type NetQuantities,
+} from "~/domains/product/server/policy/product-identity-variant-guards";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -27,14 +35,6 @@ import {
   PRODUCT_NON_IDENTITY_QUALIFIERS,
   productIdentityWords,
 } from "./product-identity-overlap";
-import {
-  compareNetQuantities,
-  compareVariantQualifiers,
-  extractNetQuantities,
-  extractVariantQualifiers,
-  isNetQuantityText,
-  type NetQuantities,
-} from "./product-identity-variant-guards";
 import {
   compareNormalizedColor,
   compareNormalizedSize,

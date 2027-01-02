@@ -3,9 +3,8 @@ import {
   type RecordMaintenanceOccurrenceInput,
   maintenanceOccurrenceOut,
 } from "@cubby/schemas/household-maintenance";
-import { userId } from "@cubby/schemas/identifiers";
+import { runEntityId, userId } from "@cubby/schemas/identifiers";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withMcpRequestDatabase } from "tooling/test/mcp-request-database";
@@ -15,16 +14,20 @@ import { z } from "zod";
 
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
-import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
+import {
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
+  findActivePurchaseAgentGrant,
+} from "~/domains/run/server/repo/agent-auth";
+import { loadRunScope } from "~/domains/run/server/repo/run-control";
 import { readTask } from "~/domains/task/server/repo/crud";
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { withCfEnv } from "~/server/cf-env";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog, run, task } from "~/server/db/schema";
 import {
   createAuthenticator,
+  delegatedRunHolds,
   isChallenge,
   MCP_AUTH,
   systemPrincipal,
@@ -33,7 +36,6 @@ import {
   createRequestContext,
   requireActor,
 } from "~/server/http/request-context";
-import { issuePurchaseAgentDelegation } from "~/server/lib/agent-delegation-token";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
@@ -48,7 +50,6 @@ import {
 } from "./http-handler";
 import type { ToolArguments } from "./tools/tool-registration";
 
-const delegationSecret = "synthetic-authorization-test-secret-for-local-tokens";
 const unauthorized = createUnauthorizedResponse(MCP_RESOURCE);
 const authenticatedContext: Parameters<
   typeof createAuthenticator
@@ -445,20 +446,56 @@ describe("connected maintenance authority over MCP", () => {
       .update(run)
       .set({ dispatchEventId: generation, status: "running" })
       .where(eq(run.id, runId));
-    const delegated = await issuePurchaseAgentDelegation({
-      runId,
-      generation,
-      grantId: grant.id,
-      userId: ctx.actor.userId,
-      model: "synthetic-model",
-      passToken: crypto.randomUUID(),
-      secret: delegationSecret,
+    const passToken = crypto.randomUUID();
+    const delegatedAuthenticate = createAuthenticator({
+      getSession: unexpectedCredential,
+      verifyApiKey: unexpectedCredential,
+      context: authenticatedContext,
+      verifyMcpToken: async (request) =>
+        request.headers.get("authorization") === "Bearer synthetic-delegated"
+          ? {
+              userId: ctx.actor.userId,
+              sessionId: null,
+              clientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+              purchaseAgentRunId: runId,
+              purchaseAgentGrantId: grant.id,
+              purchaseAgentGeneration: generation,
+              purchaseAgentPassToken: passToken,
+              purchaseAgentModel: "synthetic-model",
+            }
+          : null,
+      delegationHolds: async (context, delegation, resolvedParty) => {
+        const actorUserId = context.actorContext.userId;
+        const activeGrant = await findActivePurchaseAgentGrant(
+          context.db,
+          actorUserId,
+          delegation.grantId,
+        );
+        if (!activeGrant) return false;
+        const [scope, resolved] = await Promise.all([
+          loadRunScope(context.db, runEntityId.parse(delegation.runId)),
+          resolvedParty !== undefined ? resolvedParty : context.currentParty(),
+        ]);
+        return (
+          scope.public.status === "running" &&
+          scope.deletedAt === null &&
+          scope.retiredAt === null &&
+          Boolean(delegation.generation) &&
+          scope.public.dispatchEventId === delegation.generation &&
+          delegatedRunHolds(scope, actorUserId, resolved)
+        );
+      },
     });
+    const delegatedServe: McpServe = async (request, progress) => {
+      const principal = await delegatedAuthenticate(request, MCP_AUTH, {
+        onVerified: progress.authenticated,
+      });
+      return isChallenge(principal)
+        ? unauthorized()
+        : serveMcpWithPrincipal(progress, principal);
+    };
     const call = (args: ToolArguments, name = "entity") =>
-      withCfEnv(
-        fromPartial<Env>({ BETTER_AUTH_SECRET: delegationSecret }),
-        () => send(delegated, args, { name }),
-      );
+      send("synthetic-delegated", args, { name, serve: delegatedServe });
 
     const before = await taskWrites();
     const refused = await result(await call(record(facts)));

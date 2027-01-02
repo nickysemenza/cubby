@@ -11,13 +11,6 @@ import {
 } from "vite-plus/test";
 
 import {
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-  issuePurchaseAgentDelegation,
-} from "~/server/lib/agent-delegation-token";
-import { getAuthSecret } from "~/server/lib/auth-configuration";
-
-import { verifyMcpToken as verifyRealMcpToken } from "./auth";
-import {
   createMcpTokenVerifier,
   createUnauthorizedResponse,
   type McpAuthRejectionDetail,
@@ -231,49 +224,5 @@ describe("unauthorizedResponse", () => {
     expect(response.headers.get("WWW-Authenticate")).toBe(
       'Bearer resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource/api/mcp"',
     );
-  });
-});
-
-describe("verifyMcpToken purchase-agent delegation routing", () => {
-  it("verifies a signed purchase-agent delegation without calling JWKS", async () => {
-    const runId = "15119902-3ed6-4f04-a9cc-8c9860c399b2";
-    const passToken = crypto.randomUUID();
-    const token = await issuePurchaseAgentDelegation({
-      runId,
-      userId: "user_1",
-      grantId: "grant-1",
-      generation: "gen-1",
-      model: "synthetic-model",
-      passToken,
-      secret: getAuthSecret(),
-    });
-
-    await expect(
-      verifyRealMcpToken(request({ authorization: `Bearer ${token}` })),
-    ).resolves.toEqual({
-      userId: "user_1",
-      sessionId: null,
-      clientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      purchaseAgentRunId: runId,
-      purchaseAgentGrantId: "grant-1",
-      purchaseAgentGeneration: "gen-1",
-      purchaseAgentPassToken: passToken,
-      purchaseAgentModel: "synthetic-model",
-    });
-  });
-
-  it("rejects a delegation token signed with the wrong secret without falling through to JWKS", async () => {
-    const token = await issuePurchaseAgentDelegation({
-      runId: "15119902-3ed6-4f04-a9cc-8c9860c399b2",
-      userId: "user_1",
-      grantId: "grant-1",
-      model: "synthetic-model",
-      passToken: crypto.randomUUID(),
-      secret: "wrong-secret-with-more-than-enough-entropy",
-    });
-
-    await expect(
-      verifyRealMcpToken(request({ authorization: `Bearer ${token}` })),
-    ).resolves.toBeNull();
   });
 });

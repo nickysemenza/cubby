@@ -2,12 +2,12 @@ import type { Entity } from "@cubby/schemas/entity";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { useEntityMetadata } from "~/entity/metadata";
+import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import {
   inventoryCatalogCategory,
   inventoryCatalogGroupingFor,
-} from "~/domains/inventory/catalog-grouping";
-import { useEntityMetadata } from "~/entity/metadata";
-import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
+} from "~/lib/catalog-grouping";
 
 import { listGroupingFor } from "./list-grouping";
 import type { ListSearch } from "./list-slot-types";

@@ -2,12 +2,6 @@ import { listGroupByDimensionsSchema } from "@cubby/schemas/pagination";
 import { sql } from "drizzle-orm";
 
 import {
-  inventoryCatalogCategory,
-  inventoryCatalogChoices,
-  inventoryCatalogSpecKey,
-  isInventoryCatalogGroup,
-} from "~/domains/inventory/catalog-grouping";
-import {
   catalogValue,
   hasCanonicalCatalogValues,
 } from "~/domains/product/catalog-value";
@@ -15,6 +9,12 @@ import { currentCatalogCellsSql } from "~/domains/product/server/repo/catalog-ta
 import { loadCatalogGroupingTables } from "~/domains/product/server/repo/catalog-tables";
 import { SIZE_COLUMN_KEY } from "~/domains/product/server/repo/catalog-tables-plan";
 import { inputsHashSql } from "~/domains/product/server/repo/product-groups";
+import {
+  inventoryCatalogCategory,
+  inventoryCatalogChoices,
+  inventoryCatalogSpecKey,
+  isInventoryCatalogGroup,
+} from "~/lib/catalog-grouping";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";

@@ -1,12 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { sweepRunInput } from "@cubby/schemas/run-fields";
-import type { SuggestionFamily } from "@cubby/schemas/suggestion";
 import { eq } from "drizzle-orm";
 
-import {
-  type RunDecisionsOut,
-  type RunDetailStepsOut,
-} from "~/contracts/run-detail.contract";
+import type { RunDetailStepsOut } from "~/contracts/run-detail.contract";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
@@ -59,14 +55,4 @@ export async function readRunDetailSteps(
       meta: step.meta ?? null,
     })),
   };
-}
-
-/** Legacy Suggestion-table decisions are retired; validate the Run shortcode and return empty. */
-export async function readRunDecisions(
-  db: Database,
-  code: string,
-  _family: SuggestionFamily,
-): Promise<RunDecisionsOut> {
-  await resolveOrThrow(db, "run", code);
-  return { rows: [], total: 0 };
 }

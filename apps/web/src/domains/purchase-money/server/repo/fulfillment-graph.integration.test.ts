@@ -18,7 +18,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
-import { isNotificationSenderSql } from "~/domains/shipment/server/policy/carrier-notification";
+import { isNotificationSenderSql } from "~/domains/shipment/server/repo/carrier-notification";
 import { shipmentIdentityWindowSql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";

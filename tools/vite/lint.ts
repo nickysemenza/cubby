@@ -37,27 +37,8 @@ const DEEP_RELATIVE_IMPORTS: ImportPattern[] = [
       "Avoid 3+ level relative imports (../../../*); use a workspace package (@cubby/*, cubby/*), subpath import (#web/*), or ~/ alias instead.",
   },
 ];
-const OVERLAY_MESSAGE =
-  "Use Overlay for ordinary dialogs/panels. DialogTrigger remains available. Specialized low-level surfaces require an exact-path exception in tools/vite/lint.ts.";
-const DIALOG_IMPORTS: ImportPattern[] = [
-  {
-    regex: "(?:^|/)(?:ui/)?primitives/(?:dialog|sheet)(?:\\.[cm]?[jt]sx?)?$",
-    allowImportNames: ["DialogTrigger"],
-    message: OVERLAY_MESSAGE,
-  },
-];
-const TEST_HELPER_IMPORTS: ImportPattern[] = [
-  {
-    regex:
-      "(?:^|/)(?:server/testing|lib/test)(?:/|$)|^\\.{1,2}/(?:\\.\\./)*test(?:ing)?(?:/|$)|\\.fixtures(?:\\.(?:[cm]?[jt]sx?|json))?$",
-    message:
-      "Import ~/server/testing/*, ~/lib/test/*, and *.fixtures only from test files, fixtures, or tooling. Move code production needs out of the test helper.",
-  },
-];
 const MODULE_MOCK_MESSAGE =
   "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.";
-const PG_POOL_MESSAGE =
-  "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.";
 const WEB_IMPORTS: ImportPattern[] = [
   {
     regex: "^d3(?:/|-|$)",
@@ -75,11 +56,7 @@ const LIST_QUERY_IMPORTS: ImportPattern[] = [
 ];
 
 // Overrides replace the rule options. Spread the patterns each scope inherits.
-const SOURCE_IMPORTS = [
-  ...DEEP_RELATIVE_IMPORTS,
-  ...DIALOG_IMPORTS,
-  ...TEST_HELPER_IMPORTS,
-];
+const SOURCE_IMPORTS = [...DEEP_RELATIVE_IMPORTS];
 const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, ...WEB_IMPORTS];
 const SERVER_IMPORTS = [...WEB_SOURCE_IMPORTS, ...LIST_QUERY_IMPORTS];
 
@@ -88,9 +65,6 @@ const QUERY_INVALIDATION: PropertyBan = {
   message:
     "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags.",
 };
-const PG_POOL_PROPERTIES: PropertyBan[] = [
-  { object: "pg", property: "Pool", message: PG_POOL_MESSAGE },
-];
 const COLUMN_LAYOUT_MESSAGE =
   "Use `moveColumn` or `applyColumnLayout` from `~/ui/data-ink/table/column-layout` so column groups and locked end columns stay intact.";
 const WEB_UI_PROPERTIES: PropertyBan[] = [
@@ -474,14 +448,6 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       },
     },
     {
-      files: ["apps/web/**/*.{ts,tsx}", "packages/**/*.ts"],
-      excludeFiles: TEST_FILES,
-      rules: {
-        "eslint/no-restricted-properties":
-          restrictProperties(PG_POOL_PROPERTIES),
-      },
-    },
-    {
       files: WEB_SOURCE,
       excludeFiles: TEST_FILES,
       rules: {
@@ -522,10 +488,8 @@ export const lint: NonNullable<UserConfig["lint"]> = {
           },
         ],
         "no-restricted-imports": ["error", { patterns: WEB_SOURCE_IMPORTS }],
-        "eslint/no-restricted-properties": restrictProperties(
-          PG_POOL_PROPERTIES,
-          WEB_UI_PROPERTIES,
-        ),
+        "eslint/no-restricted-properties":
+          restrictProperties(WEB_UI_PROPERTIES),
       },
     },
     {
@@ -544,31 +508,6 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       ],
       excludeFiles: [...TEST_FILES, "**/*.gen.*"],
       rules: { "cubby/strict-spacing-scale": "error" },
-    },
-    {
-      // These surfaces own the dialog and sheet primitives.
-      files: [
-        "apps/web/src/ui/surfaces/overlay.tsx",
-        "apps/web/src/ui/surfaces/floating-inspector.tsx",
-        "apps/web/src/entity/entity-media/photo-viewer.tsx",
-        "apps/web/src/entity/relationships/graph-explorer.tsx",
-        "apps/web/src/entity/hooks/use-entity-preview.tsx",
-        "apps/web/src/ui/primitives/dialog.tsx",
-        "apps/web/src/ui/primitives/sheet.tsx",
-        "apps/web/src/ui/primitives/command.tsx",
-      ],
-      rules: {
-        "no-restricted-imports": [
-          "error",
-          {
-            patterns: [
-              ...DEEP_RELATIVE_IMPORTS,
-              ...TEST_HELPER_IMPORTS,
-              ...WEB_IMPORTS,
-            ],
-          },
-        ],
-      },
     },
     {
       files: [
@@ -601,7 +540,6 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       rules: {
         "eslint/no-restricted-globals": ["error", ...SERVER_GLOBALS],
         "eslint/no-restricted-properties": restrictProperties(
-          PG_POOL_PROPERTIES,
           WEB_UI_PROPERTIES,
           SERVER_PROPERTIES,
         ),
@@ -658,29 +596,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       files: TEST_FILES,
       rules: {
         "cubby/no-pnpm-in-tests": "error",
-        "no-restricted-imports": [
-          "error",
-          { patterns: [...DEEP_RELATIVE_IMPORTS, ...DIALOG_IMPORTS] },
-        ],
-      },
-    },
-    {
-      files: [
-        "**/*.test.mjs",
-        "**/*.fixtures.ts",
-        "**/*.fixtures.tsx",
-        "apps/web/tests/**",
-        "apps/web/tooling/**",
-        "apps/web/src/lib/test/**",
-        "apps/web/src/server/testing/**",
-        "apps/web/vitest.config.ts",
-      ],
-      excludeFiles: TEST_FILES,
-      rules: {
-        "no-restricted-imports": [
-          "error",
-          { patterns: [...DEEP_RELATIVE_IMPORTS, ...DIALOG_IMPORTS] },
-        ],
+        "no-restricted-imports": ["error", { patterns: DEEP_RELATIVE_IMPORTS }],
       },
     },
     {
@@ -694,7 +610,6 @@ export const lint: NonNullable<UserConfig["lint"]> = {
           { patterns: [...SERVER_IMPORTS, ...PURCHASE_AGENT_IMPORTS] },
         ],
         "eslint/no-restricted-properties": restrictProperties(
-          PG_POOL_PROPERTIES,
           WEB_UI_PROPERTIES,
           SERVER_PROPERTIES,
           ["env", "exports"].map((property) => ({

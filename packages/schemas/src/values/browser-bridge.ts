@@ -28,7 +28,7 @@ export type ChromeCaptureUrlRequest = {
   openVisible?: boolean;
 };
 
-export type ChromeCaptureUrlResult = {
+type ChromeCaptureUrlResult = {
   ok: true;
   opened?: true;
   shortcode?: string | null;
@@ -38,6 +38,21 @@ export type ChromeCaptureUrlResult = {
   reviewReasons?: string[];
   attachedMediaCount?: number;
 };
+
+export type BridgeCommandMap = {
+  ping: { payload: Record<string, never>; data: ChromeBridgeStatus };
+  nudgeSync: { payload: Record<string, never>; data: { synced: true } };
+  captureUrl: {
+    payload: ChromeCaptureUrlRequest;
+    data: ChromeCaptureUrlResult;
+  };
+  wakeAgentCommands: {
+    payload: Record<string, never>;
+    data: { polling: boolean };
+  };
+};
+
+export type BridgeCommandName = keyof BridgeCommandMap;
 
 export type BridgeReply<T> =
   | { ok: true; data: T }
