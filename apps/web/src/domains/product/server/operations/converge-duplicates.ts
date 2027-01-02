@@ -147,12 +147,7 @@ function readSweepCursor(
   after: string | null | undefined,
 ): DuplicateSweepCursor {
   if (!after?.startsWith("2~")) {
-    const legacy = /^(auto|review):.*product:([^|]+)\|product:(.+)$/u.exec(
-      after ?? "",
-    );
-    return {
-      pairAfter: legacy ? `${legacy[1]}:${legacy[2]}:${legacy[3]}` : null,
-    };
+    return { pairAfter: null };
   }
   const [, left, right, photo, purchase, pairAfter] = after.split("~");
   return {

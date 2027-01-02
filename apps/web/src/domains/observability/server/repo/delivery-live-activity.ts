@@ -40,7 +40,7 @@ import {
   type ApnsTransport,
 } from "~/server/generic/push/repo/apns";
 
-import { readArrivals } from "./pulse-evidence";
+import { fnv1a64Hex, readArrivals } from "./pulse-evidence";
 
 /** Both iOS Debug and Release embed CubbyLiveActivity under the production bundle identity. */
 const APNS_DELIVERY_LIVE_ACTIVITY_TOPIC = `${APPLE_APP_IDENTITIES.production.bundleIdentifier}.push-type.liveactivity`;
@@ -95,12 +95,7 @@ export function deliveryThumbnailKey(
 ): string | null {
   const url = imageUrl?.trim();
   if (!url) return null;
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of new TextEncoder().encode(url)) {
-    hash ^= BigInt(byte);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return `${shipmentShortcode}#${hash.toString(16)}`;
+  return `${shipmentShortcode}#${fnv1a64Hex(url)}`;
 }
 
 function formatHouseholdClock(iso: string | null | undefined): string | null {

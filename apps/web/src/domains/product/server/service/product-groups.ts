@@ -61,22 +61,14 @@ import {
 import {
   catalogTablePorts,
   placeCatalogProduct,
+  structuredAnswerInputHash,
   type CatalogTablePorts,
 } from "~/domains/product/server/service/catalog-tables";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { findFundingWait } from "~/server/ai/budget";
-import {
-  modelAskSpecFor,
-  structuredModelInput,
-} from "~/server/ai/model-ask-spec";
-import { retainModelMedia } from "~/server/ai/model-media";
 import { PRODUCT_GROUP_FEATURE } from "~/server/ai/policy/features";
 import type { ProductGroupSplit } from "~/server/ai/policy/prompts/product-group";
-import {
-  answerInputHashOf,
-  buildAnswerEnvelope,
-} from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 import {
@@ -104,14 +96,7 @@ const splitRequest = (set: readonly GroupInput[]) =>
   PRODUCT_GROUP_FEATURE.request(set[0]?.brand ?? "", set);
 
 export async function productGroupAnswerHash(set: readonly GroupInput[]) {
-  return answerInputHashOf(
-    buildAnswerEnvelope(
-      modelAskSpecFor(PRODUCT_GROUP_FEATURE),
-      await retainModelMedia(
-        structuredModelInput(PRODUCT_GROUP_FEATURE, splitRequest(set)),
-      ),
-    ),
-  );
+  return structuredAnswerInputHash(PRODUCT_GROUP_FEATURE, splitRequest(set));
 }
 
 export const productGroupPorts: ProductGroupPorts = {

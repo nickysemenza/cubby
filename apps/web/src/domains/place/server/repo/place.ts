@@ -662,9 +662,10 @@ export const placeMergeEdgeHandlers = (context: PlaceMergeEdgeContext) => {
   return {
     repointChildPlaces: async () => {
       if (loserIds.length === 0) return;
-      // Reparent live non-loser children of absorbed places to keepId (never
-      // making keepId its own parent), detaching soon-to-be-deleted losers
-      // first so depth validation does not count them in any descendant chain.
+      // Reparent live non-loser children of absorbed places to keepId
+      // (`mergePlaces` already forbids merging an ancestor into a descendant),
+      // detaching soon-to-be-deleted losers first so depth validation does not
+      // count them in any descendant chain.
       const children = await tx
         .select({ id: place.id })
         .from(place)
@@ -680,18 +681,11 @@ export const placeMergeEdgeHandlers = (context: PlaceMergeEdgeContext) => {
         .set({ parentPlaceId: null, updatedAt: now })
         .where(and(inArray(place.id, loserIds), notDeleted(place)));
       for (const child of children) {
-        if (child.id === keepId) {
-          await tx
-            .update(place)
-            .set({ parentPlaceId: null, updatedAt: now })
-            .where(eq(place.id, child.id));
-        } else {
-          await assertValidPlaceParent(tx, child.id, keepId);
-          await tx
-            .update(place)
-            .set({ parentPlaceId: keepId, updatedAt: now })
-            .where(eq(place.id, child.id));
-        }
+        await assertValidPlaceParent(tx, child.id, keepId);
+        await tx
+          .update(place)
+          .set({ parentPlaceId: keepId, updatedAt: now })
+          .where(eq(place.id, child.id));
       }
     },
     repointOutings: async () => {

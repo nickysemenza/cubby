@@ -215,31 +215,178 @@ export function expenseAllocationRelationWithAttribution(
     ? sql`effective_members AS MATERIALIZED (${activeHouseholdMembersSql()}),`
     : sql``;
 
-  const stage1 = attribution.needBeneficiary
-    ? sql`
-      b_weights AS (${attribution.beneficiaryWeightsSql!}),
-      b_exp_totals AS (
+  const shareMetadataColsSql = (alias: string) => {
+    const a = alias ? `${alias}.` : "";
+    return sql.raw(
+      [
+        `${a}"expenseId"`,
+        `${a}"purchaseId"`,
+        `${a}"principalExpenseId"`,
+        `${a}"projectId"`,
+        `${a}"projectShortcode"`,
+        `${a}"projectName"`,
+        `${a}"productCategoryId"`,
+        `${a}"productCategoryShortcode"`,
+        `${a}"productCategoryName"`,
+        `${a}"productCategoryRemainder"`,
+        `${a}"spendingCategoryId"`,
+        `${a}"spendingCategoryShortcode"`,
+        `${a}"spendingCategoryName"`,
+        `${a}"sourceCents"`,
+      ].join(",\n          "),
+    );
+  };
+
+  const shareFlagsColsSql = (alias: string) => {
+    const a = alias ? `${alias}.` : "";
+    return sql.raw(
+      [
+        `${a}basis`,
+        `${a}incomplete`,
+        `${a}"categoryIncomplete"`,
+        `${a}suggested`,
+        `${a}trade`,
+        `${a}"costType"`,
+      ].join(",\n          "),
+    );
+  };
+
+  const intervalOverlapCentsSql = (totalCol: string, unpricedCol: string) =>
+    sql`CASE
+            WHEN c.${sql.raw(unpricedCol)} OR c."attributedCents" IS NULL THEN NULL::bigint
+            WHEN c.${sql.raw(totalCol)} = 0 THEN 0::bigint
+            ELSE (
+              CASE WHEN c.${sql.raw(totalCol)} < 0 THEN -1 ELSE 1 END
+              * (c._cell_base + greatest(0::bigint, least(rd._r_end, cd._c_end) - greatest(rd._r_start, cd._c_start)))
+            )::bigint
+          END`;
+
+  const buildDeficitOverlapCtesSql = (opts: {
+    cellsAlias: string;
+    rowDefAlias: string;
+    colDefAlias: string;
+    rowIdxCol: string;
+    colKeyCol: string;
+    unpricedCol: string;
+    absPartyCol: string;
+  }): SQL => sql`
+      ${sql.raw(opts.rowDefAlias)} AS (
+        SELECT
+          "expenseId",
+          ${sql.raw(opts.rowIdxCol)},
+          sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY ${sql.raw(opts.rowIdxCol)})::bigint AS _r_end,
+          (sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY ${sql.raw(opts.rowIdxCol)}) - _row_def)::bigint AS _r_start
+        FROM (
+          SELECT
+            "expenseId",
+            ${sql.raw(opts.rowIdxCol)},
+            CASE
+              WHEN bool_or(${sql.raw(opts.unpricedCol)}) THEN 0::bigint
+              ELSE (abs(max("attributedCents"::bigint))::bigint - sum(_cell_base))::bigint
+            END AS _row_def
+          FROM ${sql.raw(opts.cellsAlias)}
+          GROUP BY "expenseId", ${sql.raw(opts.rowIdxCol)}
+        ) rd
+      ),
+      ${sql.raw(opts.colDefAlias)} AS (
+        SELECT
+          "expenseId",
+          ${sql.raw(opts.colKeyCol)},
+          sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY ${sql.raw(opts.colKeyCol)} ASC)::bigint AS _c_end,
+          (sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY ${sql.raw(opts.colKeyCol)} ASC) - _col_def)::bigint AS _c_start
+        FROM (
+          SELECT
+            "expenseId",
+            ${sql.raw(opts.colKeyCol)},
+            CASE
+              WHEN bool_or(${sql.raw(opts.unpricedCol)}) THEN 0::bigint
+              ELSE (max(${sql.raw(opts.absPartyCol)}) - sum(_cell_base))::bigint
+            END AS _col_def
+          FROM ${sql.raw(opts.cellsAlias)}
+          GROUP BY "expenseId", ${sql.raw(opts.colKeyCol)}
+        ) cd
+      )`;
+
+  const buildWeightedAttributionStageSql = (opts: {
+    active: boolean;
+    prefix: string;
+    inputAlias: string;
+    outputAlias: string;
+    weightsSql?: SQL;
+    unattributedKey: string;
+    unattributedLabel: string;
+    keyCol: string;
+    labelCol: string;
+    kindCol: string;
+    rowIdxCol: string;
+    emitStage1Idx: boolean;
+    carryBeneficiary: boolean;
+  }): SQL => {
+    const keyCol = sql.raw(opts.keyCol);
+    const labelCol = sql.raw(opts.labelCol);
+    const kindCol = sql.raw(opts.kindCol);
+    const rowIdxCol = sql.raw(opts.rowIdxCol);
+    const carryActive = opts.carryBeneficiary
+      ? sql`
+          c."beneficiaryKey",
+          c."beneficiaryLabel",
+          c."beneficiaryKind",`
+      : sql``;
+    const carryPassthrough = opts.carryBeneficiary
+      ? sql`
+          s."beneficiaryKey",
+          s."beneficiaryLabel",
+          s."beneficiaryKind",`
+      : sql``;
+
+    if (!opts.active) {
+      return sql`
+      ${sql.raw(opts.outputAlias)} AS (
+        SELECT
+          s._exp_share_idx,${opts.emitStage1Idx ? sql`\n          s._exp_share_idx AS _stage1_exp_idx,` : sql``}
+          ${shareMetadataColsSql("s")},
+          s."attributedCents"::bigint AS "attributedCents",
+          ${shareFlagsColsSql("s")},${carryPassthrough}
+          NULL::text AS ${keyCol},
+          NULL::text AS ${labelCol},
+          NULL::text AS ${kindCol}
+        FROM ${sql.raw(opts.inputAlias)} s
+      )`;
+    }
+
+    const weightsAlias = `${opts.prefix}_weights`;
+    const expTotalsAlias = `${opts.prefix}_exp_totals`;
+    const partySeedAlias = `${opts.prefix}_party_seed`;
+    const partyBasedAlias = `${opts.prefix}_party_based`;
+    const partyAllocAlias = `${opts.prefix}_party_alloc`;
+    const cellsAlias = `${opts.prefix}_cells`;
+    const rowDefAlias = `${opts.prefix}_row_deficits`;
+    const colDefAlias = `${opts.prefix}_col_deficits`;
+
+    return sql`
+      ${sql.raw(weightsAlias)} AS (${opts.weightsSql!}),
+      ${sql.raw(expTotalsAlias)} AS (
         SELECT
           "expenseId",
           sum("attributedCents"::bigint)::bigint AS _exp_total,
           bool_or("attributedCents" IS NULL) AS _exp_unpriced
-        FROM base_shares
+        FROM ${sql.raw(opts.inputAlias)}
         GROUP BY "expenseId"
       ),
-      b_party_seed AS (
+      ${sql.raw(partySeedAlias)} AS (
         SELECT
           et."expenseId",
           et._exp_total,
           et._exp_unpriced,
-          coalesce(w."partyKey", ${UNATTRIBUTED_BENEFICIARY_BUCKET}) AS _party_key,
-          coalesce(w."partyLabel", 'Unattributed') AS _party_label,
+          coalesce(w."partyKey", ${opts.unattributedKey}) AS _party_key,
+          coalesce(w."partyLabel", ${sql.raw(`'${opts.unattributedLabel}'`)}) AS _party_label,
           w."partyKind" AS _party_kind,
           coalesce(w.weight::numeric, 1::numeric) AS _weight,
           sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
-        FROM b_exp_totals et
-        LEFT JOIN b_weights w ON w."expenseId" = et."expenseId"
+        FROM ${sql.raw(expTotalsAlias)} et
+        LEFT JOIN ${sql.raw(weightsAlias)} w ON w."expenseId" = et."expenseId"
       ),
-      b_party_based AS (
+      ${sql.raw(partyBasedAlias)} AS (
         SELECT
           ps.*,
           CASE
@@ -250,9 +397,9 @@ export function expenseAllocationRelationWithAttribution(
             WHEN ps._exp_unpriced OR ps._exp_total = 0 THEN 0::numeric
             ELSE mod(abs(ps._exp_total)::numeric * ps._weight, ps._total_weight)
           END AS _p_rem
-        FROM b_party_seed ps
+        FROM ${sql.raw(partySeedAlias)} ps
       ),
-      b_party_alloc AS (
+      ${sql.raw(partyAllocAlias)} AS (
         SELECT
           pb."expenseId",
           pb._exp_total,
@@ -273,332 +420,91 @@ export function expenseAllocationRelationWithAttribution(
               PARTITION BY b."expenseId"
               ORDER BY b._p_rem DESC, b._party_key ASC
             ) AS _p_rank
-          FROM b_party_based b
+          FROM ${sql.raw(partyBasedAlias)} b
         ) pb
       ),
-      b_cells AS (
+      ${sql.raw(cellsAlias)} AS (
         SELECT
           s.*,
           pa._exp_total,
           pa._exp_unpriced,
-          pa._party_key AS "beneficiaryKey",
-          pa._party_label AS "beneficiaryLabel",
-          pa._party_kind AS "beneficiaryKind",
+          pa._party_key AS ${keyCol},
+          pa._party_label AS ${labelCol},
+          pa._party_kind AS ${kindCol},
           pa._abs_party_cents,
           CASE
             WHEN pa._exp_unpriced OR s."attributedCents" IS NULL THEN NULL::bigint
             WHEN pa._exp_total = 0 THEN 0::bigint
             ELSE floor(abs(s."attributedCents"::bigint)::numeric * pa._abs_party_cents::numeric / abs(pa._exp_total)::numeric)::bigint
           END AS _cell_base
-        FROM base_shares s
-        JOIN b_party_alloc pa ON pa."expenseId" = s."expenseId"
+        FROM ${sql.raw(opts.inputAlias)} s
+        JOIN ${sql.raw(partyAllocAlias)} pa ON pa."expenseId" = s."expenseId"
       ),
-      b_row_deficits AS (
+      ${buildDeficitOverlapCtesSql({
+        cellsAlias,
+        rowDefAlias,
+        colDefAlias,
+        rowIdxCol: opts.rowIdxCol,
+        colKeyCol: opts.keyCol,
+        unpricedCol: "_exp_unpriced",
+        absPartyCol: "_abs_party_cents",
+      })},
+      ${sql.raw(opts.outputAlias)} AS (
         SELECT
-          "expenseId",
-          _exp_share_idx,
-          sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _exp_share_idx)::bigint AS _r_end,
-          (sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _exp_share_idx) - _row_def)::bigint AS _r_start
-        FROM (
-          SELECT
-            "expenseId",
-            _exp_share_idx,
-            CASE
-              WHEN bool_or(_exp_unpriced) THEN 0::bigint
-              ELSE (abs(max("attributedCents"::bigint))::bigint - sum(_cell_base))::bigint
-            END AS _row_def
-          FROM b_cells
-          GROUP BY "expenseId", _exp_share_idx
-        ) rd
-      ),
-      b_col_deficits AS (
-        SELECT
-          "expenseId",
-          "beneficiaryKey",
-          sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY "beneficiaryKey" ASC)::bigint AS _c_end,
-          (sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY "beneficiaryKey" ASC) - _col_def)::bigint AS _c_start
-        FROM (
-          SELECT
-            "expenseId",
-            "beneficiaryKey",
-            CASE
-              WHEN bool_or(_exp_unpriced) THEN 0::bigint
-              ELSE (max(_abs_party_cents) - sum(_cell_base))::bigint
-            END AS _col_def
-          FROM b_cells
-          GROUP BY "expenseId", "beneficiaryKey"
-        ) cd
-      ),
-      after_b AS (
-        SELECT
-          c._exp_share_idx,
+          c._exp_share_idx,${
+            opts.emitStage1Idx
+              ? sql`
           row_number() OVER (
             PARTITION BY c."expenseId"
-            ORDER BY c._exp_share_idx, c."beneficiaryKey" ASC
-          ) AS _stage1_exp_idx,
-          c."expenseId",
-          c."purchaseId",
-          c."principalExpenseId",
-          c."projectId",
-          c."projectShortcode",
-          c."projectName",
-          c."productCategoryId",
-          c."productCategoryShortcode",
-          c."productCategoryName",
-          c."productCategoryRemainder",
-          c."spendingCategoryId",
-          c."spendingCategoryShortcode",
-          c."spendingCategoryName",
-          c."sourceCents",
-          CASE
-            WHEN c._exp_unpriced OR c."attributedCents" IS NULL THEN NULL::bigint
-            WHEN c._exp_total = 0 THEN 0::bigint
-            ELSE (
-              CASE WHEN c._exp_total < 0 THEN -1 ELSE 1 END
-              * (c._cell_base + greatest(0::bigint, least(rd._r_end, cd._c_end) - greatest(rd._r_start, cd._c_start)))
-            )::bigint
-          END AS "attributedCents",
-          c.basis,
-          c.incomplete,
-          c."categoryIncomplete",
-          c.suggested,
-          c.trade,
-          c."costType",
-          c."beneficiaryKey",
-          c."beneficiaryLabel",
-          c."beneficiaryKind"
-        FROM b_cells c
-        JOIN b_row_deficits rd
-          ON rd."expenseId" = c."expenseId" AND rd._exp_share_idx = c._exp_share_idx
-        JOIN b_col_deficits cd
-          ON cd."expenseId" = c."expenseId" AND cd."beneficiaryKey" = c."beneficiaryKey"
-      )
-    `
-    : sql`
-      after_b AS (
-        SELECT
-          s._exp_share_idx,
-          s._exp_share_idx AS _stage1_exp_idx,
-          s."expenseId",
-          s."purchaseId",
-          s."principalExpenseId",
-          s."projectId",
-          s."projectShortcode",
-          s."projectName",
-          s."productCategoryId",
-          s."productCategoryShortcode",
-          s."productCategoryName",
-          s."productCategoryRemainder",
-          s."spendingCategoryId",
-          s."spendingCategoryShortcode",
-          s."spendingCategoryName",
-          s."sourceCents",
-          s."attributedCents"::bigint AS "attributedCents",
-          s.basis,
-          s.incomplete,
-          s."categoryIncomplete",
-          s.suggested,
-          s.trade,
-          s."costType",
-          NULL::text AS "beneficiaryKey",
-          NULL::text AS "beneficiaryLabel",
-          NULL::text AS "beneficiaryKind"
-        FROM base_shares s
-      )
-    `;
+            ORDER BY c._exp_share_idx, c.${keyCol} ASC
+          ) AS _stage1_exp_idx,`
+              : sql``
+          }
+          ${shareMetadataColsSql("c")},
+          ${intervalOverlapCentsSql("_exp_total", "_exp_unpriced")} AS "attributedCents",
+          ${shareFlagsColsSql("c")},${carryActive}
+          c.${keyCol},
+          c.${labelCol},
+          c.${kindCol}
+        FROM ${sql.raw(cellsAlias)} c
+        JOIN ${sql.raw(rowDefAlias)} rd
+          ON rd."expenseId" = c."expenseId" AND rd.${rowIdxCol} = c.${rowIdxCol}
+        JOIN ${sql.raw(colDefAlias)} cd
+          ON cd."expenseId" = c."expenseId" AND cd.${keyCol} = c.${keyCol}
+      )`;
+  };
 
-  const stage2 = attribution.needFunder
-    ? sql`
-      f_weights AS (${attribution.funderWeightsSql!}),
-      f_exp_totals AS (
-        SELECT
-          "expenseId",
-          sum("attributedCents"::bigint)::bigint AS _exp_total,
-          bool_or("attributedCents" IS NULL) AS _exp_unpriced
-        FROM after_b
-        GROUP BY "expenseId"
-      ),
-      f_party_seed AS (
-        SELECT
-          et."expenseId",
-          et._exp_total,
-          et._exp_unpriced,
-          coalesce(w."partyKey", ${UNATTRIBUTED_FUNDER_BUCKET}) AS _party_key,
-          coalesce(w."partyLabel", 'Unknown funder') AS _party_label,
-          w."partyKind" AS _party_kind,
-          coalesce(w.weight::numeric, 1::numeric) AS _weight,
-          sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
-        FROM f_exp_totals et
-        LEFT JOIN f_weights w ON w."expenseId" = et."expenseId"
-      ),
-      f_party_based AS (
-        SELECT
-          ps.*,
-          CASE
-            WHEN ps._exp_unpriced OR ps._exp_total = 0 THEN 0::bigint
-            ELSE floor(abs(ps._exp_total)::numeric * ps._weight / ps._total_weight)::bigint
-          END AS _p_base,
-          CASE
-            WHEN ps._exp_unpriced OR ps._exp_total = 0 THEN 0::numeric
-            ELSE mod(abs(ps._exp_total)::numeric * ps._weight, ps._total_weight)
-          END AS _p_rem
-        FROM f_party_seed ps
-      ),
-      f_party_alloc AS (
-        SELECT
-          pb."expenseId",
-          pb._exp_total,
-          pb._exp_unpriced,
-          pb._party_key,
-          pb._party_label,
-          pb._party_kind,
-          CASE
-            WHEN pb._exp_unpriced THEN NULL::bigint
-            WHEN pb._exp_total = 0 THEN 0::bigint
-            ELSE (pb._p_base + CASE WHEN pb._p_rank <= abs(pb._exp_total) - pb._p_assigned THEN 1 ELSE 0 END)::bigint
-          END AS _abs_party_cents
-        FROM (
-          SELECT
-            b.*,
-            sum(b._p_base) OVER (PARTITION BY b."expenseId")::bigint AS _p_assigned,
-            row_number() OVER (
-              PARTITION BY b."expenseId"
-              ORDER BY b._p_rem DESC, b._party_key ASC
-            ) AS _p_rank
-          FROM f_party_based b
-        ) pb
-      ),
-      f_cells AS (
-        SELECT
-          s.*,
-          pa._exp_total,
-          pa._exp_unpriced,
-          pa._party_key AS "funderKey",
-          pa._party_label AS "funderLabel",
-          pa._party_kind AS "funderKind",
-          pa._abs_party_cents,
-          CASE
-            WHEN pa._exp_unpriced OR s."attributedCents" IS NULL THEN NULL::bigint
-            WHEN pa._exp_total = 0 THEN 0::bigint
-            ELSE floor(abs(s."attributedCents")::numeric * pa._abs_party_cents::numeric / abs(pa._exp_total)::numeric)::bigint
-          END AS _cell_base
-        FROM after_b s
-        JOIN f_party_alloc pa ON pa."expenseId" = s."expenseId"
-      ),
-      f_row_deficits AS (
-        SELECT
-          "expenseId",
-          _stage1_exp_idx,
-          sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _stage1_exp_idx)::bigint AS _r_end,
-          (sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _stage1_exp_idx) - _row_def)::bigint AS _r_start
-        FROM (
-          SELECT
-            "expenseId",
-            _stage1_exp_idx,
-            CASE
-              WHEN bool_or(_exp_unpriced) THEN 0::bigint
-              ELSE (abs(max("attributedCents"))::bigint - sum(_cell_base))::bigint
-            END AS _row_def
-          FROM f_cells
-          GROUP BY "expenseId", _stage1_exp_idx
-        ) rd
-      ),
-      f_col_deficits AS (
-        SELECT
-          "expenseId",
-          "funderKey",
-          sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY "funderKey" ASC)::bigint AS _c_end,
-          (sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY "funderKey" ASC) - _col_def)::bigint AS _c_start
-        FROM (
-          SELECT
-            "expenseId",
-            "funderKey",
-            CASE
-              WHEN bool_or(_exp_unpriced) THEN 0::bigint
-              ELSE (max(_abs_party_cents) - sum(_cell_base))::bigint
-            END AS _col_def
-          FROM f_cells
-          GROUP BY "expenseId", "funderKey"
-        ) cd
-      ),
-      final_shares_raw AS (
-        SELECT
-          c._exp_share_idx,
-          c."expenseId",
-          c."purchaseId",
-          c."principalExpenseId",
-          c."projectId",
-          c."projectShortcode",
-          c."projectName",
-          c."productCategoryId",
-          c."productCategoryShortcode",
-          c."productCategoryName",
-          c."productCategoryRemainder",
-          c."spendingCategoryId",
-          c."spendingCategoryShortcode",
-          c."spendingCategoryName",
-          c."sourceCents",
-          CASE
-            WHEN c._exp_unpriced OR c."attributedCents" IS NULL THEN NULL::bigint
-            WHEN c._exp_total = 0 THEN 0::bigint
-            ELSE (
-              CASE WHEN c._exp_total < 0 THEN -1 ELSE 1 END
-              * (c._cell_base + greatest(0::bigint, least(rd._r_end, cd._c_end) - greatest(rd._r_start, cd._c_start)))
-            )::bigint
-          END AS "attributedCents",
-          c.basis,
-          c.incomplete,
-          c."categoryIncomplete",
-          c.suggested,
-          c.trade,
-          c."costType",
-          c."beneficiaryKey",
-          c."beneficiaryLabel",
-          c."beneficiaryKind",
-          c."funderKey",
-          c."funderLabel",
-          c."funderKind"
-        FROM f_cells c
-        JOIN f_row_deficits rd
-          ON rd."expenseId" = c."expenseId" AND rd._stage1_exp_idx = c._stage1_exp_idx
-        JOIN f_col_deficits cd
-          ON cd."expenseId" = c."expenseId" AND cd."funderKey" = c."funderKey"
-      )
-    `
-    : sql`
-      final_shares_raw AS (
-        SELECT
-          s._exp_share_idx,
-          s."expenseId",
-          s."purchaseId",
-          s."principalExpenseId",
-          s."projectId",
-          s."projectShortcode",
-          s."projectName",
-          s."productCategoryId",
-          s."productCategoryShortcode",
-          s."productCategoryName",
-          s."productCategoryRemainder",
-          s."spendingCategoryId",
-          s."spendingCategoryShortcode",
-          s."spendingCategoryName",
-          s."sourceCents",
-          s."attributedCents",
-          s.basis,
-          s.incomplete,
-          s."categoryIncomplete",
-          s.suggested,
-          s.trade,
-          s."costType",
-          s."beneficiaryKey",
-          s."beneficiaryLabel",
-          s."beneficiaryKind",
-          NULL::text AS "funderKey",
-          NULL::text AS "funderLabel",
-          NULL::text AS "funderKind"
-        FROM after_b s
-      )
-    `;
+  const stage1 = buildWeightedAttributionStageSql({
+    active: attribution.needBeneficiary,
+    prefix: "b",
+    inputAlias: "base_shares",
+    outputAlias: "after_b",
+    weightsSql: attribution.beneficiaryWeightsSql,
+    unattributedKey: UNATTRIBUTED_BENEFICIARY_BUCKET,
+    unattributedLabel: "Unattributed",
+    keyCol: '"beneficiaryKey"',
+    labelCol: '"beneficiaryLabel"',
+    kindCol: '"beneficiaryKind"',
+    rowIdxCol: "_exp_share_idx",
+    emitStage1Idx: true,
+    carryBeneficiary: false,
+  });
+
+  const stage2 = buildWeightedAttributionStageSql({
+    active: attribution.needFunder,
+    prefix: "f",
+    inputAlias: "after_b",
+    outputAlias: "final_shares_raw",
+    weightsSql: attribution.funderWeightsSql,
+    unattributedKey: UNATTRIBUTED_FUNDER_BUCKET,
+    unattributedLabel: "Unknown funder",
+    keyCol: '"funderKey"',
+    labelCol: '"funderLabel"',
+    kindCol: '"funderKind"',
+    rowIdxCol: "_stage1_exp_idx",
+    emitStage1Idx: false,
+    carryBeneficiary: true,
+  });
 
   // Cell-level Household redistribution AFTER both raw attribution stages so
   // toggling `effectiveHouseholdSplit` never moves a guest cent across
@@ -612,8 +518,13 @@ export function expenseAllocationRelationWithAttribution(
     const kindCol =
       role === "beneficiary" ? `"beneficiaryKind"` : `"funderKind"`;
     const isBen = role === "beneficiary";
+    const hhRowsAlias = `${prefix}_hh_rows`;
+    const hhCellsAlias = `${prefix}_hh_cells`;
+    const hhRowDefAlias = `${prefix}_hh_row_def`;
+    const hhColDefAlias = `${prefix}_hh_col_def`;
+    const combinedAlias = `${prefix}_combined`;
     return sql`
-      ${sql.raw(`${prefix}_hh_rows`)} AS (
+      ${sql.raw(hhRowsAlias)} AS (
         SELECT
           row_number() OVER (
             PARTITION BY r."expenseId"
@@ -626,7 +537,7 @@ export function expenseAllocationRelationWithAttribution(
         WHERE r.${sql.raw(kindCol)} = ${householdKind}
           AND EXISTS (SELECT 1 FROM effective_members)
       ),
-      ${sql.raw(`${prefix}_hh_cells`)} AS (
+      ${sql.raw(hhCellsAlias)} AS (
         SELECT
           r.*,
           em._member_key,
@@ -651,69 +562,24 @@ export function expenseAllocationRelationWithAttribution(
               / abs(r._hh_exp_total)::numeric
             )::bigint
           END AS _cell_base
-        FROM ${sql.raw(`${prefix}_hh_rows`)} r
+        FROM ${sql.raw(hhRowsAlias)} r
         CROSS JOIN effective_members em
       ),
-      ${sql.raw(`${prefix}_hh_row_def`)} AS (
-        SELECT
-          "expenseId",
-          _hh_row_idx,
-          sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _hh_row_idx)::bigint AS _r_end,
-          (sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _hh_row_idx) - _row_def)::bigint AS _r_start
-        FROM (
-          SELECT
-            "expenseId",
-            _hh_row_idx,
-            CASE
-              WHEN bool_or(_hh_exp_unpriced) THEN 0::bigint
-              ELSE (abs(max("attributedCents"))::bigint - sum(_cell_base))::bigint
-            END AS _row_def
-          FROM ${sql.raw(`${prefix}_hh_cells`)}
-          GROUP BY "expenseId", _hh_row_idx
-        ) rd
-      ),
-      ${sql.raw(`${prefix}_hh_col_def`)} AS (
-        SELECT
-          "expenseId",
-          _member_key,
-          sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY _member_key ASC)::bigint AS _c_end,
-          (sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY _member_key ASC) - _col_def)::bigint AS _c_start
-        FROM (
-          SELECT
-            "expenseId",
-            _member_key,
-            CASE
-              WHEN bool_or(_hh_exp_unpriced) THEN 0::bigint
-              ELSE (max(_abs_member_cents) - sum(_cell_base))::bigint
-            END AS _col_def
-          FROM ${sql.raw(`${prefix}_hh_cells`)}
-          GROUP BY "expenseId", _member_key
-        ) cd
-      ),
-      ${sql.raw(`${prefix}_combined`)} AS (
+      ${buildDeficitOverlapCtesSql({
+        cellsAlias: hhCellsAlias,
+        rowDefAlias: hhRowDefAlias,
+        colDefAlias: hhColDefAlias,
+        rowIdxCol: "_hh_row_idx",
+        colKeyCol: "_member_key",
+        unpricedCol: "_hh_exp_unpriced",
+        absPartyCol: "_abs_member_cents",
+      })},
+      ${sql.raw(combinedAlias)} AS (
         SELECT
           r._exp_share_idx,
-          r."expenseId",
-          r."purchaseId",
-          r."principalExpenseId",
-          r."projectId",
-          r."projectShortcode",
-          r."projectName",
-          r."productCategoryId",
-          r."productCategoryShortcode",
-          r."productCategoryName",
-          r."productCategoryRemainder",
-          r."spendingCategoryId",
-          r."spendingCategoryShortcode",
-          r."spendingCategoryName",
-          r."sourceCents",
+          ${shareMetadataColsSql("r")},
           r."attributedCents",
-          r.basis,
-          r.incomplete,
-          r."categoryIncomplete",
-          r.suggested,
-          r.trade,
-          r."costType",
+          ${shareFlagsColsSql("r")},
           r."beneficiaryKey",
           r."beneficiaryLabel",
           r."beneficiaryKind",
@@ -726,63 +592,25 @@ export function expenseAllocationRelationWithAttribution(
         UNION ALL
         SELECT
           c._exp_share_idx,
-          c."expenseId",
-          c."purchaseId",
-          c."principalExpenseId",
-          c."projectId",
-          c."projectShortcode",
-          c."projectName",
-          c."productCategoryId",
-          c."productCategoryShortcode",
-          c."productCategoryName",
-          c."productCategoryRemainder",
-          c."spendingCategoryId",
-          c."spendingCategoryShortcode",
-          c."spendingCategoryName",
-          c."sourceCents",
-          CASE
-            WHEN c._hh_exp_unpriced OR c."attributedCents" IS NULL THEN NULL::bigint
-            WHEN c._hh_exp_total = 0 THEN 0::bigint
-            ELSE (
-              CASE WHEN c._hh_exp_total < 0 THEN -1 ELSE 1 END
-              * (c._cell_base + greatest(0::bigint, least(rd._r_end, cd._c_end) - greatest(rd._r_start, cd._c_start)))
-            )::bigint
-          END AS "attributedCents",
-          c.basis,
-          c.incomplete,
-          c."categoryIncomplete",
-          c.suggested,
-          c.trade,
-          c."costType",
+          ${shareMetadataColsSql("c")},
+          ${intervalOverlapCentsSql("_hh_exp_total", "_hh_exp_unpriced")} AS "attributedCents",
+          ${shareFlagsColsSql("c")},
           ${isBen ? sql`c._member_key` : sql`c."beneficiaryKey"`} AS "beneficiaryKey",
           ${isBen ? sql`c._member_label` : sql`c."beneficiaryLabel"`} AS "beneficiaryLabel",
           ${isBen ? sql`${memberKind}::text` : sql`c."beneficiaryKind"`} AS "beneficiaryKind",
           ${isBen ? sql`c."funderKey"` : sql`c._member_key`} AS "funderKey",
           ${isBen ? sql`c."funderLabel"` : sql`c._member_label`} AS "funderLabel",
           ${isBen ? sql`c."funderKind"` : sql`${memberKind}::text`} AS "funderKind"
-        FROM ${sql.raw(`${prefix}_hh_cells`)} c
-        JOIN ${sql.raw(`${prefix}_hh_row_def`)} rd
+        FROM ${sql.raw(hhCellsAlias)} c
+        JOIN ${sql.raw(hhRowDefAlias)} rd
           ON rd."expenseId" = c."expenseId" AND rd._hh_row_idx = c._hh_row_idx
-        JOIN ${sql.raw(`${prefix}_hh_col_def`)} cd
+        JOIN ${sql.raw(hhColDefAlias)} cd
           ON cd."expenseId" = c."expenseId" AND cd._member_key = c._member_key
       ),
       ${sql.raw(outputAlias)} AS (
         SELECT
           _exp_share_idx,
-          "expenseId",
-          "purchaseId",
-          "principalExpenseId",
-          "projectId",
-          "projectShortcode",
-          "projectName",
-          "productCategoryId",
-          "productCategoryShortcode",
-          "productCategoryName",
-          "productCategoryRemainder",
-          "spendingCategoryId",
-          "spendingCategoryShortcode",
-          "spendingCategoryName",
-          "sourceCents",
+          ${shareMetadataColsSql("")},
           CASE
             WHEN bool_or("attributedCents" IS NULL) THEN NULL::bigint
             ELSE sum("attributedCents")::bigint
@@ -799,23 +627,10 @@ export function expenseAllocationRelationWithAttribution(
           "funderKey",
           min("funderLabel") AS "funderLabel",
           min("funderKind") AS "funderKind"
-        FROM ${sql.raw(`${prefix}_combined`)}
+        FROM ${sql.raw(combinedAlias)}
         GROUP BY
           _exp_share_idx,
-          "expenseId",
-          "purchaseId",
-          "principalExpenseId",
-          "projectId",
-          "projectShortcode",
-          "projectName",
-          "productCategoryId",
-          "productCategoryShortcode",
-          "productCategoryName",
-          "productCategoryRemainder",
-          "spendingCategoryId",
-          "spendingCategoryShortcode",
-          "spendingCategoryName",
-          "sourceCents",
+          ${shareMetadataColsSql("")},
           basis,
           trade,
           "costType",

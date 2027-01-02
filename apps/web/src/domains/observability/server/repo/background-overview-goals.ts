@@ -987,12 +987,12 @@ function buildMatchPaymentsGoal(
     src.bankBalanceSheet;
   const monarchAt = sourceByKey.get("monarch")?.lastSuccessfulCheckAt ?? null;
   const merchantRows = ctx.snapshot.paymentMerchantRows;
-  let accounts: BackgroundGoalAccount[];
-  let accountsTotal: number;
-  let overlap: SnapshotOverlap | null = null;
-  if (merchantRows !== null && merchantRows !== undefined) {
-    accountsTotal = ctx.snapshot.paymentMerchantsTotal ?? merchantRows.length;
-    accounts = merchantRows.slice(0, ctx.accountLimit).map((m) => ({
+  const accountsTotal =
+    merchantRows != null
+      ? (ctx.snapshot.paymentMerchantsTotal ?? merchantRows.length)
+      : 0;
+  const accounts: BackgroundGoalAccount[] =
+    merchantRows?.slice(0, ctx.accountLimit).map((m) => ({
       vendorAccountId: null,
       vendorId: safeVendorCode(m.vendorShortcode),
       label: m.vendorName ?? m.merchant ?? "Unknown merchant",
@@ -1012,31 +1012,11 @@ function buildMatchPaymentsGoal(
         totalCents: m.totalCents,
         merchant: m.merchant,
       },
-    }));
-    overlap = { inSeveralRows: 0, extraRowCount: 0, inNoRow: 0 };
-  } else {
-    // Fallback for older retained snapshots written before `paymentMerchantRows` existed.
-    const unallocated = (src.orderRecoveryInbox ?? []).filter(
-      (e) => e.kind === "unallocated_charge",
-    );
-    accountsTotal = unallocated.length;
-    accounts = unallocated.slice(0, ctx.accountLimit).map((e) => ({
-      vendorAccountId: null,
-      vendorId: safeVendorCode(e.vendorShortcode),
-      label: e.vendorName,
-      memberShortcode: e.ledgerPartyIds?.[0] ?? null,
-      progress: countProgress(
-        e.orderCount,
-        e.orderCount === 1 ? "unmatched charge" : "unmatched charges",
-      ),
-      state: "waiting",
-      stateLabel: "Unmatched",
-      reason: "Bank charge without a linked purchase.",
-      blocker: null,
-      countsShared: false,
-      measures: null,
-    }));
-  }
+    })) ?? [];
+  const overlap: SnapshotOverlap | null =
+    merchantRows != null
+      ? { inSeveralRows: 0, extraRowCount: 0, inNoRow: 0 }
+      : null;
   const state = workState(
     ctx,
     "match_payments",

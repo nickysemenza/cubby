@@ -1,5 +1,6 @@
 import { normalizeGtin } from "@cubby/schemas/external-id";
 import type { WebResearchAnswer } from "@cubby/schemas/purchase-agent-services";
+import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
 import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { groupBy } from "es-toolkit";
@@ -199,7 +200,7 @@ const citationStrength = {
   quote: 3,
 } satisfies Record<CitationFailure, number>;
 
-const site = (url: URL) => url.hostname.replace(/^www\./u, "");
+const site = (url: URL) => normalizeBrowserDomain(url.hostname);
 
 async function fetchCitation(
   url: URL,
@@ -209,11 +210,17 @@ async function fetchCitation(
   }: { allowBrowser: boolean; boundListing?: boolean },
   ports?: WebFetchPorts,
 ) {
-  const sameSource = (candidate: URL) =>
-    site(candidate) === site(url) &&
-    (!boundListing ||
-      candidate.pathname.replace(/\/$/u, "") ===
-        url.pathname.replace(/\/$/u, ""));
+  const sourceSite = site(url);
+  const sameSource = (candidate: URL) => {
+    const candidateSite = site(candidate);
+    return (
+      sourceSite !== null &&
+      candidateSite === sourceSite &&
+      (!boundListing ||
+        candidate.pathname.replace(/\/$/u, "") ===
+          url.pathname.replace(/\/$/u, ""))
+    );
+  };
   const response = await fetchWebResource(
     {
       url,

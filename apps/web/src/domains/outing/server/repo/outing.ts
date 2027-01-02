@@ -473,19 +473,12 @@ export const readOutingById = outingCrud.getByID;
  * soft-deletes OutingSetArtist and OutingSetAttendance grandchildren and voids
  * any active RankingComparison rows referencing the outing's sets.
  */
-export const removeOutingChildren = async (
+async function softDeleteOutingSetChildren(
   tx: DrizzleTransaction,
-  ids: OutingId[],
-): Promise<void> => {
-  if (ids.length === 0) return;
-  const now = new Date();
-  const sets = await tx
-    .select({ id: outingSet.id })
-    .from(outingSet)
-    .where(and(inArray(outingSet.outingId, ids), notDeleted(outingSet)));
-  const setIds = sets.map((s) => s.id);
+  setIds: readonly OutingSetId[],
+  now: Date,
+): Promise<void> {
   if (setIds.length === 0) return;
-
   await tx
     .update(outingSetArtist)
     .set({ deletedAt: now, updatedAt: now })
@@ -516,6 +509,23 @@ export const removeOutingChildren = async (
         ),
       ),
     );
+}
+
+export const removeOutingChildren = async (
+  tx: DrizzleTransaction,
+  ids: OutingId[],
+): Promise<void> => {
+  if (ids.length === 0) return;
+  const now = new Date();
+  const sets = await tx
+    .select({ id: outingSet.id })
+    .from(outingSet)
+    .where(and(inArray(outingSet.outingId, ids), notDeleted(outingSet)));
+  await softDeleteOutingSetChildren(
+    tx,
+    sets.map((s) => s.id),
+    now,
+  );
 };
 
 export const createOuting = defineMutationWriter({
@@ -864,36 +874,7 @@ export async function deleteOutingSet(
       throw createAppError("OUTING_NOT_FOUND", "Outing set not found.");
     }
     const now = new Date();
-    await tx
-      .update(outingSetArtist)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(outingSetArtist.outingSetId, setId),
-          notDeleted(outingSetArtist),
-        ),
-      );
-    await tx
-      .update(outingSetAttendance)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(outingSetAttendance.outingSetId, setId),
-          notDeleted(outingSetAttendance),
-        ),
-      );
-    await tx
-      .update(rankingComparison)
-      .set({ voidedAt: now, updatedAt: now })
-      .where(
-        and(
-          isNull(rankingComparison.voidedAt),
-          or(
-            eq(rankingComparison.outingSetAId, setId),
-            eq(rankingComparison.outingSetBId, setId),
-          ),
-        ),
-      );
+    await softDeleteOutingSetChildren(tx, [setId], now);
     await tx
       .update(outingSet)
       .set({ deletedAt: now, updatedAt: now })

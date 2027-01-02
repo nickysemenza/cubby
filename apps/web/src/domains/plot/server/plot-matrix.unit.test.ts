@@ -907,9 +907,8 @@ describe("Catalog programmatic matrix (metric × interval × comparison × dimen
         }
       }
 
-      // 2. Multi-way pivot (2-way and 3-way dimensions) for metrics supporting multiple dimensions
-      //    (excluding AI source which only folds single groupBy).
-      if (metric.source !== "ai" && metric.supportedGroupBys.length >= 2) {
+      // 2. Multi-way pivot (2-way and 3-way dimensions) for metrics supporting multiple dimensions.
+      if (metric.supportedGroupBys.length >= 2) {
         const twoDims = metric.supportedGroupBys.slice(0, 2);
         const twoWay = await executePlotQuery(
           context,
