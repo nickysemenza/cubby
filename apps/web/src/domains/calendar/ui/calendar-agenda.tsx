@@ -60,7 +60,6 @@ const rowClassName =
  * the agenda opens on today; Today leads with the late block the read rolled
  * onto it. A day's header opens it in the sheet; a record opens under it.
  */
-/** Phone agenda using the same day buckets and record rows as the grid. */
 export function CalendarAgenda({
   items,
   includesDay,

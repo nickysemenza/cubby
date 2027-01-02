@@ -480,9 +480,9 @@ export const updateCookbook = cookbookCrud.updateWriter(
 );
 
 /**
- * The stored book tree, parsed. A legacy flat array (pre-tree rows) is a
- * `COOKBOOK_SOURCE_STALE` error: those books must be re-extracted from the
- * EPUB before anything can be imported from them.
+ * The stored book tree, parsed. A legacy flat array (pre-tree rows) throws
+ * `CONSTRAINT_VIOLATION`: those books must be re-extracted from the EPUB
+ * before anything can be imported from them.
  */
 const parseStoredExtraction = (
   id: CookbookId,

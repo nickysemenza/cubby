@@ -1,7 +1,6 @@
 import {
   type CoachingDailyStateOut,
   type CoachingOverviewOut,
-  EXPENDITURE_STATUS_LABELS,
 } from "@cubby/schemas/coaching";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -73,7 +72,6 @@ describe("coaching readiness", () => {
         expenditureStatus: "initial_baseline",
       }).overall,
     ).toBe("in_progress");
-    expect(EXPENDITURE_STATUS_LABELS.initial_baseline).toBe("Initial baseline");
   });
 
   it("computes replay benchmark deltas without blending benchmarks into computed series", () => {

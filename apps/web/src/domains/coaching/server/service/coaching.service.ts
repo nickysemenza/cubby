@@ -592,6 +592,21 @@ function assertInteractiveOwner(
   }
 }
 
+function checkInPreviewFingerprint(
+  programRow: { id: string; updatedAt: Date },
+  checkInDate: string,
+  proposal: unknown,
+): Promise<string> {
+  return sha256Hex(
+    canonicalJson([
+      programRow.id,
+      programRow.updatedAt.toISOString(),
+      checkInDate,
+      proposal,
+    ]),
+  );
+}
+
 export function createCoachingService(deps: CoachingServiceDeps) {
   const getNow = () => deps.now?.() ?? new Date();
   const getToday = () => householdLocalDate(getNow());
@@ -1541,13 +1556,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       return {
         memberId: member.shortcode,
         checkInDate,
-        previewFingerprint: await sha256Hex(
-          canonicalJson([
-            programRowForDate.id,
-            programRowForDate.updatedAt.toISOString(),
-            checkInDate,
-            liveProposal,
-          ]),
+        previewFingerprint: await checkInPreviewFingerprint(
+          programRowForDate,
+          checkInDate,
+          liveProposal,
         ),
         existingDecision: existingDecision
           ? toCheckInOut(member.shortcode, existingDecision)
@@ -1610,13 +1622,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       if (
         input.expectedPreviewFingerprint !== undefined &&
         input.expectedPreviewFingerprint !==
-          (await sha256Hex(
-            canonicalJson([
-              programRow.id,
-              programRow.updatedAt.toISOString(),
-              input.checkInDate,
-              proposal,
-            ]),
+          (await checkInPreviewFingerprint(
+            programRow,
+            input.checkInDate,
+            proposal,
           ))
       ) {
         throw createAppError(

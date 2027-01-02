@@ -83,18 +83,35 @@ function CredentialValue({
   );
 }
 
-function CalendarAccessError({
-  error,
-  onRetry,
-}: {
-  error: unknown;
-  onRetry: () => void;
-}) {
+function CalendarSubscriptionsPanel({ enabled }: { enabled: boolean }) {
+  const feed = useQuery({
+    ...calendar.getFeed.queryOptions(),
+    enabled,
+  });
+  const hadFeed = (feed.data?.token ?? null) !== null;
+  const rotateFeed = useActionMutation({
+    mutationFn: calendar.rotateFeed.mutationOptions,
+    success: hadFeed
+      ? "Calendar feed URLs regenerated"
+      : "Calendar feed created",
+    error: "Calendar subscriptions could not be updated. Try again.",
+  });
+  const [rotatedToken, setRotatedToken] = useState<string | null>(null);
+
   return (
-    <InlineLoadFailure
-      error={error}
-      title="calendar access"
-      onRetry={onRetry}
+    <CalendarSubscriptionSection
+      token={rotatedToken ?? feed.data?.token ?? null}
+      isPending={feed.isPending}
+      error={feed.error}
+      isRotating={rotateFeed.isPending}
+      // SILENT: `useActionMutation` already toasts the failure.
+      onCreateOrRotate={() =>
+        void rotateFeed
+          .mutateAsync(undefined)
+          .then((data) => setRotatedToken(data.token))
+          .catch(() => undefined)
+      }
+      onRetry={() => void feed.refetch()}
     />
   );
 }
@@ -331,7 +348,11 @@ function CalendarSubscriptionSection({
       ) : isPending ? (
         <StatusText>Loading subscriptions…</StatusText>
       ) : error !== null && error !== undefined ? (
-        <CalendarAccessError error={error} onRetry={onRetry} />
+        <InlineLoadFailure
+          error={error}
+          title="calendar access"
+          onRetry={onRetry}
+        />
       ) : (
         <Row justify="end">
           <Button disabled={isRotating} onClick={onCreateOrRotate}>
@@ -370,10 +391,6 @@ export function CalendarConnectDialog({
     ...calendar.getCredential.queryOptions(memberInput),
     enabled: open && (!isOther || target?.userId !== null),
   });
-  const feed = useQuery({
-    ...calendar.getFeed.queryOptions(),
-    enabled: open && includeFeeds,
-  });
   const inspection = useQuery({
     ...calendar.inspectFeed.queryOptions(),
     enabled: open,
@@ -394,16 +411,7 @@ export function CalendarConnectDialog({
         : "Calendar app access revoked",
     error: "Calendar app access could not be revoked. Try again.",
   });
-  const hadFeed = (feed.data?.token ?? null) !== null;
-  const rotateFeed = useActionMutation({
-    mutationFn: calendar.rotateFeed.mutationOptions,
-    success: hadFeed
-      ? "Calendar feed URLs regenerated"
-      : "Calendar feed created",
-    error: "Calendar subscriptions could not be updated. Try again.",
-  });
   const [issued, setIssued] = useState<CalendarRotateCredential | null>(null);
-  const [rotatedToken, setRotatedToken] = useState<string | null>(null);
   const issuanceEpoch = useRef(0);
   const wasOpenRef = useRef(open);
   const resetCredentialMutationsRef = useRef(() => {});
@@ -486,8 +494,9 @@ export function CalendarConnectDialog({
         {includeFeeds ? "Subscribe to Cubby" : "CalDAV app password"}
       </h2>
       {credential.error ? (
-        <CalendarAccessError
+        <InlineLoadFailure
           error={credential.error}
+          title="calendar access"
           onRetry={() => void credential.refetch()}
         />
       ) : (
@@ -517,20 +526,7 @@ export function CalendarConnectDialog({
             isPending={inspection.isPending}
           />
           {includeFeeds && (
-            <CalendarSubscriptionSection
-              token={rotatedToken ?? feed.data?.token ?? null}
-              isPending={feed.isPending}
-              error={feed.error}
-              isRotating={rotateFeed.isPending}
-              // SILENT: `useActionMutation` already toasts the failure.
-              onCreateOrRotate={() =>
-                void rotateFeed
-                  .mutateAsync(undefined)
-                  .then((data) => setRotatedToken(data.token))
-                  .catch(() => undefined)
-              }
-              onRetry={() => void feed.refetch()}
-            />
+            <CalendarSubscriptionsPanel enabled={open && includeFeeds} />
           )}
         </Stack>
       )}
@@ -541,19 +537,6 @@ export function CalendarConnectDialog({
 /** Household-wide read-only webcal subscriptions (shared across members). */
 export function HouseholdCalendarFeedsDialog() {
   const [open, setOpen] = useState(false);
-  const feed = useQuery({
-    ...calendar.getFeed.queryOptions(),
-    enabled: open,
-  });
-  const hadFeed = (feed.data?.token ?? null) !== null;
-  const rotateFeed = useActionMutation({
-    mutationFn: calendar.rotateFeed.mutationOptions,
-    success: hadFeed
-      ? "Calendar feed URLs regenerated"
-      : "Calendar feed created",
-    error: "Calendar subscriptions could not be updated. Try again.",
-  });
-  const [rotatedToken, setRotatedToken] = useState<string | null>(null);
 
   return (
     <Row align="center" justify="between" gap="sm" wrap>
@@ -577,20 +560,7 @@ export function HouseholdCalendarFeedsDialog() {
           />
         }
       >
-        <CalendarSubscriptionSection
-          token={rotatedToken ?? feed.data?.token ?? null}
-          isPending={feed.isPending}
-          error={feed.error}
-          isRotating={rotateFeed.isPending}
-          // SILENT: `useActionMutation` already toasts the failure.
-          onCreateOrRotate={() =>
-            void rotateFeed
-              .mutateAsync(undefined)
-              .then((data) => setRotatedToken(data.token))
-              .catch(() => undefined)
-          }
-          onRetry={() => void feed.refetch()}
-        />
+        <CalendarSubscriptionsPanel enabled={open} />
       </Overlay>
     </Row>
   );

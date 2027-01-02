@@ -246,7 +246,10 @@ export function colorRowsFor<Row extends BookRow>(
   brandId: VendorId | null,
   name: string,
 ): Row[] {
-  const rows = [writtenSpellings(name), spellings(name)].flatMap((names) => [
+  const written = writtenSpellings(name);
+  const writtenSet = new Set(written);
+  const rest = spellings(name).filter((spelling) => !writtenSet.has(spelling));
+  const rows = [written, rest].flatMap((names) => [
     ...names.map((spelling) => book.brand(brandId, spelling)),
     ...names.map((spelling) => book.word(spelling)),
   ]);

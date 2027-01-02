@@ -15,6 +15,23 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { useDeviceInstalls } from "./installs";
 
+const APNS_ACCEPTED_MESSAGE =
+  "Accepted by APNs. Check the device for delivery.";
+
+function usePushTest(pushLastError: string | null) {
+  const test = useMutation(devicePush.test.mutationOptions());
+  const errorText = test.error
+    ? test.error.message
+    : test.data && !test.data.accepted
+      ? test.data.error
+      : !test.data
+        ? pushLastError
+        : null;
+  const accepted = test.data?.accepted === true;
+  const feedback = accepted ? APNS_ACCEPTED_MESSAGE : errorText;
+  return { test, accepted, errorText, feedback };
+}
+
 function InstallPushTestRow({
   installId,
   displayName,
@@ -26,14 +43,7 @@ function InstallPushTestRow({
   backgroundAlerts: boolean;
   pushLastError: string | null;
 }) {
-  const test = useMutation(devicePush.test.mutationOptions());
-  const feedback = test.data
-    ? test.data.accepted
-      ? "Accepted by APNs. Check the device for delivery."
-      : test.data.error
-    : test.error
-      ? test.error.message
-      : pushLastError;
+  const { test, feedback } = usePushTest(pushLastError);
 
   return (
     <RecordRow
@@ -117,15 +127,8 @@ export const DeviceNotifications: DetailSlotComponent<"device"> = ({
 export const DeviceInstallNotifications: DetailSlotComponent<
   "deviceInstall"
 > = ({ record }) => {
-  const test = useMutation(devicePush.test.mutationOptions());
   const installCode = parseShortcodeFor("deviceInstall", record.id);
-  const errorText = test.error
-    ? test.error.message
-    : test.data && !test.data.accepted
-      ? test.data.error
-      : !test.data
-        ? record.pushLastError
-        : null;
+  const { test, accepted, errorText } = usePushTest(record.pushLastError);
   return (
     <Stack gap="sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -143,10 +146,10 @@ export const DeviceInstallNotifications: DetailSlotComponent<
           {test.isPending ? "Sending…" : "Send test notification"}
         </Button>
       </div>
-      {test.data?.accepted && (
+      {accepted && (
         <Alert variant="success">
           <AlertDescription>
-            <output>Accepted by APNs. Check the device for delivery.</output>
+            <output>{APNS_ACCEPTED_MESSAGE}</output>
           </AlertDescription>
         </Alert>
       )}

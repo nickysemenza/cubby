@@ -82,6 +82,18 @@ function useQuickAddResolution(draft: QuickAddDraft) {
 const capitalize = (text: string) =>
   text.charAt(0).toLocaleUpperCase() + text.slice(1);
 
+function parseResolvedShortcodes(resolution: {
+  product: Resolution;
+  location: Resolution;
+}) {
+  const product = productShortcode.safeParse(resolution.product?.id);
+  const location = locationShortcode.safeParse(resolution.location?.id);
+  return {
+    productId: product.success ? product.data : undefined,
+    locationId: location.success ? location.data : undefined,
+  };
+}
+
 /**
  * The existing editor request a draft opens. Only fields the parser or the
  * lookup resolved are seeded; the editor validates everything else, and the
@@ -90,23 +102,21 @@ const capitalize = (text: string) =>
 function quickAddRequest(
   draft: EditorDraft,
   resolution: { product: Resolution; location: Resolution },
+  parsed = parseResolvedShortcodes(resolution),
 ): EntityEditDialogRequest {
-  const product = productShortcode.safeParse(resolution.product?.id);
   switch (draft.verb) {
-    case "add": {
-      const location = locationShortcode.safeParse(resolution.location?.id);
+    case "add":
       return inventoryCaptureRequest({
-        productId: product.success ? product.data : undefined,
-        locationId: location.success ? location.data : undefined,
+        productId: parsed.productId,
+        locationId: parsed.locationId,
         amount: draft.amount,
       });
-    }
     case "buy":
       // The shopping list is derived from planned meals; a one-off purchase
       // is a Task about the Product.
       return taskCaptureRequest({
         name: `Buy ${resolution.product?.title ?? draft.item}`,
-        subjectProductId: product.success ? product.data : undefined,
+        subjectProductId: parsed.productId,
       });
     case "log":
       return mealCaptureRequest({
@@ -286,22 +296,17 @@ export function QuickAddDraftGroup({
   }
   const pending =
     resolution.product === undefined || resolution.location === undefined;
-  const resolvedProduct =
-    resolution.product &&
-    productShortcode.safeParse(resolution.product.id).success
-      ? resolution.product
-      : null;
-  const resolvedLocation =
-    resolution.location &&
-    locationShortcode.safeParse(resolution.location.id).success
-      ? resolution.location
-      : null;
+  const parsed = parseResolvedShortcodes(resolution);
+  const resolvedProduct = parsed.productId ? resolution.product : null;
+  const resolvedLocation = parsed.locationId ? resolution.location : null;
   return (
     <CommandGroup heading="Quick add · draft">
       <CommandItem
         value={`quick-add ${draft.verb}`}
         disabled={pending}
-        onSelect={() => onOpenEditor(quickAddRequest(draft, resolution))}
+        onSelect={() =>
+          onOpenEditor(quickAddRequest(draft, resolution, parsed))
+        }
         className="flex-col items-stretch gap-1.5 py-2"
       >
         <span className="flex items-center gap-2">

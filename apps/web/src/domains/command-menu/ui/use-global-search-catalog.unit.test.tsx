@@ -464,11 +464,9 @@ describe("useGlobalSearch with local catalog index", () => {
 
       hook.rerender({ query: "saffron", scope: "purchase" });
       // Local product/recipe hits MUST NOT leak into `purchase` scope.
-      expect(
-        hook.result.current.results?.every(
-          (g) => g.primary.entityKind === "purchase",
-        ) ?? true,
-      ).toBe(true);
+      expect(hook.result.current.results?.map((g) => g.primary.id)).toEqual([
+        purchaseCode,
+      ]);
 
       hook.unmount();
     } finally {

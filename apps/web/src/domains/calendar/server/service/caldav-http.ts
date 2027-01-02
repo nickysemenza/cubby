@@ -28,11 +28,11 @@ import type { CalDavResourceMetadata } from "../repo/sql-store";
 import { parseCalDavInput, todoCompletedAt } from "./caldav-ics";
 
 export type CalDavHttpBackend = CalDavBackend & {
-  listMetadata?(
+  listMetadata(
     collection: CalDavCollection,
     actorId: UserId,
   ): CalDavResourceMetadata[];
-  getMetadata?(
+  getMetadata(
     collection: CalDavCollection,
     filename: string,
     actorId: UserId,
@@ -181,12 +181,7 @@ function collectionProps(
   ctag: string,
 ): XmlProp[] {
   const spec = CALDAV_COLLECTION_SPEC[collection];
-  const privileges = [
-    "read",
-    "write-content",
-    "bind",
-    ...(CALDAV_METHODS.includes("DELETE") ? ["unbind"] : []),
-  ]
+  const privileges = ["read", "write-content", "bind"]
     .map((name) => `<D:privilege><D:${name}/></D:privilege>`)
     .join("");
   const reports = ["calendar-query", "calendar-multiget"]
@@ -280,8 +275,7 @@ function selectProperties(root: Element): Selection {
   if (!selectors.length) return ALL;
   if (selectors.length !== 1)
     throw new CalDavError(400, "Expected one property selector");
-  const selector = selectors[0];
-  if (!selector) throw new CalDavError(400, "Missing property selector");
+  const selector = selectors[0]!;
   if (is(selector, DAV, "allprop")) return ALL;
   if (is(selector, DAV, "propname")) return { mode: "names", properties: [] };
   const properties = children(selector).map((node) => {
@@ -564,13 +558,7 @@ async function propfind(
       ];
       if (depth === "1") {
         const resources = await withTrace("caldav.lookup", async () =>
-          backend.listMetadata
-            ? backend.listMetadata(target.collection, actorId)
-            : backend.list(target.collection, actorId).map((resource) => ({
-                filename: resource.filename,
-                etag: resource.etag,
-                byteLength: textEncoder.encode(resource.body).byteLength,
-              })),
+          backend.listMetadata(target.collection, actorId),
         );
         for (const resource of resources) {
           entries.push(
@@ -584,23 +572,9 @@ async function propfind(
       return multistatus(entries);
     }
     case "resource": {
-      const resource = await withTrace("caldav.lookup", async () => {
-        if (backend.getMetadata) {
-          return backend.getMetadata(
-            target.collection,
-            target.filename,
-            actorId,
-          );
-        }
-        const full = backend.get(target.collection, target.filename, actorId);
-        return full
-          ? {
-              filename: full.filename,
-              etag: full.etag,
-              byteLength: textEncoder.encode(full.body).byteLength,
-            }
-          : null;
-      });
+      const resource = await withTrace("caldav.lookup", async () =>
+        backend.getMetadata(target.collection, target.filename, actorId),
+      );
       if (!resource) throw new CalDavError(404, "Resource does not exist");
       return multistatus([
         entry(
@@ -787,22 +761,13 @@ export function createCalDavHandler(
           headers: { "Retry-After": "30" },
         });
       const actor = userId.parse(actorId);
-      switch (request.method) {
-        case "PROPFIND":
-          return await propfind(request, target, backend, actor);
-        case "REPORT":
-          return await report(request, target, backend, actor);
-        case "GET":
-        case "HEAD":
-          return await read(request, target, backend, actor);
-        case "PUT":
-          return await write(request, target, backend, actor);
-        default:
-          return new Response("Method not allowed", {
-            status: 405,
-            headers: { Allow: CALDAV_ALLOW },
-          });
-      }
+      if (request.method === "PROPFIND")
+        return await propfind(request, target, backend, actor);
+      if (request.method === "REPORT")
+        return await report(request, target, backend, actor);
+      if (request.method === "GET" || request.method === "HEAD")
+        return await read(request, target, backend, actor);
+      return await write(request, target, backend, actor);
     } catch (error) {
       if (error instanceof CalDavError)
         return davError(
