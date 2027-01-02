@@ -45,10 +45,8 @@ const plotFormulaRatioModeSchema = z.enum([
 export type PlotFormulaRatioMode = z.infer<typeof plotFormulaRatioModeSchema>;
 
 const plotFormulaRatioScaleSchema = z.enum(["percent", "unit"]);
-export type PlotFormulaRatioScale = z.infer<typeof plotFormulaRatioScaleSchema>;
 
 const plotFormulaChangeModeSchema = z.enum(["absolute", "percent"]);
-export type PlotFormulaChangeMode = z.infer<typeof plotFormulaChangeModeSchema>;
 
 /**
  * Flat, non-recursive discriminated union of formula AST nodes.

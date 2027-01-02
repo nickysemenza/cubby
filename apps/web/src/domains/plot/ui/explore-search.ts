@@ -58,12 +58,14 @@ const jsonParamSchema = z
  * Versioned URL search schema for `/explore`.
  *
  * Preserves all v1 preset & series query parameters (`preset`, `from`, `to`,
- * `granularity`, `compare`, `layout`, `trendline`, `series`), starter/formula
- * parameters (`starter`, `formula`, `fv`), panel display options (`scale`,
- * `gap`, `rel`), and v2 multi-panel Market desk state (`v`, `desk`, `active`,
- * `panels`, `filters`, `view`, `overlays`, `report`, `shippingRows`). Malformed
- * enum values fall back safely instead of throwing on route entry so
- * `parseExploreSearch` can repair or fail closed cleanly.
+ * `granularity`, `compare`, `layout`, `trendline`, `series`), starter
+ * parameter (`starter`), legacy custom formula parameters (`formula`, `fv`,
+ * retained only so old links surface an unsupported notice cleanly), panel
+ * display options (`scale`, `gap`, `rel`), and v2 multi-panel Market desk
+ * state (`v`, `desk`, `active`, `panels`, `filters`, `view`, `overlays`,
+ * `report`, `shippingRows`). Malformed enum values fall back safely instead of
+ * throwing on route entry so `parseExploreSearch` can repair or fail closed
+ * cleanly.
  */
 export const exploreSearchSchema = z.object({
   seriesDisplay: seriesDisplaySchema.optional().catch(undefined),

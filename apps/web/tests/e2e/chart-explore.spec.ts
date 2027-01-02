@@ -278,7 +278,7 @@ test("Explore pivots multi-dimension breakdowns across URL reload", async ({
   await expect(inspector).toContainText(dataset.categories.tools.name);
 });
 
-test("Explore persists edited formula links across URL reload", async ({
+test("Explore renders built-in starter formulas across URL reload and warns on legacy custom formula links", async ({
   page,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -289,43 +289,40 @@ test("Explore persists edited formula links across URL reload", async ({
     `/explore?starter=money-avg-expense-size&from=${dataset.dateFrom}&to=${dataset.dateTo}&granularity=month`,
   );
 
-  const formulaWorkspace = page.getByRole("region", {
-    name: "Formula workspace",
+  const startersRegion = page.getByRole("region", {
+    name: "Built-in starters",
   });
-  await expect(formulaWorkspace).toBeVisible();
+  await expect(startersRegion).toBeVisible();
   await expect(
-    formulaWorkspace.getByRole("article", {
+    startersRegion.getByRole("article", {
       name: "Formula result: Average spend per expense",
     }),
   ).toBeVisible({ timeout: 15_000 });
-  await expect(formulaWorkspace).toContainText("$88.33");
-  await expect(formulaWorkspace).toContainText("100% coverage");
-
-  await formulaWorkspace
-    .getByRole("button", { name: "Edit Average spend per expense" })
-    .click();
-  const nameInput = page.getByRole("textbox", { name: "Formula name" });
-  await expect(nameInput).toBeVisible();
-  await nameInput.fill("Synthetic average ticket");
-  await page.getByRole("button", { name: "Apply formula" }).click();
-
-  await expect(page).toHaveURL(/formula=/);
+  await expect(startersRegion).toContainText("$88.33");
+  await expect(startersRegion).toContainText("100% coverage");
   await expect(
-    formulaWorkspace.getByRole("article", {
-      name: "Formula result: Synthetic average ticket",
+    startersRegion.getByRole("button", {
+      name: "Edit Average spend per expense",
     }),
-  ).toBeVisible({ timeout: 15_000 });
-  await expect(formulaWorkspace).toContainText("$88.33");
+  ).toHaveCount(0);
 
   await page.reload();
   await waitForAppHydration(page);
-  await expect(page).toHaveURL(/formula=/);
+  await expect(page).toHaveURL(/starter=money-avg-expense-size/);
   await expect(
-    formulaWorkspace.getByRole("article", {
-      name: "Formula result: Synthetic average ticket",
+    startersRegion.getByRole("article", {
+      name: "Formula result: Average spend per expense",
     }),
   ).toBeVisible({ timeout: 15_000 });
-  await expect(formulaWorkspace).toContainText("$88.33");
+  await expect(startersRegion).toContainText("$88.33");
+
+  await gotoAuthenticatedPage(
+    page,
+    `/explore?formula=legacy&from=${dataset.dateFrom}&to=${dataset.dateTo}&granularity=month`,
+  );
+  await expect(
+    page.getByText(/Custom formulas are no longer supported/i),
+  ).toBeVisible({ timeout: 15_000 });
 });
 
 test("Explore supports keyboard chart scrubbing in dark theme at 1440px without overflow", async ({

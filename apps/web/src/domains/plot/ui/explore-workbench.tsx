@@ -574,19 +574,6 @@ function ResolvedWorkbench({
           .map((s) => s.seriesKey)
           .filter((k) => !retained.has(k)),
       );
-      const dependent = activePanel.formulas?.find((f) =>
-        f.expression.nodes.some(
-          (n) => n.op === "ref" && removed.has(n.requestId),
-        ),
-      );
-      if (dependent) {
-        setEditNotice(
-          "Edit or remove “" +
-            dependent.label +
-            "” first. It uses this measure.",
-        );
-        return;
-      }
       const isSingle = deskState.panels.length === 1;
       const usesStarterRange =
         isSingle &&
@@ -599,6 +586,7 @@ function ResolvedWorkbench({
           title: titleAfterEditingPanel(panel, metricById),
           presetId: undefined,
           series: assignStableSeriesKeys(nextSeries),
+          formulas: undefined,
           seriesDisplay:
             panel.seriesDisplay &&
             Object.fromEntries(
@@ -1018,6 +1006,7 @@ function ResolvedWorkbench({
                       ...p,
                       presetId: undefined,
                       starterId: undefined,
+                      formulas: undefined,
                       series: p.series.map((req, i) =>
                         requestIds.includes(req.seriesKey ?? "s" + i)
                           ? {
@@ -1516,11 +1505,9 @@ function ResolvedWorkbench({
             <FormulaWorkspace
               key={activePanel.id}
               metrics={metrics}
-              series={activePanel.series}
               formulas={activePanel.formulas ?? []}
               starterId={activePanel.starterId}
               data={activePanelData}
-              granularity={activeGranularity}
               onStarter={(starter) => {
                 evidence.close();
                 setSelection(null);
@@ -1555,24 +1542,6 @@ function ResolvedWorkbench({
                     : undefined,
                 );
               }}
-              onChange={(formulas) =>
-                updatePanelAt(
-                  activePanelIndex,
-                  (p) => ({
-                    ...p,
-                    title: titleAfterEditingPanel(p, metricById),
-                    starterId: undefined,
-                    formulas,
-                  }),
-                  deskState.panels.length === 1 &&
-                    !deskState.from &&
-                    activePanel.starterId &&
-                    initialPanelDays(deskState, activePanel, activePreset) !==
-                      undefined
-                    ? { from: dateFrom, to: dateTo }
-                    : undefined,
-                )
-              }
               onInspect={(series, bucketIndex) => {
                 if (!activePanelData) return;
                 const buckets = activePanelData.buckets;

@@ -888,7 +888,7 @@ interface StarterUrlState {
   readonly formulas?: readonly PlotFormulaRequest[];
 }
 
-export interface StarterUrlSearchParams {
+interface StarterUrlSearchParams {
   readonly starter?: string;
   readonly preset?: string;
   readonly from?: string;
