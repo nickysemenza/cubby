@@ -1,3 +1,4 @@
+import { entitySupportsDisplayImage } from "@cubby/schemas/display-images";
 import { multiSelectFilterFn } from "@cubby/schemas/entity-definitions/list-filters";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import {
@@ -31,7 +32,6 @@ import {
 } from "~/entity/display/list-renderers/generic-state";
 import { browserEntityDefinition, getSortableFields } from "~/entity/entities";
 import { identityWidthClassName } from "~/entity/entity-list/identity-list-config";
-import { entitySupportsDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
 import { manifestFilterConfig } from "~/entity/filter-manifest";
 import { useEntityMetadata, listFieldPresentation } from "~/entity/metadata";

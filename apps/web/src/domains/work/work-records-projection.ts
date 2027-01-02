@@ -1,6 +1,13 @@
 import { dataQuality, type DataQuality } from "@cubby/schemas/data-quality";
+import {
+  displayCoverField,
+  displayImagesField,
+  entitySupportsDisplayImage,
+} from "@cubby/schemas/display-images";
+import { entitySchema } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { dataTypeLabel } from "@cubby/schemas/usda-food";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -17,6 +24,10 @@ export function listProjectionFields(entity: ListEntity): string[] {
   const fields = ["id", roster.titleField, "dataQuality"];
   if (roster.recordQualifierField) fields.push(roster.recordQualifierField);
   if (roster.recordFact?.field) fields.push(roster.recordFact.field);
+  if (roster.recordEmojiField) fields.push(roster.recordEmojiField);
+  if (roster.recordIconEntityField) fields.push(roster.recordIconEntityField);
+  if (roster.recordGlyph?.field) fields.push(roster.recordGlyph.field);
+  if (entitySupportsDisplayImage(entity)) fields.push("displayCover");
   return [...new Set(fields)];
 }
 
@@ -52,6 +63,34 @@ function readRowQuality(row: Record<string, unknown>): DataQuality | null {
   return parsed.success ? parsed.data : null;
 }
 
+function toImageSummary(
+  image: {
+    url: string;
+    representations?: ImageUrlSummary["representations"];
+  } | null,
+): ImageUrlSummary | null {
+  if (!image) return null;
+  return image.representations
+    ? { url: image.url, representations: image.representations }
+    : { url: image.url };
+}
+
+function readRowDisplayImage(
+  entity: ListEntity,
+  row: Record<string, unknown>,
+): ImageUrlSummary | null | undefined {
+  if (!entitySupportsDisplayImage(entity)) return null;
+  if ("displayCover" in row && row.displayCover != null) {
+    const parsed = displayCoverField.safeParse(row.displayCover);
+    if (parsed.success) return toImageSummary(parsed.data.image);
+  }
+  if ("displayImages" in row && Array.isArray(row.displayImages)) {
+    const parsed = displayImagesField.safeParse(row.displayImages);
+    if (parsed.success) return toImageSummary(parsed.data[0] ?? null);
+  }
+  return undefined;
+}
+
 /** Shape one row returned by `entity.list` / `listFields` into a unified browse row. */
 export function browseItemFromEntityRow(
   entity: ListEntity,
@@ -62,6 +101,20 @@ export function browseItemFromEntityRow(
   const name = readRowText(row, roster.titleField) ?? roster.singular;
   const qualifier = recordQualifier(entity, row);
   const fact = recordFact(entity, row);
+  const displayImage = readRowDisplayImage(entity, row);
+  const emoji = roster.recordEmojiField
+    ? readRowText(row, roster.recordEmojiField)
+    : null;
+  const rawIconEntity = roster.recordIconEntityField
+    ? readRowText(row, roster.recordIconEntityField)
+    : null;
+  const parsedIconEntity = rawIconEntity
+    ? entitySchema.safeParse(rawIconEntity)
+    : null;
+  const iconEntity = parsedIconEntity?.success ? parsedIconEntity.data : null;
+  const glyphValue = roster.recordGlyph?.field
+    ? readRowText(row, roster.recordGlyph.field)
+    : null;
   return {
     entity,
     id,
@@ -69,6 +122,10 @@ export function browseItemFromEntityRow(
     qualifier,
     keyFact: fact?.text ?? null,
     ...(fact?.negative ? { keyFactNegative: true } : {}),
+    ...(displayImage !== undefined ? { displayImage } : {}),
+    ...(emoji ? { emoji } : {}),
+    ...(iconEntity ? { iconEntity } : {}),
+    ...(glyphValue ? { glyphValue } : {}),
     dataQuality: readRowQuality(row),
   };
 }
@@ -93,6 +150,7 @@ export function browseItemFromUsdaRow(
     name: food.foodInfo.description,
     qualifier: dataTypeLabel(food.foodInfo.data_type),
     keyFact,
+    displayImage: null,
     dataQuality: null,
     usdaMeta: {
       fdcId: food.fdc_id,

@@ -17,6 +17,7 @@ import type {
   WorkRecordBrowseItem,
   WorkRecordCountsOut,
 } from "~/domains/work/work-records.contract";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { CheckOutcome } from "~/entity/display/check-outcome";
 import {
@@ -26,6 +27,7 @@ import {
   entityPluralLabel,
 } from "~/entity/entity-identity";
 import { entityListFor } from "~/entity/entity-list-query";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import type { ListEntity } from "~/entity/model/list-contracts";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
@@ -605,14 +607,27 @@ function RecordPeekPanel({
         </h2>
         <div className="flex flex-wrap items-center gap-2">
           {listEntity ? (
-            <EntityRefLink entity={listEntity} id={id} name={displayName} />
+            <EntityRefLink
+              entity={listEntity}
+              id={id}
+              name={displayName}
+              displayImage={resolvedItem?.displayImage}
+              emoji={resolvedItem?.emoji}
+            />
           ) : (
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
               FDC {id}
             </span>
           )}
           {keyFact ? (
-            <span className="text-xs text-muted-foreground">{keyFact}</span>
+            <span
+              className={cn(
+                "text-xs text-muted-foreground tabular-nums",
+                resolvedItem?.keyFactNegative && "text-positive",
+              )}
+            >
+              {keyFact}
+            </span>
           ) : null}
         </div>
       </div>
@@ -1298,6 +1313,39 @@ function WorkAllRecordsToolbar({
   );
 }
 
+function WorkRecordMark({ item }: { item: WorkRecordBrowseItem }) {
+  const roster = entityRoster[item.entity];
+  const resolvedImage = useEntityDisplayImage(
+    { entityKind: item.entity, entityId: item.id },
+    item.emoji ? null : item.displayImage,
+  );
+  const record =
+    (item.iconEntity && roster.recordIconEntityField) ||
+    (item.glyphValue && roster.recordGlyph?.field)
+      ? {
+          ...(item.iconEntity && roster.recordIconEntityField
+            ? { [roster.recordIconEntityField]: item.iconEntity }
+            : {}),
+          ...(item.glyphValue && roster.recordGlyph?.field
+            ? { [roster.recordGlyph.field]: item.glyphValue }
+            : {}),
+        }
+      : undefined;
+  return (
+    <EntityIdentityMark
+      entity={item.entity}
+      id={item.id}
+      name={item.name}
+      displayImage={item.displayImage ?? resolvedImage}
+      emoji={item.emoji}
+      record={record}
+      pixels={28}
+      entityBadge
+      preview={false}
+    />
+  );
+}
+
 function WorkAllRecordsTable({
   items,
   isLoading,
@@ -1389,6 +1437,8 @@ function WorkAllRecordsTable({
     <>
       <StaticTable
         rows={items}
+        layout="fixed"
+        className="min-w-lg"
         rowKey={(item) => `${item.entity}:${item.id}`}
         rowClassName={(item) =>
           peek?.entity === item.entity && peek.id === item.id
@@ -1399,7 +1449,7 @@ function WorkAllRecordsTable({
           {
             id: "record",
             header: "Record",
-            cellClassName: "max-w-72 min-w-0",
+            cellClassName: "min-w-0",
             cell: (item, index) => {
               const selected =
                 peek?.entity === item.entity && peek.id === item.id;
@@ -1418,13 +1468,9 @@ function WorkAllRecordsTable({
                         : formatPeekRecord(item.entity, item.id),
                     });
                   }}
-                  className="flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 max-sm:items-center"
+                  className="flex w-full min-w-0 items-center gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
                 >
-                  <EntityIcon
-                    entity={item.entity}
-                    className="mt-0.5 size-4 shrink-0"
-                    aria-hidden
-                  />
+                  <WorkRecordMark item={item} />
                   <span className="min-w-0 flex-1">
                     <span
                       className="block truncate font-medium text-foreground-strong"
@@ -1441,29 +1487,9 @@ function WorkAllRecordsTable({
             },
           },
           {
-            id: "keyFact",
-            header: "Key fact",
-            cellClassName: "max-w-40 text-xs text-muted-foreground",
-            cell: (item) => {
-              const keyFact = keyFactDisplay(item);
-              return keyFact ? (
-                <span
-                  className={cn(
-                    "block truncate tabular-nums",
-                    item.keyFactNegative && "text-positive",
-                  )}
-                  title={keyFact}
-                >
-                  {keyFact}
-                </span>
-              ) : (
-                <span aria-hidden>—</span>
-              );
-            },
-          },
-          {
             id: "score",
             header: "Score",
+            width: "4rem",
             align: "right",
             numeric: true,
             cell: (item) => <ScoreCell item={item} />,
@@ -1471,11 +1497,13 @@ function WorkAllRecordsTable({
           {
             id: "checks",
             header: "Checks",
+            width: "7.5rem",
             cell: (item) => <ChecksBadge item={item} />,
           },
           {
             id: "work",
             header: "Work",
+            width: "7.5rem",
             headClassName: "pr-3",
             cellClassName: "pr-3 text-xs whitespace-nowrap",
             cell: (item) => {

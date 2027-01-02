@@ -1,4 +1,7 @@
-import { displayCoverField } from "@cubby/schemas/display-images";
+import {
+  displayCoverField,
+  entitySupportsDisplayImage,
+} from "@cubby/schemas/display-images";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { queryOptions } from "@tanstack/react-query";
@@ -6,7 +9,6 @@ import { chunk } from "es-toolkit";
 import { z } from "zod";
 
 import { entityListFor } from "~/entity/entity-list-query";
-import { entitySupportsDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 import type { CubbyOperationMeta } from "~/integrations/tanstack-query/operation-meta";

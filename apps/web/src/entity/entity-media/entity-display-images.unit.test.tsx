@@ -1,3 +1,4 @@
+import { entitySupportsDisplayImage } from "@cubby/schemas/display-images";
 import { entitySchema, type EntityRef } from "@cubby/schemas/entity";
 import {
   imageDisplayPolicy,
@@ -15,7 +16,6 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import {
   EntityDisplayImagesProvider,
   entityDisplayImageKey,
-  entitySupportsDisplayImage,
   extractSeededDisplayImages,
   useEntityDisplayImage,
   type EntityDisplayImageMap,

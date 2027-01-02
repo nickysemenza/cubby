@@ -59,6 +59,8 @@ type ImageProps = Omit<
      * semantic entity icon so an image never creates a blank intermediate state.
      */
     loadingFallback?: ReactNode;
+    /** Notified once the image (and any unoptimized retry) fails to load. */
+    onImageError?: () => void;
   };
 
 // URLs that have successfully loaded this session. Virtualized tables
@@ -95,6 +97,7 @@ export function Image({
   to,
   params,
   fit = "contain",
+  onImageError,
   ...props
 }: ImageProps) {
   displayWidth ??= size;
@@ -214,6 +217,7 @@ export function Image({
           return;
         }
         setErroredFor(srcUrl ?? null);
+        onImageError?.();
       }}
       className={cn(
         // A hairline ring keeps a white-edged photo off a white surface.

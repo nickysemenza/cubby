@@ -31,6 +31,7 @@ import {
 } from "./work-all-records";
 import {
   directListSearchFilter,
+  listProjectionFields,
   parsePeekRecord,
   recordChecksSummary,
   recordScoreSummary,
@@ -196,6 +197,7 @@ function mountAllRecords(options?: {
         name: "Synthetic kettle order",
         qualifier: "ORD-1001",
         keyFact: "$42.50",
+        displayImage: { url: "https://images.example/synthetic-vendor.png" },
         dataQuality: purchaseQuality,
       },
       {
@@ -204,6 +206,7 @@ function mountAllRecords(options?: {
         name: "Synthetic ceramic mug",
         qualifier: null,
         keyFact: null,
+        displayImage: null,
         dataQuality: healthyProductQuality,
       },
       {
@@ -212,6 +215,8 @@ function mountAllRecords(options?: {
         name: "Synthetic import run",
         qualifier: null,
         keyFact: "Dec 30",
+        displayImage: null,
+        iconEntity: "purchase",
         dataQuality: blankRunQuality,
       },
       {
@@ -429,16 +434,52 @@ describe("work-all-records model", () => {
     expect(typeChecklistRows("purchase").length).toBeGreaterThan(0);
     expect(typeChecklistRows("usda-food")).toEqual([]);
   });
+
+  it("projects displayCover and identity mark fields for entities that carry them", () => {
+    expect(listProjectionFields("purchase")).toContain("displayCover");
+    expect(listProjectionFields("email")).not.toContain("displayCover");
+    expect(listProjectionFields("project")).toContain("emoji");
+    expect(listProjectionFields("productCategory")).toEqual(
+      expect.arrayContaining(["emoji", "effectiveFeature", "displayCover"]),
+    );
+    expect(listProjectionFields("run")).toEqual(
+      expect.arrayContaining(["iconEntity", "displayCover"]),
+    );
+  });
 });
 
 describe("WorkAllRecords UI", () => {
-  it("renders per-type counts, permitted scores including healthy records, and linked USDA foods", async () => {
+  it("renders per-type counts, layered record marks without Key fact column, permitted scores, and linked USDA foods", async () => {
     const { onTotalCountChange } = mountAllRecords();
 
     await screen.findByText("Synthetic kettle order");
     expect(screen.getByText("Synthetic ceramic mug")).toBeTruthy();
     expect(screen.getByText("Synthetic import run")).toBeTruthy();
     expect(screen.getByText("Synthetic rolled oats")).toBeTruthy();
+
+    // Key fact column is omitted from the table; Score, Checks, and Work remain.
+    expect(screen.queryByRole("columnheader", { name: "Key fact" })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Record" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Score" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Checks" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Work" })).toBeTruthy();
+
+    // Records with a cover or foreign entity icon layer an entity-type badge;
+    // records without custom imagery render the bare entity icon without a duplicate badge.
+    const purchaseButton = screen.getByRole("button", {
+      name: /Synthetic kettle order/,
+    });
+    expect(
+      purchaseButton.querySelector('[data-entity-badge="purchase"]'),
+    ).not.toBeNull();
+    const productButton = screen.getByRole("button", {
+      name: /Synthetic ceramic mug/,
+    });
+    expect(productButton.querySelector("[data-entity-badge]")).toBeNull();
+    const runButton = screen.getByRole("button", {
+      name: /Synthetic import run/,
+    });
+    expect(runButton.querySelector('[data-entity-badge="run"]')).not.toBeNull();
 
     // Permitted scores show directly for Purchase (84) and healthy Product (100).
     expect(screen.getByText("84")).toBeTruthy();
@@ -533,6 +574,7 @@ describe("WorkAllRecords UI", () => {
     const aside = await screen.findByRole("complementary", {
       name: "Record details",
     });
+    expect(within(aside).getByText("ORD-1001 · $42.50")).toBeTruthy();
     expect(within(aside).getByText("84 of 100")).toBeTruthy();
     const taskButton = await within(aside).findByRole("button", {
       name: /Attach primary receipt evidence/,

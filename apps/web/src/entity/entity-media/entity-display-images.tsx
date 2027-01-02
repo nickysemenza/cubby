@@ -1,6 +1,7 @@
 import {
   displayCoverField,
   displayImagesField,
+  entitySupportsDisplayImage,
 } from "@cubby/schemas/display-images";
 import {
   type Entity,
@@ -43,60 +44,6 @@ import { entityMedia } from "~/integrations/tanstack-query/generated/domains/ent
 export type EntityDisplayImageMap = EntityDisplayImagesOutput;
 export type EntityDisplayImagesQueryOptions =
   typeof entityMedia.displayImages.queryOptions;
-
-// Exhaustive static table kept out of `@cubby/schemas/entity-manifest` so the
-// app entry bundle never pulls in `entity-kernel-facts.gen.ts`. Verified against
-// `imageDisplayPolicy` + `shortcodeEntities` in `entity-display-images.unit.test.tsx`.
-const DISPLAY_IMAGE_SUPPORTED = {
-  product: true,
-  recipe: true,
-  ingredient: true,
-  cookbook: true,
-  location: true,
-  inventory: true,
-  inventorySet: false,
-  meal: true,
-  ledgerParty: true,
-  ledgerTransfer: false,
-  project: true,
-  task: true,
-  vendor: true,
-  purchase: true,
-  financialAccount: true,
-  financialTransaction: true,
-  expense: true,
-  "usda-food": false,
-  image: false,
-  planting: true,
-  gardenEntry: true,
-  vendorAccount: true,
-  productCategory: true,
-  run: true,
-  device: true,
-  deviceInstall: true,
-  plant: true,
-  spendingCategory: false,
-  email: false,
-  imageJob: true,
-  sourceTransactionRecord: true,
-  transactionImport: false,
-  shipment: true,
-  shopOrder: true,
-  wishlistItem: true,
-  price: true,
-  artist: false,
-  place: false,
-  outing: false,
-} satisfies Record<Entity, boolean>;
-
-/**
- * Whether the server display-image resolver can ever produce an image for
- * `entity`. Media-less entities resolve to `null` immediately without issuing
- * an `entityMedia.displayImages` RPC.
- */
-export function entitySupportsDisplayImage(entity: Entity): boolean {
-  return DISPLAY_IMAGE_SUPPORTED[entity];
-}
 
 const DISPLAY_IMAGES_OPERATION = entityMedia.displayImages.id;
 
