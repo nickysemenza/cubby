@@ -93,14 +93,7 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
             fallback={image.status === "PENDING" ? placeholder : undefined}
             className="absolute inset-0 h-full w-full object-contain"
             style={
-              showTransparent
-                ? {
-                    backgroundColor: "var(--color-card)",
-                    backgroundImage:
-                      "conic-gradient(var(--color-muted) 25%, transparent 0 50%, var(--color-muted) 0 75%, transparent 0)",
-                    backgroundSize: "16px 16px",
-                  }
-                : undefined
+              showTransparent ? TRANSPARENCY_CHECKERBOARD_STYLE : undefined
             }
           />
         ) : (
@@ -110,6 +103,13 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
     </div>
   );
 }
+
+export const TRANSPARENCY_CHECKERBOARD_STYLE = {
+  backgroundColor: "var(--color-card)",
+  backgroundImage:
+    "conic-gradient(var(--color-muted) 25%, transparent 0 50%, var(--color-muted) 0 75%, transparent 0)",
+  backgroundSize: "16px 16px",
+} as const;
 
 function DocumentPreview({ image }: ImageDetailProps) {
   const [expanded, setExpanded] = useState(false);

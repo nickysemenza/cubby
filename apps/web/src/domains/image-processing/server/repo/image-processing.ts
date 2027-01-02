@@ -2490,7 +2490,7 @@ async function adoptSuccessfulCompletion(
 async function applyImageCompletion(
   db: Database,
   reported: CompletionInput,
-): Promise<{ adopted: boolean; orphanKey: string | null }> {
+): Promise<{ adopted: boolean }> {
   const input = reportedSkipAsFailure(reported);
   let settledImageId: ImageId | null = null;
   const completion = await withTransaction(db, async (tx) => {
@@ -2530,7 +2530,7 @@ async function applyImageCompletion(
           reason: "Attempt, source, or lease no longer current",
         },
       });
-      return { adopted: false, orphanKey: null };
+      return { adopted: false };
     }
     const currentReceipt = latestImageExecutionReceipt(
       job.id,
@@ -2549,7 +2549,7 @@ async function applyImageCompletion(
       (await adoptFailedCompletion(tx, job, input)) ||
       (await adoptNegativeSubjectLiftCompletion(tx, job, input)) ||
       (await adoptSuccessfulCompletion(tx, job, input));
-    if (!adopted) return { adopted: false, orphanKey: null };
+    if (!adopted) return { adopted: false };
     const outcome = input.result.outcome;
     await appendExecutionReceipt(tx, {
       id: input.result.attemptId,
@@ -2597,7 +2597,7 @@ async function applyImageCompletion(
         outcome.status === "completed")
     )
       settledImageId = job.imageId;
-    return { adopted: true, orphanKey: null };
+    return { adopted: true };
   });
   if (settledImageId) {
     let committedDb = db;
@@ -3219,7 +3219,7 @@ export async function renewAssignedImageProcessingLease(
 export async function completeImageProcessingJob(
   db: Database,
   reported: CompletionInput,
-): Promise<{ adopted: boolean; orphanKey: string | null }> {
+): Promise<{ adopted: boolean }> {
   const attempt = () =>
     withTransactionDatabase(db, async (tx) => {
       const [job] = await getDb(tx)
@@ -3227,7 +3227,7 @@ export async function completeImageProcessingJob(
         .from(imageProcessingJob)
         .where(imageJobReference(reported.result.jobId))
         .limit(1);
-      if (!job) return { adopted: false, orphanKey: null };
+      if (!job) return { adopted: false };
       const result = { ...reported.result, jobId: job.id };
       const applied = await applyImageCompletion(tx, { ...reported, result });
       if (applied.adopted)

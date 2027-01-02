@@ -35,10 +35,7 @@ import {
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
-import {
-  repositoryQueries as getDb,
-  repositoryQueries as unwrapDb,
-} from "~/server/db/repository-access.boundary";
+import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   aiAnalysis,
   entityAttachment,
@@ -64,7 +61,7 @@ async function loadCurrentIdentifications(
   scope: SQL,
   models: readonly string[] = READABLE_IMAGE_IDENTIFICATION_MODELS,
 ) {
-  const rows = await unwrapDb(db)
+  const rows = await getDb(db)
     .select({
       shortcode: image.shortcode,
       liveProducts: sql<unknown>`(SELECT coalesce(jsonb_object_agg(p.shortcode, p.name), '{}'::jsonb) FROM "Product" p WHERE ${notDeleted("p")} AND p.shortcode IN (SELECT candidate->>'productId' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${aiAnalysis.result}->'candidates') = 'array' THEN ${aiAnalysis.result}->'candidates' ELSE '[]'::jsonb END) candidate))`,

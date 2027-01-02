@@ -48,7 +48,6 @@ import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
-  appSettings,
   aiAnalysis,
   image,
   imageDerivative,
@@ -410,7 +409,7 @@ describe("durable image representations", () => {
         },
       },
     });
-    expect(stale).toEqual({ adopted: false, orphanKey: null });
+    expect(stale).toEqual({ adopted: false });
     const result = {
       jobId: second.id,
       attemptId: second.attemptId,
@@ -437,7 +436,7 @@ describe("durable image representations", () => {
         result,
         verifiedDerivative: result.outcome,
       }),
-    ).toEqual({ adopted: false, orphanKey: null });
+    ).toEqual({ adopted: false });
     const representations = (
       await loadImageRepresentations(ctx.db, [row.shortcode])
     ).get(row.shortcode);
@@ -482,29 +481,6 @@ describe("durable image representations", () => {
       .from(imageProcessingOrphan)
       .where(eq(imageProcessingOrphan.key, second.derivativeKey!));
     expect(orphanRows).toHaveLength(0);
-  });
-
-  it("claims device work even with legacy disabled and paused settings", async () => {
-    const row = await source();
-    await getDb(ctx.db)
-      .insert(appSettings)
-      .values({
-        id: "00000000-0000-4000-8000-000000000071",
-        metadata: { enabled: false, paused: true },
-      });
-    expect(
-      await claimImageProcessingJob(ctx.db, {
-        jobId: row.jobId,
-        kinds: ["subject_lift"],
-        leaseMs: 60000,
-      }),
-    ).not.toBeNull();
-    const [job] = await getDb(ctx.db)
-      .select()
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, row.jobId));
-    expect(job?.state).toBe("pending");
-    expect(job?.attemptId).toEqual(expect.any(String));
   });
 
   it("retains a successful earlier cutout when the new policy job fails", async () => {
@@ -935,7 +911,7 @@ describe("durable image representations", () => {
           },
         },
       }),
-    ).toEqual({ adopted: false, orphanKey: null });
+    ).toEqual({ adopted: false });
     expect(
       (await loadImageRepresentations(ctx.db, [row.shortcode])).has(
         row.shortcode,

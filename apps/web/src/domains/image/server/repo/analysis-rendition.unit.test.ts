@@ -1,11 +1,10 @@
-import { deflateSync } from "node:zlib";
-
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
 
+import { buildPng, pngChunk } from "../png.fixtures";
 import {
   fetchAnalysisRendition,
   MAX_IMAGES_BINDING_INPUT_BYTES,
@@ -26,55 +25,22 @@ const fetchRendition = (fetcher: typeof fetch, maxBytes = 4 * 1024 * 1024) =>
     fetcher,
   });
 
-const crc32 = (bytes: Uint8Array) => {
-  let crc = ~0;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++)
-      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  }
-  return ~crc >>> 0;
-};
-
-const pngChunk = (type: string, data: Uint8Array, crc?: number) => {
-  const body = new Uint8Array([...new TextEncoder().encode(type), ...data]);
-  const chunk = new DataView(new ArrayBuffer(body.length + 8));
-  chunk.setUint32(0, data.length);
-  new Uint8Array(chunk.buffer).set(body, 4);
-  chunk.setUint32(body.length + 4, crc ?? crc32(body));
-  return new Uint8Array(chunk.buffer);
-};
-
 /**
  * Synthetic white RGB PNG with intact pixels behind an iTXt chunk whose CRC
  * is wrong: the shape the image edge refused with HTTP 422 / ERROR 9516.
  */
 const damagedMetadataPng = (width: number, height: number) => {
-  const header = new DataView(new ArrayBuffer(13));
-  header.setUint32(0, width);
-  header.setUint32(4, height);
-  header.setUint8(8, 8);
-  header.setUint8(9, 2);
   const rows = new Uint8Array(height * (width * 3 + 1)).fill(255);
   for (let y = 0; y < height; y++) rows[y * (width * 3 + 1)] = 0;
-  return new Uint8Array([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    ...pngChunk("IHDR", new Uint8Array(header.buffer)),
-    ...pngChunk(
-      "iTXt",
-      new TextEncoder().encode("XML:com.adobe.xmp\0\0\0\0\0<x/>"),
-      0xdeadbeef,
-    ),
-    ...pngChunk("IDAT", deflateSync(rows)),
-    ...pngChunk("IEND", new Uint8Array()),
-  ]);
+  return buildPng(width, height, 2, rows, {
+    extraChunks: [
+      pngChunk(
+        "iTXt",
+        new TextEncoder().encode("XML:com.adobe.xmp\0\0\0\0\0<x/>"),
+        { crc: 0xdeadbeef },
+      ),
+    ],
+  });
 };
 
 const EDGE_DECODE_REFUSAL =

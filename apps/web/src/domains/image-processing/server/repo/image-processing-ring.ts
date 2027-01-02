@@ -16,18 +16,13 @@ import { imageJobDueAt } from "./image-job-state";
 const log = createLogger("image-processing");
 
 /**
- * Ring every connected companion now and return how many the doorbell
- * reached; a missing binding or no open socket reaches none (0). A doorbell
- * RPC failure throws: it is not the same as reaching nobody.
+ * Best-effort ring for paths with another wake behind them; failures are logged.
+ * A missing binding or no open socket reaches none (0); an RPC failure throws
+ * inside the try block instead of masquerading as zero.
  */
-async function ringImageProcessingCompanionsOrThrow(): Promise<number> {
-  return (await companionDoorbell()?.ring()) ?? 0;
-}
-
-/** Best-effort ring for paths with another wake behind them; failures are logged. */
 async function ringImageProcessingCompanions(): Promise<number> {
   try {
-    return await ringImageProcessingCompanionsOrThrow();
+    return (await companionDoorbell()?.ring()) ?? 0;
   } catch (error) {
     // A lost ring only delays work: a drained kind reads PostgreSQL again
     // once its drain expires, and a companion pulls on its next connect.
@@ -90,5 +85,5 @@ export async function ringDueDeviceWork(db: Database): Promise<void> {
       ),
     )
     .limit(1);
-  if (due) await ringImageProcessingCompanionsOrThrow();
+  if (due) await companionDoorbell()?.ring();
 }

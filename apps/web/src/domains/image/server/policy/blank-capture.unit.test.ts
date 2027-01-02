@@ -2,6 +2,7 @@ import { deflateSync } from "node:zlib";
 
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildPng } from "../png.fixtures";
 import { captureContent } from "./blank-capture";
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -42,56 +43,15 @@ function pdf(content: string) {
   return Uint8Array.from(bytes);
 }
 
-const u32 = (value: number) =>
-  Uint8Array.of(
-    (value >>> 24) & 0xff,
-    (value >>> 16) & 0xff,
-    (value >>> 8) & 0xff,
-    value & 0xff,
-  );
-
-function chunk(type: string, data: Uint8Array) {
-  return Uint8Array.from([
-    ...u32(data.length),
-    ...encode(type),
-    ...data,
-    0,
-    0,
-    0,
-    0,
-  ]);
-}
-
 /** An 8-bit RGB PNG, every row unfiltered. */
 function rgbPng(width: number, height: number, ink: (x: number) => boolean) {
-  const header = Uint8Array.from([
-    ...u32(width),
-    ...u32(height),
-    8,
-    2,
-    0,
-    0,
-    0,
-  ]);
   const rows: number[] = [];
   for (let y = 0; y < height; y += 1) {
     rows.push(0);
     for (let x = 0; x < width; x += 1)
       rows.push(...(ink(x + y * width) ? [0, 0, 0] : [255, 255, 255]));
   }
-  return Uint8Array.from([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    ...chunk("IHDR", header),
-    ...chunk("IDAT", new Uint8Array(deflateSync(Uint8Array.from(rows)))),
-    ...chunk("IEND", new Uint8Array()),
-  ]);
+  return buildPng(width, height, 2, Uint8Array.from(rows), { zeroCrc: true });
 }
 
 describe("blank browser capture detection", () => {

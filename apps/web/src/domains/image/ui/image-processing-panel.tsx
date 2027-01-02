@@ -33,6 +33,7 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Section } from "~/ui/surfaces/section";
 
+import { TRANSPARENCY_CHECKERBOARD_STYLE } from "./image-detail";
 import { workStateLabel } from "./image-processing-state";
 
 function ImageAnalysisHistory({
@@ -225,47 +226,43 @@ function IdentificationSummary({ image }: { image: ImageWithEntity }) {
       identification.candidates.length ? (
         <>
           <RecordList aria-label="Unconfirmed Product suggestions">
-            {identification.candidates.map((candidate) => (
-              <RecordRow
-                key={candidate.productId}
-                primary={
-                  <EntityRefLink
-                    entity="product"
-                    id={candidate.productId}
-                    name={candidate.name}
-                  />
-                }
-                trailing={`${Math.round(candidate.probability * 100)}% confidence`}
-                actions={
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6"
-                    disabled={
-                      attach.isPending ||
-                      image.associations.some(
-                        (association) =>
-                          association.entityId === candidate.productId,
-                      )
-                    }
-                    onClick={() =>
-                      attach.mutate({
-                        imageId: image.id,
-                        targetId: candidate.productId,
-                        purpose: "item",
-                      })
-                    }
-                  >
-                    {image.associations.some(
-                      (association) =>
-                        association.entityId === candidate.productId,
-                    )
-                      ? "Already attached"
-                      : "Confirm and attach"}
-                  </Button>
-                }
-              />
-            ))}
+            {identification.candidates.map((candidate) => {
+              const alreadyAttached = image.associations.some(
+                (association) => association.entityId === candidate.productId,
+              );
+              return (
+                <RecordRow
+                  key={candidate.productId}
+                  primary={
+                    <EntityRefLink
+                      entity="product"
+                      id={candidate.productId}
+                      name={candidate.name}
+                    />
+                  }
+                  trailing={`${Math.round(candidate.probability * 100)}% confidence`}
+                  actions={
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6"
+                      disabled={attach.isPending || alreadyAttached}
+                      onClick={() =>
+                        attach.mutate({
+                          imageId: image.id,
+                          targetId: candidate.productId,
+                          purpose: "item",
+                        })
+                      }
+                    >
+                      {alreadyAttached
+                        ? "Already attached"
+                        : "Confirm and attach"}
+                    </Button>
+                  }
+                />
+              );
+            })}
           </RecordList>
           <Description size="xs">
             Suggestions need confirmation. Review the Product, then confirm to
@@ -564,12 +561,7 @@ function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
                 alt="Processed image"
                 displayWidth={640}
                 className="max-h-[60vh] w-full object-contain"
-                style={{
-                  backgroundColor: "var(--color-card)",
-                  backgroundImage:
-                    "conic-gradient(var(--color-muted) 25%, transparent 0 50%, var(--color-muted) 0 75%, transparent 0)",
-                  backgroundSize: "16px 16px",
-                }}
+                style={TRANSPARENCY_CHECKERBOARD_STYLE}
               />
             </a>
           </figure>

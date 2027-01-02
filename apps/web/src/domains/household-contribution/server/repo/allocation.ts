@@ -8,7 +8,6 @@ import { z } from "zod";
 import {
   DELETED_PARTY_ALLOCATION_PREFIX,
   expenseAllocationSeedsSql,
-  explicitAttributionAllocationKey,
   type ExpenseAllocationRow,
   type ExpenseAllocationScope,
 } from "~/domains/household-contribution/server/repo/allocation-seeds";
@@ -24,7 +23,6 @@ import { ledgerParty, purchase } from "~/server/db/schema";
 
 export {
   DELETED_PARTY_ALLOCATION_PREFIX,
-  explicitAttributionAllocationKey,
   type ExpenseAllocationRow,
   type ExpenseAllocationScope,
 };

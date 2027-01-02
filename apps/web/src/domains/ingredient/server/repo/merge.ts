@@ -122,17 +122,10 @@ const recipeIdsUsingIngredients = async (
  * silently wrong; the caller dispatches the (potentially heavy) recompute off
  * the request path.
  *
- * Takes the same `{keepId, mergeIds}` SHORTCODE pair as the other three merges
- * and resolves it through the shared {@link resolveMergeTargets}. It used to
- * take branded uuids resolved by its router, which made it the one merge whose
- * public contract a generic caller could not reuse.
- *
- * Fails loudly — and writes nothing — when:
- * - `keepId` is itself in `mergeIds` (`MERGE_SELF_REFERENCE`, raised by
- *   `resolveMergeTargets` — the same refusal every merge and every merge
- *   preview now makes), or
- * - any id doesn't resolve to a live ingredient (the old code silently no-op'd
- *   on a typo'd/deleted id, returning "success" while changing nothing).
+ * Takes `{keepId, mergeIds}` shortcodes resolved through
+ * {@link resolveMergeTargets}. Fails loudly (writing nothing) when `keepId` is
+ * in `mergeIds` (`MERGE_SELF_REFERENCE`) or any id does not resolve to a live
+ * ingredient.
  */
 export const mergeIngredients = async (
   db: Database,

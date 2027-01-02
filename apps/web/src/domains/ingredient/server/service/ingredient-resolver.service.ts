@@ -109,7 +109,7 @@ export type ResolvedIngredientOption = {
 
 /**
  * Extract per-item `amounts` and structured `quantity` from an `IngredientItem`'s
- * optional `quantity` field (ready for PR-1's quantified `"or"` branches).
+ * optional `quantity` field.
  */
 const extractItemQuantityAndAmounts = (
   rawQuantity: unknown,

@@ -25,7 +25,6 @@ import {
   createUploadedImageRecord,
   deleteImages,
 } from "~/domains/image/server/repo/image";
-import * as storage from "~/server/clients/s3";
 import { getDb } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
@@ -484,19 +483,10 @@ describe("image execution history conservation", () => {
       ).toBe(false);
     },
   );
-  it("rejects a normalization result for an unreserved output key without adopting it", async () => {
+  it("rejects retired normalized outcomes without adopting them", async () => {
     const { source, jobId } = await setup();
-    await getDb(ctx.db)
-      .update(image)
-      .set({ contentType: "image/avif" })
-      .where(eq(image.id, source.id));
     const lease = await claim(jobId);
     await assignCloud(jobId, lease.attemptId);
-    await reserveImageAnalysisInput(
-      ctx.db,
-      lease.attemptId,
-      storage.imageAnalysisKey("staging", lease.attemptId),
-    );
     expect(
       await completeCompanionImageProcessingResult(ctx.db, {
         jobId,
@@ -513,14 +503,6 @@ describe("image execution history conservation", () => {
         },
       }),
     ).toEqual({ adopted: false });
-    const [saved] = await getDb(ctx.db)
-      .select()
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, jobId));
-    expect(saved).toMatchObject({
-      state: "pending",
-      attemptId: lease.attemptId,
-    });
     expect(
       await getDb(ctx.db)
         .select()

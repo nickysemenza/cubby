@@ -152,6 +152,9 @@ export async function pruneImageProcessingEvents(
     ) DELETE FROM "ImageProcessingEvent" e USING doomed d WHERE e.id = d.id`);
 }
 
+const imageJobIdSubquery = (jobId: ImageJobId) =>
+  sql`(SELECT ${imageProcessingJob.id} FROM ${imageProcessingJob} WHERE ${imageJobReference(jobId)} LIMIT 1)`;
+
 /**
  * An attempt exists only once something took the lease: an executor
  * (`assignImageProcessingExecutor`) or a failure that bumps the retry count.
@@ -173,7 +176,7 @@ export async function appendInitialImageReceipt(
 ): Promise<number | null> {
   const dbc = unwrapDb(db);
   const receipt = latestImageExecutionReceipt(
-    sql`(SELECT id FROM "ImageProcessingJob" WHERE id = ${input.jobId}::uuid OR "askId" = ${input.jobId}::uuid LIMIT 1)`,
+    imageJobIdSubquery(input.jobId),
     input.attemptId,
   );
   const [previous] = await dbc.select({ id: receipt.id }).from(receipt);
@@ -299,7 +302,7 @@ export async function findImageProcessingDeviceAssignment(
   },
 ): Promise<boolean> {
   const receipt = latestImageExecutionReceipt(
-    sql`(SELECT id FROM "ImageProcessingJob" WHERE id = ${input.jobId}::uuid OR "askId" = ${input.jobId}::uuid LIMIT 1)`,
+    imageJobIdSubquery(input.jobId),
     input.attemptId,
   );
   const [attempt] = await getDb(db)

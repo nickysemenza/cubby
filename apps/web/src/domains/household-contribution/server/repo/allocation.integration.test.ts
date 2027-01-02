@@ -5,7 +5,6 @@ import {
   type LedgerPartyId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import type { LedgerPartyKind } from "@cubby/schemas/ledger-party";
 import {
   moneyToMinor,
   nullableWholeCentToMinor,
@@ -375,12 +374,6 @@ describe("loadExpenseAllocations derived funders", () => {
       ledgerPartyId,
     });
 
-  const mkParty = async (
-    name: string,
-    shortcode: string,
-    kind: LedgerPartyKind,
-  ) => insertParty(ctx.db, { name, shortcode, kind });
-
   const fundersOf = async (expenseId: ExpenseId) =>
     (await loadExpenseAllocations(ctx.db, { asOf: "2026-08-10" })).filter(
       (row) => row.expenseId === expenseId && row.role === "funder",
@@ -548,7 +541,11 @@ describe("loadExpenseAllocations derived funders", () => {
   });
 
   it("derives the funder from the paying account's owner", async () => {
-    const party = await mkParty("Payer", "LPY-PAY1", "member");
+    const party = await insertParty(ctx.db, {
+      name: "Payer",
+      shortcode: "LPY-PAY1",
+      kind: "member",
+    });
     const account = await mkAccount("FAC-CRDA", "Card A", party.id);
     const expense = await payFor(100, [{ accountId: account.id, amount: 100 }]);
 
@@ -574,8 +571,16 @@ describe("loadExpenseAllocations derived funders", () => {
 
   it("splits proportionally between two owning parties", async () => {
     const [one, two] = await Promise.all([
-      mkParty("Split one", "LPY-SPA1", "member"),
-      mkParty("Split two", "LPY-SPB2", "household"),
+      insertParty(ctx.db, {
+        name: "Split one",
+        shortcode: "LPY-SPA1",
+        kind: "member",
+      }),
+      insertParty(ctx.db, {
+        name: "Split two",
+        shortcode: "LPY-SPB2",
+        kind: "household",
+      }),
     ]);
     const [a, b] = await Promise.all([
       mkAccount("FAC-SP2A", "Split A", one.id),
@@ -617,7 +622,11 @@ describe("loadExpenseAllocations derived funders", () => {
   });
 
   it("still attributes a fully refunded order to the party that paid it", async () => {
-    const party = await mkParty("Refunded", "LPY-RFND", "member");
+    const party = await insertParty(ctx.db, {
+      name: "Refunded",
+      shortcode: "LPY-RFND",
+      kind: "member",
+    });
     const account = await mkAccount("FAC-RFCD", "Refund card", party.id);
     const expense = await payFor(80, [
       { accountId: account.id, amount: 80 },
@@ -640,8 +649,16 @@ describe("loadExpenseAllocations derived funders", () => {
 
   it("resolves dated funding history from the posting date when the charge date is missing", async () => {
     const [before, after] = await Promise.all([
-      mkParty("Before boundary", "LPY-FPBF", "member"),
-      mkParty("After boundary", "LPY-FPAF", "member"),
+      insertParty(ctx.db, {
+        name: "Before boundary",
+        shortcode: "LPY-FPBF",
+        kind: "member",
+      }),
+      insertParty(ctx.db, {
+        name: "After boundary",
+        shortcode: "LPY-FPAF",
+        kind: "member",
+      }),
     ]);
     const account = await insertAccount(ctx.db, {
       name: "Dated card",
@@ -684,7 +701,11 @@ describe("loadExpenseAllocations derived funders", () => {
   });
 
   it("credits a repayment-only purchase to the receiving account's owner", async () => {
-    const party = await mkParty("Receiver", "LPY-RCVR", "member");
+    const party = await insertParty(ctx.db, {
+      name: "Receiver",
+      shortcode: "LPY-RCVR",
+      kind: "member",
+    });
     const account = await mkAccount("FAC-RCVA", "Receiving wallet", party.id);
     const expense = await payFor(-60, [
       { accountId: account.id, amount: -60, kind: "income" },
@@ -703,8 +724,16 @@ describe("loadExpenseAllocations derived funders", () => {
 
   it("lets an explicit funder attribution override the payment chain", async () => {
     const [payer, chosen] = await Promise.all([
-      mkParty("Chain payer", "LPY-CHN1", "member"),
-      mkParty("Explicit", "LPY-EXPL", "member"),
+      insertParty(ctx.db, {
+        name: "Chain payer",
+        shortcode: "LPY-CHN1",
+        kind: "member",
+      }),
+      insertParty(ctx.db, {
+        name: "Explicit",
+        shortcode: "LPY-EXPL",
+        kind: "member",
+      }),
     ]);
     const account = await mkAccount("FAC-CHNC", "Chain card", payer.id);
     const expense = await payFor(40, [{ accountId: account.id, amount: 40 }]);
@@ -738,7 +767,11 @@ describe("loadExpenseAllocations derived funders", () => {
   });
 
   it("splits each expense of a shared purchase against its own cost", async () => {
-    const party = await mkParty("Shared", "LPY-SHRD", "member");
+    const party = await insertParty(ctx.db, {
+      name: "Shared",
+      shortcode: "LPY-SHRD",
+      kind: "member",
+    });
     const account = await mkAccount("FAC-SHRC", "Shared card", party.id);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Shared vendor",

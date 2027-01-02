@@ -728,6 +728,33 @@ export async function hasGuestExpenseAttribution(
   return Boolean(result.rows[0]?.hasGuestRows);
 }
 
+function guestPartyWeightsProjectionSql(
+  guestKindSql: SQL,
+  unattributedKey: string,
+  unattributedLabel: string,
+): SQL {
+  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
+  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
+  return sql`
+    SELECT
+      raw."expenseId",
+      CASE
+        WHEN ${isLive} THEN lp.shortcode
+        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
+        ELSE ${unattributedKey}
+      END AS "partyKey",
+      CASE
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
+        ELSE ${unattributedLabel}
+      END AS "partyLabel",
+      CASE
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
+        ELSE NULL::text
+      END AS "partyKind",
+      sum(raw.weight)::bigint AS weight
+  `;
+}
+
 /**
  * Build self-contained beneficiary attribution weights SQL for guest exclusion.
  *
@@ -752,8 +779,6 @@ export async function prepareGuestBeneficiaryExclusionWeightsSql(
   );
   const condition = storedScopeCondition(scope);
   const hasGuestGate = sql`(SELECT has_guest FROM has_guest_party)`;
-  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
-  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
 
   return sql`
     -- includes-deleted: keep guest presence, dirty scope, candidate discovery, and live fallback inside one MVCC snapshot
@@ -793,22 +818,7 @@ export async function prepareGuestBeneficiaryExclusionWeightsSql(
       WHERE ${hasGuestGate}
         AND NOT (SELECT is_broad FROM dirty_broad)
     )
-    SELECT
-      raw."expenseId",
-      CASE
-        WHEN ${isLive} THEN lp.shortcode
-        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
-        ELSE ${"__unattributed_beneficiary__"}
-      END AS "partyKey",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
-        ELSE ${"Unattributed"}
-      END AS "partyLabel",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
-        ELSE NULL::text
-      END AS "partyKind",
-      sum(raw.weight)::bigint AS weight
+    ${guestPartyWeightsProjectionSql(guestKindSql, "__unattributed_beneficiary__", "Unattributed")}
     FROM (
       SELECT
         ec."expenseId",
@@ -1127,26 +1137,9 @@ export function buildExpenseContributionWeightsSql(params: {
         ${unpricedExplicitSource}
       `;
 
-  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
-  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
   return sql`
     -- includes-deleted: soft-deleted guests keep their canonical deleted-party tiebreak key and guest kind so callers apportion identically to allocation-seeds and drop their shares
-    SELECT
-      raw."expenseId",
-      CASE
-        WHEN ${isLive} THEN lp.shortcode
-        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
-        ELSE ${unattributedKey}
-      END AS "partyKey",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
-        ELSE ${unattributedLabel}
-      END AS "partyLabel",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
-        ELSE NULL::text
-      END AS "partyKind",
-      sum(raw.weight)::bigint AS weight
+    ${guestPartyWeightsProjectionSql(guestKindSql, unattributedKey, unattributedLabel)}
     FROM (${rawSource}) raw
     LEFT JOIN "LedgerParty" lp
       ON lp.id = raw."ledgerPartyId"

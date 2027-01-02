@@ -444,9 +444,7 @@ describe("ingredient repository — transactional update", () => {
           ctx.actor,
         );
         expect(updated.name).toBe("throw-after-update renamed");
-        // …and then the caller fails, which must undo BOTH. Before `update` was
-        // transactional the column write and its audit row were already
-        // committed by the time the caller threw.
+        // …and then the caller fails, which must undo BOTH.
         throw new Error("caller failed after the update");
       }),
     ).rejects.toThrow("caller failed after the update");

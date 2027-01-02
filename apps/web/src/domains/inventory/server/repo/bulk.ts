@@ -160,15 +160,6 @@ type ResolvedMoveInventoryEntriesPayload = {
   }>;
 };
 
-/**
- * A row's identity in the partial unique index
- * `(productId, locationId, placement)`.
- *
- * Placement is part of the key because a spare on the shelf and one wired into
- * the wall are two legitimate rows for one product in one room. Drop it and the
- * planner collapses them into a single slot, so a move silently folds stock
- * into the fixture and hard-deletes the source — no error, no audit trail.
- */
 type ResolvedInventoryBulkAddItem = {
   productId: ProductId;
   amount: InventoryBulkAddItem["amount"];
@@ -455,10 +446,8 @@ export const addInventoryEntries = async (
 
       const results = writtenInventoryIds(resultIds);
 
-      // Deliberately does NOT stamp `location.lastBulkInventory` (see the NOTE
-      // on `moveInventoryEntries` below, ~line 730): only an explicit audit
-      // completion marks a location audited, so stocking in a delivery can't
-      // make a bin read "audited" with zero recount.
+      // Deliberately does NOT stamp `location.lastBulkInventory`: only an
+      // explicit audit completion marks a location audited.
       return { results, createdCount, mergedCount };
     },
   );
@@ -770,9 +759,7 @@ export const moveInventoryEntries = async (
   actor: ActorContext,
 ) => {
   // Transaction boundary: every row this move touches commits or rolls back as
-  // one unit. That is the property the old per-source-group loop could not
-  // offer — it issued one request per source location, so a failure partway
-  // through left the earlier groups moved and the rest where they started.
+  // one unit.
   const processedItems = await withTransaction(
     db,
     async (tx: DrizzleTransaction) => {

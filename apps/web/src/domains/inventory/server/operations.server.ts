@@ -2,7 +2,6 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
 import {
   type EntityId,
-  parseEntityId,
   parseEntityRef,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
@@ -193,15 +192,9 @@ export const bulkAddInventoryWorkflow = inventoryMutation(
     const { items, createdCount, mergedCount } = await addInventoryEntries(
       db,
       {
-        locationId: parseEntityId(
-          "location",
-          resolvedLocations.get(input.locationId)!,
-        ),
+        locationId: resolvedLocations.get(input.locationId)!,
         items: input.items.map((item, index) => ({
-          productId: parseEntityId(
-            "product",
-            resolvedProducts.get(item.productId) ?? "",
-          ),
+          productId: resolvedProducts.get(item.productId)!,
           amount: item.amount,
           placement: item.placement,
           ownership: resolvedOwnership[index],
@@ -241,10 +234,7 @@ export async function bulkDiscardInventoryWorkflow(
       db,
       {
         items: input.items.map((item) => ({
-          inventoryEntryId: parseEntityId(
-            "inventory",
-            resolvedEntries.get(item.inventoryEntryId)!,
-          ),
+          inventoryEntryId: resolvedEntries.get(item.inventoryEntryId)!,
           quantity: item.quantity,
         })),
         date: input.date,
@@ -307,14 +297,8 @@ export const moveInventoryEntriesWorkflow = inventoryMutation(
       db,
       {
         items: input.items.map((item) => ({
-          inventoryEntryId: parseEntityId(
-            "inventory",
-            resolvedInventories.get(item.inventoryEntryId)!,
-          ),
-          targetLocationId: parseEntityId(
-            "location",
-            resolvedLocations.get(item.targetLocationId)!,
-          ),
+          inventoryEntryId: resolvedInventories.get(item.inventoryEntryId)!,
+          targetLocationId: resolvedLocations.get(item.targetLocationId)!,
           quantity: item.quantity,
         })),
       },
@@ -344,18 +328,14 @@ async function reconcileSessionWorkflow(
   ]);
   const resolvedInput = {
     ...input,
-    locationId: parseEntityId(
-      "location",
-      resolvedLocations.get(input.locationId)!,
-    ),
+    locationId: resolvedLocations.get(input.locationId)!,
     expectedInventoryEntryIds: input.expectedInventoryEntryIds.map((id) =>
-      parseEntityId("inventory", resolvedInventories.get(id)!),
+      resolvedInventories.get(id)!,
     ),
     resolutions: input.resolutions.map((resolution) => {
-      const inventoryEntryId = parseEntityId(
-        "inventory",
-        resolvedInventories.get(resolution.inventoryEntryId)!,
-      );
+      const inventoryEntryId = resolvedInventories.get(
+        resolution.inventoryEntryId,
+      )!;
       return match(resolution)
         .with({ kind: "verify" }, () => ({
           kind: "verify" as const,
@@ -373,10 +353,7 @@ async function reconcileSessionWorkflow(
         .with({ kind: "relocate" }, (r) => ({
           kind: "relocate" as const,
           inventoryEntryId,
-          targetLocationId: parseEntityId(
-            "location",
-            resolvedLocations.get(r.targetLocationId)!,
-          ),
+          targetLocationId: resolvedLocations.get(r.targetLocationId)!,
         }))
         .exhaustive();
     }),

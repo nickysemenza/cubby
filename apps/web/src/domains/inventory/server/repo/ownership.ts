@@ -678,7 +678,11 @@ const resolveInheritedCandidate = (args: {
   };
 
   const steps = [beneficiaryStep, vendorStep, paymentStep];
-  const winner = steps.find((step) => step.decides) ?? paymentStep;
+  const winner = beneficiaryStep.decides
+    ? beneficiaryStep
+    : vendorStep.decides
+      ? vendorStep
+      : paymentStep;
   for (const step of steps.slice(steps.indexOf(winner) + 1))
     step.effect = "overridden";
   const fingerprintEvidence =

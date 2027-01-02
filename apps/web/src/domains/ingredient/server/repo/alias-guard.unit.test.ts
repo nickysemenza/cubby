@@ -2,25 +2,21 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   areIncompatibleIngredientForms,
-  detectSaltCrystalClass,
+  classifySalt,
   isSafeIngredientAlias,
 } from "./alias-guard";
 
-describe("detectSaltCrystalClass", () => {
+describe("classifySalt", () => {
   it("classifies distinct salt grinds", () => {
-    expect(detectSaltCrystalClass("Diamond Crystal kosher salt")).toBe(
-      "diamond_crystal",
-    );
-    expect(detectSaltCrystalClass("Morton kosher salt")).toBe("morton_kosher");
-    expect(detectSaltCrystalClass("Morton iodized table salt")).toBe(
-      "fine_or_table",
-    );
-    expect(detectSaltCrystalClass("fine sea salt")).toBe("fine_or_table");
-    expect(detectSaltCrystalClass("table salt")).toBe("fine_or_table");
-    expect(detectSaltCrystalClass("Maldon flaky sea salt")).toBe("flaky");
-    expect(detectSaltCrystalClass("coarse sea salt")).toBe("coarse_sea");
-    expect(detectSaltCrystalClass("kosher salt")).toBeNull();
-    expect(detectSaltCrystalClass("sea salt")).toBeNull();
+    expect(classifySalt("Diamond Crystal kosher salt")).toBe("diamond_crystal");
+    expect(classifySalt("Morton kosher salt")).toBe("morton_kosher");
+    expect(classifySalt("Morton iodized table salt")).toBe("fine_or_table");
+    expect(classifySalt("fine sea salt")).toBe("fine_or_table");
+    expect(classifySalt("table salt")).toBe("fine_or_table");
+    expect(classifySalt("Maldon flaky sea salt")).toBe("flaky");
+    expect(classifySalt("coarse sea salt")).toBe("coarse_sea");
+    expect(classifySalt("kosher salt")).toBeNull();
+    expect(classifySalt("sea salt")).toBeNull();
   });
 });
 

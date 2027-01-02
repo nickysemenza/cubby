@@ -2,13 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { extractImageMetadata } from "./image-metadata";
 
-// ---------------------------------------------------------------------------
 // A tiny, from-scratch TIFF/EXIF encoder — the mirror image of the reader
 // under test. Builds a minimal but spec-correct little-endian TIFF blob with
 // an optional Exif sub-IFD and GPS sub-IFD, then wraps it in a synthetic
 // JPEG (APP1) or PNG (`eXIf` chunk) container. No real photo bytes are used
 // or needed.
-// ---------------------------------------------------------------------------
 
 interface RawField {
   tag: number;
@@ -207,8 +205,6 @@ function wrapInPng(tiff: Uint8Array): Uint8Array {
   const crc = new Uint8Array(4); // unvalidated by the reader under test
   return concatBytes([signature, length, type, tiff, crc]);
 }
-
-// ---------------------------------------------------------------------------
 
 describe("extractImageMetadata", () => {
   it("reads DateTimeOriginal + OffsetTimeOriginal, camera fields, and GPS from a JPEG APP1 segment", () => {

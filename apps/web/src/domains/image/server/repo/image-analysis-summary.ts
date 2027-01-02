@@ -7,7 +7,6 @@ import type {
   ImageSuggestionSnapshot,
 } from "@cubby/schemas/image";
 import type { ImageIdentificationResult } from "@cubby/schemas/image-identification";
-import { imageDescriptionResult } from "@cubby/schemas/image-processing";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -40,28 +39,32 @@ const localAnalysisRowSchema = z.object({
     .default([]),
 });
 
+function parseRecognizedText(localRaw: unknown): string | null {
+  const local = localAnalysisRowSchema.safeParse(localRaw);
+  if (!local.success || local.data.recognizedText.length === 0) return null;
+  return local.data.recognizedText.map((entry) => entry.text).join("\n");
+}
+
 /** The identification input has already passed the retained reader's freshness and live-Product guards. */
 function composeImageAnalysisSummary(
   localRaw: unknown,
-  descriptionRaw: unknown,
+  description: string | null | undefined,
   identification?: ImageIdentificationResult,
 ): ImageAnalysisSummary | null {
   const local = localAnalysisRowSchema.safeParse(localRaw);
-  const description = imageDescriptionResult.safeParse(descriptionRaw);
-  if (!local.success && !description.success && identification === undefined)
+  const hasDescription =
+    typeof description === "string" && description.length > 0;
+  if (!local.success && !hasDescription && identification === undefined)
     return null;
   return imageAnalysisSummarySchema.parse({
-    description: description?.success ? description.data.description : null,
-    classifications: local?.success
+    description: hasDescription ? description : null,
+    classifications: local.success
       ? [...local.data.classifications]
           .sort((a, b) => b.confidence - a.confidence)
           .slice(0, 3)
           .map((entry) => entry.identifier)
       : [],
-    recognizedText:
-      local?.success && local.data.recognizedText.length > 0
-        ? local.data.recognizedText.map((entry) => entry.text).join("\n")
-        : null,
+    recognizedText: parseRecognizedText(localRaw),
     ...(identification === undefined ? {} : { identification }),
   });
 }
@@ -123,10 +126,7 @@ export async function loadImageTextEvidence(
   if (imageScopeEmpty(imageShortcodes))
     return {
       recognizedTextByImage: new Map<string, string | null>(),
-      descriptionEvidence: await loadSelectedDescriptionEvidence(
-        db,
-        imageShortcodes,
-      ),
+      descriptionEvidence: new Map(),
     };
   const [localByImage, descriptionEvidence] = await Promise.all([
     loadNewestLocalAnalysisByImage(db, imageShortcodes),
@@ -134,12 +134,8 @@ export async function loadImageTextEvidence(
   ]);
   const recognizedTextByImage = new Map<string, string | null>();
   for (const [shortcode, localRaw] of localByImage) {
-    const local = localAnalysisRowSchema.safeParse(localRaw);
-    if (local.success && local.data.recognizedText.length > 0)
-      recognizedTextByImage.set(
-        shortcode,
-        local.data.recognizedText.map((entry) => entry.text).join("\n"),
-      );
+    const text = parseRecognizedText(localRaw);
+    if (text !== null) recognizedTextByImage.set(shortcode, text);
   }
   return { recognizedTextByImage, descriptionEvidence };
 }
@@ -167,10 +163,7 @@ export async function loadImageAnalysisEvidence(
   if (imageScopeEmpty(shortcodes))
     return {
       summaries: new Map<string, ImageAnalysisSummary>(),
-      descriptionEvidence: await loadSelectedDescriptionEvidence(
-        db,
-        shortcodes,
-      ),
+      descriptionEvidence: new Map(),
     };
 
   const [localByImage, descriptionEvidence] = await Promise.all([
@@ -185,16 +178,9 @@ export async function loadImageAnalysisEvidence(
     ...descriptionEvidence.keys(),
     ...identificationByImage.keys(),
   ])) {
-    const description = descriptionEvidence.get(shortcode)?.description;
     const summary = composeImageAnalysisSummary(
       localByImage.get(shortcode),
-      description
-        ? {
-            description,
-            claims: [],
-            cutoutEligibility: "review",
-          }
-        : undefined,
+      descriptionEvidence.get(shortcode)?.description,
       identificationByImage.get(shortcode)?.result,
     );
     if (summary) summaries.set(shortcode, summary);

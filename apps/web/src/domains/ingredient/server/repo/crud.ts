@@ -21,7 +21,6 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import {
   databaseForTransaction,
   unwrapDb,
-  withTransactionDatabase,
   withTransactionOn,
 } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
@@ -195,13 +194,7 @@ const baseUpdateIngredient = ingredientCrud.updateWriter(
       data,
     );
     const nextData: IngredientPreparedUpdate = { ...prepared.data };
-    const touchesDerived =
-      nextData.derivedFromIngredientId !== undefined ||
-      nextData.yieldFactor !== undefined ||
-      nextData.nutritionMode !== undefined ||
-      nextData.derivedPart !== undefined;
-    if (touchesDerived) {
-      await acquireMoneyScope(tx, ["ingredient:derivation"]);
+    if (ingredientPatchTouchesDerived(nextData)) {
       const [existing] = await tx
         .select({
           derivedFromIngredientId: ingredient.derivedFromIngredientId,
@@ -376,9 +369,7 @@ export const withFencedIngredientWrite = <T>(
     await beforeWrite(tx);
     return write(tx);
   };
-  return "rollback" in db
-    ? run(databaseForTransaction(db))
-    : withTransactionDatabase(db, run);
+  return withTransactionOn(db, (tx) => run(databaseForTransaction(tx)));
 };
 
 export const findOrCreateIngredient = async (
@@ -440,9 +431,7 @@ export const findOrCreateIngredient = async (
       .where(eq(ingredient.id, entry.id));
     return updated ?? entry;
   };
-  return "rollback" in db
-    ? run(databaseForTransaction(db))
-    : withTransactionDatabase(db, run);
+  return withTransactionOn(db, (tx) => run(databaseForTransaction(tx)));
 };
 
 /**
@@ -462,9 +451,7 @@ export const appendIngredientAliasIfSafe = async (
   }
   const run = (tx: Database) =>
     appendIngredientAliasInTransaction(tx, ingredientId, trimmed);
-  return "rollback" in db
-    ? run(databaseForTransaction(db))
-    : withTransactionDatabase(db, run);
+  return withTransactionOn(db, (tx) => run(databaseForTransaction(tx)));
 };
 
 const appendIngredientAliasInTransaction = async (
