@@ -169,10 +169,15 @@ export type AuditLogRow = Omit<
 
 type DecodedAuditCursor = {
   createdAt: Date;
+  createdAtIso: string;
   id: string;
 };
 
-/** Base64-pack the timestamp and private PK into one opaque cursor field. */
+/**
+ * Base64-pack the timestamp and private PK into one opaque token.
+ * Keeps 3-digit JS `Date.toISOString()` formatting so optimistic-concurrency
+ * `entryKey` / `undoEntryKey` exact-string checks stay stable across readers.
+ */
 export function encodeAuditCursor(entry: {
   createdAt: Date;
   id: string;
@@ -183,9 +188,31 @@ export function encodeAuditCursor(entry: {
   });
 }
 
+/**
+ * Microsecond-preserving keyset pagination cursor for audit log listings.
+ * Accepts either a Postgres-projected ISO string (with 6-digit fractional
+ * microseconds) or a JS Date.
+ */
+export function encodeAuditPageCursor(entry: {
+  createdAt: Date | string;
+  id: string;
+}): string {
+  return auditCursor.encode({
+    createdAt:
+      typeof entry.createdAt === "string"
+        ? entry.createdAt
+        : entry.createdAt.toISOString(),
+    id: entry.id,
+  });
+}
+
 export function decodeAuditCursor(cursor: string): DecodedAuditCursor {
   const payload = auditCursor.decode(cursor);
-  return { createdAt: new Date(payload.createdAt), id: payload.id };
+  return {
+    createdAt: new Date(payload.createdAt),
+    createdAtIso: payload.createdAt,
+    id: payload.id,
+  };
 }
 
 /**

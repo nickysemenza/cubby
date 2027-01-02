@@ -1563,7 +1563,7 @@ export class PurchaseImportRunAgent
     const responseKey = message.responseId ?? `t:${message.timestamp}`;
     if (breakdown)
       this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO cubby_context_calls (response_id, breakdown) VALUES (?, ?)",
+        "INSERT INTO cubby_context_calls (response_id, breakdown) VALUES (?, ?) ON CONFLICT(response_id) DO UPDATE SET breakdown = excluded.breakdown",
         responseKey,
         JSON.stringify(breakdown),
       );
@@ -1630,7 +1630,7 @@ export class PurchaseImportRunAgent
 
   private recordSettlement(settled: AgentConversationSettlement) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO cubby_settlements (operation_id, outcome, reason) VALUES (?, ?, ?)",
+      "INSERT INTO cubby_settlements (operation_id, outcome, reason) VALUES (?, ?, ?) ON CONFLICT(operation_id) DO UPDATE SET outcome = excluded.outcome, reason = excluded.reason",
       settled.operationId,
       settled.outcome,
       settled.reason ?? null,

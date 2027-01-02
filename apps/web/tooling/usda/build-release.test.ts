@@ -610,4 +610,35 @@ describe("buildRelease", () => {
       false,
     );
   });
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects invalid limit (%s) before building",
+    async (limit) => {
+      writeFixture(FIXTURE);
+      await expect(
+        buildRelease({ csvDir, release: "2026-04", outDir, limit }),
+      ).rejects.toThrow(RangeError);
+    },
+  );
+
+  it("applies validated limit as a bound SQL parameter", async () => {
+    writeFixture(FIXTURE);
+    const bounded = await buildRelease({
+      csvDir,
+      release: "2026-04",
+      outDir,
+      limit: 2,
+    });
+    expect(bounded.lineCount).toBe(2);
+
+    // limit: 0 is accepted by limit validation and binds 0 rows, failing manifest's >0 shard check.
+    await expect(
+      buildRelease({
+        csvDir,
+        release: "2026-04",
+        outDir,
+        limit: 0,
+      }),
+    ).rejects.toThrow(/shardCount/u);
+  });
 });

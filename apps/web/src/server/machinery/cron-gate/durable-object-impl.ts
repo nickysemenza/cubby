@@ -155,6 +155,7 @@ const SCHEMA_SQL = [
     at_ms INTEGER NOT NULL,
     PRIMARY KEY (pool, message)
   )`,
+  `CREATE INDEX IF NOT EXISTS sweep_request_at_ms ON sweep_request (at_ms)`,
 ];
 
 /** The one lease holder in a singleton sweep's pool. */
@@ -200,9 +201,12 @@ type SweepProgressRow = {
   updated_at_ms: number;
 };
 
-function asGateStatus(value: string): "open" | "rate_limited" | "funding" {
-  if (value === "rate_limited" || value === "funding") return value;
-  return "open";
+export function asGateStatus(
+  value: string,
+): "open" | "rate_limited" | "funding" {
+  if (value === "open" || value === "rate_limited" || value === "funding")
+    return value;
+  return "rate_limited";
 }
 
 function asJobStatus(value: string | null): "ok" | "error" | "running" | null {
@@ -728,7 +732,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     ];
     if (taken) return 0;
     this.sql.exec(
-      `DELETE FROM sweep_request WHERE at_ms < ?`,
+      `DELETE FROM sweep_request WHERE rowid IN (SELECT rowid FROM sweep_request WHERE at_ms < ? LIMIT 500)`,
       now - REQUEST_MEMORY_MS,
     );
     this.sql.exec(

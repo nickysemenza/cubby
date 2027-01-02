@@ -27,7 +27,6 @@ import {
   ilike,
   inArray,
   isNull,
-  lt,
   not,
   or,
   sql,
@@ -694,6 +693,7 @@ export async function listAiUsageForRun(
       .select({
         id: aiUsage.id,
         createdAt: aiUsage.createdAt,
+        cursorCreatedAt: sql<string>`to_char(${aiUsage.createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         feature: aiUsage.feature,
         operation: aiUsage.operation,
         provider: aiUsage.provider,
@@ -718,13 +718,7 @@ export async function listAiUsageForRun(
         and(
           attributed,
           cursor
-            ? or(
-                lt(aiUsage.createdAt, new Date(cursor.createdAt)),
-                and(
-                  eq(aiUsage.createdAt, new Date(cursor.createdAt)),
-                  lt(aiUsage.id, cursor.id),
-                ),
-              )
+            ? sql`(${aiUsage.createdAt}, ${aiUsage.id}) < (${cursor.createdAt}::timestamp, ${cursor.id}::uuid)`
             : undefined,
         ),
       )
@@ -778,8 +772,11 @@ export async function listAiUsageForRun(
           .orderBy(calls.bucket)
       : undefined,
   ]);
-  const records = rows.slice(0, limit);
-  const last = records.at(-1);
+  const pageRows = rows.slice(0, limit);
+  const last = pageRows.at(-1);
+  const records = pageRows.map(
+    ({ cursorCreatedAt: _cursorCreatedAt, ...record }) => record,
+  );
   return {
     ...(totals[0] ?? {
       standardCost: 0,
@@ -804,7 +801,7 @@ export async function listAiUsageForRun(
     nextCursor:
       rows.length > limit && last
         ? runUsageCursor.encode({
-            createdAt: last.createdAt.toISOString(),
+            createdAt: last.cursorCreatedAt,
             id: last.id,
           })
         : null,

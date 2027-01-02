@@ -35,7 +35,7 @@ const matchesKey = (key: OperationKey) =>
   );
 
 const matchesUpdatedAt = (updatedAt: Date) =>
-  sql`date_trunc('milliseconds', ${runOperation.updatedAt}) = ${updatedAt.toISOString()}::timestamptz`;
+  sql`date_trunc('milliseconds', ${runOperation.updatedAt}) = ${updatedAt.toISOString()}::timestamp`;
 
 const matchesLease = (
   key: OperationKey,

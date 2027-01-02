@@ -94,6 +94,14 @@ function promoteRelease(staged: string, target: string, backup: string) {
 export async function buildRelease(
   options: BuildReleaseOptions,
 ): Promise<BuildReleaseResult> {
+  if (
+    options.limit !== undefined &&
+    (!Number.isSafeInteger(options.limit) || options.limit < 0)
+  ) {
+    throw new RangeError(
+      `Expected options.limit to be a non-negative safe integer, got ${String(options.limit)}`,
+    );
+  }
   const log = options.log ?? (() => {});
   const foodsPerShard = options.foodsPerShard ?? FOODS_PER_SHARD;
   fs.mkdirSync(options.outDir, { recursive: true });
@@ -149,7 +157,7 @@ export async function buildRelease(
       LEFT JOIN legacy l ON l.fdc_id = f.fdc_id
       WHERE f.fdc_id NOT IN (SELECT fdc_id FROM superseded)
       ORDER BY f.fdc_id
-      ${options.limit === undefined ? "" : `LIMIT ${Math.trunc(options.limit)}`}`);
+      ${options.limit === undefined ? "" : "LIMIT ?"}`);
 
     const foodsByDataType = z
       .record(dataTypeEnum, z.number())
@@ -174,7 +182,11 @@ export async function buildRelease(
     };
 
     const started = Date.now();
-    for (const row of foods.iterate()) {
+    const foodRows =
+      options.limit === undefined
+        ? foods.iterate()
+        : foods.iterate(options.limit);
+    for (const row of foodRows) {
       const food = stagedFood.parse(row);
       const candidate = {
         food: assembleFood(

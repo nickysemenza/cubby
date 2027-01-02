@@ -644,13 +644,19 @@ const persistInventoryMovePlan = async (
       entry.id,
     ]),
   );
+  const hardDeletedSourceIdSet = new Set<InventoryId>();
   for (const item of payload.items) {
     if (plan.slotByEntryId.has(item.inventoryEntryId)) continue;
     const entry = sourceById.get(item.inventoryEntryId);
-    if (!entry || hardDeletedSourceIds.includes(entry.id)) continue;
-    await tx.delete(inventoryEntry).where(eq(inventoryEntry.id, entry.id));
+    if (!entry || hardDeletedSourceIdSet.has(entry.id)) continue;
+    hardDeletedSourceIdSet.add(entry.id);
     hardDeletedSourceIds.push(entry.id);
     occupantBySlot.delete(inventorySlotKey(entry));
+  }
+  if (hardDeletedSourceIds.length > 0) {
+    await tx
+      .delete(inventoryEntry)
+      .where(inArray(inventoryEntry.id, hardDeletedSourceIds));
   }
   const pending = [...plan.plannedBySlot];
   while (pending.length > 0) {

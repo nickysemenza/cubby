@@ -182,20 +182,36 @@ export async function revokeConnectedApp(
  * `createdBefore` spares registrations whose connect flow may still be in
  * flight (the scheduled sweep passes it; the Member's manual cleanup does not).
  */
+const ORPHAN_PRUNE_CHUNK_SIZE = 1000;
+
 export async function pruneOrphanedOAuthClients(
   db: Database,
   options: { createdBefore?: Date } = {},
 ): Promise<{ deleted: string[] }> {
-  const deleted = await unwrapDb(db)
-    .delete(oauthClient)
-    .where(
-      options.createdBefore
-        ? and(orphanedClient, lt(oauthClient.createdAt, options.createdBefore))
-        : orphanedClient,
-    )
-    .returning({ clientId: oauthClient.clientId });
+  const client = unwrapDb(db);
+  const where = options.createdBefore
+    ? and(orphanedClient, lt(oauthClient.createdAt, options.createdBefore))
+    : orphanedClient;
+  const deleted: string[] = [];
+  while (true) {
+    const result = await client.execute<{ clientId: string }>(sql`
+      WITH doomed AS (
+        SELECT ${oauthClient.id} AS id
+        FROM ${oauthClient}
+        WHERE ${where}
+        ORDER BY ${oauthClient.createdAt} ASC NULLS FIRST, ${oauthClient.id} ASC
+        LIMIT ${ORPHAN_PRUNE_CHUNK_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM ${oauthClient}
+      WHERE ${oauthClient.id} IN (SELECT id FROM doomed)
+      RETURNING ${oauthClient.clientId} AS "clientId"
+    `);
+    for (const row of result.rows) deleted.push(row.clientId);
+    if (result.rows.length < ORPHAN_PRUNE_CHUNK_SIZE) break;
+  }
 
-  return { deleted: deleted.map((row) => row.clientId) };
+  return { deleted };
 }
 
 export async function countOrphanedOAuthClients(

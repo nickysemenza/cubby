@@ -5,7 +5,7 @@ import type {
   MessageIntakeReceiptView,
   MessageIntakeTimeline,
 } from "@cubby/schemas/message-intake";
-import { and, desc, eq, gte, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -112,21 +112,38 @@ export async function receiptsReferencing(
     .limit(limit);
 }
 
+const PRUNE_CHUNK_SIZE = 1000;
+
 /** Prune old, settled receipts. Queued work still needs its original text. */
 export async function pruneReceiptsBefore(
   db: Database,
   cutoff: Date,
 ): Promise<number> {
-  const deleted = await getDb(db)
-    .delete(messageIntakeReceipt)
-    .where(
-      and(
-        lt(messageIntakeReceipt.createdAt, cutoff),
-        ne(messageIntakeReceipt.status, "queued"),
+  const client = getDb(db);
+  let totalDeleted = 0;
+  while (true) {
+    const result = await client.execute<{ deleted: number }>(sql`
+      WITH doomed AS (
+        SELECT ${messageIntakeReceipt.id} AS id
+        FROM ${messageIntakeReceipt}
+        WHERE ${messageIntakeReceipt.createdAt} < ${cutoff.toISOString()}::timestamptz
+          AND ${ne(messageIntakeReceipt.status, "queued")}
+        ORDER BY ${messageIntakeReceipt.createdAt} ASC, ${messageIntakeReceipt.id} ASC
+        LIMIT ${PRUNE_CHUNK_SIZE}
+        FOR UPDATE SKIP LOCKED
       ),
-    )
-    .returning({ id: messageIntakeReceipt.id });
-  return deleted.length;
+      removed AS (
+        DELETE FROM ${messageIntakeReceipt}
+        WHERE ${messageIntakeReceipt.id} IN (SELECT id FROM doomed)
+        RETURNING 1
+      )
+      SELECT count(*)::int AS deleted FROM removed
+    `);
+    const deleted = Number(result.rows[0]?.deleted ?? 0);
+    totalDeleted += deleted;
+    if (deleted < PRUNE_CHUNK_SIZE) break;
+  }
+  return totalDeleted;
 }
 
 const emptyCounts = (): MessageIntakeCounts => ({

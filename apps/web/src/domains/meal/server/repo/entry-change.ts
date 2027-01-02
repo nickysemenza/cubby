@@ -27,6 +27,7 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
+import { updateManyAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   ingredient,
@@ -315,8 +316,16 @@ async function lockPlan(tx: DrizzleTransaction, plan: WritePlan) {
 }
 
 async function writePlan(tx: DrizzleTransaction, plan: WritePlan) {
-  for (const { id, values } of plan.relinks)
-    await tx.update(mealFoodEntry).set(values).where(eq(mealFoodEntry.id, id));
+  if (plan.relinks.length > 0) {
+    await updateManyAndReturn(tx, mealFoodEntry, {
+      key: "id",
+      returning: ["id"],
+      changes: plan.relinks.map(({ id, values }) => ({
+        keyValue: id,
+        patch: values,
+      })),
+    });
+  }
   const deletedAt = new Date();
   const foodIds = plan.removed.flatMap((row) =>
     "foodId" in row ? [row.foodId] : [],

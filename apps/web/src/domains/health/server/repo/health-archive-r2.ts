@@ -20,7 +20,6 @@ import {
   lte,
   max,
   min,
-  or,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
@@ -460,11 +459,44 @@ async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   ).join("");
 }
 
-function compareSamplesDesc(
+/**
+ * Normalize any ISO-8601 UTC timestamp string (`...Z`, `...SSSZ`, `...SSSSSSZ`)
+ * to fixed 6-digit fractional microseconds (`YYYY-MM-DDTHH:MM:SS.SSSSSSZ`).
+ * Necessary before lexicographic string comparisons because in ASCII `'Z'` (90)
+ * > `'0'..'9'` (48..57), which would otherwise sort 3-digit archived timestamps
+ * ahead of 6-digit hot timestamps within the same millisecond.
+ */
+export function padIsoMicros(iso: string): string {
+  // Fast paths for canonical UTC ISO lengths to avoid regex overhead during
+  // 200k-row streaming merges: 27 = .SSSSSSZ, 24 = .SSSZ, 20 = Z.
+  const len = iso.length;
+  if (len === 27 && iso.charCodeAt(19) === 46 && iso.charCodeAt(26) === 90) {
+    return iso;
+  }
+  if (len === 24 && iso.charCodeAt(19) === 46 && iso.charCodeAt(23) === 90) {
+    return `${iso.slice(0, 23)}000Z`;
+  }
+  if (len === 20 && iso.charCodeAt(19) === 90) {
+    return `${iso.slice(0, 19)}.000000Z`;
+  }
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z$/.exec(
+    iso,
+  );
+  if (match) {
+    return `${match[1]}.${(match[2] ?? "").slice(0, 6).padEnd(6, "0")}Z`;
+  }
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return padIsoMicros(new Date(parsed).toISOString());
+}
+
+export function compareSamplesDesc(
   a: Pick<ArchivedHealthSample, "start" | "uuid">,
   b: Pick<ArchivedHealthSample, "start" | "uuid">,
 ): number {
-  if (a.start !== b.start) return a.start > b.start ? -1 : 1;
+  const aStart = padIsoMicros(a.start);
+  const bStart = padIsoMicros(b.start);
+  if (aStart !== bStart) return aStart > bStart ? -1 : 1;
   if (a.uuid !== b.uuid) return a.uuid > b.uuid ? -1 : 1;
   return 0;
 }
@@ -1904,6 +1936,7 @@ async function refreshInitializedCoverageBounds(
 interface LiveMonthReadingRow {
   uuid: string;
   start: Date | null;
+  startIso: string;
   end: Date | null;
   value: number | null;
   originId: number | null;
@@ -1924,13 +1957,14 @@ async function* iterateMonthHotSamples(
   nextMonthStart: Date,
   onTombstonedHotRow: () => void,
 ): AsyncGenerator<ArchivedHealthSample, void, void> {
-  let cursorStart: Date | null = null;
+  let cursorStartIso: string | null = null;
   let cursorUuid: string | null = null;
   while (true) {
     const page: LiveMonthReadingRow[] = await txClient
       .select({
         uuid: healthReading.uuid,
         start: healthReading.start,
+        startIso: sql<string>`to_char(${healthReading.start}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         end: healthReading.end,
         value: healthReading.value,
         originId: healthReading.originId,
@@ -1951,16 +1985,10 @@ async function* iterateMonthHotSamples(
           isNotNull(healthReading.end),
           gte(healthReading.start, monthStart),
           lt(healthReading.start, nextMonthStart),
-          cursorStart !== null && cursorUuid !== null
+          cursorStartIso !== null && cursorUuid !== null
             ? and(
-                lte(healthReading.start, cursorStart),
-                or(
-                  lt(healthReading.start, cursorStart),
-                  and(
-                    eq(healthReading.start, cursorStart),
-                    lt(healthReading.uuid, cursorUuid),
-                  ),
-                ),
+                sql`${healthReading.start} <= ${cursorStartIso}::timestamp`,
+                sql`(${healthReading.start}, ${healthReading.uuid}) < (${cursorStartIso}::timestamp, ${cursorUuid}::uuid)`,
               )
             : undefined,
         ),
@@ -1975,10 +2003,14 @@ async function* iterateMonthHotSamples(
       .filter((row) => row.parts > 0)
       .map((row) => row.uuid);
 
-    const [tombstoneByUuid, partRows] = await Promise.all([
-      loadTombstonesForUuids(txClient, streamId, pageUuids),
+    const tombstoneByUuid = await loadTombstonesForUuids(
+      txClient,
+      streamId,
+      pageUuids,
+    );
+    const partRows =
       multipartUuids.length > 0
-        ? txClient
+        ? await txClient
             .select({
               uuid: healthReadingPart.uuid,
               index: healthReadingPart.index,
@@ -1992,8 +2024,7 @@ async function* iterateMonthHotSamples(
               ),
             )
             .orderBy(asc(healthReadingPart.uuid), asc(healthReadingPart.index))
-        : Promise.resolve([]),
-    ]);
+        : [];
 
     const partsByUuid = new Map<string, string[]>();
     for (const partRow of partRows) {
@@ -2051,7 +2082,7 @@ async function* iterateMonthHotSamples(
 
     if (page.length < HOT_STREAM_PAGE_SIZE) break;
     const last = page[page.length - 1]!;
-    cursorStart = last.start;
+    cursorStartIso = last.startIso;
     cursorUuid = last.uuid;
   }
 }
@@ -2231,33 +2262,31 @@ export async function archiveHealthStreamMonth(
           pruneSyncedTombstones: pruneAfterArchive,
         });
 
-        const [existingLiveSegments, hotCountRows] = await Promise.all([
-          txClient
-            .select()
-            .from(healthArchiveSegment)
-            .where(
-              and(
-                eq(healthArchiveSegment.streamId, streamId),
-                eq(healthArchiveSegment.monthKey, monthKey),
-                isNull(healthArchiveSegment.supersededAt),
-                isNull(healthArchiveSegment.erasedAt),
-              ),
-            )
-            .orderBy(desc(healthArchiveSegment.generation))
-            .limit(1),
-          txClient
-            .select({ n: sql<number>`count(*)::int` })
-            .from(healthReading)
-            .where(
-              and(
-                eq(healthReading.streamId, streamId),
-                isNotNull(healthReading.start),
-                isNotNull(healthReading.end),
-                gte(healthReading.start, monthStart),
-                lt(healthReading.start, nextMonthStart),
-              ),
+        const existingLiveSegments = await txClient
+          .select()
+          .from(healthArchiveSegment)
+          .where(
+            and(
+              eq(healthArchiveSegment.streamId, streamId),
+              eq(healthArchiveSegment.monthKey, monthKey),
+              isNull(healthArchiveSegment.supersededAt),
+              isNull(healthArchiveSegment.erasedAt),
             ),
-        ]);
+          )
+          .orderBy(desc(healthArchiveSegment.generation))
+          .limit(1);
+        const hotCountRows = await txClient
+          .select({ n: sql<number>`count(*)::int` })
+          .from(healthReading)
+          .where(
+            and(
+              eq(healthReading.streamId, streamId),
+              isNotNull(healthReading.start),
+              isNotNull(healthReading.end),
+              gte(healthReading.start, monthStart),
+              lt(healthReading.start, nextMonthStart),
+            ),
+          );
 
         const prevLiveSegment = existingLiveSegments[0] ?? null;
         const hotMonthCount = Number(hotCountRows[0]?.n ?? 0);

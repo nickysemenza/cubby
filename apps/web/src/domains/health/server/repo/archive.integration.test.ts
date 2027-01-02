@@ -1383,4 +1383,77 @@ describe("Health archive", () => {
       parts: 2,
     });
   });
+
+  it("pages microsecond-separated HealthReading rows in the same millisecond with zero skips", async () => {
+    const { phone, owner, batch } = await setup();
+    const idHigh = "00000000-0000-4000-8000-000000000003";
+    const idMid = "00000000-0000-4000-8000-000000000002";
+    const idLow = "00000000-0000-4000-8000-000000000001";
+
+    // Seed stream + origin via a normal upload, then pin exact microsecond starts.
+    await uploadHealth(phone, {
+      ...batch,
+      samples: [
+        {
+          uuid: idHigh,
+          start: "2026-05-01T12:00:00.123Z",
+          end: "2026-05-01T12:00:00.123Z",
+          source: "Watch",
+          unit: "count/min",
+          value: 71,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: idMid,
+          start: "2026-05-01T12:00:00.123Z",
+          end: "2026-05-01T12:00:00.123Z",
+          source: "Watch",
+          unit: "count/min",
+          value: 72,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: idLow,
+          start: "2026-05-01T12:00:00.123Z",
+          end: "2026-05-01T12:00:00.123Z",
+          source: "Watch",
+          unit: "count/min",
+          value: 73,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    const client = getDb(ctx.db);
+    await client.execute(sql`
+      UPDATE "HealthReading"
+      SET start = CASE uuid
+        WHEN ${idHigh}::uuid THEN '2026-05-01T12:00:00.123789'::timestamp
+        WHEN ${idMid}::uuid  THEN '2026-05-01T12:00:00.123456'::timestamp
+        WHEN ${idLow}::uuid  THEN '2026-05-01T12:00:00.123456'::timestamp
+      END
+      WHERE uuid IN (${idHigh}::uuid, ${idMid}::uuid, ${idLow}::uuid)
+    `);
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 5; i++) {
+      const page = await browseHealth(ctx.db, owner.id, {
+        type,
+        limit: 1,
+        cursor,
+      });
+      for (const sample of page.samples) {
+        expect(sample.start).toBe("2026-05-01T12:00:00.123Z");
+        seen.push(sample.uuid);
+      }
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+
+    expect(seen).toEqual([idHigh, idMid, idLow]);
+  });
 });

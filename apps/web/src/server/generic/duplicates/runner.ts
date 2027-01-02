@@ -359,7 +359,23 @@ async function reconcileDetectedDuplicates(
       ),
     ];
     const displayById = await entry.loadDisplay(db, neededIds);
-    const now = new Date();
+    const nowIso = new Date().toISOString();
+    const WRITE_CHUNK_SIZE = 200;
+
+    type DuplicateUpdateRecord = {
+      id: string;
+      prompt: string;
+      primaryShortcode: string;
+      secondaryEntity: string | null;
+      secondaryEntityId: string | null;
+      secondaryShortcode: string | null;
+      actions: ReturnType<typeof buildLikelyDuplicateActions>;
+      metadata: ReturnType<typeof buildStoredMetadataPayload>;
+    };
+
+    const insertRows: (typeof needsYouQuestion.$inferInsert)[] = [];
+    const reopenRows: DuplicateUpdateRecord[] = [];
+    const updateRows: DuplicateUpdateRecord[] = [];
 
     for (const write of writes) {
       const primaryId = primaryMemberId(write.meta.members);
@@ -392,78 +408,120 @@ async function reconcileDetectedDuplicates(
       );
 
       if (write.kind === "insert") {
-        const inserted = await q
-          .insert(needsYouQuestion)
-          .values({
-            dedupeKey: write.dedupeKey,
-            kind: "duplicate_or_conflict",
-            status: needsYouQuestionStatus.enum.open,
-            urgency: needsYouQuestionUrgency.enum.missing_fact,
-            clusterKey: LIKELY_DUPLICATES_CLUSTER_KEY,
-            prompt,
-            primaryEntity: entry.entity,
-            primaryEntityId: primaryId,
-            primaryShortcode: primaryDisplay.shortcode,
-            secondaryEntity: secondaryId ? entry.entity : null,
-            secondaryEntityId: secondaryId,
-            secondaryShortcode: secondaryDisplay?.shortcode ?? null,
-            memberPartyId: null,
-            actions,
-            metadata,
-          })
-          .onConflictDoNothing({ target: needsYouQuestion.dedupeKey })
-          .returning({ id: needsYouQuestion.id });
-        if (inserted.length > 0) opened += 1;
+        insertRows.push({
+          dedupeKey: write.dedupeKey,
+          kind: "duplicate_or_conflict",
+          status: needsYouQuestionStatus.enum.open,
+          urgency: needsYouQuestionUrgency.enum.missing_fact,
+          clusterKey: LIKELY_DUPLICATES_CLUSTER_KEY,
+          prompt,
+          primaryEntity: entry.entity,
+          primaryEntityId: primaryId,
+          primaryShortcode: primaryDisplay.shortcode,
+          secondaryEntity: secondaryId ? entry.entity : null,
+          secondaryEntityId: secondaryId,
+          secondaryShortcode: secondaryDisplay?.shortcode ?? null,
+          memberPartyId: null,
+          actions,
+          metadata,
+        });
       } else if (write.kind === "reopen") {
-        const rows = await q
-          .update(needsYouQuestion)
-          .set({
-            status: needsYouQuestionStatus.enum.open,
-            urgency: needsYouQuestionUrgency.enum.missing_fact,
-            prompt,
-            primaryShortcode: primaryDisplay.shortcode,
-            secondaryEntity: secondaryId ? entry.entity : null,
-            secondaryEntityId: secondaryId,
-            secondaryShortcode: secondaryDisplay?.shortcode ?? null,
-            actions,
-            metadata,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(needsYouQuestion.id, write.rowId),
-              eq(
-                needsYouQuestion.status,
-                needsYouQuestionStatus.enum.dismissed,
-              ),
-              sql`${needsYouQuestion.answeredByUserId} IS NULL`,
-              sql`${needsYouQuestion.answeredAt} IS NULL`,
-            ),
-          )
-          .returning({ id: needsYouQuestion.id });
-        if (rows.length > 0) reopened += 1;
+        reopenRows.push({
+          id: write.rowId,
+          prompt,
+          primaryShortcode: primaryDisplay.shortcode,
+          secondaryEntity: secondaryId ? entry.entity : null,
+          secondaryEntityId: secondaryId,
+          secondaryShortcode: secondaryDisplay?.shortcode ?? null,
+          actions,
+          metadata,
+        });
       } else {
-        const rows = await q
-          .update(needsYouQuestion)
-          .set({
-            prompt,
-            primaryShortcode: primaryDisplay.shortcode,
-            secondaryEntity: secondaryId ? entry.entity : null,
-            secondaryEntityId: secondaryId,
-            secondaryShortcode: secondaryDisplay?.shortcode ?? null,
-            actions,
-            metadata,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(needsYouQuestion.id, write.rowId),
-              eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-            ),
-          )
-          .returning({ id: needsYouQuestion.id });
-        if (rows.length > 0) updated += 1;
+        updateRows.push({
+          id: write.rowId,
+          prompt,
+          primaryShortcode: primaryDisplay.shortcode,
+          secondaryEntity: secondaryId ? entry.entity : null,
+          secondaryEntityId: secondaryId,
+          secondaryShortcode: secondaryDisplay?.shortcode ?? null,
+          actions,
+          metadata,
+        });
       }
+    }
+
+    for (let i = 0; i < insertRows.length; i += WRITE_CHUNK_SIZE) {
+      const chunk = insertRows.slice(i, i + WRITE_CHUNK_SIZE);
+      const inserted = await q
+        .insert(needsYouQuestion)
+        .values(chunk)
+        .onConflictDoNothing({ target: needsYouQuestion.dedupeKey })
+        .returning({ id: needsYouQuestion.id });
+      opened += inserted.length;
+    }
+
+    for (let i = 0; i < reopenRows.length; i += WRITE_CHUNK_SIZE) {
+      const chunk = reopenRows.slice(i, i + WRITE_CHUNK_SIZE);
+      const result = await q.execute<{ id: string }>(sql`
+        UPDATE ${needsYouQuestion} AS q
+        SET
+          status = ${needsYouQuestionStatus.enum.open},
+          urgency = ${needsYouQuestionUrgency.enum.missing_fact},
+          prompt = v.prompt,
+          "primaryShortcode" = v."primaryShortcode",
+          "secondaryEntity" = v."secondaryEntity",
+          "secondaryEntityId" = v."secondaryEntityId",
+          "secondaryShortcode" = v."secondaryShortcode",
+          actions = v.actions,
+          metadata = v.metadata,
+          "updatedAt" = ${nowIso}::timestamp
+        FROM jsonb_to_recordset(${JSON.stringify(chunk)}::jsonb) AS v(
+          id uuid,
+          prompt text,
+          "primaryShortcode" text,
+          "secondaryEntity" text,
+          "secondaryEntityId" uuid,
+          "secondaryShortcode" text,
+          actions jsonb,
+          metadata jsonb
+        )
+        WHERE q.id = v.id
+          AND q.status = ${needsYouQuestionStatus.enum.dismissed}
+          AND q."answeredByUserId" IS NULL
+          AND q."answeredAt" IS NULL
+        RETURNING q.id
+      `);
+      reopened += result.rows.length;
+    }
+
+    for (let i = 0; i < updateRows.length; i += WRITE_CHUNK_SIZE) {
+      const chunk = updateRows.slice(i, i + WRITE_CHUNK_SIZE);
+      const result = await q.execute<{ id: string }>(sql`
+        UPDATE ${needsYouQuestion} AS q
+        SET
+          prompt = v.prompt,
+          "primaryShortcode" = v."primaryShortcode",
+          "secondaryEntity" = v."secondaryEntity",
+          "secondaryEntityId" = v."secondaryEntityId",
+          "secondaryShortcode" = v."secondaryShortcode",
+          actions = v.actions,
+          metadata = v.metadata,
+          "updatedAt" = ${nowIso}::timestamp
+        FROM jsonb_to_recordset(${JSON.stringify(chunk)}::jsonb) AS v(
+          id uuid,
+          prompt text,
+          "primaryShortcode" text,
+          "secondaryEntity" text,
+          "secondaryEntityId" uuid,
+          "secondaryShortcode" text,
+          actions jsonb,
+          metadata jsonb
+        )
+        WHERE q.id = v.id
+          AND q.status = ${needsYouQuestionStatus.enum.open}
+        RETURNING q.id
+      `);
+      updated += result.rows.length;
     }
   }
 

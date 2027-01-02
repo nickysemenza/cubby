@@ -13,7 +13,7 @@ export function saveCallDetail(sql: SqlStorage, ref: string, value: unknown) {
     "CREATE TABLE IF NOT EXISTS cubby_call_detail (ref TEXT PRIMARY KEY, bytes INTEGER NOT NULL, body TEXT NOT NULL)",
   );
   sql.exec(
-    "INSERT OR IGNORE INTO cubby_call_detail(ref,bytes,body) SELECT ?,?,? WHERE (SELECT coalesce(sum(bytes),0) FROM cubby_call_detail) + ? <= ?",
+    "INSERT INTO cubby_call_detail(ref,bytes,body) SELECT ?,?,? WHERE (SELECT coalesce(sum(bytes),0) FROM cubby_call_detail) + ? <= ? ON CONFLICT(ref) DO NOTHING",
     ref,
     bytes,
     body,

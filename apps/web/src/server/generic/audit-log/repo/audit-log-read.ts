@@ -38,10 +38,8 @@ import {
   gt,
   gte,
   inArray,
-  lt,
   lte,
   notInArray,
-  or,
   sql,
   type SQL,
 } from "drizzle-orm";
@@ -74,6 +72,7 @@ import {
   isNonEmptyString,
   AuditLogRow,
   encodeAuditCursor,
+  encodeAuditPageCursor,
   decodeAuditCursor,
 } from "./audit-log";
 import { hydrateArchivedAuditChanges } from "./audit-log-blob-archive";
@@ -337,17 +336,24 @@ export async function buildAuditLogQuery(
   // and simply narrows the window further.
   if (params.cursor) {
     const cursor = decodeAuditCursor(params.cursor);
-    const cursorCondition = or(
-      lt(auditLog.createdAt, cursor.createdAt),
-      and(eq(auditLog.createdAt, cursor.createdAt), lt(auditLog.id, cursor.id)),
+    conditions.push(
+      sql`(${auditLog.createdAt}, ${auditLog.id}) < (${cursor.createdAtIso}::timestamp, ${cursor.id}::uuid)`,
     );
-    if (cursorCondition) conditions.push(cursorCondition);
   }
 
   return {
     query: getRelationalDb(db).query.auditLog.findMany({
       where: {
         RAW: (table: PgTable) => relationalSql(table, and(...conditions)),
+      },
+      extras: {
+        createdAtIso: (table: PgTable) =>
+          relationalSql(
+            table,
+            sql<string>`to_char(${auditLog.createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(
+              "createdAtIso",
+            ),
+          ),
       },
       orderBy: (table: PgTable) =>
         [desc(auditLog.createdAt), desc(auditLog.id)].map((value) =>
@@ -390,18 +396,25 @@ export async function getAuditLog(
     pageEntries.map((entry) => entry.changes),
     { bucket: options?.archiveBucket },
   );
-  const returnEntries: AuditLogRow[] = pageEntries.map((entry, index) => ({
-    ...entry,
-    action: auditActionSchema.parse(entry.action),
-    channel: auditChannelSchema.parse(entry.channel),
-    changes:
-      hydratedChanges[index] == null
-        ? null
-        : readStoredChanges(hydratedChanges[index]),
-  }));
-  const lastEntry = returnEntries.at(-1);
+  const returnEntries: AuditLogRow[] = pageEntries.map(
+    ({ createdAtIso: _createdAtIso, ...entry }, index) => ({
+      ...entry,
+      action: auditActionSchema.parse(entry.action),
+      channel: auditChannelSchema.parse(entry.channel),
+      changes:
+        hydratedChanges[index] == null
+          ? null
+          : readStoredChanges(hydratedChanges[index]),
+    }),
+  );
+  const lastEntry = pageEntries.at(-1);
   const nextCursor =
-    hasMore && lastEntry ? encodeAuditCursor(lastEntry) : undefined;
+    hasMore && lastEntry
+      ? encodeAuditPageCursor({
+          createdAt: lastEntry.createdAtIso,
+          id: lastEntry.id,
+        })
+      : undefined;
 
   const entryRefs: EntityRef[] = returnEntries.map((entry) =>
     parseEntityRef(entry.entityKind, entry.entityId),

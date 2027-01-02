@@ -2,9 +2,12 @@ import type { R2Bucket, R2ObjectBody } from "@cloudflare/workers-types";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
+import { compareBrowseRowsDesc, matchesArchivedFilter } from "./archive";
 import {
   UUID_BLOOM_K,
+  compareSamplesDesc,
   createMemoryR2Bucket,
+  padIsoMicros,
   streamArchiveSegmentRecords,
   streamMergeAndUploadHealthArchiveSegment,
   uuidBloomHashes,
@@ -251,5 +254,71 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
     ).rejects.toThrow("Simulated R2 uploadPart failure");
     expect(uploadPartCalls).toBe(1);
     expect(abortCalls).toBe(1);
+  });
+
+  it("normalizes 3-digit R2 timestamps and 6-digit hot timestamps to fixed microseconds before ordering and cursor checks", () => {
+    expect(padIsoMicros("2026-05-01T12:00:00Z")).toBe(
+      "2026-05-01T12:00:00.000000Z",
+    );
+    expect(padIsoMicros("2026-05-01T12:00:00.123Z")).toBe(
+      "2026-05-01T12:00:00.123000Z",
+    );
+    expect(padIsoMicros("2026-05-01T12:00:00.123456Z")).toBe(
+      "2026-05-01T12:00:00.123456Z",
+    );
+
+    const archived3Digit = {
+      uuid: makeSynthUuid(1),
+      start: "2026-05-01T12:00:00.123Z",
+    };
+    const hot6Digit = {
+      uuid: makeSynthUuid(2),
+      start: "2026-05-01T12:00:00.123456Z",
+    };
+    // Raw ASCII compares 'Z' (90) > '4' (52), so without padding archived3Digit
+    // would wrongly sort ahead of hot6Digit.
+    expect(archived3Digit.start > hot6Digit.start).toBe(true);
+    expect(compareSamplesDesc(hot6Digit, archived3Digit)).toBeLessThan(0);
+    expect(compareBrowseRowsDesc(hot6Digit, archived3Digit)).toBeLessThan(0);
+
+    const sample: ArchivedHealthSample = {
+      uuid: makeSynthUuid(1),
+      start: "2026-05-01T12:00:00.123Z",
+      end: "2026-05-01T12:00:00.123Z",
+      value: 70,
+      source: "Watch",
+      unit: "count/min",
+      envelope: "{}",
+      parts: 0,
+      flags: 0,
+      label: null,
+      extra: null,
+    };
+    // Cursor at .123456Z must NOT exclude an older archived record at .123Z (.123000Z).
+    expect(
+      matchesArchivedFilter(sample, {
+        overlap: false,
+        fromMs: undefined,
+        beforeMs: undefined,
+        labelSet: undefined,
+        cursor: {
+          start: "2026-05-01T12:00:00.123456Z",
+          uuid: makeSynthUuid(2),
+        },
+      }),
+    ).toBe(true);
+    // Cursor at .123000Z with the same uuid must exclude the record at .123Z.
+    expect(
+      matchesArchivedFilter(sample, {
+        overlap: false,
+        fromMs: undefined,
+        beforeMs: undefined,
+        labelSet: undefined,
+        cursor: {
+          start: "2026-05-01T12:00:00.123000Z",
+          uuid: makeSynthUuid(1),
+        },
+      }),
+    ).toBe(false);
   });
 });
