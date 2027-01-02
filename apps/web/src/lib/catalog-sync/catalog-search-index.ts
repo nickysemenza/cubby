@@ -24,11 +24,15 @@ const SNIPPET_MAX_CHARS = 120;
 const isShortcodeCandidate = (normalized: string): boolean =>
   /^[a-z]{2,5}-[a-z0-9]{3,}$/iu.test(normalized);
 
-/** Splits a normalized query/field into alphanumeric word tokens matching server `searchTerms`. */
-function splitCatalogSearchTerms(text: string): string[] {
-  const normalized = normalizeSearchText(text);
+/** Splits an already-normalized query/field into alphanumeric word tokens matching server `searchTerms`. */
+function splitNormalizedCatalogSearchTerms(normalized: string): string[] {
   if (!normalized) return [];
   return normalized.split(/[^\p{Alphabetic}0-9]+/u).filter(Boolean);
+}
+
+/** Splits a query/field into alphanumeric word tokens matching server `searchTerms`. */
+function splitCatalogSearchTerms(text: string): string[] {
+  return splitNormalizedCatalogSearchTerms(normalizeSearchText(text));
 }
 
 interface ParsedCatalogQuery {
@@ -44,7 +48,7 @@ function parseCatalogSearchQuery(
 ): ParsedCatalogQuery | undefined {
   const normalized = normalizeSearchText(query);
   if (!normalized) return undefined;
-  const terms = normalized.split(/[^\p{Alphabetic}0-9]+/u).filter(Boolean);
+  const terms = splitNormalizedCatalogSearchTerms(normalized);
   if (terms.length === 0) return undefined;
   const content: string[] = [];
   const seenContent = new Set<string>();

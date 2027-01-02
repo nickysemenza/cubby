@@ -50,6 +50,7 @@ import {
 import { toWLineOption, toWRecipeDecisions } from "~/lib/recipe-decisions";
 import type { Result } from "~/lib/result-types";
 import {
+  fromWAmount,
   packageIdentity,
   productWasmInputs,
   toWAmount,
@@ -272,14 +273,7 @@ export const nutrientTargets = (): WCostingInput["nutrient_targets"] =>
     unit: getNutrientUnitString(key),
   }));
 
-export { toWAmount };
-
-/** The inverse of {@link toWAmount}, for amounts the engine hands back. */
-export const fromWAmount = (a: WAmount): Amount => {
-  const amount: Amount = { value: a.value, unit: a.unit };
-  if (a.upper_value != null) amount.upperValue = a.upper_value;
-  return amount;
-};
+export { fromWAmount, toWAmount };
 
 const toWRow = (
   row: CostingRow,

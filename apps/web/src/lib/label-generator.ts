@@ -1,9 +1,6 @@
 import { getShortcodeUrl } from "@cubby/schemas/values/shortcode";
 import QRCode from "qrcode";
 
-/**
- * Generate a QR code data URL for a shortcode.
- */
 export async function generateQrDataUrl(shortcode: string): Promise<string> {
   return QRCode.toDataURL(getShortcodeUrl(shortcode), {
     width: 200,

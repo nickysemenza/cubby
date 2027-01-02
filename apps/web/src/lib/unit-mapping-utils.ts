@@ -101,6 +101,13 @@ export const toWAmount = (
   };
 };
 
+/** The inverse of {@link toWAmount}, for amounts the engine hands back. */
+export const fromWAmount = (a: ReadonlyDeep<WAmount>): Amount => ({
+  value: a.value,
+  unit: a.unit,
+  ...(a.upper_value != null ? { upperValue: a.upper_value } : {}),
+});
+
 /** Normalize a TS `UnitMapping` (camelCase `upperValue`) or `WUnitMapping` for WASM. */
 export const toWUnitMapping = (
   m: Pick<WUnitMapping, "source" | "sourceMetadata"> & {
@@ -123,16 +130,8 @@ export const toWUnitMapping = (
  * fallback is defensive: every edge this boundary emits carries it.
  */
 const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
-  a: {
-    value: m.a.value,
-    unit: m.a.unit,
-    ...(m.a.upper_value != null ? { upperValue: m.a.upper_value } : {}),
-  },
-  b: {
-    value: m.b.value,
-    unit: m.b.unit,
-    ...(m.b.upper_value != null ? { upperValue: m.b.upper_value } : {}),
-  },
+  a: fromWAmount(m.a),
+  b: fromWAmount(m.b),
   source: m.source ?? null,
   sourceMetadata:
     m.sourceMetadata?.type === "product"
@@ -392,13 +391,7 @@ export const spendOnProducts = (
       bought
         ? {
             productId: parseShortcodeFor("product", bought.product_id),
-            amount: {
-              value: bought.amount.value,
-              unit: bought.amount.unit,
-              ...(bought.amount.upper_value != null
-                ? { upperValue: bought.amount.upper_value }
-                : {}),
-            },
+            amount: fromWAmount(bought.amount),
             rate: bought.rate,
           }
         : null,

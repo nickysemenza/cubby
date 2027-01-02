@@ -1,16 +1,13 @@
-import type { WAmount } from "@cubby/recipebridge";
 import type {
   DisplayUnit,
   PackagePresentation,
   QuantityPresentation,
 } from "@cubby/schemas/availability";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { ReadonlyDeep } from "type-fest";
 
+import { toWAmount } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
-
-type FormatAmountRequest = Pick<WAmount, "value" | "unit"> & {
-  upper_value?: number;
-};
 
 /**
  * Safely formats a measure, returning error string on failure.
@@ -28,15 +25,9 @@ export const tryFormatAmount = (
   }>,
 ): string => {
   try {
-    const upper = amount.upper_value ?? amount.upperValue;
-    const request: FormatAmountRequest = {
-      value: amount.value,
-      unit: amount.unit,
-    };
-    if (upper != null) request.upper_value = upper;
     // Rust owns the shared display rules (a visible "each", a bare count as a
     // plain number), pinned by the `amount` golden vectors.
-    return wasm.format_amount_labeled(request);
+    return wasm.format_amount_labeled(toWAmount(amount));
   } catch (error) {
     return `Error formatting amount: ${String(error)}`;
   }
@@ -88,25 +79,6 @@ function formatDisplayRange(
   return lowLabel === highLabel
     ? highLabel
     : `${lowLabel.replace(/\s+[a-z].*$/i, "")}–${highLabel}`;
-}
-
-const IRREGULAR_PLURALS: Record<string, string> = {
-  loaf: "loaves",
-  dish: "dishes",
-};
-
-function pluralizePackageNoun(noun: string, count: number): string {
-  const trimmed = noun.trim().toLowerCase();
-  if (count === 1) return trimmed;
-  if (IRREGULAR_PLURALS[trimmed]) return IRREGULAR_PLURALS[trimmed];
-  if (
-    trimmed.endsWith("s") ||
-    trimmed.endsWith("x") ||
-    trimmed.endsWith("ch")
-  ) {
-    return `${trimmed}es`;
-  }
-  return `${trimmed}s`;
 }
 
 export type FormattedEquivalent = {
@@ -391,8 +363,7 @@ export function resolvePackageBuy(
         : null;
 
     if (pkg.noun) {
-      const nounText = pluralizePackageNoun(pkg.noun, count);
-      const primary = `${count} ${nounText}`;
+      const primary = countLabel(count, pkg.noun.trim().toLowerCase());
       return {
         hasPackage: true,
         primary,
@@ -497,12 +468,6 @@ export type DualCostSummary = {
   usedUnknownCount: number;
 };
 
-/**
- * Shared cost helper across Shopping List, Meal detail, and Recipe detail:
- * computes BOTH actual fractional consumption cost ("used") AND whole-package
- * checkout cost ("to buy", including leftover package overages). Neither stands
- * in for the other.
- */
 /** Compare the price difference without losing a five-cent boundary to subtraction rounding. */
 export function isMeaningfulCostDelta(
   delta: number,
@@ -513,6 +478,12 @@ export function isMeaningfulCostDelta(
   return magnitude > 0 && magnitude + tolerance >= 0.05;
 }
 
+/**
+ * Shared cost helper across Shopping List, Meal detail, and Recipe detail:
+ * computes BOTH actual fractional consumption cost ("used") AND whole-package
+ * checkout cost ("to buy", including leftover package overages). Neither stands
+ * in for the other.
+ */
 export function computeDualCost(
   items: readonly DualCostItemInput[],
 ): DualCostSummary {

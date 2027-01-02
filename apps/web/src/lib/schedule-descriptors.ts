@@ -27,7 +27,7 @@ export type ScheduledJobDescriptor = Pick<
  * `BACKGROUND_QUEUE`; `staggerMinutes` delays each daily admission past the
  * morning slot (as a queue `delaySeconds`) so the burst spreads out instead of waking every sweep at once. Keeping one
  * descriptor table prevents schedule, stagger, quiet-hours, and job-key drift
- * between admission and `/system/pipelines`.
+ * between admission and `/system/background`.
  */
 export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
   {

@@ -151,7 +151,7 @@ export function setShellBadgeActorScope(
   clearShellBadgeStorage({ keepActorPrefix: actorPrefix(next) });
   if (switchingActors) snapshotEpoch += 1;
   if (shouldNotify && changed) {
-    for (const listener of actorScopeListeners) listener();
+    notifyShellBadgeActorScope();
   }
   return switchingActors;
 }

@@ -127,16 +127,6 @@ export async function purgeCatalogDatabases(
   }
 }
 
-/**
- * Clean up any previously stored catalog database left behind by another
- * member, origin, or schema version (e.g. if a previous tab closed mid-session).
- */
-export async function purgeStaleCatalogDatabase(
-  keepDatabaseName: string | null,
-): Promise<void> {
-  await purgeCatalogDatabases([], { keepDatabaseName });
-}
-
 function canUseOpfsSqlite(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -174,7 +164,7 @@ export async function createBrowserCatalogSyncEngine(options: {
     memberUserId: options.memberUserId,
   });
 
-  await purgeStaleCatalogDatabase(scope.databaseName);
+  await purgeCatalogDatabases([], { keepDatabaseName: scope.databaseName });
   writePreviousDatabaseName(scope.databaseName);
 
   if (options.signal?.aborted) {

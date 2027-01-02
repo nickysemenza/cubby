@@ -8,9 +8,6 @@
  * here: a conversion between two *different* units (grams to cups, an amount
  * to a price) still belongs in WASM (`recipebridge`'s `conv_amount_to_kind` /
  * costing engine); this module only divides numbers those already produced.
- *
- * For a {value, upper} range's single sort/compare key, reuse
- * `rangeMidpoint` from `~/lib/format-range` — don't duplicate it here.
  */
 
 const isFiniteNumber = (value: number | null | undefined): value is number =>
