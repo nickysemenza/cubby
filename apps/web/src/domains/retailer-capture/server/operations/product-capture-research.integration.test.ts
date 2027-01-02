@@ -51,6 +51,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import { signedInSince } from "../repo/browser-evidence";
 import { CAPTURE_PRODUCT_EVIDENCE } from "../repo/product-capture-target";
@@ -70,7 +71,6 @@ import { startBrowserInvestigateFromGrant } from "./browser-repair";
 import {
   BROWSER_GRANT_HEADER,
   BROWSER_INSTANCE_HEADER,
-  PINNED_CHROME_EXTENSION_ORIGIN,
   type ActiveGrant,
 } from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";

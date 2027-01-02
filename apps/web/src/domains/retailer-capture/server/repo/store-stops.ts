@@ -33,6 +33,19 @@ export const atStore = (host: SQL, alias: string) => {
     OR right(lower(${host}), length(domain) + 1) = '.' || lower(domain))`;
 };
 
+/** Whether a later background order-found Run cleared a store stop or redirect backoff. */
+export const orderFoundClearedSql = (alias: string, extraCondition?: SQL) => {
+  const source = sql.identifier(alias);
+  return sql`EXISTS (SELECT 1 FROM ${run} found
+    WHERE ${notDeleted("found")}
+      AND found.purpose = ${runPurpose.enum.background}
+      AND found."ledgerPartyId" = ${source}."ledgerPartyId"
+      AND found.status = ${runStatus.enum.completed} AND found."endedAt" > ${source}.at
+      AND found.input->'approval'->>'vendorAccount' = ${source}.shortcode
+      ${extraCondition ? sql`AND (${extraCondition})` : sql``}
+      AND found.input->'result'->>'orderFound' = 'true')`;
+};
+
 const { identity } = browserEvidenceRefusal.enum;
 const { kind, challenge } = browserCommandObservation.shape;
 const asksMember = sql.join(
@@ -182,14 +195,7 @@ export const stoppedAccounts = (
   )
   , current_stops AS (
   SELECT stop.id, stop."vendorId", stop."ledgerPartyId", stop."runId", stop.at, stop.product,
-    NOT EXISTS (SELECT 1 FROM ${run} found
-      WHERE ${notDeleted("found")}
-        AND found.purpose = ${runPurpose.enum.background}
-        AND found."ledgerPartyId" = stop."ledgerPartyId"
-        AND found.status = ${runStatus.enum.completed} AND found."endedAt" > stop.at
-        AND found.input->'approval'->>'vendorAccount' = stop.shortcode
-        AND (NOT stop.other_login OR found.input->>'grantId' = stop.browser)
-        AND found.input->'result'->>'orderFound' = 'true')
+    NOT ${orderFoundClearedSql("stop", sql`NOT stop.other_login OR found.input->>'grantId' = stop.browser`)}
     AND NOT EXISTS (SELECT 1 FROM ${browserAgentCommand} page
       JOIN ${run} own ON own.id = page."runId" AND ${notDeleted("own")}
       WHERE NOT stop.other_login

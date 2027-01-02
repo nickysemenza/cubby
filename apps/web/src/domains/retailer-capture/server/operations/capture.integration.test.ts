@@ -38,6 +38,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { singularAttachmentImageIds } from "~/server/entity-kernel/repo/singular-attachment";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import {
   fenceGrant,
@@ -50,7 +51,6 @@ import {
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
   isNativeBearerCaptureRequest,
-  PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";

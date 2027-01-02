@@ -32,6 +32,7 @@ import {
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import { resolveBrowserInstance } from "../repo/grants";
 import {
@@ -39,10 +40,7 @@ import {
   recordProductEvidence,
 } from "../repo/product-evidence";
 import { readUndoableWrites } from "../repo/repair-writes";
-import {
-  BROWSER_INSTANCE_HEADER,
-  PINNED_CHROME_EXTENSION_ORIGIN,
-} from "./capture-endpoint";
+import { BROWSER_INSTANCE_HEADER } from "./capture-endpoint";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { undoRepairWrite } from "./save-order-page";
 

@@ -33,6 +33,7 @@ import {
   run,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
 import {
@@ -43,7 +44,6 @@ import {
 import {
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
-  PINNED_CHROME_EXTENSION_ORIGIN,
   type ActiveGrant,
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";

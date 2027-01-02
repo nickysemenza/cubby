@@ -14,7 +14,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run, vendor, vendorAccount } from "~/server/db/schema";
 
-import { atStore } from "./store-stops";
+import { atStore, orderFoundClearedSql } from "./store-stops";
 
 /**
  * Bounded hold on unattended browser reads after a store redirects a terminal
@@ -165,16 +165,7 @@ export async function readAccountRedirectBackoff(
           )
         )
     )
-    AND NOT EXISTS (
-      SELECT 1 FROM ${run} found
-      WHERE ${notDeleted("found")}
-        AND found.purpose = ${runPurpose.enum.background}
-        AND found."ledgerPartyId" = event."ledgerPartyId"
-        AND found.status = ${runStatus.enum.completed}
-        AND found."endedAt" > event.at
-        AND found.input->'approval'->>'vendorAccount' = event.shortcode
-        AND found.input->'result'->>'orderFound' = 'true'
-    )
+    AND NOT ${orderFoundClearedSql("event")}
     ORDER BY event.at DESC
     LIMIT 1
   `);
@@ -197,12 +188,4 @@ export async function readAccountRedirectBackoff(
     origin: result.origin ?? null,
     runShortcode: result.runShortcode,
   };
-}
-
-export async function isAccountInRedirectBackoff(
-  db: Database,
-  scope: RedirectBackoffScope,
-  now = new Date(),
-): Promise<boolean> {
-  return (await readAccountRedirectBackoff(db, scope, now)).active;
 }

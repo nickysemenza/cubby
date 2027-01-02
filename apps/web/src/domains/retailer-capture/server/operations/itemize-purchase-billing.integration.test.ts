@@ -43,6 +43,7 @@ import {
   run,
   vendorAccount,
 } from "~/server/db/schema";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import { openCharges } from "../repo/open-charges";
 import {
@@ -55,7 +56,6 @@ import { startPurchaseRepairRun } from "./browser-repair";
 import {
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
-  PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { fillFromBilling, type BillingReader } from "./fill-from-billing";

@@ -87,6 +87,7 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 import { verifyR2Grant } from "~/server/http/r2-grants";
 import {
   deleteThroughKernel,
@@ -110,10 +111,7 @@ import {
 } from "../repo/product-evidence";
 import { readPurchaseStates } from "../repo/purchase-state";
 import { resolveStoreVendor } from "../repo/store-resolver";
-import {
-  BROWSER_INSTANCE_HEADER,
-  PINNED_CHROME_EXTENSION_ORIGIN,
-} from "./capture-endpoint";
+import { BROWSER_INSTANCE_HEADER } from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { replayAliases } from "./clip-handler";

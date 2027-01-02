@@ -19,6 +19,7 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 import { requireActor } from "~/server/http/request-context";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -33,10 +34,7 @@ import {
   touchGrant,
 } from "../repo/grants";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
-import {
-  BROWSER_INSTANCE_HEADER,
-  PINNED_CHROME_EXTENSION_ORIGIN,
-} from "./capture-endpoint";
+import { BROWSER_INSTANCE_HEADER } from "./capture-endpoint";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { printedReceiptReader } from "./printed-receipt.fixtures";
 

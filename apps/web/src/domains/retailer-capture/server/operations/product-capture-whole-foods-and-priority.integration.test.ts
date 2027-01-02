@@ -54,7 +54,7 @@ import {
 } from "../repo/product-capture-target";
 import {
   explainWholeFoodsCaptureAuthority,
-  wholeFoodsAmazonAuthorityReader,
+  wholeFoodsAuthoritySession,
 } from "../repo/whole-foods-amazon";
 import { ORIGIN, purchaseGapFixture } from "./admit-purchase-gap.fixtures";
 import {
@@ -565,10 +565,7 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       withLocator: false,
     });
     const authority = () =>
-      wholeFoodsAmazonAuthorityReader(
-        ctx.db,
-        numberOnly.grant.member,
-      )({
+      wholeFoodsAuthoritySession(ctx.db, numberOnly.grant.member).read({
         purchaseId: numberOnly.wfmPurchase.id,
         sellerVendorId: numberOnly.wholeFoods.id,
         purchaseAccountId: numberOnly.wholeFoodsAccount.id,

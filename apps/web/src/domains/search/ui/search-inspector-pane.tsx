@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   foldedSiblingFactText,
-  PlacementDetail,
+  productFamilyChildren,
   productFamilyHasPlacements,
   type ProductSearchGroup,
   useProductFamilyDetails,
@@ -323,122 +323,106 @@ export function SearchInspectorPane({
           </div>
         ) : null}
 
-        {activeProduct ? (
-          <div className="space-y-3">
-            {hasPlacements ? (
-              <div className="space-y-1.5">
-                <div className="text-2xs font-medium text-muted-foreground">
-                  Inventory
-                </div>
-                {family.isLoading ? (
-                  <div className="space-y-1.5">
-                    <Skeleton className="h-8 w-full" />
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {family.placements.map((placement) => (
-                      <button
-                        key={placement.id}
-                        type="button"
-                        onClick={() =>
-                          onSelect({
-                            id: placement.id,
-                            entityKind: "inventory",
-                            title: primary.title,
-                            subtitle: placement.locationPath,
-                            facts: [placement.locationPath],
-                            typeHint: primary.typeHint,
-                            imageUrl: primary.imageUrl,
-                          })
-                        }
-                        className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
-                      >
-                        <LocationIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium text-foreground">
-                            {placement.locationPath}
-                          </div>
-                          <div className="truncate text-2xs text-muted-foreground">
-                            <PlacementDetail placement={placement} />
-                          </div>
-                        </div>
-                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                          {placement.id}
-                        </span>
-                      </button>
-                    ))}
-                    {family.componentPlacements.map(
-                      ({ component, componentQuantity, placement }) => (
-                        <button
-                          key={`${component.id}-${placement.id}`}
-                          type="button"
-                          onClick={() =>
-                            onSelect({
-                              ...component,
-                              id: placement.id,
-                              entityKind: "inventory",
-                              subtitle: placement.locationPath,
-                              facts: [placement.locationPath],
-                            })
-                          }
-                          className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
-                        >
-                          <SearchResultMedia item={component} />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate font-medium text-foreground">
-                              {component.title}
-                            </div>
-                            <div className="truncate text-2xs text-muted-foreground">
-                              {componentQuantity > 1
-                                ? `${componentQuantity}× kit`
-                                : "Kit"}{" "}
-                              · {placement.locationPath}
-                            </div>
-                          </div>
-                        </button>
-                      ),
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : null}
-
-            {activeProduct.matchedActivity.length > 0 ? (
-              <div className="space-y-1.5">
-                <div className="text-2xs font-medium text-muted-foreground">
-                  Matching records ({activeProduct.matchedActivity.length})
-                </div>
-                <div className="space-y-1">
-                  {activeProduct.matchedActivity.slice(0, 4).map((activity) => (
-                    <button
-                      key={`${activity.entityKind}-${activity.id}`}
-                      type="button"
-                      onClick={() => onSelect(activity)}
-                      className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
-                    >
-                      <SearchResultMedia item={activity} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium text-foreground">
-                          {activity.title}
-                        </div>
-                        <div className="truncate text-2xs text-muted-foreground">
-                          {entities[activity.entityKind].label} · {activity.id}{" "}
-                          · {activity.matchReason}
-                        </div>
-                        {activity.matchSnippet && (
-                          <div className="line-clamp-2 text-xs text-muted-foreground">
-                            <MatchSnippet snippet={activity.matchSnippet} />
-                          </div>
-                        )}
+        {activeProduct
+          ? (() => {
+              const { children } = productFamilyChildren(
+                activeProduct,
+                Number.POSITIVE_INFINITY,
+                family,
+              );
+              const inventoryChildren = children.filter(
+                (child) => child.match === null,
+              );
+              const activityChildren = children
+                .filter((child) => child.match !== null)
+                .slice(0, 4);
+              return (
+                <div className="space-y-3">
+                  {hasPlacements ? (
+                    <div className="space-y-1.5">
+                      <div className="text-2xs font-medium text-muted-foreground">
+                        Inventory
                       </div>
-                      <ForwardIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    </button>
-                  ))}
+                      {family.isLoading ? (
+                        <div className="space-y-1.5">
+                          <Skeleton className="h-8 w-full" />
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {inventoryChildren.map((child) => (
+                            <button
+                              key={child.key}
+                              type="button"
+                              onClick={() => onSelect(child.destination)}
+                              className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                            >
+                              {child.media ? (
+                                <SearchResultMedia item={child.media} />
+                              ) : (
+                                <LocationIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-medium text-foreground">
+                                  {child.title}
+                                </div>
+                                <div className="truncate text-2xs text-muted-foreground">
+                                  {child.detail}
+                                </div>
+                              </div>
+                              {child.code ? (
+                                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                                  {child.code}
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {activityChildren.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="text-2xs font-medium text-muted-foreground">
+                        Matching records ({activeProduct.matchedActivity.length}
+                        )
+                      </div>
+                      <div className="space-y-1">
+                        {activityChildren.map((child) => (
+                          <button
+                            key={child.key}
+                            type="button"
+                            onClick={() => onSelect(child.destination)}
+                            className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                          >
+                            {child.media ? (
+                              <SearchResultMedia item={child.media} />
+                            ) : null}
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-foreground">
+                                {child.title}
+                              </div>
+                              <div className="truncate text-2xs text-muted-foreground">
+                                {child.detail} · {child.match!.matchReason}
+                              </div>
+                              {child.match!.matchSnippet && (
+                                <div className="line-clamp-2 text-xs text-muted-foreground">
+                                  <MatchSnippet
+                                    snippet={child.match!.matchSnippet}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                            <ForwardIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+              );
+            })()
+          : null}
       </div>
 
       <div

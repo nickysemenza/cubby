@@ -372,7 +372,6 @@ async function matchEvidenceLease(
   dispatchId: string,
   target?: BrowserEvidenceTarget,
 ): Promise<"parcel" | "ordinary" | null> {
-  if (dispatchId[14] === "4") return dispatchId === lease ? "ordinary" : null;
   if ((await evidenceDispatchId(lease, target)) === dispatchId)
     return "ordinary";
   return (await evidenceDispatchId(lease, target, "parcel")) === dispatchId
@@ -891,11 +890,7 @@ async function transition(
       return { action, version, accepted: false };
     // Only a source-bound lease needs to look up the exact saved link.
     const direct = await matchEvidenceLease(request.lease, row.dispatchEventId);
-    if (
-      !direct &&
-      (row.dispatchEventId[14] === "4" ||
-        input.approval.kind !== "carrier_tracking")
-    )
+    if (!direct && input.approval.kind !== "carrier_tracking")
       return { action, version, accepted: false };
     const target = (await authorizedTarget(tx, grant, input, !direct))?.target;
     const binding =

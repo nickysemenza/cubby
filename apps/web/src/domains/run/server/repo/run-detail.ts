@@ -36,7 +36,10 @@ import { and, asc, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { type RunDetail, type RunLogEntry } from "~/domains/run/run.contract";
-import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
+import {
+  isReceiptRepairMailRun,
+  workflowRunControlledBy,
+} from "~/domains/run/server/repo/control-scope";
 import type { RunTargetRow } from "~/domains/run/server/repo/purpose-lifecycle";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { readRunCommands } from "~/domains/run/server/repo/run-commands";
@@ -620,9 +623,7 @@ export async function loadRunDetail(
   });
   const agentPurpose = agentImportRunPurpose.safeParse(header.purpose);
   // The Mail Run keeps a generation for replay but has no agent to dispatch.
-  const managedByParent =
-    header.purpose === "mail_import" &&
-    !!mailResearchRunInput.safeParse(run.input).data?.receiptRepair;
+  const managedByParent = isReceiptRepairMailRun(header.purpose, run.input);
   return {
     publicId,
     health,

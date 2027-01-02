@@ -5,8 +5,11 @@ import {
   SHIPMENT_TRACKING_GRAMMAR,
 } from "@cubby/schemas/shipment-fields";
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { z } from "zod";
 
+import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 /**
  * Shared inline PostgreSQL SQL builders replacing the 6 read-only `shipment_*`
@@ -174,6 +177,23 @@ export function shipmentIdentityWindowSql(shipmentIdExpr: SQLWrapper): SQL {
     WHERE _o."shipmentId" = (${shipmentIdExpr})
       AND _o."supersededById" IS NULL
   )`;
+}
+
+const shipmentIdentityWindowRow = z.object({
+  first: z.string().nullable(),
+  last: z.string().nullable(),
+});
+
+/** Load a Shipment's `[first, last]` identity date window via {@link shipmentIdentityWindowSql}. */
+export async function loadShipmentIdentityWindow(
+  db: Database,
+  shipmentId: string,
+): Promise<{ first: string | null; last: string | null }> {
+  const rows = await repositoryQueries(db).execute(
+    sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
+    "objects",
+  );
+  return shipmentIdentityWindowRow.parse(rows[0]);
 }
 
 /**

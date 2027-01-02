@@ -792,8 +792,7 @@ function RunWorkflowBody({
     ? data.traceConversation?.browserState
     : undefined;
   const authoritativeIntervention = isRepair
-    ? (data.authoritativeConversation?.browserState?.pendingIntervention ??
-      null)
+    ? (data.conversation?.browserState?.pendingIntervention ?? null)
     : null;
   const repair = useBrowserRepairController({
     run,

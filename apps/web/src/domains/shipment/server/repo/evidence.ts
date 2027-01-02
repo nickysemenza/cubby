@@ -630,6 +630,41 @@ export async function convergeDeliveredOrderMail(
   const preloadedFor = (orderMailId: string) =>
     input.preloadedMail?.id === orderMailId ? input.preloadedMail : undefined;
 
+  const writeDeliveredEvidence = async (
+    lockedDb: Database,
+    item: PendingDeliveredOrderMail,
+    evidence: RecordShipmentEvidenceInput,
+  ): Promise<boolean> => {
+    const parsed = recordShipmentEvidenceInput.parse(evidence);
+    if (!deferred && input.actor) {
+      await writeShipmentEvidence(
+        lockedDb,
+        parsed,
+        input.actor,
+        input.discovery ? "discovery" : undefined,
+        { convergeDelivered: false },
+      );
+      return true;
+    }
+    const ownerUserId = item.email.ownerUserId;
+    if (!ownerUserId) return false;
+    try {
+      await withTransactionDatabase(lockedDb, (savepoint) =>
+        writeShipmentEvidence(
+          savepoint,
+          parsed,
+          buildActorContext(ownerUserId, "system"),
+          undefined,
+          { convergeDelivered: false },
+        ),
+      );
+      return true;
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      return false;
+    }
+  };
+
   const runUnderExclusiveLock = async (lockedDb: Database) => {
     const pending = await pendingDeliveredOrderMail(lockedDb, {
       purchaseIds: input.purchaseIds,
@@ -644,34 +679,7 @@ export async function convergeDeliveredOrderMail(
         })
       )?.evidence;
       if (!evidence) continue;
-      const parsed = recordShipmentEvidenceInput.parse(evidence);
-      if (!deferred && input.actor) {
-        await writeShipmentEvidence(
-          lockedDb,
-          parsed,
-          input.actor,
-          input.discovery ? "discovery" : undefined,
-          { convergeDelivered: false },
-        );
-        recorded += 1;
-        continue;
-      }
-      const ownerUserId = item.email.ownerUserId;
-      if (!ownerUserId) continue;
-      try {
-        await withTransactionDatabase(lockedDb, (savepoint) =>
-          writeShipmentEvidence(
-            savepoint,
-            parsed,
-            buildActorContext(ownerUserId, "system"),
-            undefined,
-            { convergeDelivered: false },
-          ),
-        );
-        recorded += 1;
-      } catch (error) {
-        if (!(error instanceof AppError)) throw error;
-      }
+      if (await writeDeliveredEvidence(lockedDb, item, evidence)) recorded += 1;
     }
     return recorded;
   };
@@ -765,34 +773,7 @@ export async function convergeDeliveredOrderMail(
           })
         )?.evidence;
         if (!revalidated) return false;
-        const parsed = recordShipmentEvidenceInput.parse(revalidated);
-        if (!deferred && input.actor) {
-          await writeShipmentEvidence(
-            tx,
-            parsed,
-            input.actor,
-            input.discovery ? "discovery" : undefined,
-            { convergeDelivered: false },
-          );
-          return true;
-        }
-        const ownerUserId = stillPending.email.ownerUserId;
-        if (!ownerUserId) return false;
-        try {
-          await withTransactionDatabase(tx, (savepoint) =>
-            writeShipmentEvidence(
-              savepoint,
-              parsed,
-              buildActorContext(ownerUserId, "system"),
-              undefined,
-              { convergeDelivered: false },
-            ),
-          );
-          return true;
-        } catch (error) {
-          if (!(error instanceof AppError)) throw error;
-          return false;
-        }
+        return writeDeliveredEvidence(tx, stillPending, revalidated);
       },
       { label: "shipment.converge_delivered_mail" },
     );

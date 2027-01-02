@@ -170,7 +170,6 @@ import {
 import { addRecipeCover, queueRecipeCover } from "./recipe-cover";
 import { savedOrderPage } from "./saved-order-page";
 import {
-  attachStagedMedia,
   attachStagedMediaBatch,
   kernelContext,
   kernelCreate,
@@ -896,7 +895,16 @@ function clipPorts(
         };
       });
     },
-    attachStaged: (input) => attachStagedMedia(db, grant, actor, input),
+    attachStaged: async (input) => {
+      const { attachedMedia } = await attachStagedMediaBatch(
+        db,
+        grant,
+        actor,
+        [input],
+        async () => undefined,
+      );
+      return attachedMedia[0]!;
+    },
   };
 }
 

@@ -78,10 +78,10 @@ import {
   vendorPackageLink,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
+  loadShipmentIdentityWindow,
   shipmentCarrierKeySql,
   shipmentEventDaySql,
   shipmentIdentityCandidatesSql,
-  shipmentIdentityWindowSql,
   shipmentTrackingKeySql,
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {
@@ -1046,14 +1046,7 @@ async function retainedPackageShipment(
       )
     )
       return false;
-    const period = identityWindowSchema.parse(
-      (
-        await getDb(db).execute(
-          sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${candidate.id}::uuid`)} w`,
-          "objects",
-        )
-      )[0],
-    );
+    const period = await loadShipmentIdentityWindow(db, candidate.id);
     return Boolean(
       period.first &&
       input.window.first &&
@@ -2013,7 +2006,6 @@ async function reviewPacketCarrierProjection(
   identity: ShipmentIdentityCandidates,
   notificationDate: PacketContext["notificationDate"],
 ) {
-  const database = getDb(tdb);
   const {
     suggestion,
     carrier,
@@ -2024,14 +2016,7 @@ async function reviewPacketCarrierProjection(
     effectiveObservations,
   } = prepared;
   const existingDates = row
-    ? identityWindowSchema.parse(
-        (
-          await database.execute(
-            sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${row.id}::uuid`)} w`,
-            "objects",
-          )
-        )[0],
-      )
+    ? await loadShipmentIdentityWindow(tdb, row.id)
     : null;
   const carrierHistory =
     row || references.length

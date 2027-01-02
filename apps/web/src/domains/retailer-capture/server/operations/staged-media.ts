@@ -203,19 +203,3 @@ export async function attachStagedMediaBatch<T>(
     attachedMedia: written.links.map((linked) => linked.imageId),
   };
 }
-
-export async function attachStagedMedia(
-  db: Database,
-  grant: AttachmentGrant,
-  actor: ActorContext,
-  input: StagedAttachment,
-): Promise<ImageShortcode> {
-  const { attachedMedia } = await attachStagedMediaBatch(
-    db,
-    grant,
-    actor,
-    [input],
-    async () => undefined,
-  );
-  return attachedMedia[0]!;
-}

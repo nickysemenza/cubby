@@ -78,7 +78,6 @@ import {
   type GrantLookup,
 } from "../repo/grants";
 import { ClipRefusal } from "./clip-handler";
-export { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 export const BROWSER_INSTANCE_HEADER = "x-cubby-browser-instance";
 export const BROWSER_GRANT_HEADER = "x-cubby-browser-grant";
 const BROWSER_LABEL_HEADER = "x-cubby-browser-label";

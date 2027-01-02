@@ -274,7 +274,12 @@ async function loadWholeFoodsEvidence(
   );
 }
 
-function wholeFoodsAuthoritySession(db: Database, member: CaptureMember) {
+/** Reuse storefront, Amazon account and per-purchase evidence reads for one scan.
+ * Purchase evidence is scoped to this member and checked separately per order. */
+export function wholeFoodsAuthoritySession(
+  db: Database,
+  member: CaptureMember,
+) {
   const storefronts = new Map<
     VendorId,
     ReturnType<typeof resolveAmazonStorefront>
@@ -481,15 +486,6 @@ function wholeFoodsAuthoritySession(db: Database, member: CaptureMember) {
   }
 
   return { read, preload };
-}
-
-/** Reuse storefront, Amazon account and per-purchase evidence reads for one scan.
- * Purchase evidence is scoped to this member and checked separately per order. */
-export function wholeFoodsAmazonAuthorityReader(
-  db: Database,
-  member: CaptureMember,
-) {
-  return wholeFoodsAuthoritySession(db, member).read;
 }
 
 type WholeFoodsLineExplanation = {

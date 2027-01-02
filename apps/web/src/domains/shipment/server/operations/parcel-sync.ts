@@ -17,7 +17,10 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
-import { unsupportedParcelCarrierReason } from "~/domains/shipment/server/repo/parcel-carrier-map";
+import {
+  registrableParcelCarrierCode,
+  unsupportedParcelCarrierReason,
+} from "~/domains/shipment/server/repo/parcel-carrier-map";
 import { recordRepeatedParcelDeliveries } from "~/domains/shipment/server/repo/parcel-repeats";
 import {
   shipmentForTrackingNumbers,
@@ -55,10 +58,6 @@ import {
   type NormalizedParcelDelivery,
   type ParcelDelivery,
 } from "~/domains/shipment/server/service/parcel/normalize";
-import {
-  ParcelTrackingProvider,
-  type TrackingProvider,
-} from "~/domains/shipment/server/service/parcel/provider";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -112,7 +111,7 @@ type ConnectedAccount = {
   meta: ParcelAccountMeta;
   /** The connection this sync runs under; a newer key or disconnect stales it. */
   generation: number;
-  provider: TrackingProvider;
+  client: ParcelClient;
   recordRepeats: typeof recordRepeatedParcelDeliveries;
 };
 
@@ -233,7 +232,7 @@ async function discoverAccounts(
       account,
       meta,
       generation,
-      provider: new ParcelTrackingProvider(client),
+      client,
       recordRepeats: ports.recordRepeats ?? recordRepeatedParcelDeliveries,
     });
   }
@@ -385,7 +384,7 @@ async function pullAccount(
   summary: ParcelSyncSummary,
   now: Date,
 ): Promise<boolean> {
-  const pulled = await connected.provider.pullDeliveries({
+  const pulled = await connected.client.pullRecentDeliveries({
     connectionGeneration: connected.generation,
   });
   if (pulled.kind === "deferred") {
@@ -550,7 +549,6 @@ const CAP_PAUSE =
  */
 async function* registrableShipments(
   db: Database,
-  provider: TrackingProvider,
   now: Date,
   shipmentId?: string,
 ) {
@@ -568,7 +566,7 @@ async function* registrableShipments(
       limit: CANDIDATE_PAGE,
     });
     for (const candidate of candidates) {
-      const carrierCode = provider.carrierCodeFor({
+      const carrierCode = registrableParcelCarrierCode({
         carrierName: candidate.carrierName,
         trackingNumber: candidate.trackingNumber,
       });
@@ -716,15 +714,13 @@ async function autoRegister(
   now: Date,
   options: { shipmentId?: string; addable: Map<string, number> | null },
 ): Promise<AttemptOutcome | null> {
-  const anyProvider = discovery.connected[0]?.provider;
-  if (!anyProvider) return null;
+  if (!discovery.connected.length) return null;
   const manual = options.shipmentId !== undefined;
   const blocked = new Set<string>();
   let added = 0;
   let last: AttemptOutcome | null = null;
   for await (const { candidate, carrierCode } of registrableShipments(
     db,
-    anyProvider,
     now,
     options.shipmentId,
   )) {
@@ -801,11 +797,11 @@ async function autoRegister(
     added++;
     let result: ParcelAddResult;
     try {
-      result = await connected.provider.registerShipment({
+      result = await connected.client.addDelivery({
         trackingNumber: candidate.trackingNumber,
         carrierCode,
         description: `${parcelDescriptionPrefix}${candidate.shortcode}`,
-        shipmentShortcode: candidate.shortcode,
+        entity: { type: "shipment", id: candidate.shortcode },
         connectionGeneration: connected.generation,
         rejectIfCapPaused: !manual,
       });

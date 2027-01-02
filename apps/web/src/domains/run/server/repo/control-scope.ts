@@ -5,6 +5,7 @@ import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { runShortcode } from "@cubby/schemas/purchase-import";
 import {
   isExecutedRunPurpose,
+  mailResearchRunInput,
   runPurpose,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
@@ -54,6 +55,14 @@ type RunViewer = { actor: ActorContext; partyId: LedgerPartyId };
 
 const sharedWith = (purpose: RunPurpose, { actor }: RunViewer) =>
   runPurposePolicy(purpose).control === "household" && isDirectMember(actor);
+
+/** Whether this Run is a child `mail_import` Run managed by a parent receipt-repair Run. */
+export const isReceiptRepairMailRun = (
+  purpose: string,
+  input: unknown,
+): boolean =>
+  purpose === runPurpose.enum.mail_import &&
+  Boolean(mailResearchRunInput.safeParse(input).data?.receiptRepair);
 
 /**
  * Whether the viewer may control a Run no Workflow executes. A photo Run may

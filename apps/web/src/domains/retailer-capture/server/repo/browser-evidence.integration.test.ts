@@ -38,12 +38,12 @@ import {
   shipment,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import {
   BROWSER_GRANT_HEADER,
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
-  PINNED_CHROME_EXTENSION_ORIGIN,
 } from "../operations/capture-endpoint";
 import { captureDepsForDatabase } from "../operations/capture-routes";
 import {
@@ -243,6 +243,66 @@ describe("browser evidence acquisition", () => {
       history: { origin: "https://store.example", key: "2".repeat(64) },
     };
     const lease = crypto.randomUUID();
+    const hash = await sha256Hex(JSON.stringify([lease, null]));
+    const dispatchEventId = [
+      hash.slice(0, 8),
+      hash.slice(8, 12),
+      "8" + hash.slice(13, 16),
+      "a" + hash.slice(17, 20),
+      hash.slice(20, 32),
+    ].join("-");
+    const open = await insert(db, "run", {
+      actorUserId: ctx.actor.userId,
+      ledgerPartyId: primary.member.ledgerPartyId,
+      actorName: primary.memberName,
+      actorEmail: "",
+      purpose: "background",
+      trigger: "scheduled",
+      status: "paused_offline",
+      dispatchEventId,
+      input: {
+        kind: "browser_evidence",
+        version,
+        automatic: true,
+        grantId: primary.grantId,
+        approval: {
+          kind: "missing_order",
+          ...profile,
+          orderNumber: "SO-4567",
+        },
+        binding: "3".repeat(64),
+        approvedUntil: new Date(now.getTime() + 86_400_000).toISOString(),
+        nextPage: 1,
+        attempts: 1,
+        leaseUntil: new Date(now.getTime() + 60_000).toISOString(),
+        retryAfter: null,
+        result: null,
+      },
+    });
+    expect(
+      await send({
+        action: "check",
+        version,
+        run: parseShortcodeFor("run", open.shortcode),
+        lease,
+      }),
+    ).toMatchObject({ accepted: false });
+    expect(
+      await repositoryQueries(db)
+        .select({ status: run.status })
+        .from(run)
+        .where(eq(run.id, open.id)),
+    ).toEqual([{ status: "failed" }]);
+  });
+
+  it("rejects a legacy v4 dispatchEventId lease without ending its Run", async () => {
+    const { db, account, primary, send, now } = await setup();
+    const profile = {
+      vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
+      accountIdentityDigest: "1".repeat(64),
+      history: { origin: "https://store.example", key: "2".repeat(64) },
+    };
+    const lease = crypto.randomUUID();
     const open = await insert(db, "run", {
       actorUserId: ctx.actor.userId,
       ledgerPartyId: primary.member.ledgerPartyId,
@@ -284,7 +344,7 @@ describe("browser evidence acquisition", () => {
         .select({ status: run.status })
         .from(run)
         .where(eq(run.id, open.id)),
-    ).toEqual([{ status: "failed" }]);
+    ).toEqual([{ status: "paused_offline" }]);
   });
 
   it.each([false, true])(
