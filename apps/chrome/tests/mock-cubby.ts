@@ -685,11 +685,13 @@ export async function startMockCubby(): Promise<MockCubby> {
           ),
         }),
       });
-      return reply(path, browserEvidenceResponse, answer, (_status, result) =>
-        send(200, {
-          ...manual,
-          evidence: result,
-        }),
+      return reply(path, browserEvidenceResponse, answer, (status, result) =>
+        status === 200
+          ? send(200, {
+              ...manual,
+              evidence: result,
+            })
+          : send(status, result),
       );
     }
     if (path === "/api/capture/evidence" && handleEvidence) {

@@ -703,12 +703,10 @@ async function recoverRunner(
     if (!runPage) await writeRunnerSession(null);
     return;
   }
-  if (
-    (runner.taskId !== "between-turns" &&
-      !runner.taskId.startsWith("agent:")) ||
-    (await chrome.tabs.get(runner.tabId).catch(() => null))?.active === false
-  )
-    await closeTab(runner.tabId);
+  await closeUnvisited(
+    runner.tabId,
+    () => !activatedDuringRecovery?.has(runner.tabId),
+  );
   await writeRunnerSession(null);
   const sameGrant =
     !runner.grantId || runner.grantId === options.currentGrantId;

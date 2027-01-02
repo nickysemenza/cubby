@@ -26,8 +26,8 @@ import {
 import { isDenied } from "./config-sync.ts";
 import type { PageRead } from "./page-overlay.ts";
 import {
+  isActiveGrant,
   readState,
-  sameConnection,
   type Connection,
   type ExtensionState,
 } from "./state.ts";
@@ -66,17 +66,21 @@ async function encodeImage(blob: Blob): Promise<Blob | null> {
   if (typeof OffscreenCanvas === "undefined") return null;
   try {
     const bitmap = await createImageBitmap(blob);
-    const scale = Math.min(
-      1,
-      MAX_IMAGE_EDGE / Math.max(bitmap.width, bitmap.height),
-    );
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext("2d");
-    if (!context) return null;
-    context.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
+    let canvas: OffscreenCanvas;
+    try {
+      const scale = Math.min(
+        1,
+        MAX_IMAGE_EDGE / Math.max(bitmap.width, bitmap.height),
+      );
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas = new OffscreenCanvas(width, height);
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.drawImage(bitmap, 0, 0, width, height);
+    } finally {
+      bitmap.close();
+    }
     const webp = await canvas
       .convertToBlob({ type: "image/webp", quality: 0.86 })
       .catch(() => null);
@@ -222,14 +226,7 @@ async function connectionStillActive(
   expectedGrantId?: string | null,
 ): Promise<boolean> {
   const latest = await readState();
-  if (
-    latest.paused ||
-    !sameConnection(latest.connection, connection) ||
-    latest.connection?.refusedAt ||
-    latest.connection?.signedOut ||
-    (expectedGrantId !== undefined &&
-      (latest.config?.config.grant.id ?? null) !== expectedGrantId)
-  )
+  if (latest.paused || !isActiveGrant(latest, connection, expectedGrantId))
     return false;
   if (stillValid && !(await stillValid())) return false;
   return true;

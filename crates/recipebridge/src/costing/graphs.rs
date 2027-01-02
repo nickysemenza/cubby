@@ -845,29 +845,32 @@ impl ProductGraphs {
                 self.resolve_price_edge(index, edge_index, amounts, qualifier, bridge_container)
             })
         });
-        let scalar = price.filter(|price| price.is_finite()).and_then(|price| {
-            let each = self.priced_each(index, amounts, qualifier, bridge_container)?;
-            let value = each.measure.value() * price;
-            let cents = price * 100.0;
-            value.is_finite().then(|| {
-                let upper = each.measure.upper_value().map(|bound| bound * price);
-                let measure = match upper {
-                    Some(bound) if bound > value => Measure::with_range("dollar", value, bound),
-                    _ => Measure::new("dollar", value),
-                };
-                let mut steps = each.steps;
-                steps.push(ConversionStep {
-                    from_unit: Unit::Each,
-                    to_unit: Unit::Cent,
-                    factor: cents,
-                });
-                ResolvedConversion {
-                    measure,
-                    exact: (each.exact.0 * cents, each.exact.1 * cents),
-                    steps,
-                }
-            })
-        });
+        let scalar = price
+            .filter(|price| price.is_finite() && *price >= 0.0)
+            .map(|price| if price == 0.0 { 0.0 } else { price })
+            .and_then(|price| {
+                let each = self.priced_each(index, amounts, qualifier, bridge_container)?;
+                let value = each.measure.value() * price;
+                let cents = price * 100.0;
+                value.is_finite().then(|| {
+                    let upper = each.measure.upper_value().map(|bound| bound * price);
+                    let measure = match upper {
+                        Some(bound) if bound > value => Measure::with_range("dollar", value, bound),
+                        _ => Measure::new("dollar", value),
+                    };
+                    let mut steps = each.steps;
+                    steps.push(ConversionStep {
+                        from_unit: Unit::Each,
+                        to_unit: Unit::Cent,
+                        factor: cents,
+                    });
+                    ResolvedConversion {
+                        measure,
+                        exact: (each.exact.0 * cents, each.exact.1 * cents),
+                        steps,
+                    }
+                })
+            });
         let resolved = match (scalar, edge) {
             (Some(s), Some(e)) => {
                 if e.measure.value() < s.measure.value() {
@@ -1169,5 +1172,34 @@ mod tests {
             .expect("explicit multipack can weight");
         assert_eq!(can_weight.value(), 355.0);
         assert_eq!(can_weight.unit().to_str(), "g");
+    }
+
+    #[test]
+    fn product_money_rejects_negative_scalar_price_and_keeps_valid_edge() {
+        let with_edge = product(
+            "PRD-NEG",
+            vec![
+                unit_mapping(1.0, "each", 500.0, "g"),
+                unit_mapping(1.0, "each", 6.5, "dollar"),
+            ],
+            Some(-10.0),
+        );
+        let graphs = ProductGraphs::new([&with_edge]);
+        let resolved = graphs
+            .product_money(0, with_edge.price, &[Measure::new("g", 500.0)], None, false)
+            .expect("positive stored price edge");
+        assert!((resolved.resolved.measure.value() - 6.5).abs() < 1e-6);
+
+        let neg_only = product(
+            "PRD-NEG-ONLY",
+            vec![unit_mapping(1.0, "each", 500.0, "g")],
+            Some(-1.0),
+        );
+        let neg_graphs = ProductGraphs::new([&neg_only]);
+        assert!(
+            neg_graphs
+                .product_money(0, neg_only.price, &[Measure::new("g", 500.0)], None, false)
+                .is_none()
+        );
     }
 }

@@ -27,6 +27,51 @@ pub(crate) fn resolve(base: Option<&Url>, raw: &str) -> Option<String> {
     matches!(resolved.scheme(), "http" | "https").then(|| resolved.to_string())
 }
 
+/// Inline style declarations as lowercase `(property, value, important)` tuples.
+pub(crate) fn style_declarations(style: &str) -> Vec<(String, String, bool)> {
+    style
+        .split(';')
+        .filter_map(|declaration| {
+            let (property, raw_value) = declaration.split_once(':')?;
+            let property = property.trim().to_ascii_lowercase();
+            if property.is_empty() {
+                return None;
+            }
+            let lower = raw_value.trim().to_ascii_lowercase();
+            let (value, important) = match lower.strip_suffix("important") {
+                Some(prefix) if prefix.trim_end().ends_with('!') => (
+                    prefix
+                        .trim_end()
+                        .strip_suffix('!')
+                        .unwrap_or(prefix)
+                        .trim()
+                        .to_string(),
+                    true,
+                ),
+                _ => (lower, false),
+            };
+            (!value.is_empty()).then_some((property, value, important))
+        })
+        .collect()
+}
+
+/// The winning inline CSS value for `name`: last `!important`, else last declaration.
+pub(crate) fn style_value<'a>(
+    declarations: &'a [(String, String, bool)],
+    name: &str,
+) -> Option<&'a str> {
+    let mut winning: Option<(&'a str, bool)> = None;
+    for (property, value, important) in declarations {
+        if property != name {
+            continue;
+        }
+        if *important || !winning.is_some_and(|(_, prev_important)| prev_important) {
+            winning = Some((value.as_str(), *important));
+        }
+    }
+    winning.map(|(value, _)| value)
+}
+
 /// Visual and inert-content exclusions, independent of accessibility exposure.
 pub(crate) fn is_visually_hidden(element: &ElementRef) -> bool {
     let value = element.value();
@@ -40,8 +85,9 @@ pub(crate) fn is_visually_hidden(element: &ElementRef) -> bool {
         return true;
     }
     value.attr("style").is_some_and(|style| {
-        let compact: String = style.chars().filter(|c| !c.is_whitespace()).collect();
-        compact.contains("display:none") || compact.contains("visibility:hidden")
+        let declarations = style_declarations(style);
+        style_value(&declarations, "display") == Some("none")
+            || style_value(&declarations, "visibility") == Some("hidden")
     })
 }
 
@@ -133,14 +179,19 @@ pub(crate) fn link_label(element: ElementRef) -> String {
 
 pub(crate) fn image_source<'a>(element: &'a ElementRef<'a>) -> Option<&'a str> {
     let value = element.value();
+    let usable = |raw: &&str| {
+        let trimmed = raw.trim();
+        !trimmed.is_empty() && !trimmed.to_ascii_lowercase().starts_with("data:")
+    };
     value
         .attr("src")
-        .filter(|src| !src.trim().is_empty() && !src.starts_with("data:"))
-        .or_else(|| value.attr("data-src"))
+        .filter(usable)
+        .or_else(|| value.attr("data-src").filter(usable))
         .or_else(|| {
             value
                 .attr("srcset")
                 .and_then(|set| set.split(',').next())
                 .and_then(|candidate| candidate.split_whitespace().next())
+                .filter(usable)
         })
 }

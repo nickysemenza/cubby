@@ -160,10 +160,14 @@ pub(crate) fn format_short_decimal(value: f64) -> String {
         .map(round)
         .find(|(_, rounded)| (rounded - abs).abs() <= abs * TOLERANCE)
         .unwrap_or_else(|| round(2));
-    if rounded == 0.0 {
-        return if abs == 0.0 { "0" } else { "<0.01" }.to_string();
-    }
     let sign = if value < 0.0 { "-" } else { "" };
+    if rounded == 0.0 {
+        return if abs == 0.0 {
+            "0".to_string()
+        } else {
+            format!("{sign}<0.01")
+        };
+    }
     let text = format!("{rounded:.*}", places as usize);
     let text = if text.contains('.') {
         text.trim_end_matches('0').trim_end_matches('.')
@@ -757,5 +761,13 @@ mod tests {
     fn plain_number_never_uses_an_exponent() {
         assert_eq!(format_number(-0.0), "0");
         assert_eq!(format_number(1e21), "1000000000000000000000");
+    }
+
+    #[test]
+    fn short_decimal_preserves_minus_sign_below_threshold() {
+        assert_eq!(format_short_decimal(0.004), "<0.01");
+        assert_eq!(format_short_decimal(-0.004), "-<0.01");
+        assert_eq!(format_short_decimal(-0.0), "0");
+        assert_eq!(format_short_decimal(0.0), "0");
     }
 }

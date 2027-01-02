@@ -165,10 +165,14 @@ export function buildWaitForExpression({ selector, text }) {
   })()`;
 }
 
-export function clampTimeoutMs(value, fallback = DEFAULT_COMMAND_TIMEOUT_MS) {
+export function clampTimeoutMs(
+  value,
+  fallback = DEFAULT_COMMAND_TIMEOUT_MS,
+  max = MAX_COMMAND_TIMEOUT_MS,
+) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return fallback;
-  return Math.max(25, Math.min(Math.round(num), MAX_COMMAND_TIMEOUT_MS));
+  return Math.max(25, Math.min(Math.round(num), max));
 }
 
 /**
@@ -283,6 +287,7 @@ export function callSocket(
   const boundedTimeout = clampTimeoutMs(
     timeoutMs,
     DEFAULT_COMMAND_TIMEOUT_MS + 2_000,
+    MAX_COMMAND_TIMEOUT_MS + 2_000,
   );
   // A saved page carries its photos, so it is far larger than other answers.
   const maxResponseBytes =
@@ -300,17 +305,19 @@ export function callSocket(
         timeout: boundedTimeout,
       },
       (res) => {
-        let raw = "";
+        const chunks = [];
         let bytes = 0;
         res.on("data", (chunk) => {
-          bytes += chunk.length;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          bytes += buf.length;
           if (bytes > maxResponseBytes) {
             req.destroy(new Error("Bridge response exceeded size limit"));
             return;
           }
-          raw += chunk;
+          chunks.push(buf);
         });
         res.on("end", () => {
+          const raw = Buffer.concat(chunks, bytes).toString("utf8");
           try {
             resolve(JSON.parse(raw));
           } catch {
@@ -374,6 +381,7 @@ export async function createBridgeServer({
   let ws = null;
   let nextId = 1;
   let closed = false;
+  const serverRef = { current: null };
   const pending = new Map(); // id -> { resolve, reject, timer, method }
   const sessions = new Map(); // targetId -> sessionId
   const ownedTargets = new Set(); // targetIds created by this bridge via `open`
@@ -442,7 +450,7 @@ export async function createBridgeServer({
         }
         pageLoadWaiters.clear();
         ws = null;
-        if (!closed && server?.listening) {
+        if (!closed && serverRef.current?.listening) {
           closed = true;
           void teardown();
         }
@@ -691,7 +699,6 @@ export async function createBridgeServer({
     return { closed: closedIds, failed };
   }
 
-  const serverRef = { current: null };
   let releasePromise = null;
   let teardownPromise = null;
 
@@ -762,8 +769,12 @@ export async function createBridgeServer({
     return result;
   }
 
-  function remainingMs(deadline) {
-    return Math.max(25, deadline - Date.now());
+  function remainingMs(deadline, timeoutMs = defaultTimeout) {
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      throw new Error(`Command timed out after ${timeoutMs}ms`);
+    }
+    return Math.max(25, left);
   }
 
   async function evaluateReadOnly(sid, params, timeoutMs, label) {
@@ -819,26 +830,39 @@ export async function createBridgeServer({
         "Target.createTarget",
         { url: req.url, background: req.background !== false },
         undefined,
-        timeoutMs,
+        remainingMs(deadline, timeoutMs),
       );
       ownedTargets.add(targetId);
       let readyState = null;
       if (req.waitReady !== false) {
-        const sid = await ensureSession(targetId, timeoutMs);
-        await ensurePageEnabled(sid, timeoutMs);
+        const sid = await ensureSession(
+          targetId,
+          remainingMs(deadline, timeoutMs),
+        );
+        await ensurePageEnabled(sid, remainingMs(deadline, timeoutMs));
         const ready = await waitForDocumentReady(sid, {
           waitUntil: req.waitUntil || "complete",
-          timeoutMs,
+          timeoutMs: remainingMs(deadline, timeoutMs),
         });
         readyState = ready.readyState;
       }
-      const waited = waitCondition
-        ? await waitForContent(
-            await ensureSession(targetId, timeoutMs),
-            waitCondition,
-            remainingMs(deadline),
-          )
-        : null;
+      let waited = null;
+      if (waitCondition) {
+        const currentUrl = await getTargetUrl(
+          targetId,
+          remainingMs(deadline, timeoutMs),
+        );
+        assertApprovedOrigin(currentUrl, origins);
+        const sid = await ensureSession(
+          targetId,
+          remainingMs(deadline, timeoutMs),
+        );
+        waited = await waitForContent(
+          sid,
+          waitCondition,
+          remainingMs(deadline, timeoutMs),
+        );
+      }
       return { targetId, owned: true, readyState, waited };
     },
     async close(req, { timeoutMs }) {
@@ -859,9 +883,17 @@ export async function createBridgeServer({
       }
       assertApprovedOrigin(req.url, origins);
       const waitCondition = normalizeWaitCondition(req.waitFor);
-      const sid = await ensureSession(req.targetId, timeoutMs);
-      await ensurePageEnabled(sid, timeoutMs);
-      const nav = await send("Page.navigate", { url: req.url }, sid, timeoutMs);
+      const sid = await ensureSession(
+        req.targetId,
+        remainingMs(deadline, timeoutMs),
+      );
+      await ensurePageEnabled(sid, remainingMs(deadline, timeoutMs));
+      const nav = await send(
+        "Page.navigate",
+        { url: req.url },
+        sid,
+        remainingMs(deadline, timeoutMs),
+      );
       if (nav?.errorText) {
         throw new Error(`Navigation failed: ${nav.errorText}`);
       }
@@ -870,11 +902,21 @@ export async function createBridgeServer({
           ? { readyState: null }
           : await waitForDocumentReady(sid, {
               waitUntil: req.waitUntil || "complete",
-              timeoutMs,
+              timeoutMs: remainingMs(deadline, timeoutMs),
             });
-      const waited = waitCondition
-        ? await waitForContent(sid, waitCondition, remainingMs(deadline))
-        : null;
+      let waited = null;
+      if (waitCondition) {
+        const currentUrl = await getTargetUrl(
+          req.targetId,
+          remainingMs(deadline, timeoutMs),
+        );
+        assertApprovedOrigin(currentUrl, origins);
+        waited = await waitForContent(
+          sid,
+          waitCondition,
+          remainingMs(deadline, timeoutMs),
+        );
+      }
       return {
         ok: true,
         targetId: req.targetId,
@@ -890,17 +932,23 @@ export async function createBridgeServer({
       if (!waitCondition) {
         throw new Error("wait_for requires selector and/or text");
       }
-      const currentUrl = await getTargetUrl(targetId, timeoutMs);
+      const currentUrl = await getTargetUrl(
+        targetId,
+        remainingMs(deadline, timeoutMs),
+      );
       const origin = assertApprovedOrigin(currentUrl, origins);
-      const sid = await ensureSession(targetId, timeoutMs);
+      const sid = await ensureSession(
+        targetId,
+        remainingMs(deadline, timeoutMs),
+      );
       const waited = await waitForContent(
         sid,
         waitCondition,
-        remainingMs(deadline),
+        remainingMs(deadline, timeoutMs),
       );
       return { targetId, origin, ...waited };
     },
-    async extract(req, { timeoutMs, allowedOrigins: origins }) {
+    async extract(req, { timeoutMs, deadline, allowedOrigins: origins }) {
       const extractorName = req.extractor;
       const expression = APPROVED_READ_EXTRACTORS[extractorName];
       if (!expression) {
@@ -910,36 +958,50 @@ export async function createBridgeServer({
       }
       const targetId = req.targetId;
       if (!targetId) throw new Error("extract requires targetId");
-      const currentUrl = await getTargetUrl(targetId, timeoutMs);
+      const currentUrl = await getTargetUrl(
+        targetId,
+        remainingMs(deadline, timeoutMs),
+      );
       const origin = assertApprovedOrigin(currentUrl, origins);
-      const sid = await ensureSession(targetId, timeoutMs);
+      const sid = await ensureSession(
+        targetId,
+        remainingMs(deadline, timeoutMs),
+      );
       const value = await evaluateReadOnly(
         sid,
         { expression, awaitPromise: true },
-        timeoutMs,
+        remainingMs(deadline, timeoutMs),
         "Extractor error",
       );
       return { targetId, extractor: extractorName, origin, value };
     },
-    async mhtml(req, { timeoutMs, allowedOrigins: origins }) {
+    async mhtml(req, { timeoutMs, deadline, allowedOrigins: origins }) {
       const targetId = req.targetId;
       if (!targetId) throw new Error("mhtml requires targetId");
       const origin = assertApprovedOrigin(
-        await getTargetUrl(targetId, timeoutMs),
+        await getTargetUrl(targetId, remainingMs(deadline, timeoutMs)),
         origins,
       );
-      const sid = await ensureSession(targetId, timeoutMs);
-      const { data } = await send("Page.captureSnapshot", {}, sid, timeoutMs);
+      const sid = await ensureSession(
+        targetId,
+        remainingMs(deadline, timeoutMs),
+      );
+      const { data } = await send(
+        "Page.captureSnapshot",
+        {},
+        sid,
+        remainingMs(deadline, timeoutMs),
+      );
       return { targetId, origin, data };
     },
-    async eval(req, { timeoutMs, allowedOrigins: origins }) {
+    async eval(req, { timeoutMs, deadline, allowedOrigins: origins }) {
       let targetId = req.targetId;
       if (!targetId && req.urlMatch) {
         const { targetInfos } = await send(
           "Target.getTargets",
           {},
           undefined,
-          timeoutMs,
+          remainingMs(deadline, timeoutMs),
         );
         const hit = targetInfos.find(
           (t) => t.type === "page" && t.url.includes(req.urlMatch),
@@ -948,16 +1010,22 @@ export async function createBridgeServer({
         targetId = hit.targetId;
       }
       if (!targetId) throw new Error("eval requires targetId or urlMatch");
-      const currentUrl = await getTargetUrl(targetId, timeoutMs);
+      const currentUrl = await getTargetUrl(
+        targetId,
+        remainingMs(deadline, timeoutMs),
+      );
       const origin = assertApprovedOrigin(currentUrl, origins);
-      const sid = await ensureSession(targetId, timeoutMs);
+      const sid = await ensureSession(
+        targetId,
+        remainingMs(deadline, timeoutMs),
+      );
       const value = await evaluateReadOnly(
         sid,
         {
           expression: req.expression,
           awaitPromise: req.awaitPromise !== false,
         },
-        timeoutMs,
+        remainingMs(deadline, timeoutMs),
         "Eval error",
       );
       return { targetId, origin, value };
@@ -993,12 +1061,14 @@ export async function createBridgeServer({
   }
 
   const server = http.createServer((req, res) => {
-    let body = "";
+    const chunks = [];
     let bytes = 0;
     let aborted = false;
     req.setTimeout(MAX_COMMAND_TIMEOUT_MS + 5_000);
     req.on("data", (chunk) => {
-      bytes += chunk.length;
+      if (aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buf.length;
       if (bytes > MAX_REQUEST_BYTES) {
         aborted = true;
         res.writeHead(413, { "Content-Type": "application/json" });
@@ -1008,11 +1078,12 @@ export async function createBridgeServer({
         req.destroy();
         return;
       }
-      body += chunk;
+      chunks.push(buf);
     });
     req.on("end", () => {
       void (async () => {
         if (aborted) return;
+        const body = Buffer.concat(chunks, bytes).toString("utf8");
         let data;
         try {
           data = body ? JSON.parse(body) : {};

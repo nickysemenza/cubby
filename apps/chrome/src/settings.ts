@@ -44,6 +44,7 @@ type SettingsHost = {
 let host: SettingsHost;
 
 async function renderHandoff(grantId: string | null, signal: AbortSignal) {
+  if (signal.aborted) return;
   const row = byId("access-handoff");
   const controls = byId("open-handoff");
   row.hidden = true;
@@ -99,9 +100,8 @@ export async function renderEvidenceControls(
   isCurrent: () => boolean,
   signal: AbortSignal,
 ) {
-  if (!supportsBrowserEvidence) return;
+  if (!supportsBrowserEvidence || signal.aborted) return;
   void renderHandoff(currentGrantId, signal);
-  if (signal.aborted) return;
   const status = byId("check-now-status");
   if (discoveryCheck?.grantId !== currentGrantId) {
     discoveryCheck = null;

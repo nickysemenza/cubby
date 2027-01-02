@@ -218,3 +218,84 @@ test("a failed image read records only the attempted phase", async () => {
   expect(keys).toEqual([null]);
   expect(phases).toEqual({ fetch: expect.any(Number) });
 });
+
+test("expectedGrantId: null fails closed even when config is missing", async () => {
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      storage: {
+        local: {
+          get: async () => ({ connection, config: null }),
+        },
+      },
+    },
+  });
+  const fetchSpy = mock.fn(async () => image("should-not-fetch"));
+  mock.method(globalThis, "fetch", fetchSpy as unknown as typeof fetch);
+
+  expect(await stageImages(connection, [candidate(1)], 1, null)).toEqual([]);
+  expect(
+    await stageEachImage(
+      connection,
+      [candidate(1)],
+      "https://shop.example/orders/1",
+      1,
+      undefined,
+      null,
+    ),
+  ).toEqual([null]);
+  expect(fetchSpy.mock.callCount()).toBe(0);
+});
+
+test("encodeImage closes ImageBitmap when getContext returns null or drawImage throws", async () => {
+  let closeCount = 0;
+  let mode: "no-context" | "throw-draw" = "no-context";
+  const bitmap = mock.fn(async () => ({
+    width: 64,
+    height: 64,
+    close() {
+      closeCount++;
+    },
+  }));
+  class FailingCanvas {
+    getContext() {
+      if (mode === "no-context") return null;
+      return {
+        drawImage() {
+          throw new Error("draw failed");
+        },
+      };
+    }
+    async convertToBlob() {
+      throw new Error("should not reach convertToBlob");
+    }
+  }
+  const fetchMedia: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith("https://images.example/")) return image("raw");
+    if (url === `${connection.origin}/api/capture/media-upload`) {
+      return Response.json({
+        uploads: [
+          { uploadUrl: "https://uploads.example/slot", stagedMediaKey: "slot" },
+        ],
+      });
+    }
+    return new Response(null, { status: 204 });
+  };
+  mock.method(globalThis, "fetch", fetchMedia);
+  const restoreCanvas = installGlobal("OffscreenCanvas", FailingCanvas);
+  let restoreBitmap: (() => void) | undefined;
+  try {
+    restoreBitmap = installGlobal("createImageBitmap", bitmap);
+    mode = "no-context";
+    await stageImages(connection, [candidate(1)], 1, grantId);
+    expect(closeCount).toBe(1);
+
+    mode = "throw-draw";
+    await stageImages(connection, [candidate(2)], 1, grantId);
+    expect(closeCount).toBe(2);
+  } finally {
+    restoreBitmap?.();
+    restoreCanvas();
+  }
+});

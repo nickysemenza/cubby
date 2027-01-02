@@ -15,7 +15,7 @@
 //! instead of silently summing into a meaningless total, and non-finite values
 //! are dropped before they can poison a sum.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use ingredient::unit::{
@@ -1036,7 +1036,13 @@ fn package_price(product: &WProductInput, label: &ProductLabel) -> Option<f64> {
     });
     non_each
         .into_iter()
-        .chain(product.price.and_then(finite))
+        .chain(
+            product
+                .price
+                .and_then(finite)
+                .filter(|price| *price >= 0.0)
+                .map(|price| if price == 0.0 { 0.0 } else { price }),
+        )
         .min_by(f64::total_cmp)
 }
 
@@ -1922,10 +1928,13 @@ fn eligible_needs<'a>(
         (Some(needs), None) => needs.iter().enumerate().collect(),
         (None, None) => group.needs.iter().enumerate().collect(),
     };
+    let mut seen = HashSet::new();
     offered
         .into_iter()
         .filter(|(index, need)| {
-            is_required_need(need) && remaining.iter().any(|(left, _)| left == index)
+            is_required_need(need)
+                && remaining.iter().any(|(left, _)| left == index)
+                && seen.insert(*index)
         })
         .collect()
 }
@@ -4504,5 +4513,55 @@ mod tests {
         // Estimated consumption cost uses average_prices ($3.00 for 200 g).
         let est = out.estimated_cost.expect("estimated cost present");
         assert!((est - 3.0).abs() < 1e-3, "expected ~$3.00, got {est}");
+    }
+
+    #[test]
+    fn negative_scalar_product_price_is_ignored_for_package_and_checkout_cost() {
+        let prod = WAvailabilityProduct {
+            product: WProductInput {
+                id: "p-neg".into(),
+                price: Some(-5.0),
+                measured_prices: vec![WMeasuredPrice {
+                    amount: WAmount {
+                        value: 1.0,
+                        unit: "each".into(),
+                        upper_value: None,
+                    },
+                    price: 4.25,
+                }],
+                unit_mappings: vec![mapping(1.0, "each", 400.0, "g")],
+                ..Default::default()
+            },
+            on_hand: vec![],
+        };
+        let out = eval(group("item", false, vec![need(400.0, "g", 0)], vec![prod]));
+        assert_eq!(package(&out).package_price, Some(4.25));
+        assert_eq!(out.checkout_cost, Some(4.25));
+        assert_eq!(out.estimated_cost, Some(4.25));
+    }
+
+    #[test]
+    fn duplicate_alternate_need_indices_cannot_claim_whole_group_coverage() {
+        let mut g = group(
+            "item",
+            false,
+            vec![need(100.0, "g", 0), need(100.0, "g", 1)],
+            vec![],
+        );
+        g.alternates.push(WAvailabilityAlternate {
+            ingredient_id: "alt-1".into(),
+            option_index: 0,
+            usually_on_hand: true,
+            products: vec![],
+            needs: None,
+            need_indices: Some(vec![0, 0]),
+        });
+        let out = eval(g);
+        // Only need 0 was offered (twice); need 1 remains uncovered so the alternate
+        // must split off need 0 instead of claiming whole-group satisfaction.
+        assert_eq!(out.satisfied_by_alternate_id, None);
+        assert_eq!(out.alternate_splits.len(), 1);
+        assert_eq!(out.alternate_splits[0].need_indices, vec![0]);
+        assert_ne!(out.status, WAvailabilityStatus::Ok);
     }
 }

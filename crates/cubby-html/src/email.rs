@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::html::{
     collapse, image_source, is_block, is_visually_hidden, link_label, resolve, select,
-    visible_text_with_visibility,
+    style_declarations, style_value, visible_text_with_visibility,
 };
 
 const MAX_TEXT_BYTES: usize = 256 * 1024;
@@ -100,19 +100,6 @@ pub struct WCompactEmail {
     pub truncated: bool,
 }
 
-/// Inline style declarations as lowercase `(property, value)` pairs.
-fn style_declarations(style: &str) -> Vec<(String, String)> {
-    style
-        .split(';')
-        .filter_map(|declaration| {
-            let (property, value) = declaration.split_once(':')?;
-            let value = value.trim().to_ascii_lowercase();
-            let value = value.trim_end_matches("!important").trim().to_string();
-            Some((property.trim().to_ascii_lowercase(), value))
-        })
-        .collect()
-}
-
 fn leading_number(raw: &str) -> Option<u32> {
     let digits: String = raw
         .trim()
@@ -140,12 +127,7 @@ fn is_email_hidden(element: &ElementRef) -> bool {
         return false;
     };
     let declarations = style_declarations(style);
-    let value = |name: &str| {
-        declarations
-            .iter()
-            .find(|(property, _)| property == name)
-            .map(|(_, value)| value.as_str())
-    };
+    let value = |name: &str| style_value(&declarations, name);
     value("display") == Some("none")
         || value("visibility") == Some("hidden")
         || value("opacity").is_some_and(is_zero)
@@ -998,13 +980,13 @@ fn is_fixed_tracking_pixel(image: &ElementRef) -> bool {
         && height.is_some_and(|height| (0.0..=1.0).contains(&height))
         && styles
             .iter()
-            .filter(|(name, _)| {
+            .filter(|(name, _, _)| {
                 matches!(
                     name.as_str(),
                     "width" | "height" | "min-width" | "min-height"
                 )
             })
-            .all(|(_, value)| tiny(value))
+            .all(|(_, value, _)| tiny(value))
 }
 
 fn image_dimensions<T>(
@@ -1016,12 +998,11 @@ fn image_dimensions<T>(
         .attr("style")
         .map_or_default(style_declarations);
     let size = |name: &str| {
-        image.value().attr(name).and_then(&parse).or_else(|| {
-            declarations
-                .iter()
-                .find(|(property, _)| property == name)
-                .and_then(|(_, value)| parse(value))
-        })
+        image
+            .value()
+            .attr(name)
+            .and_then(&parse)
+            .or_else(|| style_value(&declarations, name).and_then(&parse))
     };
     (size("width"), size("height"))
 }
@@ -1521,6 +1502,59 @@ mod tests {
         );
         assert!(!labeled_pixel.truncated);
         assert_eq!(labeled_pixel.tracking_image_labels, ["Receipt total $24"]);
+    }
+
+    #[test]
+    fn inline_css_cascade_honors_last_and_important_declarations() {
+        // Later width overrides 1px so a real image is retained rather than dropped as a pixel.
+        let kept = compact_email_html(
+            r#"<p>Order summary</p><img style="width:1px;width:600px;height:1px" src="https://example.test/banner.png" alt="Banner">"#,
+        );
+        assert_eq!(kept.images.len(), 1);
+        assert_eq!(kept.images[0].src, "https://example.test/banner.png");
+
+        // !important width beats a later non-important 1px override.
+        let important_kept = compact_email_html(
+            r#"<p>Order summary</p><img style="width:600px !important;width:1px;height:1px" src="https://example.test/hero.png" alt="Hero">"#,
+        );
+        assert_eq!(important_kept.images.len(), 1);
+        assert_eq!(
+            important_kept.images[0].src,
+            "https://example.test/hero.png"
+        );
+
+        // Later display:block overrides display:none; uppercase DISPLAY:NONE and !important still hide.
+        let visibility = compact_email_html(
+            r#"<p style="display:none;display:block">Visible order #SYN-1</p><p style="DISPLAY:NONE">Hidden uppercase</p><p style="display:none !important;display:block">Hidden important</p>"#,
+        );
+        assert!(visibility.text.contains("Visible order #SYN-1"));
+        assert!(!visibility.text.contains("Hidden uppercase"));
+        assert!(!visibility.text.contains("Hidden important"));
+    }
+
+    #[test]
+    fn image_source_filters_blank_and_data_uri_data_src() {
+        let fallback = compact_email_html(
+            r#"<img data-src="" srcset="https://example.test/from-srcset.png 1x"><img data-src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://example.test/from-srcset-2.png 1x">"#,
+        );
+        assert_eq!(fallback.unresolved_images, 0);
+        assert!(fallback.unresolved_image_sources.is_empty());
+        assert_eq!(
+            fallback
+                .images
+                .iter()
+                .map(|image| image.src.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "https://example.test/from-srcset.png",
+                "https://example.test/from-srcset-2.png",
+            ]
+        );
+
+        let data_only = compact_email_html(
+            r#"<img data-src="" alt="Blank"><img data-src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Inline">"#,
+        );
+        assert!(data_only.unresolved_image_sources.is_empty());
     }
 
     const ORDER_TABLE: &str = include_str!("../fixtures/email/order-table.html");
