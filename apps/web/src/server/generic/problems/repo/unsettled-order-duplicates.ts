@@ -16,7 +16,6 @@ import {
   purchaseShortcode,
   vendorShortcode,
   type ExpenseId,
-  type FinancialAccountId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
@@ -41,13 +40,20 @@ import {
   decisionCurrentState,
   entityLink,
   expense,
-  financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   ledgerSourceClaim,
   purchasePaymentEvidence,
 } from "~/server/db/schema";
 import { loadIntegrityProblemHooks } from "~/server/entity-kernel/plugins";
+
+import {
+  collectProtectedExpenseIds,
+  loadCapacitySettlementContext,
+  loadLinkedAccountDeletionMap,
+  summarizeTransactionAllocations,
+  toCapacityLineInputs,
+} from "./order-settlement-evidence";
 
 const STANDARD_DUPLICATE_WINDOW_DAYS = ORDER_BANK_MATCH_WINDOW_DAYS;
 const DELAYED_FORWARD_WINDOW_DAYS = 30;
@@ -1185,6 +1191,39 @@ const DUPLICATE_TRANSACTION_FIELDS = {
   deletedAt: financialTransaction.deletedAt,
 };
 
+function loadDuplicatePurchaseExpenses<
+  TFields extends typeof DUPLICATE_EXPENSE_FIELDS,
+>(
+  q: ReturnType<typeof repositoryQueries>,
+  purchaseIds: readonly PurchaseId[],
+  fields: TFields,
+) {
+  return q
+    .select(fields)
+    .from(expense)
+    .where(
+      and(
+        sql`${expense.purchaseId} = ANY(${columnArrayParam(purchaseIds)})`,
+        notDeleted(expense),
+      ),
+    );
+}
+
+function loadDuplicatePurchaseAllocations(
+  q: ReturnType<typeof repositoryQueries>,
+  purchaseIds: readonly PurchaseId[],
+) {
+  return q
+    .select(DUPLICATE_ALLOCATION_FIELDS)
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        sql`${financialTransactionAllocation.purchaseId} = ANY(${columnArrayParam(purchaseIds)})`,
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+}
+
 async function loadDuplicateTransactions(
   q: ReturnType<typeof repositoryQueries>,
   transactionIds: readonly (typeof financialTransaction.$inferSelect.id)[],
@@ -1307,14 +1346,7 @@ async function loadProtectedBankLumpExpenseIds(
         ),
       ),
   ]);
-  const protectedIds = new Set<string>(auditRows.map((r) => r.entityId));
-  for (const claim of claims) if (claim.id) protectedIds.add(claim.id);
-  for (const row of decisionRows) {
-    if (row.subject.startsWith("expense:")) {
-      protectedIds.add(row.subject.slice("expense:".length));
-    }
-  }
-  return protectedIds;
+  return collectProtectedExpenseIds(auditRows, decisionRows, claims);
 }
 
 type IntegrityDuplicateHooks = Awaited<
@@ -1409,24 +1441,12 @@ async function loadAuthoritativeUnsettledOrders(
 
   const [orderExpenses, orderAllocs, orderPaymentEvidences, orderAccountLinks] =
     await Promise.all([
-      q
-        .select(DUPLICATE_EXPENSE_FIELDS)
-        .from(expense)
-        .where(
-          and(
-            sql`${expense.purchaseId} = ANY(${columnArrayParam(candidateOrderIds)})`,
-            notDeleted(expense),
-          ),
-        ),
-      q
-        .select(DUPLICATE_ALLOCATION_FIELDS)
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            sql`${financialTransactionAllocation.purchaseId} = ANY(${columnArrayParam(candidateOrderIds)})`,
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
+      loadDuplicatePurchaseExpenses(
+        q,
+        candidateOrderIds,
+        DUPLICATE_EXPENSE_FIELDS,
+      ),
+      loadDuplicatePurchaseAllocations(q, candidateOrderIds),
       q
         .select({
           purchaseId: purchasePaymentEvidence.purchaseId,
@@ -1460,34 +1480,8 @@ async function loadAuthoritativeUnsettledOrders(
     orderTxIds,
   );
 
-  const orderAccountIds = [
-    ...new Set(orderLinkedTxs.map((row) => row.accountId)),
-  ];
-  const orderAccounts =
-    orderAccountIds.length > 0
-      ? // includes-deleted: capacity checks inspect accountDeleted flag explicitly.
-        await q
-          .select({
-            id: financialAccount.id,
-            deletedAt: financialAccount.deletedAt,
-          })
-          .from(financialAccount)
-          .where(
-            sql`${financialAccount.id} = ANY(${columnArrayParam(orderAccountIds)})`,
-          )
-      : [];
-
-  const orderTxById = new Map(orderLinkedTxs.map((row) => [row.id, row]));
-  const orderAccountDeletedById = new Map(
-    orderAccounts.map((row) => [row.id, row.deletedAt !== null]),
-  );
-  const orderAllocatedByTxId = new Map<string, bigint>();
-  for (const alloc of orderTxAllAllocs) {
-    orderAllocatedByTxId.set(
-      alloc.transactionId,
-      (orderAllocatedByTxId.get(alloc.transactionId) ?? 0n) + alloc.amountMinor,
-    );
-  }
+  const { txById: orderTxById, settlement: orderSettlement } =
+    await loadCapacitySettlementContext(q, orderLinkedTxs, orderTxAllAllocs);
 
   const orderExpensesByPurchase = groupByPurchase(orderExpenses);
   const orderAllocsByPurchase = groupByPurchase(orderAllocs);
@@ -1548,35 +1542,8 @@ async function loadAuthoritativeUnsettledOrders(
         row.statedTotalMinor === null ? null : BigInt(row.statedTotalMinor),
       sourceCurrency: row.sourceCurrency,
       sourceStatedTotalMinor: row.sourceStatedTotalMinor,
-      lines: pExpenses.map((e) => ({
-        costMinor: e.cost,
-        lineKind: e.lineKind,
-        future: e.future,
-        economicRole: e.economicRole,
-        bookingTransactionCode: e.bookingTransactionCode,
-        date: e.date,
-        sourceCurrency: e.sourceCurrency,
-        sourceCostMinor: e.sourceCostMinor,
-        claimDates: orderClaimDatesByExpenseId.get(e.id) ?? [],
-        offsetsExpenseId: e.offsetsExpenseId,
-      })),
-      settlements: pAllocs.map((a) => {
-        const linked = orderTxById.get(a.transactionId);
-        return {
-          transactionId: a.transactionId,
-          transactionCode: linked?.shortcode ?? "",
-          amountMinor: a.amountMinor,
-          transactionAmountMinor: linked?.amount ?? 0n,
-          allocatedMinor: orderAllocatedByTxId.get(a.transactionId) ?? 0n,
-          deleted: !linked || linked.deletedAt !== null,
-          accountDeleted: linked
-            ? (orderAccountDeletedById.get(linked.accountId) ?? true)
-            : true,
-          status: linked?.status ?? "void",
-          ledgerTransferId: linked?.ledgerTransferId ?? null,
-          kind: linked?.kind ?? "other",
-        };
-      }),
+      lines: toCapacityLineInputs(pExpenses, orderClaimDatesByExpenseId),
+      settlements: pAllocs.map(orderSettlement),
     });
     if (!capacity) continue;
 
@@ -1625,24 +1592,8 @@ async function loadEligibleBankLumps(
     parseEntityId("purchase", row.id),
   );
   const [lumpExpenses, lumpAllocs] = await Promise.all([
-    q
-      .select(LUMP_EXPENSE_FIELDS)
-      .from(expense)
-      .where(
-        and(
-          sql`${expense.purchaseId} = ANY(${columnArrayParam(candidateLumpIds)})`,
-          notDeleted(expense),
-        ),
-      ),
-    q
-      .select(DUPLICATE_ALLOCATION_FIELDS)
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          sql`${financialTransactionAllocation.purchaseId} = ANY(${columnArrayParam(candidateLumpIds)})`,
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
+    loadDuplicatePurchaseExpenses(q, candidateLumpIds, LUMP_EXPENSE_FIELDS),
+    loadDuplicatePurchaseAllocations(q, candidateLumpIds),
   ]);
 
   const lumpTxIds = [...new Set(lumpAllocs.map((row) => row.transactionId))];
@@ -1655,38 +1606,14 @@ async function loadEligibleBankLumps(
       ),
     ]);
 
-  const lumpAccountIds: FinancialAccountId[] = [
-    ...new Set(lumpTxs.map((row) => row.accountId)),
-  ];
-  const lumpAccounts =
-    lumpAccountIds.length > 0
-      ? await q
-          .select({
-            id: financialAccount.id,
-            deletedAt: financialAccount.deletedAt,
-            cardNumbers: financialAccount.cardNumbers,
-          })
-          .from(financialAccount)
-          .where(
-            sql`${financialAccount.id} = ANY(${columnArrayParam(lumpAccountIds)})`,
-          )
-      : [];
+  const lumpAccountById = await loadLinkedAccountDeletionMap(
+    q,
+    lumpTxs.map((row) => row.accountId),
+    { includeCardNumbers: true },
+  );
 
   const lumpTxById = new Map(lumpTxs.map((row) => [row.id, row]));
-  const lumpAccountById = new Map(lumpAccounts.map((row) => [row.id, row]));
-  const lumpTxAllocStats = new Map<
-    string,
-    { count: number; totalMinor: bigint }
-  >();
-  for (const row of allAllocsOnLumpTxs) {
-    const stats = lumpTxAllocStats.get(row.transactionId) ?? {
-      count: 0,
-      totalMinor: 0n,
-    };
-    stats.count += 1;
-    stats.totalMinor += row.amountMinor;
-    lumpTxAllocStats.set(row.transactionId, stats);
-  }
+  const lumpTxAllocStats = summarizeTransactionAllocations(allAllocsOnLumpTxs);
 
   const lumpExpensesByPurchase = groupByPurchase(lumpExpenses);
   const lumpAllocsByPurchase = groupByPurchase(lumpAllocs);
@@ -1714,7 +1641,7 @@ async function loadEligibleBankLumps(
       linkedTx.amount === soleAlloc.amountMinor &&
       account !== null &&
       account !== undefined &&
-      account.deletedAt === null &&
+      !account.deleted &&
       txStats !== null &&
       txStats !== undefined &&
       txStats.count === 1 &&

@@ -1443,6 +1443,31 @@ function tryBuildFieldCellColumn<TRecord extends object>({
   });
 }
 
+function wrapColumnCellWithMagnitudeBar<TRecord extends object, TValue>(
+  column: CubbyColumnDef<TRecord, TValue>,
+  columnId: string,
+): CubbyColumnDef<TRecord, TValue>["cell"] {
+  const columnBarMaxima = new WeakMap<readonly unknown[], number>();
+  return (context) => {
+    const flatRows = context.table.getPrePaginatedRowModel().flatRows;
+    let maximum = columnBarMaxima.get(flatRows);
+    if (maximum === undefined) {
+      maximum = flatRows.reduce((max, row) => {
+        const value = row.getValue(columnId);
+        return typeof value === "number" && Number.isFinite(value)
+          ? Math.max(max, Math.abs(value))
+          : max;
+      }, 0);
+      columnBarMaxima.set(flatRows, maximum);
+    }
+    return (
+      <CellMagnitudeBar value={context.getValue()} maximum={maximum}>
+        {flexRender(column.cell, context)}
+      </CellMagnitudeBar>
+    );
+  };
+}
+
 export function createEntityDisplayColumns<TRecord extends object>(
   queryClient: QueryClient,
   entity: Entity,
@@ -1536,37 +1561,11 @@ export function createEntityDisplayColumns<TRecord extends object>(
             meta.shortHeader = headerForm.short;
           if (headerForm.countOf) meta.countOf = headerForm.countOf;
         }
-        const columnBarMaxima = field.display.columnBar
-          ? new WeakMap<readonly unknown[], number>()
-          : null;
         const decorated: CubbyColumnDef<TRecord, TValue> = {
           ...column,
           meta,
-          ...(columnBarMaxima
-            ? {
-                cell: (context) => {
-                  const flatRows =
-                    context.table.getPrePaginatedRowModel().flatRows;
-                  let maximum = columnBarMaxima.get(flatRows);
-                  if (maximum === undefined) {
-                    maximum = flatRows.reduce((max, row) => {
-                      const value = row.getValue(columnId);
-                      return typeof value === "number" && Number.isFinite(value)
-                        ? Math.max(max, Math.abs(value))
-                        : max;
-                    }, 0);
-                    columnBarMaxima.set(flatRows, maximum);
-                  }
-                  return (
-                    <CellMagnitudeBar
-                      value={context.getValue()}
-                      maximum={maximum}
-                    >
-                      {flexRender(column.cell, context)}
-                    </CellMagnitudeBar>
-                  );
-                },
-              }
+          ...(field.display.columnBar
+            ? { cell: wrapColumnCellWithMagnitudeBar(column, columnId) }
             : {}),
         };
         const renderCell = decorated.cell;

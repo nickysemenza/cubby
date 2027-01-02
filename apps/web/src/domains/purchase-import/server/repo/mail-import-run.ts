@@ -69,6 +69,7 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
+import type { SelectedFields } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { emailReviewsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
@@ -1284,9 +1285,8 @@ async function admissionRevision(
         sources
           .map((source) => [source.id, source.rawChecksum] as const)
           .sort(
-            (a, b) =>
-              a[0].localeCompare(b[0]) ||
-              String(a[1]).localeCompare(String(b[1])),
+            ([idA, sumA], [idB, sumB]) =>
+              idA.localeCompare(idB) || sumA.localeCompare(sumB),
           ),
       ]),
     );
@@ -1426,6 +1426,97 @@ async function eligibleWaitSources(
   return wait?.preexistingOrder ? [] : sources;
 }
 
+async function readDiscoveryParentPolicy(
+  db: Database,
+  parentRunId: RunId | undefined,
+) {
+  const [parent] = parentRunId
+    ? await getDb(db)
+        .select({
+          purpose: run.purpose,
+          coordinatorModel: run.coordinatorModel,
+          // Admission reads the parent's policy, never its query roster.
+          input: sql<unknown>`${run.input} - 'scopedQueries'`,
+          vendorId: run.vendorId,
+        })
+        .from(run)
+        .where(eq(run.id, parentRunId))
+    : [];
+  const policy = mailboxDiscoveryInput
+    .omit({ scopedQueries: true })
+    .safeParse(parent?.input);
+  const discoveryParent =
+    parent?.purpose === "mail_discovery" && policy.success ? policy.data : null;
+  return {
+    parent,
+    policy,
+    discoveryParent,
+    controlled: discoveryParent?.controlled,
+  };
+}
+
+function matchesVerifiedSenderRecheck(
+  senderIdentity: { state: string; vendorId: string | null } | undefined,
+  sources: readonly Pick<RetainedMailRow, "sender">[],
+  senderRecheck: NonNullable<MailImportAdmission["senderRecheck"]>,
+): boolean {
+  return (
+    senderIdentity?.state === "verified" &&
+    senderIdentity.vendorId === senderRecheck.vendorId &&
+    sources.every(
+      (source) => senderAddress(source.sender) === senderRecheck.sender,
+    )
+  );
+}
+
+async function readMatchingPurchaseRecheck(
+  db: Database,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  senderRecheck: NonNullable<MailImportAdmission["senderRecheck"]>,
+) {
+  const expected = senderRecheck.purchase;
+  if (!expected) return null;
+  const current = (
+    await importedPurchaseRechecks(db, partyId, {
+      purchaseId: expected.purchaseId,
+    })
+  ).find((candidate) => candidate.purchaseId === expected.purchaseId);
+  if (
+    !current ||
+    current.evidenceFingerprint !== expected.evidenceFingerprint ||
+    current.orderId !== expected.orderId ||
+    current.vendorId !== senderRecheck.vendorId
+  )
+    return null;
+  return current;
+}
+
+async function matchesExpectedPurchaseRecheck(
+  db: Database,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  hydrated: RetainedMail,
+  expected: { purchaseId: string; vendorUuid: VendorId },
+  options: { persistMailKeys: boolean },
+): Promise<boolean> {
+  const content = mailReadContent(hydrated.content, {});
+  if (content.truncated || content.nextByteOffset !== null) return false;
+  const candidates = await readKeyedOrderTargets(db, {
+    ledgerPartyId: partyId,
+    vendorId: expected.vendorUuid,
+    orderKeys: (
+      await readEmailMailKeys(db, hydrated, {
+        persist: options.persistMailKeys,
+      })
+    ).orderKeys,
+  });
+  return candidates.some(
+    (candidate) =>
+      candidate.purchaseId === expected.purchaseId &&
+      candidate.ownAccount &&
+      candidate.importedSource,
+  );
+}
+
 async function preflightEvidenceWriteAdmission(
   db: Database,
   input: MailImportAdmission,
@@ -1447,23 +1538,10 @@ async function preflightEvidenceWriteAdmission(
     )
     .limit(1);
   if (!preflightParty) return true;
-  const [preflightParent] = input.parentRunId
-    ? await getDb(db)
-        .select({
-          purpose: run.purpose,
-          input: sql<unknown>`${run.input} - 'scopedQueries'`,
-        })
-        .from(run)
-        .where(eq(run.id, input.parentRunId))
-    : [];
-  const preflightParentPolicy = mailboxDiscoveryInput
-    .omit({ scopedQueries: true })
-    .safeParse(preflightParent?.input);
-  const preflightControlled =
-    preflightParent?.purpose === "mail_discovery" &&
-    preflightParentPolicy.success
-      ? preflightParentPolicy.data.controlled
-      : undefined;
+  const { controlled: preflightControlled } = await readDiscoveryParentPolicy(
+    db,
+    input.parentRunId,
+  );
   if (
     !(await canAdmitAutomaticMailImport(db, input, preflightControlled, {
       lock: false,
@@ -1511,80 +1589,70 @@ async function preflightEvidenceWriteAdmission(
     input.senderRecheck.sender,
   ]);
   if (
-    senderIdentity?.state !== "verified" ||
-    senderIdentity.vendorId !== input.senderRecheck.vendorId ||
-    preflightWaitSources.some(
-      (source) => senderAddress(source.sender) !== input.senderRecheck?.sender,
+    !matchesVerifiedSenderRecheck(
+      senderIdentity,
+      preflightWaitSources,
+      input.senderRecheck,
     )
   )
     return false;
   if (!input.senderRecheck.purchase) return true;
 
-  const expected = input.senderRecheck.purchase;
-  const current = (
-    await importedPurchaseRechecks(db, partyId, {
-      purchaseId: expected.purchaseId,
-    })
-  ).find((candidate) => candidate.purchaseId === expected.purchaseId);
-  if (
-    !current ||
-    current.evidenceFingerprint !== expected.evidenceFingerprint ||
-    current.orderId !== expected.orderId ||
-    current.vendorId !== input.senderRecheck.vendorId
-  )
-    return false;
+  const current = await readMatchingPurchaseRecheck(
+    db,
+    partyId,
+    input.senderRecheck,
+  );
+  if (!current) return false;
   // Fetch R2 content outside `withEmailEvidenceWrite`; inside the lock,
   // `matchesPreloadedMail` revalidates `rawChecksum` and content identity.
   const hydratedSources = await hydrateRetainedMailRows(preflightWaitSources);
   for (const hydrated of hydratedSources) {
     preloadedById.set(hydrated.id, hydrated);
-    const content = mailReadContent(hydrated.content, {});
-    if (content.truncated || content.nextByteOffset !== null) return false;
-    const candidates = await readKeyedOrderTargets(db, {
-      ledgerPartyId: partyId,
-      vendorId: current.vendorUuid,
-      // Derive in-memory only during preflight; persist strictly inside the
-      // locked `withEmailEvidenceWrite` transaction.
-      orderKeys: (await readEmailMailKeys(db, hydrated, { persist: false }))
-        .orderKeys,
-    });
+    // Derive in-memory only during preflight; persist strictly inside the
+    // locked `withEmailEvidenceWrite` transaction.
     if (
-      !candidates.some(
-        (candidate) =>
-          candidate.purchaseId === expected.purchaseId &&
-          candidate.ownAccount &&
-          candidate.importedSource,
-      )
+      !(await matchesExpectedPurchaseRecheck(
+        db,
+        partyId,
+        hydrated,
+        {
+          purchaseId: input.senderRecheck.purchase.purchaseId,
+          vendorUuid: current.vendorUuid,
+        },
+        { persistMailKeys: false },
+      ))
     )
       return false;
   }
   return true;
 }
 
-function hasFreshMailKeys(
-  row: {
-    orderKeys: readonly string[] | null;
-    trackingKeys: readonly unknown[] | null;
-    sender: string | null;
-    subject: string | null;
-    structuredSignals: unknown;
-  },
-  keysChecksum: string | null,
-  expectedChecksum: string | null,
-): boolean {
-  if (!row.orderKeys || !row.trackingKeys || keysChecksum !== expectedChecksum)
-    return false;
-  const signals = emailStructuredSignals.safeParse(row.structuredSignals);
-  return (
-    signals.success &&
-    signals.data.trackingIndexVersion === 2 &&
-    !needsAmazonOrderKeyRefresh({
-      sender: row.sender,
-      subject: row.subject,
-      orderKeys: row.orderKeys,
-      structuredSignals: signals.data,
-    })
-  );
+const storedMailKeyColumns = {
+  orderMailId: emailTable.orderMailId,
+  sender: emailTable.sender,
+  subject: emailTable.subject,
+  orderKeys: emailTable.orderKeys,
+  trackingKeys: emailTable.trackingKeys,
+  structuredSignals: emailTable.structuredSignals,
+  mailKeysChecksum: emailTable.mailKeysChecksum,
+  checksum: emailTable.checksum,
+};
+
+function readStoredMailKeyRows(
+  db: Database,
+  orderMailIds: readonly string[],
+  partyId?: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+) {
+  return getDb(db)
+    .select(storedMailKeyColumns)
+    .from(emailTable)
+    .where(
+      and(
+        partyId ? eq(emailTable.ledgerPartyId, partyId) : undefined,
+        inArray(emailTable.orderMailId, [...orderMailIds]),
+      ),
+    );
 }
 
 async function preloadStaleFirstAutomaticSources(
@@ -1593,26 +1661,18 @@ async function preloadStaleFirstAutomaticSources(
   partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
   preloadedById: Map<string, RetainedMail>,
 ): Promise<void> {
-  const stored = await getDb(db)
-    .select({
-      orderMailId: emailTable.orderMailId,
-      sender: emailTable.sender,
-      subject: emailTable.subject,
-      orderKeys: emailTable.orderKeys,
-      trackingKeys: emailTable.trackingKeys,
-      structuredSignals: emailTable.structuredSignals,
-      mailKeysChecksum: emailTable.mailKeysChecksum,
-      checksum: emailTable.checksum,
-    })
-    .from(emailTable)
-    .where(
-      and(
-        eq(emailTable.ledgerPartyId, partyId),
-        inArray(emailTable.orderMailId, [...input.messageIds]),
-      ),
-    );
+  const stored = await readStoredMailKeyRows(db, input.messageIds, partyId);
   const staleIds = stored
-    .filter((row) => !hasFreshMailKeys(row, row.mailKeysChecksum, row.checksum))
+    .filter((row) => {
+      if (!row.orderKeys || !row.trackingKeys) return true;
+      if (row.mailKeysChecksum !== row.checksum) return true;
+      const signals = emailStructuredSignals.safeParse(row.structuredSignals);
+      return (
+        !signals.success ||
+        signals.data.trackingIndexVersion !== 2 ||
+        needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
+      );
+    })
     .flatMap((row) => (row.orderMailId ? [row.orderMailId] : []));
   if (!staleIds.length) return;
   const hydrated = await readRetainedMail(db, {
@@ -1633,29 +1693,17 @@ async function verifyLockedSenderRecheck(
   const [senderIdentity] = await lockSenderAttributions(tx, [
     senderRecheck.sender,
   ]);
-  if (
-    senderIdentity?.state !== "verified" ||
-    senderIdentity.vendorId !== senderRecheck.vendorId ||
-    sources.some(
-      (source) => senderAddress(source.sender) !== senderRecheck.sender,
-    )
-  )
+  if (!matchesVerifiedSenderRecheck(senderIdentity, sources, senderRecheck))
     return { ok: false };
   if (!senderRecheck.purchase) return { ok: true };
 
-  const expected = senderRecheck.purchase;
-  const current = (
-    await importedPurchaseRechecks(databaseForTransaction(tx), partyId, {
-      purchaseId: expected.purchaseId,
-    })
-  ).find((candidate) => candidate.purchaseId === expected.purchaseId);
-  if (
-    !current ||
-    current.evidenceFingerprint !== expected.evidenceFingerprint ||
-    current.orderId !== expected.orderId ||
-    current.vendorId !== senderRecheck.vendorId
-  )
-    return { ok: false };
+  const txDb = databaseForTransaction(tx);
+  const current = await readMatchingPurchaseRecheck(
+    txDb,
+    partyId,
+    senderRecheck,
+  );
+  if (!current) return { ok: false };
   const newEvidenceAt = new Date(current.evidenceAt);
   for (const source of sources) {
     const preloaded = preloadedById.get(source.id);
@@ -1663,22 +1711,17 @@ async function verifyLockedSenderRecheck(
       preloaded && matchesPreloadedMail(source, preloaded)
         ? { ...source, content: preloaded.content }
         : await hydrateRetainedMailRow(source);
-    const content = mailReadContent(hydrated.content, {});
-    if (content.truncated || content.nextByteOffset !== null)
-      return { ok: false };
-    const candidates = await readKeyedOrderTargets(databaseForTransaction(tx), {
-      ledgerPartyId: partyId,
-      vendorId: current.vendorUuid,
-      orderKeys: (await readEmailMailKeys(databaseForTransaction(tx), hydrated))
-        .orderKeys,
-    });
     if (
-      !candidates.some(
-        (candidate) =>
-          candidate.purchaseId === expected.purchaseId &&
-          candidate.ownAccount &&
-          candidate.importedSource,
-      )
+      !(await matchesExpectedPurchaseRecheck(
+        txDb,
+        partyId,
+        hydrated,
+        {
+          purchaseId: senderRecheck.purchase.purchaseId,
+          vendorUuid: current.vendorUuid,
+        },
+        { persistMailKeys: true },
+      ))
     )
       return { ok: false };
   }
@@ -1748,26 +1791,15 @@ export async function admitMailImport(
         inCallerTx,
         discoveryClaim,
       );
-      const [parent] = input.parentRunId
-        ? await tx
-            .select({
-              purpose: run.purpose,
-              coordinatorModel: run.coordinatorModel,
-              // Admission reads the parent's policy, never its query roster.
-              input: sql<unknown>`${run.input} - 'scopedQueries'`,
-              vendorId: run.vendorId,
-            })
-            .from(run)
-            .where(eq(run.id, input.parentRunId))
-        : [];
-      const parentPolicy = mailboxDiscoveryInput
-        .omit({ scopedQueries: true })
-        .safeParse(parent?.input);
-      const discoveryParent =
-        parent?.purpose === "mail_discovery" && parentPolicy.success
-          ? parentPolicy.data
-          : null;
-      const controlled = discoveryParent?.controlled;
+      const {
+        parent,
+        policy: parentPolicy,
+        discoveryParent,
+        controlled,
+      } = await readDiscoveryParentPolicy(
+        databaseForTransaction(tx),
+        input.parentRunId,
+      );
       const [party] = await tx
         .select()
         .from(ledgerParty)
@@ -2548,9 +2580,17 @@ async function orderKeyAdmission<
   claim: PassDeadline | undefined,
 ) {
   const partyId = parseEntityId("ledgerParty", ledgerPartyId);
-  const stale = pending.filter(
-    (row) => !hasFreshMailKeys(row, row.keysChecksum, row.checksum),
-  );
+  const stale = pending.filter((row) => {
+    const signals = emailStructuredSignals.safeParse(row.structuredSignals);
+    return (
+      !row.orderKeys ||
+      !row.trackingKeys ||
+      row.keysChecksum !== row.checksum ||
+      !signals.success ||
+      signals.data.trackingIndexVersion !== 2 ||
+      needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
+    );
+  });
   const staleIds = new Set(stale.map((row) => row.id));
   const derived = new Map<string, readonly string[]>();
   const unreadable = new Set<string>();
@@ -2583,11 +2623,17 @@ async function orderKeyAdmission<
   const held = printed.length
     ? await transaction((tx) => liveHeldOrderKeys(tx, partyId, printed))
     : [];
-  return orderKeyAdmissionGroups(
+  const result = orderKeyAdmissionGroups(
     pending.filter((row) => !unreadable.has(row.id)),
     keysOf,
     new Set(held.flatMap((row) => row.orderKeys)),
   );
+  const groupOf = new Map(
+    result.groups.flatMap((group) =>
+      group.map((row) => [row.id, group[0]!.id]),
+    ),
+  );
+  return { ...result, groupOf };
 }
 
 /**
@@ -2681,32 +2727,24 @@ async function withoutHeldOrders(
   const db = databaseForTransaction(tx);
   const stored = new Map(
     (
-      await tx
-        .select({
-          orderMailId: emailTable.orderMailId,
-          sender: emailTable.sender,
-          subject: emailTable.subject,
-          orderKeys: emailTable.orderKeys,
-          trackingKeys: emailTable.trackingKeys,
-          structuredSignals: emailTable.structuredSignals,
-          checksum: emailTable.mailKeysChecksum,
-        })
-        .from(emailTable)
-        .where(
-          inArray(
-            emailTable.orderMailId,
-            sources.map((source) => source.id),
-          ),
-        )
+      await readStoredMailKeyRows(
+        db,
+        sources.map((source) => source.id),
+      )
     ).map((row) => [row.orderMailId, row]),
   );
   const keysById = new Map<string, readonly string[]>();
   const stale: RetainedMailRow[] = [];
   for (const source of sources) {
     const row = stored.get(source.id);
+    const signals = emailStructuredSignals.safeParse(row?.structuredSignals);
     if (
       row?.orderKeys &&
-      hasFreshMailKeys(row, row.checksum, source.rawChecksum)
+      row.trackingKeys &&
+      signals.success &&
+      signals.data.trackingIndexVersion === 2 &&
+      row.mailKeysChecksum === source.rawChecksum &&
+      !needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
     ) {
       keysById.set(source.id, row.orderKeys);
     } else {
@@ -2807,6 +2845,15 @@ export const firstAdmissionEligibleSql = (options?: {
     sql`NOT ${recentlyUnreadable}`,
   );
 
+/**
+ * A live, never-imported related Email whose retained content first admission
+ * can take now (mailbox switches aside). Needs `orderMail` joined by
+ * `readyOrderMailJoin` and `run` left-joined on `Email.runId`; a
+ * classification stamp holds nothing. `storedSince` leaves out older Emails.
+ */
+export const readyForMailImport = (storedSince?: Date) =>
+  firstAdmissionEligibleSql({ storedSince, pendingOnly: true });
+
 /** Stage 1 predicate: retained bytes changed after an untouched unresolved outcome. */
 const changedEvidenceRecheckWhereSql = () =>
   and(
@@ -2820,8 +2867,8 @@ const changedEvidenceRecheckWhereSql = () =>
     untouchedAutomaticUnresolved(true),
   );
 
-/** Stage 2a predicate: a waited-on source settled after an unresolved wait outcome. */
-const settledWaitRecheckWhereSql = () =>
+/** Shared Stage 2a/2b base predicate: unsettled related Email whose wait-holder Run ended with no live holder. */
+const waitRecheckBaseWhereSql = () =>
   and(
     heldUnsettledSql(),
     eq(emailTable.classification, "related"),
@@ -2831,6 +2878,12 @@ const settledWaitRecheckWhereSql = () =>
     noLiveMailImportHolder,
     notDeleted(emailTable),
     retainedEmailImportContentCondition(),
+  );
+
+/** Stage 2a predicate: a waited-on source settled after an unresolved wait outcome. */
+const settledWaitRecheckWhereSql = () =>
+  and(
+    waitRecheckBaseWhereSql(),
     sql`(settled.at > newest."completedAt" OR (${preexistingOrderWait}))`,
     // Admission's own eligibility: without it, a row admission refuses
     // is re-admitted on every discovery pass.
@@ -2847,14 +2900,7 @@ const settledWaitRecheckWhereSql = () =>
 /** Stage 2b predicate: a member answered or a standing purchaser can settle a purchaser hold. */
 const purchaserAnswerRecheckWhereSql = () =>
   and(
-    heldUnsettledSql(),
-    eq(emailTable.classification, "related"),
-    inArray(run.purpose, ["mail_import", "file_import"]),
-    inArray(run.status, ENDED_RUN_STATUSES),
-    notDeleted(run),
-    noLiveMailImportHolder,
-    notDeleted(emailTable),
-    retainedEmailImportContentCondition(),
+    waitRecheckBaseWhereSql(),
     sql`((settled.evidence IS NULL AND (${canRecoverPurchaserGroup}))
       OR ((settled.at > newest."completedAt")
         AND (${unattemptedSenderMapping(waitRecheckRevisionSql)})))`,
@@ -3247,18 +3293,12 @@ async function resolveVerifiedStandingPurchaserEmailIds(
       AND ${notDeleted("account")}
       AND (${orderMail.vendorId} IS NULL OR account."vendorId" = ${orderMail.vendorId})
       AND account."updatedAt" > newest."completedAt"`;
-  const candidates = await getDb(db)
-    .select({
-      emailId: emailTable.id,
-      rawChecksum: orderMail.rawChecksum,
-      outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`,
-      evidence: sql<string | null>`settled.evidence`,
-    })
-    .from(emailTable)
-    .innerJoin(orderMail, readyOrderMailJoin)
-    .innerJoin(sql`LATERAL (${newestPurchaserQuestion}) newest`, sql`true`)
-    .innerJoin(run, sql`${run.id} = newest."runId"`)
-    .leftJoin(sql`LATERAL (${purchaserAnsweredSql}) settled`, sql`true`)
+  const candidates = await purchaserQuestionEmailsFrom(db, {
+    emailId: emailTable.id,
+    rawChecksum: orderMail.rawChecksum,
+    outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`,
+    evidence: sql<string | null>`settled.evidence`,
+  })
     .leftJoin(
       sql`LATERAL (${standingBoundsSql}) standing_bounds`,
       sql`settled.evidence IS NULL`,
@@ -3367,23 +3407,18 @@ async function resolveVerifiedStandingPurchaserEmailIds(
     { emailId: "uuid", revision: "text", settledAt: "timestamp" },
     "standing_check",
   );
-  const admittedRecovered = await getDb(db)
-    .selectDistinct({ id: emailTable.id })
-    .from(emailTable)
-    .innerJoin(checks.from, eq(emailTable.id, checks.col("emailId")))
-    .innerJoin(
-      run,
-      sql`${run.id} = coalesce((SELECT wait."runId" FROM (${newestUnresolvedAnyRun}) wait), ${emailTable.runId})`,
-    )
-    .where(
-      and(
-        unattemptedSenderMapping(checks.col("revision")),
-        purchaserWaitHolderEligibleSql(
-          checks.col("revision"),
-          checks.col("settledAt"),
-        ),
+  const admittedRecovered = await admittedCheckEmailIdsFrom(
+    db,
+    checks,
+    sql`${run.id} = coalesce((SELECT wait."runId" FROM (${newestUnresolvedAnyRun}) wait), ${emailTable.runId})`,
+    and(
+      unattemptedSenderMapping(checks.col("revision")),
+      purchaserWaitHolderEligibleSql(
+        checks.col("revision"),
+        checks.col("settledAt"),
       ),
-    );
+    ),
+  );
   return [...verifiedRecordedIds, ...admittedRecovered.map((row) => row.id)];
 }
 
@@ -3400,26 +3435,21 @@ async function resolveVerifiedSenderEmailIds(
   ledgerPartyId?: LedgerPartyId,
 ): Promise<string[]> {
   if (verifiedSenderIdentities.length === 0) return [];
-  const rows = await getDb(db)
-    .selectDistinct({ id: emailTable.id })
-    .from(emailTable)
-    .innerJoin(orderMail, readyOrderMailJoin)
-    .innerJoin(run, eq(run.id, emailTable.runId))
-    .innerJoin(emailSenderOnce(), sql`true`)
-    .innerJoin(
-      senderIdentityRows(verifiedSenderIdentities),
-      sql`email_sender.sender = sender_identity.sender`,
-    )
-    .where(
-      and(
-        sql`${emailTable.linkState} = ANY(${textArrayParam(unlinkedStates)})`,
-        inArray(emailTable.status, HELD_UNSETTLED_STATUSES),
-        sql`${emailMailboxKeySql} = ANY(${textArrayParam(enabledMailboxKeys)})`,
-        ledgerPartyId ? eq(emailTable.ledgerPartyId, ledgerPartyId) : undefined,
-        senderRecheckable(),
-        newSenderMapping(),
+  const rows = await senderRecheckEmailsFrom(
+    db,
+    { id: emailTable.id },
+    verifiedSenderIdentities,
+    { distinct: true },
+  ).where(
+    and(
+      bucketSenderRecheckWhereSql(
+        unlinkedStates,
+        enabledMailboxKeys,
+        ledgerPartyId,
       ),
-    );
+      newSenderMapping(),
+    ),
+  );
   return rows.map((row) => row.id);
 }
 
@@ -3457,8 +3487,9 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
   ) {
     return none;
   }
-  const senderRows = await getDb(db)
-    .select({
+  const senderRows = await senderRecheckEmailsFrom(
+    db,
+    {
       emailId: emailTable.id,
       id: orderMail.id,
       ledgerPartyId: emailTable.ledgerPartyId,
@@ -3477,22 +3508,14 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
         string | null
       >`${run.input}->>'evidenceRevision'`,
       outcomeAt: senderRecheckOutcomeAtSql().mapWith(runOperation.completedAt),
-    })
-    .from(emailTable)
-    .innerJoin(orderMail, readyOrderMailJoin)
-    .innerJoin(run, eq(run.id, emailTable.runId))
-    .innerJoin(emailSenderOnce(), sql`true`)
-    .innerJoin(
-      senderIdentityRows(verifiedSenderIdentities),
-      sql`email_sender.sender = sender_identity.sender`,
-    )
+    },
+    verifiedSenderIdentities,
+  )
     .where(
-      and(
-        sql`${emailTable.linkState} = ANY(${textArrayParam(unlinkedStates)})`,
-        inArray(emailTable.status, HELD_UNSETTLED_STATUSES),
-        sql`${emailMailboxKeySql} = ANY(${textArrayParam(enabledMailboxKeys)})`,
-        ledgerPartyId ? eq(emailTable.ledgerPartyId, ledgerPartyId) : undefined,
-        senderRecheckable(),
+      bucketSenderRecheckWhereSql(
+        unlinkedStates,
+        enabledMailboxKeys,
+        ledgerPartyId,
       ),
     )
     .orderBy(asc(emailTable.id));
@@ -3524,11 +3547,19 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
   const rowByEmailId = new Map<string, PreparedRow>();
   for (const row of senderRows) {
     if (!row.outcomeAt) continue;
-    const hasFreshKeys = hasFreshMailKeys(
-      row,
-      row.mailKeysChecksum,
-      row.checksum,
-    );
+    const signals = emailStructuredSignals.safeParse(row.structuredSignals);
+    const hasFreshKeys =
+      Boolean(row.orderKeys) &&
+      Boolean(row.trackingKeys) &&
+      signals.success &&
+      signals.data.trackingIndexVersion === 2 &&
+      row.mailKeysChecksum === row.checksum &&
+      !needsAmazonOrderKeyRefresh({
+        sender: row.sender,
+        subject: row.subject,
+        orderKeys: row.orderKeys,
+        structuredSignals: signals.data,
+      });
 
     // Mail not indexed yet counts as tried until it is: a page load must not
     // read stored originals in bulk.
@@ -3595,23 +3626,20 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
     { emailId: "uuid", revision: "text", evidenceAt: "timestamp" },
     "purchase_recheck",
   );
-  const admitted = await getDb(db)
-    .selectDistinct({ id: emailTable.id })
-    .from(emailTable)
-    .innerJoin(checks.from, eq(emailTable.id, checks.col("emailId")))
-    .innerJoin(run, eq(run.id, emailTable.runId))
-    .where(
-      and(
-        sql`coalesce(${run.input}->>'evidenceRevision', '') <> ${checks.col("revision")}`,
-        recheckHolderEligibleSql({
-          revision: checks.col("revision"),
-          sourceChanged: false,
-          newEvidenceAt: checks.col("evidenceAt"),
-          waitOutcome: false,
-        }),
-      ),
-    )
-    .orderBy(asc(emailTable.id));
+  const admitted = await admittedCheckEmailIdsFrom(
+    db,
+    checks,
+    eq(run.id, emailTable.runId),
+    and(
+      sql`coalesce(${run.input}->>'evidenceRevision', '') <> ${checks.col("revision")}`,
+      recheckHolderEligibleSql({
+        revision: checks.col("revision"),
+        sourceChanged: false,
+        newEvidenceAt: checks.col("evidenceAt"),
+        waitOutcome: false,
+      }),
+    ),
+  ).orderBy(asc(emailTable.id));
   if (admitted.length === 0) return none;
 
   const noObjectReadIds: string[] = [];
@@ -3777,7 +3805,7 @@ export async function hasEmailReadyForMailImport(
     .from(emailTable)
     .innerJoin(orderMail, readyOrderMailJoin)
     .leftJoin(run, eq(run.id, emailTable.runId))
-    .where(firstAdmissionEligibleSql({ storedSince, pendingOnly: true }))
+    .where(readyForMailImport(storedSince))
     .limit(1);
   return row !== undefined;
 }
@@ -3798,6 +3826,101 @@ const senderIdentityRows = (identities: readonly SenderRecheckIdentity[]) =>
  */
 const emailSenderOnce = () =>
   sql`LATERAL (SELECT ${senderAddressSql(emailTable.sender)} AS sender OFFSET 0) email_sender`;
+
+function selectEmailRows<TSelection extends SelectedFields>(
+  db: Database,
+  selection: TSelection,
+  distinct?: boolean,
+) {
+  const client = getDb(db);
+  // Pin partial selection so Drizzle preserves join methods for generic fields.
+  const base = distinct
+    ? client.selectDistinct(selection)
+    : client.select(selection);
+  return base.from<
+    typeof emailTable,
+    {
+      tableName: (typeof emailTable)["_"]["name"];
+      selection: TSelection;
+      selectMode: "partial";
+    }
+  >(emailTable);
+}
+
+function pageEmailsFrom<TSelection extends SelectedFields>(
+  db: Database,
+  selection: TSelection,
+) {
+  return selectEmailRows(db, selection).innerJoin(
+    orderMail,
+    readyOrderMailJoin,
+  );
+}
+
+function purchaserQuestionEmailsFrom<TSelection extends SelectedFields>(
+  db: Database,
+  selection: TSelection,
+) {
+  return pageEmailsFrom(db, selection)
+    .innerJoin(sql`LATERAL (${newestPurchaserQuestion}) newest`, sql`true`)
+    .innerJoin(run, sql`${run.id} = newest."runId"`)
+    .leftJoin(sql`LATERAL (${purchaserAnsweredSql}) settled`, sql`true`);
+}
+
+function admittedCheckEmailIdsFrom(
+  db: Database,
+  checks: { from: SQL; col: (name: "emailId") => SQL },
+  runJoin: SQL,
+  where: SQL | undefined,
+) {
+  return getDb(db)
+    .selectDistinct({ id: emailTable.id })
+    .from(emailTable)
+    .innerJoin(checks.from, eq(emailTable.id, checks.col("emailId")))
+    .innerJoin(run, runJoin)
+    .where(where);
+}
+
+function senderRecheckEmailsFrom<TSelection extends SelectedFields>(
+  db: Database,
+  selection: TSelection,
+  identities: readonly SenderRecheckIdentity[],
+  options?: { distinct?: boolean },
+) {
+  return selectEmailRows(db, selection, options?.distinct)
+    .innerJoin(orderMail, readyOrderMailJoin)
+    .innerJoin(run, eq(run.id, emailTable.runId))
+    .innerJoin(emailSenderOnce(), sql`true`)
+    .innerJoin(
+      senderIdentityRows(identities),
+      sql`email_sender.sender = sender_identity.sender`,
+    );
+}
+
+const bucketSenderRecheckWhereSql = (
+  unlinkedStates: readonly string[],
+  enabledMailboxKeys: readonly string[],
+  ledgerPartyId?: LedgerPartyId,
+) =>
+  and(
+    sql`${emailTable.linkState} = ANY(${textArrayParam(unlinkedStates)})`,
+    inArray(emailTable.status, HELD_UNSETTLED_STATUSES),
+    sql`${emailMailboxKeySql} = ANY(${textArrayParam(enabledMailboxKeys)})`,
+    ledgerPartyId ? eq(emailTable.ledgerPartyId, ledgerPartyId) : undefined,
+    senderRecheckable(),
+  );
+
+const pageMailboxWhereSql = (
+  pageIds: SQL,
+  target: { ledgerPartyId: LedgerPartyId; mailboxId: string },
+  predicate: SQL | undefined,
+) =>
+  and(
+    pageIds,
+    eq(emailTable.ledgerPartyId, target.ledgerPartyId),
+    eq(emailTable.mailboxId, target.mailboxId),
+    predicate,
+  );
 
 /**
  * An Email an ended Mail import left unsettled, with no purchase evidence
@@ -3894,21 +4017,16 @@ async function verifiedPrioritySenders(
 ): Promise<{ identities: PrioritySenderMapping[]; mailboxes: OpenMailbox[] }> {
   const none = { identities: [], mailboxes: [] };
   if (!mappings.length) return none;
-  const waiting = await getDb(tx)
-    .selectDistinct({
+  const waiting = await senderRecheckEmailsFrom(
+    tx,
+    {
       sender: sql<string>`sender_identity.sender`,
       ledgerPartyId: emailTable.ledgerPartyId,
       mailboxId: emailTable.mailboxId,
-    })
-    .from(emailTable)
-    .innerJoin(orderMail, readyOrderMailJoin)
-    .innerJoin(run, eq(run.id, emailTable.runId))
-    .innerJoin(emailSenderOnce(), sql`true`)
-    .innerJoin(
-      senderIdentityRows(mappings),
-      sql`email_sender.sender = sender_identity.sender`,
-    )
-    .where(prioritySenderEmails(mappings));
+    },
+    mappings,
+    { distinct: true },
+  ).where(prioritySenderEmails(mappings));
   if (!waiting.length) return none;
   const mailboxes = await openMemberMailboxes(tx, claim);
   const open = new Set(mailboxes.map(mailboxKey));
@@ -3951,8 +4069,9 @@ async function readPrioritySenderRechecks(
   const mailboxOf = new Map(
     mailboxes.map((mailbox) => [mailboxKey(mailbox), mailbox]),
   );
-  const rows = await getDb(tx)
-    .select({
+  const rows = await senderRecheckEmailsFrom(
+    tx,
+    {
       id: orderMail.id,
       emailId: emailTable.id,
       ledgerPartyId: emailTable.ledgerPartyId,
@@ -3960,15 +4079,9 @@ async function readPrioritySenderRechecks(
       sender: sql<string>`sender_identity.sender`,
       vendorId: sql<string>`sender_identity."vendorId"`,
       revision: sql<string>`sender_identity.revision`,
-    })
-    .from(emailTable)
-    .innerJoin(orderMail, readyOrderMailJoin)
-    .innerJoin(run, eq(run.id, emailTable.runId))
-    .innerJoin(emailSenderOnce(), sql`true`)
-    .innerJoin(
-      senderIdentityRows(identities),
-      sql`email_sender.sender = sender_identity.sender`,
-    )
+    },
+    identities,
+  )
     .where(
       and(
         sql`(${emailTable.ledgerPartyId}::text || ':' || ${emailTable.mailboxId}) = ANY(${textArrayParam([...mailboxOf.keys()])})`,
@@ -4031,7 +4144,7 @@ export async function readMailImportQueue(db: Database) {
     .innerJoin(orderMail, readyOrderMailJoin)
     .innerJoin(ledgerParty, eq(ledgerParty.id, emailTable.ledgerPartyId))
     .leftJoin(run, eq(run.id, emailTable.runId))
-    .where(firstAdmissionEligibleSql({ pendingOnly: true }))
+    .where(readyForMailImport())
     .groupBy(ledgerParty.shortcode);
   const activeRows = await getDb(db)
     .select({
@@ -4242,15 +4355,6 @@ async function admitRecheck(
   return admitMailImport(db, input, claim);
 }
 
-function groupLeaderLookup<T extends { id: string }>(
-  groups: readonly (readonly T[])[],
-): (row: T) => string {
-  const groupOf = new Map(
-    groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
-  );
-  return (row) => groupOf.get(row.id) ?? row.id;
-}
-
 /**
  * Admits never-imported `pending` Emails newest first, ahead of the UUID
  * recheck sweep, so fresh mail never waits behind old unsettled backlog. It
@@ -4299,7 +4403,7 @@ async function admitNewestPendingEmails(
         .where(
           and(
             sql`(${emailTable.ledgerPartyId}::text || ':' || ${emailTable.mailboxId}) = ANY(${textArrayParam(targets.map(mailboxKey))})`,
-            firstAdmissionEligibleSql({ pendingOnly: true }),
+            readyForMailImport(),
             afterPendingPosition(position),
             skipped.size
               ? sql`NOT (${emailTable.id} = ANY(${uuidArrayParam([...skipped])}))`
@@ -4321,7 +4425,7 @@ async function admitNewestPendingEmails(
     for (const [key, rows] of byTarget) {
       const target = targetOf.get(key);
       if (!target) continue;
-      const { groups } = await orderKeyAdmission(
+      const { groups, groupOf } = await orderKeyAdmission(
         db,
         transaction,
         target.ledgerPartyId,
@@ -4329,36 +4433,48 @@ async function admitNewestPendingEmails(
         errors,
         claim,
       );
-      await admitBatchesWithSplit(
-        packAdmissionBatches(groups, PENDING_ADMISSION_BATCH_SIZE),
-        {
-          groupOf: groupLeaderLookup(groups),
-          beforeAttempt: async () => {
-            checkPassPageTime(claim);
-            if (!(await hasMailImportRunCapacity(db)))
-              throw new MailImportCapacityReachedError();
-          },
-          admitItems: async (items) => {
-            await admitMailImport(
-              db,
-              {
-                ledgerPartyId: target.ledgerPartyId,
-                userId: target.userId,
-                mailboxId: target.mailboxId,
-                automatic: true,
-                selection: "backlog",
-                messageIds: items.map(({ id }) => id),
-              },
-              claim,
-            );
-          },
-          onSingletonError: (item, error) => {
+      const admitOrSplit = async (items: readonly (typeof rows)[number][]) => {
+        checkPassPageTime(claim);
+        if (!(await hasMailImportRunCapacity(db)))
+          throw new MailImportCapacityReachedError();
+        try {
+          await admitMailImport(
+            db,
+            {
+              ledgerPartyId: target.ledgerPartyId,
+              userId: target.userId,
+              mailboxId: target.mailboxId,
+              automatic: true,
+              selection: "backlog",
+              messageIds: items.map(({ id }) => id),
+            },
+            claim,
+          );
+        } catch (error) {
+          if (error instanceof MailImportCapacityReachedError) throw error;
+          rethrowPassPageControl(error);
+          if (items.length === 1) {
             errors.push(error);
-            skipped.add(item.emailId);
+            skipped.add(items[0]!.emailId);
             progress.cursor = { ...position, skipped: [...skipped] };
-          },
-        },
-      );
+            return;
+          }
+          const split = new Map<string, (typeof rows)[number][]>();
+          for (const row of items) {
+            const group = groupOf.get(row.id) ?? row.id;
+            split.set(group, [...(split.get(group) ?? []), row]);
+          }
+          for (const part of split.size > 1
+            ? [...split.values()]
+            : items.map((row) => [row]))
+            await admitOrSplit(part);
+        }
+      };
+      for (const batch of packAdmissionBatches(
+        groups,
+        PENDING_ADMISSION_BATCH_SIZE,
+      ))
+        await admitOrSplit(batch);
     }
     const last = page.at(-1);
     if (!last || page.length < PENDING_PAGE_SIZE) {
@@ -4373,43 +4489,6 @@ async function admitNewestPendingEmails(
       done: false,
     };
   }
-}
-
-/**
- * Admits rows in batches. A failed batch retries group by group, then row by
- * row so one failing item never blocks the rest.
- */
-async function admitBatchesWithSplit<Row>(
-  batches: readonly (readonly Row[])[],
-  options: {
-    groupOf: (row: Row) => string;
-    beforeAttempt?: () => Promise<void>;
-    admitItems: (items: readonly Row[]) => Promise<void>;
-    onSingletonError: (item: Row, error: unknown) => void;
-  },
-): Promise<void> {
-  const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
-    await options.beforeAttempt?.();
-    try {
-      await options.admitItems(items);
-    } catch (error) {
-      if (error instanceof MailImportCapacityReachedError) throw error;
-      rethrowPassPageControl(error);
-      if (items.length === 1) {
-        options.onSingletonError(items[0]!, error);
-        return;
-      }
-      const split = new Map<string, Row[]>();
-      for (const row of items) {
-        const group = options.groupOf(row);
-        split.set(group, [...(split.get(group) ?? []), row]);
-      }
-      const parts =
-        split.size > 1 ? [...split.values()] : items.map((row) => [row]);
-      for (const part of parts) await admitOrSplit(part);
-    }
-  };
-  for (const batch of batches) await admitOrSplit(batch);
 }
 
 /** What one page's batches share: what they finished, and what failed. */
@@ -4442,27 +4521,83 @@ function batchAdmission({
     const remaining = rows.filter(
       (row) => !timedOut.has(row.id) && !finished.has(key(row)),
     );
-    const groups = new Map<string, Row[]>();
-    for (const row of remaining)
-      groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
+    const groupsOf = (items: readonly Row[]) => {
+      const groups = new Map<string, Row[]>();
+      for (const row of items)
+        groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
+      return [...groups.values()];
+    };
     // A resumed page keeps its frozen boundary. Its individual publications
     // can still shrink without losing the unprocessed suffix.
     const batches = packAdmissionBatches(
-      [...groups.values()],
+      groupsOf(remaining),
       MAIL_IMPORT_SOURCE_CAP,
     );
-    await admitBatchesWithSplit(batches, {
-      groupOf,
-      admitItems: async (items) => {
+    const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
+      try {
         await admitItems(items);
         for (const row of items) finished.add(key(row));
-      },
-      onSingletonError: (item, error) => {
-        recordItemError(item.id, error);
-        finished.add(key(item));
-      },
-    });
+      } catch (error) {
+        if (error instanceof MailImportCapacityReachedError) throw error;
+        rethrowPassPageControl(error);
+        if (items.length === 1) {
+          recordItemError(items[0]!.id, error);
+          finished.add(key(items[0]!));
+          return;
+        }
+        const groups = groupsOf(items);
+        for (const part of groups.length > 1
+          ? groups
+          : items.map((row) => [row]))
+          await admitOrSplit(part);
+      }
+    };
+    for (const items of batches) await admitOrSplit(items);
   };
+}
+
+type MailboxAdmissionContext = {
+  admitBatch: ReturnType<typeof batchAdmission>;
+  admit: (input: MailImportAdmission) => ReturnType<typeof admitRecheck>;
+  ledgerPartyId: LedgerPartyId;
+  actorId: string;
+  mailboxId: string;
+};
+
+const checksumsFor = (items: readonly { id: string; checksum: string }[]) =>
+  items.map((row) => ({
+    orderMailId: row.id,
+    checksum: row.checksum,
+  }));
+
+function admitRecheckBatch<Row extends { id: string }>(
+  ctx: MailboxAdmissionContext,
+  rows: readonly Row[],
+  buildInput: (
+    items: readonly Row[],
+  ) => Omit<
+    MailImportAdmission,
+    "ledgerPartyId" | "userId" | "mailboxId" | "automatic" | "messageIds"
+  >,
+  options?: {
+    revision?: string;
+    groupOf?: (row: Row) => string;
+  },
+) {
+  return ctx.admitBatch(
+    rows,
+    (items) =>
+      ctx.admit({
+        ledgerPartyId: ctx.ledgerPartyId,
+        userId: ctx.actorId,
+        mailboxId: ctx.mailboxId,
+        automatic: true,
+        messageIds: items.map((row) => row.id),
+        ...buildInput(items),
+      }),
+    options?.revision,
+    options?.groupOf,
+  );
 }
 
 /** Half of what is left of the page. */
@@ -4522,6 +4657,7 @@ async function admitPrioritySenderRechecks(
         MAIL_IMPORT_SOURCE_CAP,
         PRIORITY_SENDER_SKIP_LIMIT - skipped.size,
       );
+      if (batchLimit <= 0) return { cursor: capReached(), stopped: null };
       const rows = await withPassPageTransaction(
         db,
         (tx) =>
@@ -4599,7 +4735,11 @@ async function admitPrioritySenderRechecks(
         return { cursor: capReached(), stopped: null };
       if (rows.length < batchLimit) break;
     }
-    return { cursor: drained, stopped: null };
+    return {
+      cursor:
+        skipped.size >= PRIORITY_SENDER_SKIP_LIMIT ? capReached() : drained,
+      stopped: null,
+    };
   } catch (error) {
     const interrupted = error instanceof PassPageBudgetError;
     if (!interrupted && !(error instanceof MailImportCapacityReachedError)) {
@@ -4903,12 +5043,34 @@ export async function importPendingEmails(
     const mailboxSteps = (
       target: MemberMailbox,
       actorId: string,
-    ): RetainedPageStep[] => [
-      {
-        stage: 0,
-        read: async (tx) => {
-          const pending = await getDb(tx)
-            .select({
+    ): RetainedPageStep[] => {
+      const admissionCtx: MailboxAdmissionContext = {
+        admitBatch,
+        admit,
+        ledgerPartyId: target.ledgerPartyId,
+        actorId,
+        mailboxId: target.mailboxId,
+      };
+      const forMailbox = (predicate: SQL | undefined) =>
+        pageMailboxWhereSql(pageIds, target, predicate);
+      const pageOrder = [
+        asc(emailTable.createdAt),
+        asc(emailTable.id),
+      ] as const;
+      const admitChecksumRecheck = (
+        rows: readonly { id: string; checksum: string }[],
+        kind: "sourceRecheck" | "capabilityRecheck",
+      ) =>
+        admitRecheckBatch(admissionCtx, rows, (items) => ({
+          selection: "recheck",
+          [kind]: true,
+          expectedChecksums: checksumsFor(items),
+        }));
+      return [
+        {
+          stage: 0,
+          read: async (tx) => {
+            const pending = await pageEmailsFrom(tx, {
               id: orderMail.id,
               checksum: orderMail.rawChecksum,
               orderKeys: emailTable.orderKeys,
@@ -4918,94 +5080,59 @@ export async function importPendingEmails(
               structuredSignals: emailTable.structuredSignals,
               keysChecksum: emailTable.mailKeysChecksum,
             })
-            .from(emailTable)
-            .innerJoin(orderMail, readyOrderMailJoin)
-            .leftJoin(run, eq(run.id, emailTable.runId))
-            .where(
-              and(
-                pageIds,
-                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
-                eq(emailTable.mailboxId, target.mailboxId),
-                firstAdmissionEligibleSql({ pendingOnly: false }),
-              ),
-            )
-            .orderBy(asc(emailTable.createdAt), asc(emailTable.id));
-          if (!pending.length) {
-            // Out of time, a resume looks for first admissions again.
-            checkPassPageTime(options.claim);
-            return null;
-          }
-          return async () => {
-            const { groups } = await orderKeyAdmission(
-              db,
-              transaction,
-              target.ledgerPartyId,
-              pending,
-              errors,
-              options.claim,
-            );
-            await admitBatch(
-              groups.flat(),
-              (items) =>
-                admit({
-                  ledgerPartyId: target.ledgerPartyId,
-                  userId: actorId,
-                  mailboxId: target.mailboxId,
-                  automatic: true,
-                  selection: "backlog",
-                  messageIds: items.map(({ id }) => id),
-                }),
-              "",
-              groupLeaderLookup(groups),
-            );
-          };
+              .leftJoin(run, eq(run.id, emailTable.runId))
+              .where(
+                forMailbox(firstAdmissionEligibleSql({ pendingOnly: false })),
+              )
+              .orderBy(...pageOrder);
+            if (!pending.length) {
+              // Out of time, a resume looks for first admissions again.
+              checkPassPageTime(options.claim);
+              return null;
+            }
+            return async () => {
+              const { groups, groupOf } = await orderKeyAdmission(
+                db,
+                transaction,
+                target.ledgerPartyId,
+                pending,
+                errors,
+                options.claim,
+              );
+              await admitRecheckBatch(
+                admissionCtx,
+                groups.flat(),
+                () => ({ selection: "backlog" }),
+                {
+                  revision: "",
+                  groupOf: (row) => groupOf.get(row.id) ?? row.id,
+                },
+              );
+            };
+          },
         },
-      },
-      {
-        stage: 1,
-        read: async (tx) => {
-          const changed = await getDb(tx)
-            .select({ id: orderMail.id, checksum: orderMail.rawChecksum })
-            .from(emailTable)
-            .innerJoin(orderMail, readyOrderMailJoin)
-            .innerJoin(run, eq(run.id, emailTable.runId))
-            .where(
-              and(
-                pageIds,
-                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
-                eq(emailTable.mailboxId, target.mailboxId),
-                changedEvidenceRecheckWhereSql(),
-              ),
-            )
-            .orderBy(asc(emailTable.createdAt), asc(emailTable.id));
-          if (!changed.length) return null;
-          return () =>
-            admitBatch(changed, (items) =>
-              admit({
-                ledgerPartyId: target.ledgerPartyId,
-                userId: actorId,
-                mailboxId: target.mailboxId,
-                automatic: true,
-                selection: "recheck",
-                sourceRecheck: true,
-                messageIds: items.map((row) => row.id),
-                expectedChecksums: items.map((row) => ({
-                  orderMailId: row.id,
-                  checksum: row.checksum,
-                })),
-              }),
-            );
+        {
+          stage: 1,
+          read: async (tx) => {
+            const changed = await pageEmailsFrom(tx, {
+              id: orderMail.id,
+              checksum: orderMail.rawChecksum,
+            })
+              .innerJoin(run, eq(run.id, emailTable.runId))
+              .where(forMailbox(changedEvidenceRecheckWhereSql()))
+              .orderBy(...pageOrder);
+            if (!changed.length) return null;
+            return () => admitChecksumRecheck(changed, "sourceRecheck");
+          },
         },
-      },
-      {
-        stage: 2,
-        read: async (tx) => {
-          const waiting = await getDb(tx)
-            .select({
+        {
+          stage: 2,
+          read: async (tx) => {
+            const waiting = await pageEmailsFrom(tx, {
               id: orderMail.id,
               sender: emailTable.sender,
               vendorCode: vendor.shortcode,
-              rawChecksum: orderMail.rawChecksum,
+              checksum: orderMail.rawChecksum,
               outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`.as(
                 "outcomeId",
               ),
@@ -5015,115 +5142,101 @@ export async function importPendingEmails(
                 THEN ${exactOrderKey} END`.as("orderKey"),
               preexistingOrder: preexistingOrderWait.as("preexistingOrder"),
             })
-            .from(emailTable)
-            .innerJoin(orderMail, readyOrderMailJoin)
-            .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
-            // The Run that recorded the wait: an ended Mail import, or a
-            // Member session's receipt Run.
-            .innerJoin(run, sql`${run.id} = newest."runId"`)
-            .innerJoin(
-              sql`LATERAL (${waitedSourceSettledSql}) settled`,
-              sql`true`,
-            )
-            .leftJoin(
-              vendor,
-              and(
-                sql`${vendor.id}::text = ${waitingOn("vendorId")}`,
-                notDeleted(vendor),
-              ),
-            )
-            .where(
-              and(
-                pageIds,
-                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
-                eq(emailTable.mailboxId, target.mailboxId),
-                settledWaitRecheckWhereSql(),
-              ),
-            )
-            .orderBy(asc(emailTable.createdAt), asc(emailTable.id));
-          if (!waiting.length) return null;
-          return async () => {
-            const verified = new Map(
-              identities.map((row) => [row.sender, row.vendorId]),
-            );
-            const groups = new Map<string, typeof waiting>();
-            // Preserve priority for newer evidence and the first occurrence of
-            // each group in the page's existing age order.
-            const ordered = [
-              ...waiting.filter((row) => !row.preexistingOrder),
-              ...waiting.filter((row) => row.preexistingOrder),
-            ];
-            for (const row of ordered) {
-              const sender = senderAddress(row.sender);
-              const key =
-                row.orderKey &&
-                row.vendorCode &&
-                sender &&
-                verified.get(sender) === row.vendorCode
-                  ? JSON.stringify([
-                      row.orderKey,
-                      row.evidence,
-                      row.settledAt,
-                      row.preexistingOrder,
-                    ])
-                  : row.id;
-              const group = groups.get(key);
-              if (group) group.push(row);
-              else groups.set(key, [row]);
-            }
-            for (const group of groups.values()) {
-              const first = group[0]!;
-              if (
-                first.preexistingOrder &&
-                !(await transaction(
-                  async (tx) =>
-                    (await freeOrderWaitRunIds(getDb(tx), new Date())).length,
-                ))
+              .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+              // The Run that recorded the wait: an ended Mail import, or a
+              // Member session's receipt Run.
+              .innerJoin(run, sql`${run.id} = newest."runId"`)
+              .innerJoin(
+                sql`LATERAL (${waitedSourceSettledSql}) settled`,
+                sql`true`,
               )
-                break;
-              await admitBatch(group, (items) => {
-                const row = items[0]!;
-                return admit({
-                  ledgerPartyId: target.ledgerPartyId,
-                  userId: actorId,
-                  mailboxId: target.mailboxId,
-                  automatic: true,
-                  selection: "recheck",
-                  messageIds: items.map(({ id }) => id),
-                  expectedChecksums: items.map(({ id, rawChecksum }) => ({
-                    orderMailId: id,
-                    checksum: rawChecksum,
-                  })),
-                  waitRecheck: {
-                    outcomeId: row.outcomeId,
-                    settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
-                    evidence: row.evidence,
-                    ...(row.orderKey ? { orderKey: row.orderKey } : {}),
-                    ...(row.preexistingOrder ? { preexistingOrder: true } : {}),
-                    ...(group.length > 1
-                      ? {
-                          group: {
-                            settledAt: row.settledAt,
-                            outcomes: new Map(
-                              items.map((item) => [item.id, item.outcomeId]),
-                            ),
-                          },
-                        }
-                      : {}),
-                  },
+              .leftJoin(
+                vendor,
+                and(
+                  sql`${vendor.id}::text = ${waitingOn("vendorId")}`,
+                  notDeleted(vendor),
+                ),
+              )
+              .where(forMailbox(settledWaitRecheckWhereSql()))
+              .orderBy(...pageOrder);
+            if (!waiting.length) return null;
+            return async () => {
+              const verified = new Map(
+                identities.map((row) => [row.sender, row.vendorId]),
+              );
+              const groups = new Map<string, typeof waiting>();
+              // Preserve priority for newer evidence and the first occurrence of
+              // each group in the page's existing age order.
+              const ordered = [
+                ...waiting.filter((row) => !row.preexistingOrder),
+                ...waiting.filter((row) => row.preexistingOrder),
+              ];
+              for (const row of ordered) {
+                const sender = senderAddress(row.sender);
+                const key =
+                  row.orderKey &&
+                  row.vendorCode &&
+                  sender &&
+                  verified.get(sender) === row.vendorCode
+                    ? JSON.stringify([
+                        row.orderKey,
+                        row.evidence,
+                        row.settledAt,
+                        row.preexistingOrder,
+                      ])
+                    : row.id;
+                const group = groups.get(key);
+                if (group) group.push(row);
+                else groups.set(key, [row]);
+              }
+              for (const group of groups.values()) {
+                const first = group[0]!;
+                if (
+                  first.preexistingOrder &&
+                  !(await transaction(
+                    async (tx) =>
+                      (await freeOrderWaitRunIds(getDb(tx), new Date())).length,
+                  ))
+                )
+                  break;
+                await admitRecheckBatch(admissionCtx, group, (items) => {
+                  const row = items[0]!;
+                  return {
+                    selection: "recheck",
+                    expectedChecksums: checksumsFor(items),
+                    waitRecheck: {
+                      outcomeId: row.outcomeId,
+                      settledAt: new Date(
+                        row.settledAt.replace(" ", "T") + "Z",
+                      ),
+                      evidence: row.evidence,
+                      ...(row.orderKey ? { orderKey: row.orderKey } : {}),
+                      ...(row.preexistingOrder
+                        ? { preexistingOrder: true }
+                        : {}),
+                      ...(group.length > 1
+                        ? {
+                            group: {
+                              settledAt: row.settledAt,
+                              outcomes: new Map(
+                                items.map((item) => [item.id, item.outcomeId]),
+                              ),
+                            },
+                          }
+                        : {}),
+                    },
+                  };
                 });
-              });
-            }
-          };
+              }
+            };
+          },
         },
-      },
-      // A member's purchaser answer reopens the identity hold it settles,
-      // once per answer.
-      {
-        stage: 2,
-        read: async (tx) => {
-          const answered = await getDb(tx)
-            .select({
+        // A member's purchaser answer reopens the identity hold it settles,
+        // once per answer.
+        {
+          stage: 2,
+          read: async (tx) => {
+            const answered = await purchaserQuestionEmailsFrom(tx, {
               id: orderMail.id,
               emailId: emailTable.id,
               rawChecksum: orderMail.rawChecksum,
@@ -5133,227 +5246,177 @@ export async function importPendingEmails(
               settledAt: sql<string | null>`settled.at::text`.as("settledAt"),
               evidence: sql<string | null>`settled.evidence`.as("evidence"),
             })
-            .from(emailTable)
-            .innerJoin(orderMail, readyOrderMailJoin)
-            .innerJoin(
-              sql`LATERAL (${newestPurchaserQuestion}) newest`,
-              sql`true`,
-            )
-            .innerJoin(run, sql`${run.id} = newest."runId"`)
-            .leftJoin(sql`LATERAL (${purchaserAnsweredSql}) settled`, sql`true`)
-            .where(
-              and(
-                pageIds,
-                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
-                eq(emailTable.mailboxId, target.mailboxId),
-                purchaserAnswerRecheckWhereSql(),
-              ),
-            )
-            .orderBy(asc(emailTable.createdAt), asc(emailTable.id));
-          if (!answered.length) return null;
-          return async () => {
-            for (const row of answered)
-              await admitBatch([row], async () => {
-                let evidence = row.evidence;
-                let settledAt = row.settledAt
-                  ? new Date(row.settledAt.replace(" ", "T") + "Z")
-                  : null;
-                if (!evidence) {
-                  const standing = await readStandingPurchaserRecheck(
-                    db,
-                    row.emailId,
-                    row.rawChecksum,
-                    row.outcomeId,
-                  );
-                  if (!standing) return [];
-                  evidence = standing.evidence;
-                  settledAt = standing.updatedAt;
-                }
-                if (!settledAt) return [];
-                return admit({
-                  ledgerPartyId: target.ledgerPartyId,
-                  userId: actorId,
-                  mailboxId: target.mailboxId,
-                  automatic: true,
-                  selection: "recheck",
-                  messageIds: [row.id],
-                  expectedChecksums: [
-                    { orderMailId: row.id, checksum: row.rawChecksum },
-                  ],
-                  waitRecheck: {
-                    outcomeId: row.outcomeId,
-                    settledAt,
-                    evidence,
-                  },
-                });
-              });
-          };
-        },
-      },
-      {
-        stage: 3,
-        read: async (tx) => {
-          const outdated = await getDb(tx)
-            .select({ id: orderMail.id, checksum: orderMail.rawChecksum })
-            .from(emailTable)
-            .innerJoin(orderMail, readyOrderMailJoin)
-            .innerJoin(run, eq(run.id, emailTable.runId))
-            .innerJoin(
-              sql`LATERAL (${newestUnresolvedOutcome}) newest`,
-              sql`true`,
-            )
-            .where(
-              and(
-                pageIds,
-                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
-                eq(emailTable.mailboxId, target.mailboxId),
-                capabilityRecheckWhereSql(importerRevision),
-              ),
-            )
-            .orderBy(asc(emailTable.createdAt), asc(emailTable.id));
-          if (!outdated.length) return null;
-          return () =>
-            admitBatch(outdated, (items) =>
-              admit({
-                ledgerPartyId: target.ledgerPartyId,
-                userId: actorId,
-                mailboxId: target.mailboxId,
-                automatic: true,
-                selection: "recheck",
-                capabilityRecheck: true,
-                messageIds: items.map((row) => row.id),
-                expectedChecksums: items.map((row) => ({
-                  orderMailId: row.id,
-                  checksum: row.checksum,
-                })),
-              }),
-            );
-        },
-      },
-      {
-        stage: 4,
-        read: async (tx) => {
-          const senderRows = await getDb(tx)
-            .select({
-              id: orderMail.id,
-              sender: sql<string>`sender_identity.sender`,
-              vendorId: sql<string>`sender_identity."vendorId"`,
-              revision: sql<string>`sender_identity.revision`,
-              senderEligible: newSenderMapping(),
-              // An outcome-free attempt dates from its holder's end; evidence must
-              // also postdate a member's cancel.
-              outcomeAt: senderRecheckOutcomeAtSql().mapWith(
-                runOperation.completedAt,
-              ),
-            })
-            .from(emailTable)
-            .innerJoin(orderMail, readyOrderMailJoin)
-            .innerJoin(run, eq(run.id, emailTable.runId))
-            .innerJoin(emailSenderOnce(), sql`true`)
-            .innerJoin(
-              senderIdentityRows(recheckIdentities),
-              sql`email_sender.sender = sender_identity.sender`,
-            )
-            .where(
-              and(
-                pageIds,
-                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
-                eq(emailTable.mailboxId, target.mailboxId),
-                senderRecheckable(),
-              ),
-            )
-            .orderBy(asc(emailTable.id));
-          if (!senderRows.length) return null;
-          checkPassPageTime(options.claim);
-          const originalRows = await readRetainedMailRows(tx, {
-            ledgerPartyIds: [target.ledgerPartyId],
-            orderMailIds: senderRows.map((row) => row.id),
-          });
-          return async () => {
-            const originals = await readableOriginals(db, originalRows, errors);
-            const complete = originals.filter((original) => {
-              const content = mailReadContent(original.content, {});
-              return !content.truncated && content.nextByteOffset === null;
-            });
-            const identifiers = new Map(
-              [
-                ...(await transaction((tx) =>
-                  readEmailMailKeysForMails(tx, complete),
-                )),
-              ].map(([id, keys]) => [id, keys.orderKeys]),
-            );
-            const orderIds = [...new Set([...identifiers.values()].flat())];
-            checkPassPageTime(options.claim);
-            const imported = orderIds.length
-              ? await transaction((tx) =>
-                  importedPurchaseRechecks(tx, target.ledgerPartyId, {
-                    orderIds,
-                    vendorIds: [
-                      ...new Set(senderRows.map((row) => row.vendorId)),
-                    ],
-                  }),
-                )
-              : [];
-            const candidates: {
-              id: string;
-              sender: string;
-              vendorId: string;
-              revision: string;
-              purchase?: PurchaseRecheck;
-            }[] = [];
-            for (const row of senderRows) {
-              const printed = new Set(identifiers.get(row.id) ?? []);
-              const relevant = matchPurchaseEvidenceRechecks(
-                row,
-                printed,
-                imported,
-              );
-              for (const candidate of relevant) {
-                const purchase = {
-                  purchaseId: candidate.purchaseId,
-                  orderId: candidate.orderId,
-                  evidenceFingerprint: candidate.evidenceFingerprint,
-                };
-                candidates.push({
-                  id: row.id,
-                  sender: row.sender,
-                  vendorId: row.vendorId,
-                  purchase,
-                  revision: await senderRecheckRevision({
-                    sender: row.sender,
-                    vendorId: row.vendorId,
-                    purchase,
-                  }),
-                });
-              }
-              if (!relevant.length && row.senderEligible)
-                candidates.push({
-                  id: row.id,
-                  sender: row.sender,
-                  vendorId: row.vendorId,
-                  revision: row.revision,
-                });
-            }
-            const groups = new Map<string, typeof candidates>();
-            for (const row of candidates)
-              groups.set(row.revision, [
-                ...(groups.get(row.revision) ?? []),
-                row,
-              ]);
-            for (const group of groups.values()) {
-              const identity = group[0]!;
-              await admitBatch(
-                group,
-                (items) =>
-                  admit({
+              .where(forMailbox(purchaserAnswerRecheckWhereSql()))
+              .orderBy(...pageOrder);
+            if (!answered.length) return null;
+            return async () => {
+              for (const row of answered)
+                await admitBatch([row], async () => {
+                  let evidence = row.evidence;
+                  let settledAt = row.settledAt
+                    ? new Date(row.settledAt.replace(" ", "T") + "Z")
+                    : null;
+                  if (!evidence) {
+                    const standing = await readStandingPurchaserRecheck(
+                      db,
+                      row.emailId,
+                      row.rawChecksum,
+                      row.outcomeId,
+                    );
+                    if (!standing) return [];
+                    evidence = standing.evidence;
+                    settledAt = standing.updatedAt;
+                  }
+                  if (!settledAt) return [];
+                  return admit({
                     ledgerPartyId: target.ledgerPartyId,
                     userId: actorId,
                     mailboxId: target.mailboxId,
                     automatic: true,
+                    selection: "recheck",
+                    messageIds: [row.id],
+                    expectedChecksums: [
+                      { orderMailId: row.id, checksum: row.rawChecksum },
+                    ],
+                    waitRecheck: {
+                      outcomeId: row.outcomeId,
+                      settledAt,
+                      evidence,
+                    },
+                  });
+                });
+            };
+          },
+        },
+        {
+          stage: 3,
+          read: async (tx) => {
+            const outdated = await pageEmailsFrom(tx, {
+              id: orderMail.id,
+              checksum: orderMail.rawChecksum,
+            })
+              .innerJoin(run, eq(run.id, emailTable.runId))
+              .innerJoin(
+                sql`LATERAL (${newestUnresolvedOutcome}) newest`,
+                sql`true`,
+              )
+              .where(forMailbox(capabilityRecheckWhereSql(importerRevision)))
+              .orderBy(...pageOrder);
+            if (!outdated.length) return null;
+            return () => admitChecksumRecheck(outdated, "capabilityRecheck");
+          },
+        },
+        {
+          stage: 4,
+          read: async (tx) => {
+            const senderRows = await senderRecheckEmailsFrom(
+              tx,
+              {
+                id: orderMail.id,
+                sender: sql<string>`sender_identity.sender`,
+                vendorId: sql<string>`sender_identity."vendorId"`,
+                revision: sql<string>`sender_identity.revision`,
+                senderEligible: newSenderMapping(),
+                // An outcome-free attempt dates from its holder's end; evidence must
+                // also postdate a member's cancel.
+                outcomeAt: senderRecheckOutcomeAtSql().mapWith(
+                  runOperation.completedAt,
+                ),
+              },
+              recheckIdentities,
+            )
+              .where(forMailbox(senderRecheckable()))
+              .orderBy(asc(emailTable.id));
+            if (!senderRows.length) return null;
+            checkPassPageTime(options.claim);
+            const originalRows = await readRetainedMailRows(tx, {
+              ledgerPartyIds: [target.ledgerPartyId],
+              orderMailIds: senderRows.map((row) => row.id),
+            });
+            return async () => {
+              const originals = await readableOriginals(
+                db,
+                originalRows,
+                errors,
+              );
+              const complete = originals.filter((original) => {
+                const content = mailReadContent(original.content, {});
+                return !content.truncated && content.nextByteOffset === null;
+              });
+              const identifiers = new Map(
+                [
+                  ...(await transaction((tx) =>
+                    readEmailMailKeysForMails(tx, complete),
+                  )),
+                ].map(([id, keys]) => [id, keys.orderKeys]),
+              );
+              const orderIds = [...new Set([...identifiers.values()].flat())];
+              checkPassPageTime(options.claim);
+              const imported = orderIds.length
+                ? await transaction((tx) =>
+                    importedPurchaseRechecks(tx, target.ledgerPartyId, {
+                      orderIds,
+                      vendorIds: [
+                        ...new Set(senderRows.map((row) => row.vendorId)),
+                      ],
+                    }),
+                  )
+                : [];
+              const candidates: {
+                id: string;
+                sender: string;
+                vendorId: string;
+                revision: string;
+                purchase?: PurchaseRecheck;
+              }[] = [];
+              for (const row of senderRows) {
+                const printed = new Set(identifiers.get(row.id) ?? []);
+                const relevant = matchPurchaseEvidenceRechecks(
+                  row,
+                  printed,
+                  imported,
+                );
+                for (const candidate of relevant) {
+                  const purchase = {
+                    purchaseId: candidate.purchaseId,
+                    orderId: candidate.orderId,
+                    evidenceFingerprint: candidate.evidenceFingerprint,
+                  };
+                  candidates.push({
+                    id: row.id,
+                    sender: row.sender,
+                    vendorId: row.vendorId,
+                    purchase,
+                    revision: await senderRecheckRevision({
+                      sender: row.sender,
+                      vendorId: row.vendorId,
+                      purchase,
+                    }),
+                  });
+                }
+                if (!relevant.length && row.senderEligible)
+                  candidates.push({
+                    id: row.id,
+                    sender: row.sender,
+                    vendorId: row.vendorId,
+                    revision: row.revision,
+                  });
+              }
+              const groups = new Map<string, typeof candidates>();
+              for (const row of candidates)
+                groups.set(row.revision, [
+                  ...(groups.get(row.revision) ?? []),
+                  row,
+                ]);
+              for (const group of groups.values()) {
+                const identity = group[0]!;
+                await admitRecheckBatch(
+                  admissionCtx,
+                  group,
+                  () => ({
                     selection: identity.purchase
                       ? "recheck"
                       : "confirmed_sender",
-                    messageIds: items.map((row) => row.id),
                     senderRecheck: {
                       sender: identity.sender,
                       vendorId: identity.vendorId,
@@ -5362,13 +5425,14 @@ export async function importPendingEmails(
                         : {}),
                     },
                   }),
-                identity.revision,
-              );
-            }
-          };
+                  { revision: identity.revision },
+                );
+              }
+            };
+          },
         },
-      },
-    ];
+      ];
+    };
     let mailboxes: MemberMailbox[] | undefined;
     // Each statement reads what committed before it, as separate transactions
     // would. The transaction ends at the first step with rows, so admission
