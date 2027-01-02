@@ -11882,6 +11882,7 @@ async function resolveOrCreateSettlementSetSurvivor(
       fxStatus: booking.sourceCurrency ? "estimated" : null,
       defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
       defaultProjectId: scopeDecisions.headerDefaultProjectId,
+      defaultOutingId: scopeDecisions.headerDefaultOutingId,
       spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
       notes,
       runId: observation.runId ?? null,
@@ -14786,7 +14787,7 @@ async function healReplayExpenseProducts(
             {
               productId: null,
               productQuantity: matched.productQuantity,
-              productQuantityUnit: null,
+              productQuantityUnit: matched.productQuantityUnit,
             },
             {
               productId: nextProductId,
@@ -16846,6 +16847,57 @@ async function convergeSiblingOrderVendor(
     purchaserOverrideId,
     updatedAt: new Date(),
   });
+  const attachedAllocs = await q
+    .select({
+      allocationId: financialTransactionAllocation.id,
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      financialTransaction,
+      and(
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+        notDeleted(financialTransaction),
+      ),
+    )
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, existingRow.id),
+        eq(financialTransactionAllocation.confirmsMerchant, true),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  if (attachedAllocs.length > 0) {
+    const merchantCtx = await loadMerchantConfirmationContext(tx);
+    const downgrades: { allocationId: string; confirmsMerchant: boolean }[] =
+      [];
+    for (const row of attachedAllocs) {
+      const stillConfirms = await resolveAllocationConfirmsMerchant(tx, {
+        merchant: row.merchant,
+        rawDescription: row.rawDescription,
+        targetVendorId: incomingVendor.id,
+        requested: true,
+        context: merchantCtx,
+      });
+      if (!stillConfirms) {
+        downgrades.push({
+          allocationId: row.allocationId,
+          confirmsMerchant: false,
+        });
+      }
+    }
+    if (downgrades.length > 0) {
+      await restoreSettlementAllocations(
+        tx,
+        { updates: downgrades },
+        input.actor,
+      );
+    }
+  }
   const changes = computeChanges(
     {
       vendorId: existingRow.vendorId,

@@ -278,7 +278,9 @@ async function mergedVendorSourceOrder(
   lock: "update" | "share" = "update",
 ) {
   const originalVendor = alias(entityIdentity, "source_order_original_vendor");
-  const suffix = orderKey.slice(orderKey.indexOf("/"));
+  const slashIndex = orderKey.indexOf("/");
+  if (slashIndex === -1) return null;
+  const suffix = orderKey.slice(slashIndex);
   const rows = await tx
     .select({ association: importSourceOrder })
     .from(importSourceOrder)

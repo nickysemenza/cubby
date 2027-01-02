@@ -18,6 +18,7 @@ import {
   deriveExtractStages,
   ExtractProgressPanel,
   ExtractStageStrip,
+  ImportStageStrip,
 } from "./extract-status";
 import type { Book, ExtractLiveState } from "./types";
 
@@ -275,5 +276,35 @@ describe("cookbook extract stage strip and live progress", () => {
     );
     expect(screen.getByText("2 / 10")).toBeTruthy();
     expect(screen.getByText("triage · 2 in flight")).toBeTruthy();
+  });
+
+  it("keeps Photos step active while importStage is 'photos' before photoProgress starts", () => {
+    render(
+      <ImportStageStrip
+        book={makeBook({
+          importStage: "photos",
+          importProgress: undefined,
+          photoProgress: undefined,
+          results: new Map([["r1", { status: "done", id: "RCP-SYN1" }]]),
+        })}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const items = Array.from(
+      screen
+        .getByRole("list", { name: "Import stages" })
+        .querySelectorAll("li"),
+    );
+    expect(
+      items.map(
+        (li) =>
+          `${li.getAttribute("data-stage")}:${li.getAttribute("data-stage-state")}`,
+      ),
+    ).toEqual([
+      "save:completed",
+      "import:completed",
+      "photos:active",
+      "imported:pending",
+    ]);
   });
 });

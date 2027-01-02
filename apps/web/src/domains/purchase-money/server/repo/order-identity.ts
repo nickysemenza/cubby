@@ -272,18 +272,28 @@ export async function rekeyMergedVendorOrders(
   retired: readonly string[],
 ) {
   if (!retired.length) return;
-  const prefixes = retired.map((id) => `order:vendor:${id}:%`);
+  const retiredPrefixes = retired.map((id) => `order:vendor:${id}:`);
+  const prefixes = retiredPrefixes.map((prefix) => `${prefix}%`);
   const survivingPrefix = `order:vendor:${survivor}:`;
   const moves = await unwrapDb(tx).execute<OrderScopeMove>(
     sql`
-    WITH retired_keys(old_key) AS (
+    WITH retired_prefixes(prefix) AS (
+      SELECT unnest(${textArrayParam(retiredPrefixes)})
+    ), retired_keys(old_key) AS (
       SELECT key FROM ${orderObservationKeysLikeSql(prefixes)} observed
       UNION
       SELECT substr(subject, length('purchaseEvent:') + 1) FROM "Decision"
       WHERE subject LIKE ANY (${textArrayParam(prefixes.map((prefix) => `purchaseEvent:${prefix}`))})
     ), requested AS MATERIALIZED (
-      SELECT old_key, ${survivingPrefix} || substr(old_key, length(${survivingPrefix}) + 1) AS tuple_key
-      FROM retired_keys
+      SELECT rk.old_key, ${survivingPrefix} || substr(rk.old_key, length(matched.prefix) + 1) AS tuple_key
+      FROM retired_keys rk
+      JOIN LATERAL (
+        SELECT p.prefix
+        FROM retired_prefixes p
+        WHERE starts_with(rk.old_key, p.prefix)
+        ORDER BY length(p.prefix) DESC
+        LIMIT 1
+      ) matched ON true
     ), present AS (
       SELECT DISTINCT tuple_key FROM requested r
       WHERE ${orderObservationNamesKeySql(sql`r.tuple_key`)}

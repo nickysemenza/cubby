@@ -1,4 +1,8 @@
-import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  purchaseId as purchaseIdSchema,
+  type PurchaseId,
+} from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
@@ -42,7 +46,7 @@ type Proof = {
 };
 
 const reimportPurchaseValueSchema = z.object({
-  purchaseId: z.string(),
+  purchaseId: purchaseIdSchema,
   observationId: z.string(),
   priorPurchaseId: z.string(),
 });
@@ -53,12 +57,7 @@ function parseReimportPurchaseValue(value: unknown): {
   priorPurchaseId: string;
 } | null {
   const parsed = reimportPurchaseValueSchema.safeParse(value);
-  if (!parsed.success) return null;
-  return {
-    purchaseId: parseEntityId("purchase", parsed.data.purchaseId),
-    observationId: parsed.data.observationId,
-    priorPurchaseId: parsed.data.priorPurchaseId,
-  };
+  return parsed.success ? parsed.data : null;
 }
 
 /**

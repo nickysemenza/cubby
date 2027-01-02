@@ -780,7 +780,9 @@ async function findTrackingLinkedPurchasesBatch(
         account."ledgerPartyId" AS "accountPartyId"
       FROM candidate_emails c
       JOIN "Email" ON "Email".id = c.id
-      CROSS JOIN LATERAL jsonb_array_elements("Email"."trackingKeys") tk(entry)
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof("Email"."trackingKeys") = 'array' THEN "Email"."trackingKeys" ELSE '[]'::jsonb END
+      ) tk(entry)
       CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
       JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
       LEFT JOIN "VendorAccount" account

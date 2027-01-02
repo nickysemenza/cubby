@@ -1396,9 +1396,24 @@ const upsertRecipeMatching = async (
 
   if (provenance.sourceType === "Book") {
     return withTransactionDatabase(db, async (txDb) => {
-      const lockKey = `cookbook-recipe:${provenance.cookbookId}:${provenance.cookbookSourceRecipeId ?? normalizeTitle(input.name)}`;
+      const lockKeys = [
+        `cookbook-recipe:${provenance.cookbookId}:title:${normalizeTitle(input.name)}`,
+        ...(provenance.cookbookSourceRecipeId
+          ? [
+              `cookbook-recipe:${provenance.cookbookId}:source:${provenance.cookbookSourceRecipeId}`,
+            ]
+          : []),
+      ];
       await getDb(txDb).execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`,
+        sql`SELECT pg_advisory_xact_lock(k)
+          FROM (
+            SELECT DISTINCT hashtextextended(key, 0) AS k
+            FROM unnest(ARRAY[${sql.join(
+              lockKeys.map((key) => sql`${key}::text`),
+              sql`, `,
+            )}]) AS key
+            ORDER BY k
+          ) ordered`,
       );
       const matches = await getDb(txDb)
         .select({ id: recipe.id })

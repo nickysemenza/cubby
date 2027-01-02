@@ -616,6 +616,7 @@ export function CookbookImport({
 
       let lastReportedPhase: string | null = null;
       let lastReportedAt = 0;
+      const triageFailures = { triage: 0, images: 0 };
       const reportExtractRunProgress = (
         payload: {
           phase: string;
@@ -735,14 +736,25 @@ export function CookbookImport({
               unit,
               processed: state.done,
               total: state.total || null,
+              failures: triageFailures[stage],
             });
+            let failed = false;
             try {
               return await run();
+            } catch (error) {
+              failed = true;
+              triageFailures[stage] += 1;
+              throw error;
             } finally {
               state.inFlight = Math.max(0, state.inFlight - 1);
-              state.done += 1;
+              if (!failed) {
+                state.done += 1;
+              }
               state.updatedAtMs = Date.now();
-              state.total = Math.max(state.total, state.done);
+              state.total = Math.max(
+                state.total,
+                state.done + triageFailures[stage],
+              );
               syncLive();
               reportExtractRunProgress({
                 phase,
@@ -750,6 +762,7 @@ export function CookbookImport({
                 unit,
                 processed: state.done,
                 total: state.total || null,
+                failures: triageFailures[stage],
               });
             }
           };
@@ -1553,15 +1566,34 @@ export function CookbookImport({
         }
         let cleanupWarning = heroResult.cleanupWarning;
         if (stagedRest.length > 0) {
-          const extraResults = await mapConcurrently(
+          const extraOutcomes = await mapConcurrently(
             stagedRest,
             3,
-            attachStaged,
+            async (extra) => {
+              try {
+                return { ok: true as const, result: await attachStaged(extra) };
+              } catch (error) {
+                return {
+                  ok: false as const,
+                  message: signal?.aborted
+                    ? "Photo upload cancelled"
+                    : getErrorMessage(error),
+                };
+              }
+            },
           );
-          for (const extra of extraResults) {
-            if (!cleanupWarning && extra.cleanupWarning) {
-              cleanupWarning = extra.cleanupWarning;
+          const extraErrors: string[] = [];
+          for (const extra of extraOutcomes) {
+            if (extra.ok) {
+              if (!cleanupWarning && extra.result.cleanupWarning) {
+                cleanupWarning = extra.result.cleanupWarning;
+              }
+            } else {
+              extraErrors.push(extra.message);
             }
+          }
+          if (extraErrors.length > 0 && !cleanupWarning) {
+            cleanupWarning = `Hero photo attached, but ${extraErrors.length} extra photo${extraErrors.length === 1 ? "" : "s"} failed: ${extraErrors[0]}`;
           }
         }
         setPhotoResult(book.source, id, {

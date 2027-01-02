@@ -778,6 +778,9 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
     expect(allocs.map((a) => a.transactionId).sort()).toEqual(
       [main.tx.id, tip.tx.id].sort(),
     );
+    // Amazon.com / Amazon Tips descriptors match Amazon, not the promoted
+    // Whole Foods Market Vendor, so confirmsMerchant must be downgraded to false.
+    expect(allocs.every((a) => !a.confirmsMerchant)).toBe(true);
 
     // Undo of the promoted split-payment fold MUST verify the post-promotion
     // digest cleanly and restore both retired Amazon bank lumps.
@@ -810,6 +813,12 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
     expect(liveAfterUndo.every((row) => row.vendorId === h.amazon.id)).toBe(
       true,
     );
+    const allocsAfterUndo = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+    expect(allocsAfterUndo).toHaveLength(2);
+    expect(allocsAfterUndo.every((a) => a.confirmsMerchant)).toBe(true);
   });
 
   it("settles a subsequent Amazon bank charge onto an order-first promoted WFM Purchase without duplicating, while ignoring unrelated in-store WFM Purchases", async () => {

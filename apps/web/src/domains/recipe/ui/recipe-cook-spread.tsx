@@ -290,14 +290,26 @@ export function cookIngredientPath(
   local: readonly CookIngredientOccurrence[],
   all: readonly CookIngredientOccurrence[],
 ): string | undefined {
-  const key = name.toLowerCase();
+  const key = name.trim().toLowerCase();
+  const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const keyTokens = words(key);
+  const containsWords = (longer: string[], shorter: string[]) =>
+    shorter.length > 0 &&
+    longer.some((_, index) =>
+      shorter.every((word, offset) => longer[index + offset] === word),
+    );
   const exact = (row: CookIngredientOccurrence) =>
     row.resolved.name.toLowerCase() === key ||
     row.authoredName?.toLowerCase() === key;
   const loose = (row: CookIngredientOccurrence) =>
+    keyTokens.length > 0 &&
     [row.resolved.name, row.authoredName].some((value) => {
-      const candidate = value?.toLowerCase();
-      return candidate && (candidate.includes(key) || key.includes(candidate));
+      if (!value) return false;
+      const candidateTokens = words(value.toLowerCase());
+      return (
+        containsWords(candidateTokens, keyTokens) ||
+        containsWords(keyTokens, candidateTokens)
+      );
     });
   for (const [rows, matches] of [
     [local, exact],

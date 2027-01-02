@@ -1702,7 +1702,7 @@ export async function undoPurchaseItemization(
           tx,
           actor,
           entry,
-          purchaseId,
+          receipt.createdPurchase ? null : purchaseId,
           current.decisions,
         );
     }

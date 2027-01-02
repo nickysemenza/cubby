@@ -123,10 +123,12 @@ export async function orderProofDependencies(
         WHERE r."ledgerPartyId" IS NOT DISTINCT FROM o."ledgerPartyId" AND r."orderKey" = o."orderKey"
           AND r."vendorId" = o."vendorId"
           AND (r."createdAt", r.id) > (o."createdAt", o.id))
-      AND NOT EXISTS (SELECT 1 FROM "Decision" d
-        WHERE d.channel = ${"assignment"} AND d.subject IN (c.event, 'purchaseEvent:' || c.event)
-          AND d.kind = ${"set"} AND d.field LIKE 'source-head:%'
-          AND d.value->'supersedes' ? c.id) AS head,
+      AND NOT EXISTS (SELECT 1 FROM "DecisionCurrentState" head
+        WHERE head.channel = ${"assignment"}
+          AND (head.subject IN (c.event, 'purchaseEvent:' || c.event)
+            OR head.field = 'source-head:' || coalesce(o."sourceClaimId"::text, o."sourceKind" || ':' || o."sourceExternalKey"))
+          AND head.kind = ${"set"} AND head.field LIKE 'source-head:%'
+          AND jsonb_exists(head.value->'supersedes', c.id)) AS head,
       coalesce((SELECT account."ledgerPartyId"
         FROM (SELECT d.kind, d.value FROM "Decision" d
           WHERE d.channel = ${"assignment"}
@@ -168,6 +170,7 @@ export async function orderProofDependencies(
           WHERE (r."ledgerPartyId", r."vendorId", r."orderKey")
             IS DISTINCT FROM (o."ledgerPartyId", o."vendorId", o."orderKey")
             AND CASE WHEN jsonb_typeof(r.extraction->'candidate'->'printedGrandTotal') = ${"number"}
+              AND r.extraction->'candidate'->>'currency' = ${"USD"}
               THEN round((r.extraction->'candidate'->>'printedGrandTotal')::numeric * 100) = t."amountMinor"
               ELSE false END
             AND (placed.ordered IS NULL OR placed.ordered

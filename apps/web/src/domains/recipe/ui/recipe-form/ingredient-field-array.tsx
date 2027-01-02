@@ -794,12 +794,21 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                               name: current.recipe.name,
                             };
                       const promoted = {
-                        ...current,
+                        rawLine: current.rawLine,
+                        optional: current.optional,
+                        itemsRelation: current.itemsRelation,
                         aliases: undefined,
+                        id: undefined,
+                        form: null,
+                        densityQualifier: null,
+                        parseQuality: null,
+                        usage: null,
+                        retainedFraction: null,
+                        parserVersion: null,
                         amounts: nextPrimaryAmounts,
                         quantity: chosenHasAmounts
                           ? (chosen.quantity ?? null)
-                          : current.quantity,
+                          : (current.quantity ?? null),
                         modifier: chosen.modifier ?? current.modifier ?? null,
                         options: opts,
                       };

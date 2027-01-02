@@ -745,7 +745,7 @@ function buildProvedSettlementPlan(
   const resultLegs: OrderSettlementSetMatchedLeg[] = [];
 
   for (const { leg, charge } of newlyMatchedCharges) {
-    const confirmsMerchant = charge.confirmsMerchant ?? true;
+    const confirmsMerchant = charge.confirmsMerchant ?? false;
     if (charge.allocation.kind === "bank_lump") {
       if (!isLumpEligibleForOrder(order, charge, charge.allocation)) {
         return {

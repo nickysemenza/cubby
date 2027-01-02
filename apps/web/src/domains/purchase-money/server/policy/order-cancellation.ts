@@ -280,18 +280,25 @@ export function planOrderCancellationPostChecks<
         (line.lineKind !== "principal" && line.productId !== null) ||
         (line.productId === null && (line.productQuantity ?? 0) !== 0),
     );
+  const hasNonReversibleLine = input.existingExpenses.some(
+    (e) => !reversibleLine(e),
+  );
   if (
     losesProduct ||
     invalidOffsets ||
     input.hasShipments ||
-    input.existingExpenses.some((e) => !reversibleLine(e)) ||
+    hasNonReversibleLine ||
     blockingMemberDecision
   ) {
     const reason = losesProduct
       ? "the cancellation cannot preserve the product and quantity on each reversal"
       : invalidOffsets
         ? "the cancellation does not have a complete set of verified reversals"
-        : "the merchant cancelled this order, and its booking carries member decisions";
+        : input.hasShipments
+          ? "the merchant cancelled this order, but it has linked shipments"
+          : hasNonReversibleLine
+            ? "the merchant cancelled this order, and its booking has lines that cannot be reversed automatically"
+            : "the merchant cancelled this order, and its booking carries member decisions";
     return {
       kind: "hold",
       hold: {

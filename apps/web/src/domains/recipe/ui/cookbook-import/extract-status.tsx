@@ -380,7 +380,9 @@ function deriveImportStages(book: Book): ProgressStepItem[] | null {
   const hasPhotoWork =
     photoProgress !== undefined || attachedPhotos > 0 || failedPhotos > 0;
   const photoState: ProgressStepState =
-    photoProgress && photoProgress.done < photoProgress.total
+    (photoProgress && photoProgress.done < photoProgress.total) ||
+    (book.importStage === "photos" &&
+      (!photoProgress || photoProgress.done < photoProgress.total))
       ? "active"
       : failedPhotos > 0
         ? "error"

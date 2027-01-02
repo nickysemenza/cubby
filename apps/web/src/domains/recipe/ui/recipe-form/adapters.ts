@@ -256,11 +256,20 @@ export const importRecipeToFormPatch = (
   const hasTimes =
     times !== null && Object.values(times).some((value) => value != null);
 
+  const equipment = normalized.meta?.equipment?.length
+    ? normalized.meta.equipment
+    : null;
+
   return {
     name: current.name ? current.name : normalized.name,
     meta:
-      url || hasTimes || normalized.meta?.equipment || normalized.meta?.page
-        ? { ...normalized.meta, url, times: hasTimes ? times : null }
+      url || hasTimes || equipment || normalized.meta?.page
+        ? {
+            ...normalized.meta,
+            url,
+            times: hasTimes ? times : null,
+            equipment,
+          }
         : null,
     servings: normalized.servings,
     yield: normalized.yield ? { ...normalized.yield } : null,
@@ -281,23 +290,25 @@ const normalizeYield = (draft: RecipeFormValues["yield"]) => {
   };
 };
 
-const normalizeRecipeFormBasics = (values: RecipeFormValues) => ({
-  yield: normalizeYield(values.yield),
-  // Preserve every non-url meta field the form doesn't edit. Reconstructing
-  // `{ url }` here dropped times/equipment/page, which then got written back as
-  // nulls by the update path — see the comment on `recipeMetaDraft`.
-  meta:
-    values.meta?.url ||
-    values.meta?.times ||
-    values.meta?.equipment ||
-    values.meta?.page
-      ? {
-          ...values.meta,
-          url: values.meta.url ?? null,
-        }
-      : null,
-  notes: values.notes?.trim() ? values.notes : null,
-});
+const normalizeRecipeFormBasics = (values: RecipeFormValues) => {
+  const meta = values.meta;
+  const equipment = meta?.equipment?.length ? meta.equipment : null;
+  return {
+    yield: normalizeYield(values.yield),
+    // Preserve every non-url meta field the form doesn't edit. Reconstructing
+    // `{ url }` here dropped times/equipment/page, which then got written back as
+    // nulls by the update path — see the comment on `recipeMetaDraft`.
+    meta:
+      meta && (meta.url || meta.times || equipment || meta.page)
+        ? {
+            ...meta,
+            url: meta.url ?? null,
+            ...(meta.equipment !== undefined ? { equipment } : {}),
+          }
+        : null,
+    notes: values.notes?.trim() ? values.notes : null,
+  };
+};
 
 export const recipeFormValuesToCreateInput = (
   values: RecipeFormValues,

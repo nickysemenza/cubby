@@ -498,26 +498,54 @@ describe("post-check cancellation protection guards", () => {
     });
   });
 
-  it("holds when shipments exist, an expense is non-reversible, or member decisions block", () => {
-    const cases: Array<Partial<OrderCancellationInput<SyntheticExpense>>> = [
-      { hasShipments: true },
-      { existingExpenses: [makeExpense({ economicRole: "reimbursement" })] },
-      { existingExpenses: [makeExpense({ future: true })] },
-      { existingExpenses: [makeExpense({ cost: null })] },
+  it("holds with distinct reasons when shipments exist, an expense is non-reversible, or member decisions block", () => {
+    const cases: Array<{
+      scenario: Partial<OrderCancellationInput<SyntheticExpense>>;
+      reason: string;
+    }> = [
       {
-        existingExpenses: [
-          makeExpense({ bookingTransactionCode: "TX-SYN-001" }),
-        ],
+        scenario: { hasShipments: true },
+        reason:
+          "the merchant cancelled this order, but it has linked shipments",
       },
-      { memberDecisions: [{ field: "notes", slot: "notes" }] },
+      {
+        scenario: {
+          existingExpenses: [makeExpense({ economicRole: "reimbursement" })],
+        },
+        reason:
+          "the merchant cancelled this order, and its booking has lines that cannot be reversed automatically",
+      },
+      {
+        scenario: { existingExpenses: [makeExpense({ future: true })] },
+        reason:
+          "the merchant cancelled this order, and its booking has lines that cannot be reversed automatically",
+      },
+      {
+        scenario: { existingExpenses: [makeExpense({ cost: null })] },
+        reason:
+          "the merchant cancelled this order, and its booking has lines that cannot be reversed automatically",
+      },
+      {
+        scenario: {
+          existingExpenses: [
+            makeExpense({ bookingTransactionCode: "TX-SYN-001" }),
+          ],
+        },
+        reason:
+          "the merchant cancelled this order, and its booking has lines that cannot be reversed automatically",
+      },
+      {
+        scenario: { memberDecisions: [{ field: "notes", slot: "notes" }] },
+        reason:
+          "the merchant cancelled this order, and its booking carries member decisions",
+      },
     ];
 
-    for (const scenario of cases) {
+    for (const { scenario, reason } of cases) {
       const hold = expectHold(planOrderCancellation(makeBaseInput(scenario)));
       expect(hold).toEqual({
         gapKind: "unsupported",
-        reason:
-          "the merchant cancelled this order, and its booking carries member decisions",
+        reason,
         cause: "purchaseEvent.order.cancellation-hold",
         actor: "member",
         workClass: "member_hold",

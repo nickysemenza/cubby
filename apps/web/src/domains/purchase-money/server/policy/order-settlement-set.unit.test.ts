@@ -1207,4 +1207,35 @@ describe("planOrderSettlementSet", () => {
       expect(runPair(refA, refB).kind).toBe("proved");
     }
   });
+
+  it("defaults omitted confirmsMerchant to false (fail-closed) while preserving explicit true", () => {
+    const outcome = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 28_500n,
+        remainingCapacityMinor: 28_500n,
+        payments: [leg(0, 25_000n), leg(1, 3_500n)],
+        existingAllocations: [],
+      },
+      candidates: [
+        charge("tx-omitted", 25_000n),
+        charge("tx-confirmed", 3_500n, { confirmsMerchant: true }),
+      ],
+    });
+    expect(outcome).toMatchObject({
+      kind: "proved",
+      legs: expect.arrayContaining([
+        expect.objectContaining({
+          transactionId: "tx-omitted",
+          confirmsMerchant: false,
+        }),
+        expect.objectContaining({
+          transactionId: "tx-confirmed",
+          confirmsMerchant: true,
+        }),
+      ]),
+    });
+  });
 });

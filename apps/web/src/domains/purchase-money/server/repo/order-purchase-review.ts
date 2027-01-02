@@ -385,7 +385,7 @@ export async function readOrderReviewCandidates(
               WHERE v.id = ${purchase.vendorId} AND ${notDeleted("v")} AND (key = ${normalizedOrderIdSql(purchase.orderId)}
                 OR ${compact(sql`key`)} = ${compact(sql`v.name || ${purchase.orderId}`)}
                 OR ${compact(sql`v.name || key`)} = ${compact(purchase.orderId)}))) IS NOT TRUE)
-          FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = ${purchase.id}`)} o LEFT JOIN ${emailTable} e ON e.id = o."emailId"), false)`,
+          FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = ${purchase.id}`)} o LEFT JOIN ${emailTable} e ON e.id = o."emailId" AND ${notDeleted("e")}), false)`,
         statedTotal: purchase.statedTotal,
         spent,
         lines: sql<(string | null)[] | null>`(${database
@@ -460,6 +460,8 @@ export async function readOrderReviewCandidates(
         sameLines:
           receipt !== null &&
           receipt !== undefined &&
+          receipt.lineAmountsMinor.length > 0 &&
+          pricedLines(row.lines).length > 0 &&
           sortedAmounts(pricedLines(row.lines)) ===
             sortedAmounts(receipt.lineAmountsMinor),
         differentLines:
@@ -1063,6 +1065,7 @@ export async function fittingCharge(
     .where(
       and(
         eq(purchase.shortcode, order.code),
+        eq(purchase.vendorId, order.vendorId),
         notDeleted(purchase),
         order.heldNumber
           ? eq(purchase.orderId, order.heldNumber)
@@ -1828,6 +1831,7 @@ export async function lockOrderLinkTargets(
   db: Database,
   ids: readonly PurchaseId[],
 ) {
+  const uniqueIds = [...new Set(ids)];
   const targets = await getDb(db)
     .select({
       id: purchase.id,
@@ -1846,10 +1850,10 @@ export async function lockOrderLinkTargets(
         notDeleted(vendorAccount),
       ),
     )
-    .where(and(inArray(purchase.id, ids), notDeleted(purchase)))
+    .where(and(inArray(purchase.id, uniqueIds), notDeleted(purchase)))
     .orderBy(purchase.id)
     .for("update", { of: purchase });
-  if (targets.length !== ids.length)
+  if (targets.length !== uniqueIds.length)
     throw createAppError(
       "PURCHASE_NOT_FOUND",
       "A reviewed Purchase no longer exists.",
