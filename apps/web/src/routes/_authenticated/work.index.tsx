@@ -6,6 +6,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { WorkRoutePage } from "#web/route-page/activity/ui/pages/work-route-pages";
+import { workAllRecordsSearchFields } from "~/domains/activity/ui/work-all-records-model";
 import { workDecisionsQuery } from "~/domains/activity/ui/work-decisions-query";
 import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
@@ -67,6 +68,7 @@ export const Route = createFileRoute("/_authenticated/work/")({
     from: z.literal("jobs").optional().catch(undefined),
     /** Deep-linked Impact Ledger item key on the Engineering tab. */
     focus: z.string().max(200).optional().catch(undefined),
+    ...workAllRecordsSearchFields,
   }),
   beforeLoad: ({ search }) => {
     if (search.tab === "laptop" || search.tab === "engineering") {

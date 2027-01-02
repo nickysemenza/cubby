@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { EntityIcon } from "~/entity/entity-identity";
 import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
@@ -24,6 +25,10 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
 import { SearchField } from "~/ui/forms/search-field";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
@@ -62,7 +67,12 @@ type SearchChange = (
 
 const workColumns = [
   { key: "rank", label: "#", className: "w-9 text-right", sort: "rank" },
-  { key: "work", label: "Work", className: "@[56rem]/queue:w-[35%]", sort: "work" },
+  {
+    key: "work",
+    label: "Work",
+    className: "@[56rem]/queue:w-[35%]",
+    sort: "work",
+  },
   {
     key: "why",
     label: "Why it’s here",
@@ -98,7 +108,12 @@ const workColumns = [
     className: "hidden w-16 text-right @[61rem]/queue:table-cell",
     sort: "amount",
   },
-  { key: "next", label: "Next", className: "w-[6.5rem] @[40rem]/queue:w-32", sort: "next" },
+  {
+    key: "next",
+    label: "Next",
+    className: "w-[6.5rem] @[40rem]/queue:w-32",
+    sort: "next",
+  },
 ] as const satisfies readonly {
   key: string;
   label: string;
@@ -148,21 +163,18 @@ function LedgerSearch({
   );
 }
 
-function WorkRow({
+function WorkTitleCell({
   entry,
   selected,
   onSelect,
   position,
-  rank,
 }: {
   entry: WorkEntry;
   selected: boolean;
   onSelect: () => void;
   position: number;
-  rank?: number;
 }) {
   const row = entry.kind === "record" ? entry.row : undefined;
-  const gain = workGain(entry);
   const score = row?.dataQuality?.score;
   const title = entry.record?.name ?? entry.title;
   const detail = title === entry.title ? entry.step : entry.title;
@@ -175,59 +187,30 @@ function WorkRow({
     .filter(Boolean)
     .join(" · ");
   return (
-    <tr
-      className={cn(
-        "border-b border-hairline-soft align-top last:border-b-0",
-        selected ? "bg-fill-2" : "hover:bg-fill-1",
-      )}
+    <button
+      data-work-position={position}
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className="flex min-h-11 w-full min-w-0 items-start gap-2 py-2 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
     >
-      <td className="py-2 pl-2 text-right font-mono text-xs text-muted-foreground tabular-nums">
-        {rank === undefined ? "—" : formatCount(rank)}
-      </td>
-      <th scope="row" className="px-2 text-left font-normal">
-        <button
-          data-work-position={position}
-          type="button"
-          aria-pressed={selected}
-          onClick={onSelect}
-          className="grid min-h-11 w-full min-w-0 content-center gap-0.5 py-2 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
-        >
-          <span className="text-sm font-semibold text-foreground-strong">
-            {title}
-          </span>
-          <span className="text-xs text-muted-foreground">{detail}</span>
-          <span className="text-xs text-muted-foreground lg:hidden">
-            {mobileFacts}
-          </span>
-        </button>
-      </th>
-      <td className="hidden px-2 py-2 text-xs text-muted-foreground @[56rem]/queue:table-cell">
-        <ShortcodeProse>{entry.explanation}</ShortcodeProse>
-      </td>
-      <td className="hidden px-2 py-2 text-xs text-muted-foreground @[40rem]/queue:table-cell">
-        {entry.resource}
-      </td>
-      <td className="hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[32rem]/queue:table-cell">
-        {score == null ? "—" : score}
-      </td>
-      <td className={cn("hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[32rem]/queue:table-cell", gain != null && gain > 0 && "font-semibold text-positive")}>
-        {gain === null ? "—" : gain > 0 ? `+${gain}` : gain}
-      </td>
-      <td className="hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[61rem]/queue:table-cell">
-        {row?.waitingDays == null ? "—" : `${row.waitingDays}d`}
-      </td>
-      <td className="hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[61rem]/queue:table-cell">
-        {row?.amount == null ? "—" : formatCurrency(row.amount)}
-      </td>
-      <td className="px-2 py-2">
-        <WorkEntryStatus entry={entry} />
-        {entry.next && (
-          <div className="hidden text-xs text-muted-foreground @[56rem]/queue:block">
-            {entry.next}
-          </div>
-        )}
-      </td>
-    </tr>
+      {entry.record ? (
+        <EntityIcon
+          entity={entry.record.entity}
+          className="mt-0.5 size-4 shrink-0"
+          aria-hidden
+        />
+      ) : null}
+      <span className="grid min-w-0 flex-1 content-center gap-0.5">
+        <span className="text-sm font-semibold text-foreground-strong">
+          {title}
+        </span>
+        <span className="text-xs text-muted-foreground">{detail}</span>
+        <span className="text-xs text-muted-foreground lg:hidden">
+          {mobileFacts}
+        </span>
+      </span>
+    </button>
   );
 }
 
@@ -442,7 +425,7 @@ function useLedgerSelection({
         priorityUnavailable,
       });
     }
-  }, [held, priorityUnavailable, search.record, selected]);
+  }, [held, priorityUnavailable, search.item, search.record, selected]);
 
   const updateFilters: SearchChange = (patch) => {
     setSelection(undefined);
@@ -656,7 +639,10 @@ function LedgerToolbar({
           options={[{ value: "all", label: "Any state" }, ...workStates]}
           value={search.state ?? "all"}
           onValueChange={(next) =>
-            onFilter({ state: workStates.find(({ value }) => value === next)?.value, ...(next === "decision" ? {} : { domain: undefined }) })
+            onFilter({
+              state: workStates.find(({ value }) => value === next)?.value,
+              ...(next === "decision" ? {} : { domain: undefined }),
+            })
           }
         />
         {search.state === "decision" && (
@@ -670,7 +656,9 @@ function LedgerToolbar({
               { value: "finance", label: "Finance" },
             ]}
             value={search.domain ?? "all"}
-            onValueChange={(next) => onFilter({ domain: next === "finance" ? "finance" : undefined })}
+            onValueChange={(next) =>
+              onFilter({ domain: next === "finance" ? "finance" : undefined })
+            }
           />
         )}
         <Button
@@ -767,6 +755,171 @@ function LedgerRows({
 }) {
   const { ledger, decisions } = reads;
   const sort = search.sort ?? "rank";
+  const sortHeader = (column: (typeof workColumns)[number]) => {
+    const key = "sort" in column ? column.sort : undefined;
+    if (!key) return column.label;
+    const active = sort === key;
+    return (
+      <button
+        type="button"
+        aria-label={
+          key === "rank" ? "Rank" : `Sort by ${column.label.toLowerCase()}`
+        }
+        className="min-h-6 hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() =>
+          selection.updateFilters({
+            sort: key,
+            descending: active && !search.descending ? true : undefined,
+          })
+        }
+      >
+        {column.label}
+        {active && <span aria-hidden>{search.descending ? " ↓" : " ↑"}</span>}
+      </button>
+    );
+  };
+  const sortHeadProps = (column: (typeof workColumns)[number]) => {
+    const key = "sort" in column ? column.sort : undefined;
+    const active = key !== undefined && sort === key;
+    return active
+      ? {
+          "aria-sort": search.descending
+            ? ("descending" as const)
+            : ("ascending" as const),
+        }
+      : undefined;
+  };
+  const columns: StaticTableColumn<WorkEntry>[] = [
+    {
+      id: "rank",
+      header: sortHeader(workColumns[0]),
+      headProps: sortHeadProps(workColumns[0]),
+      headClassName: workColumns[0].className,
+      align: "right",
+      numeric: true,
+      cellClassName: "h-auto py-2 pl-2 align-top text-xs text-muted-foreground",
+      cell: (entry) => {
+        const rank = ranks.get(entry.key);
+        return rank === undefined ? "—" : formatCount(rank);
+      },
+    },
+    {
+      id: "work",
+      header: sortHeader(workColumns[1]),
+      headProps: sortHeadProps(workColumns[1]),
+      headClassName: workColumns[1].className,
+      cellClassName: "h-auto px-2 py-0 text-left align-top whitespace-normal",
+      cell: (entry, position) => (
+        <WorkTitleCell
+          entry={entry}
+          selected={selection.selected?.key === entry.key}
+          position={position}
+          onSelect={() => selection.pick(entry, true)}
+        />
+      ),
+    },
+    {
+      id: "why",
+      header: sortHeader(workColumns[2]),
+      headProps: sortHeadProps(workColumns[2]),
+      headClassName: workColumns[2].className,
+      cellClassName:
+        "hidden h-auto px-2 py-2 align-top text-xs whitespace-normal text-muted-foreground @[56rem]/queue:table-cell",
+      cell: (entry) => <ShortcodeProse>{entry.explanation}</ShortcodeProse>,
+    },
+    {
+      id: "source",
+      header: sortHeader(workColumns[3]),
+      headProps: sortHeadProps(workColumns[3]),
+      headClassName: workColumns[3].className,
+      cellClassName:
+        "hidden h-auto px-2 py-2 align-top text-xs text-muted-foreground @[40rem]/queue:table-cell",
+      cell: (entry) => entry.resource,
+    },
+    {
+      id: "score",
+      header: sortHeader(workColumns[4]),
+      headProps: sortHeadProps(workColumns[4]),
+      headClassName: workColumns[4].className,
+      align: "right",
+      numeric: true,
+      cellClassName:
+        "hidden h-auto px-2 py-2 align-top text-xs @[32rem]/queue:table-cell",
+      cell: (entry) => {
+        const score =
+          entry.kind === "record" ? entry.row.dataQuality?.score : null;
+        return score == null ? "—" : score;
+      },
+    },
+    {
+      id: "gain",
+      header: sortHeader(workColumns[5]),
+      headProps: sortHeadProps(workColumns[5]),
+      headClassName: workColumns[5].className,
+      align: "right",
+      numeric: true,
+      cellClassName:
+        "hidden h-auto px-2 py-2 align-top text-xs @[32rem]/queue:table-cell",
+      cell: (entry) => {
+        const gain = workGain(entry);
+        return (
+          <span
+            className={cn(
+              gain != null && gain > 0 && "font-semibold text-positive",
+            )}
+          >
+            {gain === null ? "—" : gain > 0 ? `+${gain}` : gain}
+          </span>
+        );
+      },
+    },
+    {
+      id: "waiting",
+      header: sortHeader(workColumns[6]),
+      headProps: sortHeadProps(workColumns[6]),
+      headClassName: workColumns[6].className,
+      align: "right",
+      numeric: true,
+      cellClassName:
+        "hidden h-auto px-2 py-2 align-top text-xs @[61rem]/queue:table-cell",
+      cell: (entry) => {
+        const waitingDays =
+          entry.kind === "record" ? entry.row.waitingDays : undefined;
+        return waitingDays == null ? "—" : `${waitingDays}d`;
+      },
+    },
+    {
+      id: "amount",
+      header: sortHeader(workColumns[7]),
+      headProps: sortHeadProps(workColumns[7]),
+      headClassName: workColumns[7].className,
+      align: "right",
+      numeric: true,
+      cellClassName:
+        "hidden h-auto px-2 py-2 align-top text-xs @[61rem]/queue:table-cell",
+      cell: (entry) => {
+        const amount = entry.kind === "record" ? entry.row.amount : undefined;
+        return amount == null ? "—" : formatCurrency(amount);
+      },
+    },
+    {
+      id: "next",
+      header: sortHeader(workColumns[8]),
+      headProps: sortHeadProps(workColumns[8]),
+      headClassName: workColumns[8].className,
+      cellClassName: "h-auto px-2 py-2 align-top whitespace-normal",
+      cell: (entry) => (
+        <>
+          <WorkEntryStatus entry={entry} />
+          {entry.next && (
+            <div className="hidden text-xs text-muted-foreground @[56rem]/queue:block">
+              {entry.next}
+            </div>
+          )}
+        </>
+      ),
+    },
+  ];
   return (
     <section
       ref={selection.ledgerRef}
@@ -776,74 +929,29 @@ function LedgerRows({
         "@container/queue min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
       )}
     >
-      <table className="w-full table-fixed [overflow-wrap:anywhere]">
-        <caption className="sr-only">Work queue</caption>
-        <thead className="border-b border-hairline-soft bg-fill-1 text-xs font-medium text-muted-foreground">
-          <tr>
-            {workColumns.map((column) => {
-              const key = "sort" in column ? column.sort : undefined;
-              const active = sort === key;
-              return (
-                <th
-                  key={column.key}
-                  scope="col"
-                  aria-sort={
-                    active
-                      ? search.descending
-                        ? "descending"
-                        : "ascending"
-                      : undefined
-                  }
-                  className={cn(
-                    "px-2 py-2 text-left font-medium",
-                    column.className,
-                  )}
-                >
-                  {key ? (
-                    <button
-                      type="button"
-                      aria-label={
-                        key === "rank"
-                          ? "Rank"
-                          : `Sort by ${column.label.toLowerCase()}`
-                      }
-                      className="min-h-6 hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
-                      onClick={() =>
-                        selection.updateFilters({
-                          sort: key,
-                          descending:
-                            active && !search.descending ? true : undefined,
-                        })
-                      }
-                    >
-                      {column.label}
-                      {active && (
-                        <span aria-hidden>
-                          {search.descending ? " ↓" : " ↑"}
-                        </span>
-                      )}
-                    </button>
-                  ) : (
-                    column.label
-                  )}
-                </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody>
-          {shown.map((entry, position) => (
-            <WorkRow
-              key={entry.key}
-              entry={entry}
-              rank={ranks.get(entry.key)}
-              selected={selection.selected?.key === entry.key}
-              position={position}
-              onSelect={() => selection.pick(entry, true)}
-            />
-          ))}
-        </tbody>
-      </table>
+      <StaticTable
+        aria-label="Work queue"
+        layout="fixed"
+        rows={shown}
+        columns={columns}
+        rowKey={(entry) => entry.key}
+        className="[overflow-wrap:anywhere]"
+        containerClassName="overflow-x-visible"
+        headClassName="h-auto bg-fill-1 px-2 py-2 font-medium"
+        rowClassName={(entry) =>
+          cn(
+            "align-top",
+            selection.selected?.key === entry.key
+              ? "bg-fill-2"
+              : "hover:bg-fill-1",
+          )
+        }
+        rowProps={(entry) =>
+          selection.selected?.key === entry.key
+            ? { "data-state": "selected" }
+            : undefined
+        }
+      />
       {shown.length === 0 && (
         <LedgerEmpty
           isPending={ledger.isPending || decisions.isPending}

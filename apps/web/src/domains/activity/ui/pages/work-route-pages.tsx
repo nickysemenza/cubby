@@ -1,6 +1,7 @@
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 
 import { HandledPage } from "~/domains/activity/ui/handled-page";
+import { WorkAllRecords } from "~/domains/activity/ui/work-all-records";
 import { WorkPage, WorkQuestion } from "~/domains/activity/ui/work-page";
 import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
 import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
@@ -31,13 +32,27 @@ const rootRoute = getRouteApi("__root__");
 const workRoute = getRouteApi("/_authenticated/work/");
 
 export function WorkRoutePage() {
-  const { from, cluster, question, tab, domain, piRecord, piRun, ...ledger } =
-    workRoute.useSearch();
+  const {
+    from,
+    cluster,
+    question,
+    tab,
+    domain,
+    piRecord,
+    piRun,
+    recordType,
+    recordQuery,
+    peekRecord,
+    recordsView,
+    recordPage,
+    ...ledger
+  } = workRoute.useSearch();
   const nativeWorkspace = rootRoute.useSearch({
     select: (search) => search.nativeWorkspace,
   });
   const navigate = workRoute.useNavigate();
   const isDuplicatesView = isLikelyDuplicatesCluster(cluster);
+  const isRecordsTab = tab === "records";
   return (
     <Page
       variant="list"
@@ -96,52 +111,96 @@ export function WorkRoutePage() {
                   piRecord: undefined,
                   piRun: undefined,
                 })}
-                aria-current={tab !== "records" ? "page" : undefined}
+                aria-current={!isRecordsTab ? "page" : undefined}
                 className={buttonVariants({
-                  variant: tab !== "records" ? "secondary" : "ghost",
+                  variant: !isRecordsTab ? "secondary" : "ghost",
                   size: "sm",
                 })}
               >
                 Tasks and decisions
               </Link>
+              <Link
+                to="/work"
+                search={(previous) => ({
+                  ...previous,
+                  tab: "records",
+                  piRecord: undefined,
+                  piRun: undefined,
+                })}
+                aria-current={isRecordsTab ? "page" : undefined}
+                className={buttonVariants({
+                  variant: isRecordsTab ? "secondary" : "ghost",
+                  size: "sm",
+                })}
+              >
+                All records
+              </Link>
             </nav>
           )}
           {piRecord || piRun ? (
-            <p role="status" className="mb-3 text-sm text-muted-foreground">
+            <output className="mb-3 block text-sm text-muted-foreground">
               Pi chat has moved to connected apps. You can open the record from
               Work.
-            </p>
+            </output>
           ) : null}
-          <WorkPage
-            fromRetiredJobs={from === "jobs"}
-            tab={tab === "laptop" || tab === "engineering" ? tab : "ledger"}
-            ledger={{
-              ...ledger,
-              domain,
-              record: ledger.record ?? piRecord ?? piRun,
-              state:
-                ledger.state ??
-                (tab === "decide" || domain ? "decision" : undefined),
-            }}
-            setLedger={(patch, replace) =>
-              void navigate({
-                replace,
-                resetScroll: false,
-                search: (previous) => ({
-                  ...previous,
-                  ...patch,
-                  tab: undefined,
-                  piRecord: undefined,
-                  piRun: undefined,
-                }),
-              })
-            }
-            setTab={(next) =>
-              void navigate({
-                search: { tab: next === "ledger" ? undefined : next },
-              })
-            }
-          />
+          {isRecordsTab ? (
+            <WorkAllRecords
+              search={{
+                recordType,
+                recordQuery,
+                peekRecord,
+                recordsView,
+                recordPage,
+              }}
+              onSearch={(patch, replace) =>
+                void navigate({
+                  replace,
+                  resetScroll: false,
+                  search: (previous) => ({
+                    ...previous,
+                    tab: "records",
+                    ...patch,
+                  }),
+                })
+              }
+              onOpenInQueue={({ id }) =>
+                void navigate({
+                  search: { record: id },
+                })
+              }
+            />
+          ) : (
+            <WorkPage
+              fromRetiredJobs={from === "jobs"}
+              tab={tab === "laptop" || tab === "engineering" ? tab : "ledger"}
+              ledger={{
+                ...ledger,
+                domain,
+                record: ledger.record ?? piRecord ?? piRun,
+                state:
+                  ledger.state ??
+                  (tab === "decide" || domain ? "decision" : undefined),
+              }}
+              setLedger={(patch, replace) =>
+                void navigate({
+                  replace,
+                  resetScroll: false,
+                  search: (previous) => ({
+                    ...previous,
+                    ...patch,
+                    tab: undefined,
+                    piRecord: undefined,
+                    piRun: undefined,
+                  }),
+                })
+              }
+              setTab={(next) =>
+                void navigate({
+                  search: { tab: next === "ledger" ? undefined : next },
+                })
+              }
+            />
+          )}
         </>
       )}
     </Page>

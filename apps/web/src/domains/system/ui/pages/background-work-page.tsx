@@ -51,8 +51,7 @@ const RETAILER_LANES = [
 
 const DRILL_DOWN_LINKS = [
   { label: "Bank transaction triage", to: "/finance/triage" },
-  { label: "Decide", to: "/work", search: { tab: "decide" } },
-  { label: "Research", to: "/work/research" },
+  { label: "Work", to: "/work" },
   { label: "Changes", to: "/work/handled" },
   { label: "Runs", to: "/system/runs" },
   { label: "Quality", to: "/system/quality" },
@@ -130,7 +129,6 @@ export function BackgroundWorkRoutePage() {
                 <Link
                   key={link.label}
                   to={link.to}
-                  search={"search" in link ? link.search : undefined}
                   className="shrink-0 rounded-chip text-muted-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:inline-flex max-md:min-h-11 max-md:items-center"
                 >
                   {link.label}

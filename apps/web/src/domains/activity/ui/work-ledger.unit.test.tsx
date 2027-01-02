@@ -564,13 +564,21 @@ it("sends record search to the ledger operation and filters the live observation
   });
   expect(screen.queryByText(/Showing the first .* live item/)).toBeNull();
   fireEvent.click(screen.getByRole("combobox", { name: "State" }));
-  fireEvent.click(await screen.findByRole("option", { name: "Waiting" }));
+  const waitingOption = await screen.findByRole("option", { name: "Waiting" });
+  fireEvent.mouseMove(waitingOption);
+  fireEvent.click(waitingOption);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull(),
+  );
   expect(
     screen.getByRole("button", { name: /Synthetic parcel check/ }),
   ).toBeVisible();
-  expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull();
   fireEvent.click(screen.getByRole("combobox", { name: "State" }));
-  fireEvent.click(await screen.findByRole("option", { name: "Any state" }));
+  const anyStateOption = await screen.findByRole("option", {
+    name: "Any state",
+  });
+  fireEvent.mouseMove(anyStateOption);
+  fireEvent.click(anyStateOption);
   fireEvent.change(screen.getByRole("textbox", { name: "Search outcomes" }), {
     target: { value: "lamp" },
   });
@@ -582,4 +590,84 @@ it("sends record search to the ledger operation and filters the live observation
   expect(
     screen.queryByRole("button", { name: /Synthetic parcel check/ }),
   ).toBeNull();
+});
+
+it("prioritizes a failed or expired source over a done sibling goal in the source strip", async () => {
+  const { WorkSourceStrip } = await import("./work-source-strip");
+  const baseGoal = {
+    label: "Read mail",
+    reason: "Ready",
+    target: "Inbox",
+    nextItemRule: "Newest first",
+    schedule: null,
+    nextAt: null,
+    blocker: null,
+    trend: null,
+    secondaryMeasure: null,
+    overlapNote: null,
+    oldestWaitingAt: null,
+    progress: {
+      kind: "count" as const,
+      value: 0,
+      unit: "emails",
+      shared: false,
+      label: "0 left",
+      detail: null,
+    },
+    sources: [],
+  };
+  render(
+    <WorkSourceStrip
+      entries={[]}
+      sources={[
+        {
+          kind: "goal",
+          key: "goal:find_old_order_email",
+          title: "Backfill mail",
+          step: "Done",
+          resource: "Mail",
+          state: "waiting",
+          stateLabel: "Done",
+          explanation: "Finished",
+          next: null,
+          goal: {
+            ...baseGoal,
+            id: "find_old_order_email",
+            state: "done",
+            stateLabel: "Done",
+          },
+        },
+        {
+          kind: "goal",
+          key: "goal:read_new_mail",
+          title: "Read new mail",
+          step: "Expired",
+          resource: "Mail",
+          state: "waiting",
+          stateLabel: "Token expired",
+          explanation: "Reconnect mailbox",
+          next: null,
+          goal: {
+            ...baseGoal,
+            id: "read_new_mail",
+            state: "failed",
+            stateLabel: "Token expired",
+            blocker: {
+              summary: "Mailbox sign-in expired",
+              actor: "member",
+              untilAt: null,
+              untilLabel: null,
+            },
+          },
+        },
+      ]}
+      coverage
+      onFilter={() => {}}
+      onSelect={() => {}}
+    />,
+  );
+  const mailButton = screen.getByRole("button", { name: /Mail/ });
+  expect(mailButton).toHaveTextContent("Token expired");
+  expect(mailButton).not.toHaveTextContent("Done");
+  expect(mailButton).not.toHaveTextContent("No loaded work");
 });

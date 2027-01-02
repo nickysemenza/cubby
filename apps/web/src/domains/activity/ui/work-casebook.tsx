@@ -263,29 +263,61 @@ function RecordReconciliation({ record }: { record: WorkReference }) {
   );
 }
 
+function RelatedWorkItem({ item }: { item: LiveWork }) {
+  const start = useMutation(machinery.runNow.mutationOptions());
+  return (
+    <li className="grid gap-1">
+      <div className="flex flex-wrap items-center gap-x-2">
+        <span className="font-medium">{item.label}</span>
+        {item.run && <EntityRefLink {...item.run} shortLabel="Run receipt" />}
+      </div>
+      <p className="text-muted-foreground">
+        <ShortcodeProse>{item.reason}</ShortcodeProse>
+      </p>
+      {item.eligibleAt && (
+        <time
+          dateTime={item.eligibleAt}
+          className="font-mono text-xs text-muted-foreground tabular-nums"
+        >
+          Earliest {at(item.eligibleAt)}
+        </time>
+      )}
+      {(item.canRunNow || item.run) && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {item.canRunNow && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={start.isPending || start.data?.started}
+              onClick={() => start.mutate({ itemId: item.id })}
+            >
+              {start.isSuccess
+                ? "Requested"
+                : start.isPending
+                  ? "Requesting…"
+                  : "Run now"}
+            </Button>
+          )}
+          {item.run && <WorkRunControls runId={item.run.id} />}
+        </div>
+      )}
+      {start.data?.started === false && (
+        <output className="text-xs text-muted-foreground">
+          Work is no longer ready to run.
+        </output>
+      )}
+      {start.isError && (
+        <ActionFailureNotice error={start.error} title="Couldn’t start work" />
+      )}
+    </li>
+  );
+}
+
 function RelatedWork({ items }: { items: readonly LiveWork[] }) {
   return (
     <ol className="grid gap-2 border-l border-hairline-soft pl-3 text-sm">
       {items.map((item) => (
-        <li key={item.id} className="grid gap-1">
-          <div className="flex flex-wrap items-center gap-x-2">
-            <span className="font-medium">{item.label}</span>
-            {item.run && (
-              <EntityRefLink {...item.run} shortLabel="Run receipt" />
-            )}
-          </div>
-          <p className="text-muted-foreground">
-            <ShortcodeProse>{item.reason}</ShortcodeProse>
-          </p>
-          {item.eligibleAt && (
-            <time
-              dateTime={item.eligibleAt}
-              className="font-mono text-xs text-muted-foreground tabular-nums"
-            >
-              Earliest {at(item.eligibleAt)}
-            </time>
-          )}
-        </li>
+        <RelatedWorkItem key={item.id} item={item} />
       ))}
     </ol>
   );

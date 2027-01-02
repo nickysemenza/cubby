@@ -393,7 +393,7 @@ export function SavedViewTabs<TData extends RowData>({
       </div>
       {researchEntity && (
         <Link
-          to="/work/research"
+          to="/work"
           search={{ entity: researchEntity }}
           className={buttonVariants({ variant: "ghost", size: "sm" })}
         >

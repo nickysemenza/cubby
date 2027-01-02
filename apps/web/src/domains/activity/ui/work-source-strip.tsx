@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { Button } from "~/ui/primitives/button";
@@ -7,6 +8,34 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { WorkEntryStatus } from "./work-casebook";
 import { type WorkEntry } from "./work-ledger-model";
 import { WorkSourcePause } from "./work-source-pause";
+
+function sourceSeverity(entry: WorkEntry): number {
+  if (entry.kind === "goal") {
+    if (entry.goal.state === "failed" || entry.goal.state === "unknown")
+      return 0;
+    if (entry.goal.blocker) return 1;
+    if (entry.goal.state === "paused" || entry.goal.state === "off") return 2;
+    if (entry.goal.state === "running") return 3;
+    if (entry.goal.state === "waiting") return 4;
+    return 5;
+  }
+  if (entry.kind === "schedule" && entry.job.outcome === "failed") return 0;
+  if (entry.state === "off") return 2;
+  if (entry.state === "active") return 3;
+  return 4;
+}
+
+function isSourceWarning(entry: WorkEntry | undefined): boolean {
+  if (!entry) return false;
+  if (entry.kind === "goal") {
+    return (
+      entry.goal.state === "failed" ||
+      entry.goal.state === "unknown" ||
+      entry.goal.blocker !== null
+    );
+  }
+  return entry.kind === "schedule" && entry.job.outcome === "failed";
+}
 
 export function WorkSourceStrip({
   entries,
@@ -31,18 +60,24 @@ export function WorkSourceStrip({
   const selected = sources.filter((source) => source.resource === resource);
   return (
     <div className="grid min-w-0 gap-2">
-      <div
+      <fieldset
         aria-label="Sources"
-        role="group"
-        className="flex min-w-0 gap-2 overflow-x-auto border-b border-hairline-soft pb-1"
+        className="m-0 flex min-w-0 gap-2 overflow-x-auto border-0 border-b border-hairline-soft p-0 pb-1"
       >
         {[...names].map((name) => {
-          const current = sources.filter((source) => source.resource === name);
-          const status =
-            current.find((source) => source.state === "off") ??
-            current.find((source) => source.state === "waiting") ??
-            current[0];
+          const current = sources
+            .filter((source) => source.resource === name)
+            .sort((a, b) => sourceSeverity(a) - sourceSeverity(b));
+          const status = current[0];
+          const warning = isSourceWarning(status);
           const count = counts.get(name);
+          const subtitle =
+            status?.stateLabel ??
+            (count
+              ? (status?.next ?? "Work available")
+              : coverage
+                ? "No loaded work"
+                : "Status unavailable");
           return (
             <button
               key={name}
@@ -59,18 +94,20 @@ export function WorkSourceStrip({
                   </span>
                 )}
               </span>
-              <small className="text-xs text-muted-foreground">
-                {status?.stateLabel ??
-                  (count
-                    ? status?.next ?? "Work available"
-                    : coverage
-                      ? "No loaded work"
-                      : "Status unavailable")}
+              <small
+                className={cn(
+                  "text-xs",
+                  warning
+                    ? "font-medium text-warning-ink"
+                    : "text-muted-foreground",
+                )}
+              >
+                {subtitle}
               </small>
             </button>
           );
         })}
-      </div>
+      </fieldset>
       {resource && (
         <div className="grid gap-2 rounded-sheet border border-hairline-soft px-3 py-2 text-sm">
           {selected.map((source) => (
