@@ -210,6 +210,13 @@ describe("detail filter link route contracts", () => {
       // @ts-expect-error unknown filter keys must not typecheck on task search
       t.unknownFilterKey,
     ];
+    expect(_literalChecks).toEqual([true, true, true, true, true]);
+    expect(_rejectUnknown(parsedProduct, parsedLocation, parsedTask)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+
     expect(parsedProduct.model).toBeUndefined();
     expect(parsedProduct.tags).toBeUndefined();
   });

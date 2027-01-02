@@ -55,8 +55,14 @@ function CloudflareIcon() {
 import { DetailAction } from "./detail-action-bar";
 import { type ChoiceAnswerState, ChoiceControl } from "./report-choices";
 import { CommandButton, type ReportCommands } from "./report-commands";
-import { TONE_TEXT } from "./report-slot";
 import { ReportVerb } from "./report-verb";
+
+export const TONE_TEXT = {
+  positive: "text-positive",
+  warning: "text-warning-ink",
+  destructive: "text-destructive",
+  muted: "text-muted-foreground",
+} as const;
 
 const BADGE_VARIANT = {
   positive: "positive",

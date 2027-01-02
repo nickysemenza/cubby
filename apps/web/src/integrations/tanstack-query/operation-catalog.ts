@@ -71,7 +71,7 @@ type SharedPolicy<
   }["bivarianceHack"];
 };
 
-export type QueryPolicy<
+type QueryPolicy<
   Input extends ParseableSchema,
   Output extends ParseableSchema,
 > = SharedPolicy<Input, Output> & {
@@ -79,7 +79,7 @@ export type QueryPolicy<
   cache?: CacheProfile;
 };
 
-export type MutationPolicy<
+type MutationPolicy<
   Input extends ParseableSchema,
   Output extends ParseableSchema,
 > = SharedPolicy<Input, Output> & {
@@ -96,12 +96,12 @@ export type MutationPolicy<
  * resolves into `tags`, `cache`, and `invalidates` here, so they are replaced,
  * not intersected.
  */
-export type QueryDefinition<
+type QueryDefinition<
   Input extends ParseableSchema,
   Output extends ParseableSchema,
 > = Omit<QueryContract<Input, Output>, "cache"> & QueryPolicy<Input, Output>;
 
-export type MutationDefinition<
+type MutationDefinition<
   Input extends ParseableSchema,
   Output extends ParseableSchema,
 > = Omit<MutationContract<Input, Output>, "invalidates"> &
@@ -112,7 +112,7 @@ export type MutationDefinition<
  * `invalidates`, because a stream's writes land progressively and the call
  * site decides when the run is far enough along to re-read (usually `onDone`).
  */
-export type SubscriptionDefinition<
+type SubscriptionDefinition<
   Input extends ParseableSchema,
   Event extends ParseableSchema,
 > = SubscriptionContract<Input, Event>;
@@ -149,7 +149,7 @@ export type OperationQueryKey<Input> = readonly [
   OperationId,
   { entity?: string; input: Input },
 ];
-export type InfiniteOperationQueryKey<Input> = readonly [
+type InfiniteOperationQueryKey<Input> = readonly [
   "operation",
   OperationId,
   "infinite",
@@ -314,7 +314,7 @@ type SubscriptionDescriptor<
  * member's kind and schemas alone, so the contract's data-only cache fields
  * never affect which descriptor a member gets.
  */
-export type OperationDescriptorFor<
+type OperationDescriptorFor<
   Definition extends AnyDefinition | OperationContractMember,
 > = Definition extends {
   kind: "query";

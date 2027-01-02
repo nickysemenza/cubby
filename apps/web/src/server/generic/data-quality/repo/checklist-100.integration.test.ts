@@ -25,6 +25,7 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/domains/vendor/server/repo/vendor";
+import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import {

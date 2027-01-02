@@ -114,7 +114,7 @@ export const recordUtilityInput = z.strictObject({
     .max(5000)
     .default([])
     .refine(
-      ...uniqueBy(
+      ...uniqueBy<z.output<typeof utilityDaySchema>>(
         (d) => `${d.stream}/${d.date}`,
         "A stream has one value per day",
       ),
@@ -124,7 +124,7 @@ export const recordUtilityInput = z.strictObject({
     .max(100)
     .default([])
     .refine(
-      ...uniqueBy(
+      ...uniqueBy<UtilityBill>(
         (b) => `${b.vendorAccountId}/${b.statementDate}`,
         "An account has one bill per statement date",
       ),

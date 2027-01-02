@@ -1,3 +1,4 @@
+import type { UserId } from "@cubby/schemas/identifiers";
 import { vi } from "vite-plus/test";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
@@ -40,7 +41,7 @@ export function pickDecisionPort(
 
 export async function runTestOperation(
   db: Database,
-  userId: string,
+  userId: UserId,
   operation: string,
   input: unknown,
 ) {

@@ -983,11 +983,11 @@ describe("runStructuredFeature repair", () => {
 
   const createPiTarget = (
     model: Parameters<typeof getChatModelConfig>[0],
-    policy: Parameters<typeof cubbyPiProviders>[1]["policy"],
+    policy: NonNullable<Parameters<typeof cubbyPiProviders>[1]>["policy"],
     fetchFor: Parameters<typeof cubbyPiProviders>[0],
-    onRefusedAttempt?: Parameters<
-      typeof cubbyPiProviders
-    >[1]["onRefusedAttempt"],
+    onRefusedAttempt?: NonNullable<
+      Parameters<typeof cubbyPiProviders>[1]
+    >["onRefusedAttempt"],
   ) => {
     const models = createModels();
     for (const provider of cubbyPiProviders(fetchFor, {

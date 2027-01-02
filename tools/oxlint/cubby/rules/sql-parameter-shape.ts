@@ -39,7 +39,7 @@ function bindsElement(mapper: ESTree.Node | undefined): boolean {
   )
     return false;
   const body = mapper.body;
-  if (isStaticSqlCall(body)) return false;
+  if (!body || isStaticSqlCall(body)) return false;
   if (body.type !== "TaggedTemplateExpression") return true;
   return body.quasi.expressions.some(
     (expression) => !isStaticSqlCall(expression),

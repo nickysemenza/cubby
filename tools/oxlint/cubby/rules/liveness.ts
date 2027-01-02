@@ -147,6 +147,7 @@ export const requireSoftDeleteFilterRule = defineRule({
         )
           return;
         const query = node.arguments[0];
+        if (!query) return;
         const body = context.sourceCode.text.slice(query.start, query.end);
         const table = drizzleTable.exec(body)?.[1];
         // `liveLinks(kind)` is the EntityLink live-row filter (kind + deletedAt).

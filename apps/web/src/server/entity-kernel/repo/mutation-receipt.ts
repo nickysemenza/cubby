@@ -53,11 +53,7 @@ const DIRECT_CARRIABLE_COLUMN_TYPES = new Set([
   "PgBoolean",
 ]);
 
-/**
- * True when every receipt-readable key in `requested` is a direct scalar column
- * that can be carried from pre/post row columns without issuing SQL.
- */
-export function isDirectCarriableColumn(
+function isDirectCarriableColumn(
   key: string,
   emojiField: string | null | undefined,
   stored: EntityFieldModel["storage"][number] | undefined,
@@ -75,7 +71,8 @@ export function isDirectCarriableColumn(
 }
 
 /**
- * Check if all requested fields are directly carriable from RETURNING.
+ * True when every receipt-readable key in `requested` is a direct scalar column
+ * that can be carried from pre/post row columns without issuing SQL.
  */
 export function canCarryReceiptFields(
   entity: ShortcodeEntity,

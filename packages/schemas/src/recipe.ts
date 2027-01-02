@@ -35,7 +35,6 @@ export {
   recipeIngredientInput,
   recipeInstructionInput,
   recipeLineAsInput,
-  recipeLineOptionAsInput,
   recipeLineOptionInput,
   type RecipeLineOptionInput,
   type RecipeLineOptionOut,

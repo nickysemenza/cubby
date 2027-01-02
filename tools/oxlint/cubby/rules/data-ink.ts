@@ -242,6 +242,23 @@ export const requireChartCardRule = defineRule({
   },
 });
 
+function childNodes(node: ESTree.Node): ESTree.Node[] {
+  const children: ESTree.Node[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent" || key === "loc" || key === "range") continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === "object" && "type" in item) {
+          children.push(item as ESTree.Node);
+        }
+      }
+    } else if (value && typeof value === "object" && "type" in value) {
+      children.push(value as ESTree.Node);
+    }
+  }
+  return children;
+}
+
 /** 5. Disallow repeating `$` via `formatCurrency(` inside matrix cell callbacks. */
 export const noRepeatedMatrixCurrencyRule = defineRule({
   meta: {
@@ -346,23 +363,6 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
         node.callee.name === "formatCurrency" &&
         !isInsideMetadataProp(node)
       );
-    }
-
-    function childNodes(node: ESTree.Node): ESTree.Node[] {
-      const children: ESTree.Node[] = [];
-      for (const [key, value] of Object.entries(node)) {
-        if (key === "parent" || key === "loc" || key === "range") continue;
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            if (item && typeof item === "object" && "type" in item) {
-              children.push(item as ESTree.Node);
-            }
-          }
-        } else if (value && typeof value === "object" && "type" in value) {
-          children.push(value as ESTree.Node);
-        }
-      }
-      return children;
     }
 
     function collectFormatCurrencyCalls(

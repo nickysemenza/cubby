@@ -119,7 +119,7 @@ export const recordBaseFields = <const Schema extends z.ZodType>(
 ): [
   ReturnType<typeof idField<Schema>>,
   ...ReturnType<typeof softDeleteAuditTail>,
-] => [idField(idSchema), ...softDeleteAuditTail(timestamps)];
+] => [idField(idSchema), ...softDeleteAuditTail(timestamps ?? { list: false })];
 
 /** An ordinary stored reference inherits its target from the field; explicit null opts out. */
 export const storedReference = (

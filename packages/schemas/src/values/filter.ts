@@ -129,7 +129,7 @@ export const describeRangeBounds = (value: string): string | undefined => {
   if (from && to)
     return `${describeDateBound(from)} to ${describeDateBound(to)}`;
   if (from) return `on or after ${describeDateBound(from)}`;
-  return `on or before ${describeDateBound(to)}`;
+  return to ? `on or before ${describeDateBound(to)}` : undefined;
 };
 
 /**

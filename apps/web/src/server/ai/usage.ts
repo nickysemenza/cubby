@@ -358,10 +358,10 @@ async function usageBilling(
         : (input.costEvidence?.billingReason ?? "standard");
   const gatewayReplay = input.gatewayCacheStatus === "hit";
   const hasPositiveTokens = (usage: {
-    inputTokens: number | null;
-    outputTokens: number | null;
-    cacheReadTokens: number | null;
-    cacheWriteTokens: number | null;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    cacheReadTokens?: number | null;
+    cacheWriteTokens?: number | null;
   }) =>
     [
       usage.inputTokens,

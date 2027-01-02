@@ -106,9 +106,9 @@ import {
 } from "./update-rows";
 
 const projectResponseFields = (
-  item: Record<string, unknown>,
+  item: z.infer<typeof entityMutationItem>,
   responseFields: readonly string[] | undefined,
-): Record<string, unknown> =>
+): z.infer<typeof entityMutationItem> =>
   responseFields
     ? {
         id: item.id,

@@ -51,7 +51,7 @@ import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/sto
 const RUN_QUALITY_RULES_VERSION = 3;
 
 /** Run purposes whose saved results Cubby verifies against live records. */
-export const CHECKED_RUN_PURPOSES = [
+const CHECKED_RUN_PURPOSES = [
   "mail_import",
   "file_import",
   "purchase_repair",
@@ -2836,7 +2836,7 @@ async function loadRunQualityRecords(
     .where(liveRunsByIdsWhere(ids));
 
   const checkedRuns = runs.filter(
-    (row): row is LoadedRunRow<CheckedRunPurpose> =>
+    (row): row is (typeof runs)[number] & { purpose: CheckedRunPurpose } =>
       row.status === "completed" &&
       row.retiredAt === null &&
       isCheckedRunPurpose(row.purpose),

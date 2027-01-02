@@ -145,7 +145,10 @@ const linkProductsBase = z.strictObject({
     .min(1)
     .max(20)
     .refine(
-      ...uniqueBy((line) => line.expenseShortcode, "Give each item once."),
+      ...uniqueBy<{ expenseShortcode: string }>(
+        (line) => line.expenseShortcode,
+        "Give each item once.",
+      ),
     ),
 });
 const hasSingleLinkProductsSource = ({

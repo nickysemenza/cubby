@@ -330,178 +330,177 @@ export const buildFieldModelSchemas = <InlineFilter = unknown>(
     entityFieldControlObjectSchema,
   ]);
 
-  const entityFieldDisplayMetadataSchema = z
-    .strictObject({
-      list: bool().optional(),
-      detail: bool().optional(),
-      columnId: orNull(nonEmptyString()),
-      standard: orNull(z.enum(["name", "image"])),
-      /**
-       * Orders generated list columns independently of model order (which
-       * also drives form field order, so it cannot be re-sequenced). Ordered
-       * columns come first, ascending; the rest keep model order.
-       */
-      listOrder: orNull(z.number().int().nonnegative()),
-      /**
-       * List column width bucket; the shared table maps it to a class and the
-       * Mac table to a width range. `xl` is for long prose such as notes.
-       */
-      width: orNull(z.enum(columnWidths)),
-      /** Native list column budget; see `COLUMN_PRIORITIES`. */
-      priority: orNull(z.enum(COLUMN_PRIORITIES)),
-      /**
-       * Where a field with no flat read key (`readKey: null`) is read
-       * from on a list or detail row: a dotted path with `[n]` indexing and
-       * an optional `[]` projection over an array (`quantityLedger.locationCount`,
-       * `sourceRefs[].source`, `category.path[0].name`).
-       */
-      readPath: orNull(nonEmptyString()),
-      /** Additional canonical envelopes consumed by the list renderer. */
-      readFields: z.array(nonEmptyString()).optional(),
-      /**
-       * Where a list row carries the human-readable text of this field's
-       * value, in `readPath`'s grammar (a `[]` projection joins its strings
-       * with ", "). A server-composed figure (`quantityLedger.expectedLabel`)
-       * or the display name of a reference (`recipes[].recipe.name`): clients
-       * print it instead of re-deriving the figure, so a computed cell has one
-       * rule. The field's own value stays the sort and filter value.
-       */
-      labelPath: orNull(nonEmptyString()),
-      /** An explained absence may be Unknown rather than an undifferentiated dash. */
-      emptyLabel: orNull(nonEmptyString()),
-      /**
-       * Where the detail record carries this field's human-readable text, in
-       * `readPath`'s grammar: the detail-surface twin of `labelPath` for a
-       * structured value whose list cell stays a count or a chip (the text may
-       * span lines). Clients print it instead of re-deriving the sentence from
-       * the structure.
-       */
-      detailLabelPath: orNull(nonEmptyString()),
-      /**
-       * Where the detail record carries a list of display items
-       * (`displayItems`: a record each, or plain text) the field shows as rows,
-       * each linking to its record when it names one. The server composes the
-       * titles and figures, so a client draws a reference list without
-       * restating the structure.
-       */
-      itemsPath: orNull(nonEmptyString()),
-      /** List cell formatter chosen by the shared column compiler. */
-      format: orNull(z.enum(displayFormats)),
-      /** Cell semantics can differ from storage and from a presence filter. */
-      value: z
-        .discriminatedUnion("kind", [
-          z.strictObject({
-            kind: z.literal("record"),
-            entity: nonEmptyString(),
-            multiple: flag(false),
-          }),
-          z.strictObject({
-            kind: z.enum([
-              "text",
-              "choice",
-              "boolean",
-              "date",
-              "number",
-              "money",
-              "count",
-              "images",
-              "structured",
-            ]),
-          }),
-        ])
-        .optional(),
-      /**
-       * Semantic renderer ids for values whose presentation cannot be derived
-       * from kind/reference/format alone. The manifest chooses the renderer;
-       * each platform keeps the executable component in its typed registry.
-       */
-      renderer: orNull(
+  const entityFieldDisplayMetadataSchema = z.strictObject({
+    list: bool().optional(),
+    detail: bool().optional(),
+    columnId: orNull(nonEmptyString()),
+    standard: orNull(z.enum(["name", "image"])),
+    /**
+     * Orders generated list columns independently of model order (which
+     * also drives form field order, so it cannot be re-sequenced). Ordered
+     * columns come first, ascending; the rest keep model order.
+     */
+    listOrder: orNull(z.number().int().nonnegative()),
+    /**
+     * List column width bucket; the shared table maps it to a class and the
+     * Mac table to a width range. `xl` is for long prose such as notes.
+     */
+    width: orNull(z.enum(columnWidths)),
+    /** Native list column budget; see `COLUMN_PRIORITIES`. */
+    priority: orNull(z.enum(COLUMN_PRIORITIES)),
+    /**
+     * Where a field with no flat read key (`readKey: null`) is read
+     * from on a list or detail row: a dotted path with `[n]` indexing and
+     * an optional `[]` projection over an array (`quantityLedger.locationCount`,
+     * `sourceRefs[].source`, `category.path[0].name`).
+     */
+    readPath: orNull(nonEmptyString()),
+    /** Additional canonical envelopes consumed by the list renderer. */
+    readFields: z.array(nonEmptyString()).optional(),
+    /**
+     * Where a list row carries the human-readable text of this field's
+     * value, in `readPath`'s grammar (a `[]` projection joins its strings
+     * with ", "). A server-composed figure (`quantityLedger.expectedLabel`)
+     * or the display name of a reference (`recipes[].recipe.name`): clients
+     * print it instead of re-deriving the figure, so a computed cell has one
+     * rule. The field's own value stays the sort and filter value.
+     */
+    labelPath: orNull(nonEmptyString()),
+    /** An explained absence may be Unknown rather than an undifferentiated dash. */
+    emptyLabel: orNull(nonEmptyString()),
+    /**
+     * Where the detail record carries this field's human-readable text, in
+     * `readPath`'s grammar: the detail-surface twin of `labelPath` for a
+     * structured value whose list cell stays a count or a chip (the text may
+     * span lines). Clients print it instead of re-deriving the sentence from
+     * the structure.
+     */
+    detailLabelPath: orNull(nonEmptyString()),
+    /**
+     * Where the detail record carries a list of display items
+     * (`displayItems`: a record each, or plain text) the field shows as rows,
+     * each linking to its record when it names one. The server composes the
+     * titles and figures, so a client draws a reference list without
+     * restating the structure.
+     */
+    itemsPath: orNull(nonEmptyString()),
+    /** List cell formatter chosen by the shared column compiler. */
+    format: orNull(z.enum(displayFormats)),
+    /** Cell semantics can differ from storage and from a presence filter. */
+    value: z
+      .discriminatedUnion("kind", [
         z.strictObject({
-          list: optText().default(null),
-          detail: optText().default(null),
+          kind: z.literal("record"),
+          entity: nonEmptyString(),
+          multiple: flag(false),
+        }),
+        z.strictObject({
+          kind: z.enum([
+            "text",
+            "choice",
+            "boolean",
+            "date",
+            "number",
+            "money",
+            "count",
+            "images",
+            "structured",
+          ]),
+        }),
+      ])
+      .optional(),
+    /**
+     * Semantic renderer ids for values whose presentation cannot be derived
+     * from kind/reference/format alone. The manifest chooses the renderer;
+     * each platform keeps the executable component in its typed registry.
+     */
+    renderer: orNull(
+      z.strictObject({
+        list: optText().default(null),
+        detail: optText().default(null),
+      }),
+    ),
+    /** Mobile card placement for the list column. */
+    mobile: orNull(
+      z.strictObject({
+        slot: nonEmptyString(),
+        priority: z.number().int().nonnegative(),
+        interactive: bool().optional(),
+      }),
+    ),
+    /**
+     * Hidden by default in the generated column's initial visibility, but
+     * still toggleable via the View menu — the one per-field fact the old
+     * per-page `initialColumnVisibility` literal actually carried; everything
+     * else in those objects was a plain columnId echo of `display.list`.
+     */
+    referencePreviewLimit: orNull(z.number().int().positive()),
+    listHidden: flag(false),
+    /** `false` keeps a simple field out of native tap-to-edit on detail. */
+    inlineEdit: z.literal(false).nullable().optional().default(null),
+    /**
+     * A table header's short form when the label is longer than its
+     * column's values ("Itemized" for "Itemization coverage"). The label
+     * stays the header's accessible name and tooltip, and names the field
+     * everywhere else.
+     */
+    columnLabel: orNull(nonEmptyString().max(14)),
+    /** Optional thematic column band; identical labels form one movable group. */
+    columnGroup: orNull(nonEmptyString()),
+    /** Supplement the numeric value with a shared loaded-row magnitude scale. */
+    columnBar: flag(false),
+    /**
+     * How tables and relation headings summarize this money column across
+     * rows. Omitted defaults to `"sum"` for own fields and `"none"` for
+     * relation-derived rollups. Set `"avg"` for unit prices or asking prices
+     * and `"none"` for reconciliation cues or raw bank observations.
+     */
+    summary: orNull(moneySummaryKind),
+    /**
+     * Roster (label, tone) for the enum-like value this field renders when
+     * it has no select control of its own: a derived status, or the
+     * `kind`/`status` member of a JSON field. Enum fields with a select
+     * control keep declaring `control.options`.
+     */
+    valueOptions: orNull(
+      z.array(
+        z.strictObject({
+          value: nonEmptyString(),
+          label: nonEmptyString(),
+          color: colorTokenSchema.optional(),
+          glyph: enumIconSchema.optional(),
+          /** Explicit option role, otherwise the declared roster role. */
+          role: z.enum(enumRoles).optional(),
+          /** The expected value native rows leave unsaid; one per roster. */
+          quiet: z.literal(true).optional(),
+          /** A terminal value (a task's Done): the record's work is over, so a passed
+           * deadline no longer reads as overdue. */
+          closed: z.literal(true).optional(),
+          ...enumOptionStateFields,
         }),
       ),
-      /** Mobile card placement for the list column. */
-      mobile: orNull(
-        z.strictObject({
-          slot: nonEmptyString(),
-          priority: z.number().int().nonnegative(),
-          interactive: bool().optional(),
-        }),
-      ),
-      /**
-       * Hidden by default in the generated column's initial visibility, but
-       * still toggleable via the View menu — the one per-field fact the old
-       * per-page `initialColumnVisibility` literal actually carried; everything
-       * else in those objects was a plain columnId echo of `display.list`.
-       */
-      referencePreviewLimit: orNull(z.number().int().positive()),
-      listHidden: flag(false),
-      /** `false` keeps a simple field out of native tap-to-edit on detail. */
-      inlineEdit: z.literal(false).nullable().optional().default(null),
-      /**
-       * A table header's short form when the label is longer than its
-       * column's values ("Itemized" for "Itemization coverage"). The label
-       * stays the header's accessible name and tooltip, and names the field
-       * everywhere else.
-       */
-      columnLabel: orNull(nonEmptyString().max(14)),
-      /** Optional thematic column band; identical labels form one movable group. */
-      columnGroup: orNull(nonEmptyString()),
-      /** Supplement the numeric value with a shared loaded-row magnitude scale. */
-      columnBar: flag(false),
-      /**
-       * How tables and relation headings summarize this money column across
-       * rows. Omitted defaults to `"sum"` for own fields and `"none"` for
-       * relation-derived rollups. Set `"avg"` for unit prices or asking prices
-       * and `"none"` for reconciliation cues or raw bank observations.
-       */
-      summary: orNull(moneySummaryKind),
-      /**
-       * Roster (label, tone) for the enum-like value this field renders when
-       * it has no select control of its own: a derived status, or the
-       * `kind`/`status` member of a JSON field. Enum fields with a select
-       * control keep declaring `control.options`.
-       */
-      valueOptions: orNull(
-        z.array(
-          z.strictObject({
-            value: nonEmptyString(),
-            label: nonEmptyString(),
-            color: colorTokenSchema.optional(),
-            glyph: enumIconSchema.optional(),
-            /** Explicit option role, otherwise the declared roster role. */
-            role: z.enum(enumRoles).optional(),
-            /** The expected value native rows leave unsaid; one per roster. */
-            quiet: z.literal(true).optional(),
-            /** A terminal value (a task's Done): the record's work is over, so a passed
-             * deadline no longer reads as overdue. */
-            closed: z.literal(true).optional(),
-            ...enumOptionStateFields,
-          }),
-        ),
-      ),
-      /**
-       * Whether this field's roster reads as states (`status`: tinted fill and
-       * a glyph) or kinds (`category`: quiet tint and semantic glyph). Every
-       * roster declares this here or on its shared options.
-       */
-      optionRole: orNull(z.enum(enumRoles)),
-      /** Explicit defaults shared by this field's choices; individual options may override. */
-      optionColor: orNull(colorTokenSchema),
-      optionGlyph: orNull(enumIconSchema),
-      /**
-       * Optional explicit attribute icon (from `packages/schemas/src/values/icons.ts`)
-       * overriding target-entity, kernel, and value-type resolution.
-       */
-      icon: orNull(enumIconSchema),
-      /**
-       * A fact on the entity's hover preview card. An entity that declares
-       * any shows exactly those, in model order; one that declares none falls
-       * back to its hero stats and first detail section.
-       */
-      preview: flag(false),
-    });
+    ),
+    /**
+     * Whether this field's roster reads as states (`status`: tinted fill and
+     * a glyph) or kinds (`category`: quiet tint and semantic glyph). Every
+     * roster declares this here or on its shared options.
+     */
+    optionRole: orNull(z.enum(enumRoles)),
+    /** Explicit defaults shared by this field's choices; individual options may override. */
+    optionColor: orNull(colorTokenSchema),
+    optionGlyph: orNull(enumIconSchema),
+    /**
+     * Optional explicit attribute icon (from `packages/schemas/src/values/icons.ts`)
+     * overriding target-entity, kernel, and value-type resolution.
+     */
+    icon: orNull(enumIconSchema),
+    /**
+     * A fact on the entity's hover preview card. An entity that declares
+     * any shows exactly those, in model order; one that declares none falls
+     * back to its hero stats and first detail section.
+     */
+    preview: flag(false),
+  });
 
   const entityFieldProvenanceSourceMetadataSchema = z.union([
     z.strictObject({

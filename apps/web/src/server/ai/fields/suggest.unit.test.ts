@@ -809,12 +809,12 @@ describe("suggestFields", () => {
       siblingOut.suggestions.categoryId?.alternatives.map((a) => a.value),
     ).toContain("CAT-AAAA");
 
-    const spendingTree: Node[] = [
+    const spendingTree: CategoryTreeNode[] = [
       { id: "SPC-AAAA", name: "Dining", parent: null },
       { id: "SPC-BBBB", name: "Cafes", parent: "SPC-AAAA" },
       { id: "SPC-CCCC", name: "Groceries", parent: null },
     ];
-    const spendingSpec: ReferenceSuggestSpec<Node> = {
+    const spendingSpec: ReferenceSuggestSpec<CategoryTreeNode> = {
       kind: "reference",
       entity: "spendingCategory",
       rules: "Pick the one spending category.",

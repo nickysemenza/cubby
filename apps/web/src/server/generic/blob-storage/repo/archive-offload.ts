@@ -86,12 +86,6 @@ type ReadArchiveJsonResult<T> =
     }
   | { status: "error"; error: unknown };
 
-/**
- * Read, decompress, optionally checksum-verify, and validate a gzipped JSON
- * object from private `ARCHIVE_BUCKET`. Releases the invocation DB pool across
- * the R2 fetch and body read by default so network latency never holds Neon
- * connections.
- */
 type DecodeVerifyResult =
   | { ok: true; plain: Uint8Array }
   | { ok: false; reason: "decompress" | "checksum"; error: unknown };
@@ -133,6 +127,12 @@ async function decodeAndVerifyArchiveBytes(
   return { ok: true, plain };
 }
 
+/**
+ * Read, decompress, optionally checksum-verify, and validate a gzipped JSON
+ * object from private `ARCHIVE_BUCKET`. Releases the invocation DB pool across
+ * the R2 fetch and body read by default so network latency never holds Neon
+ * connections.
+ */
 export async function readArchiveJsonBlob<T>(
   bucket: R2Bucket,
   options: {

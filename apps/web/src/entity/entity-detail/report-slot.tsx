@@ -89,6 +89,7 @@ import {
 } from "./page/page-loads-context";
 import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
+import { TONE_TEXT } from "./records-ledger";
 import { reportIsEmpty } from "./report-empty";
 import { reportFailureOf } from "./report-failure";
 import { isCutTo } from "./report-limit";
@@ -105,12 +106,6 @@ function ReportPending() {
   );
 }
 
-export const TONE_TEXT = {
-  positive: "text-positive",
-  warning: "text-warning-ink",
-  destructive: "text-destructive",
-  muted: "text-muted-foreground",
-} as const;
 const TONE_COLOR = {
   positive: "var(--positive)",
   warning: "var(--warning)",
@@ -1030,7 +1025,7 @@ export function ReportBlocks({
 }
 
 /** A record being worked refreshes its reports this often while the server says it is live. */
-export const LIVE_REPORT_POLL_MS = 3_000;
+const LIVE_REPORT_POLL_MS = 3_000;
 
 /**
  * The Run slots one page polls together: a single `getMany` read loads the run once for all of

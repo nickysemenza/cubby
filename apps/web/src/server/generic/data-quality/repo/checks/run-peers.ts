@@ -151,7 +151,7 @@ export async function runQualityPeers(
   const expandSeedCte = (name: string, seedCte: string) =>
     expandMergedCte(
       name,
-      sql.identifier(seedCte),
+      sql`${sql.identifier(seedCte)}`,
       (col) => sql`${col} IN (SELECT id FROM ${sql.identifier(seedCte)})`,
     );
 

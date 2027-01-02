@@ -29,16 +29,16 @@ import {
   kernelEntitiesFor,
   resolvedPrimarySearch,
 } from "./shared.ts";
-
-/** A field is required on create when its create schema rejects `undefined`. */
-export const isRequiredOnCreate = (createSchema: z.ZodType | null): boolean =>
-  createSchema !== null && !createSchema.safeParse(undefined).success;
 import { entityProjectionMaps } from "./capabilities.ts";
 import { kernelActionsFor } from "./capabilities.ts";
 import { entityReadDependents } from "../read-dependencies.ts";
 import { structuredSchemasForEntity } from "./structured-value-schemas.ts";
 import { governedFields } from "./field-envelopes.ts";
 import { scoredEntitiesFor } from "./data-quality.ts";
+
+/** A field is required on create when its create schema rejects `undefined`. */
+export const isRequiredOnCreate = (createSchema: z.ZodType | null): boolean =>
+  createSchema !== null && !createSchema.safeParse(undefined).success;
 
 const filterExpandRules = {
   resolveDateRange: "dateRange",

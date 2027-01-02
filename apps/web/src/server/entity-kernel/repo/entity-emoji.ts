@@ -64,10 +64,6 @@ export async function writeRecordEmoji(
   return { field, value };
 }
 
-/**
- * Live records' emoji by shortcode in one batched read. Codes that name no
- * live record (bucket sentinels such as `uncategorized`) are absent.
- */
 function resolveEmojiColumn(
   entity: keyof typeof SHORTCODE_TABLE,
   field: string,
@@ -79,6 +75,10 @@ function resolveEmojiColumn(
   return { table, column };
 }
 
+/**
+ * Live records' emoji by shortcode in one batched read. Codes that name no
+ * live record (bucket sentinels such as `uncategorized`) are absent.
+ */
 export async function recordEmojiByCode(
   db: Database | DrizzleTransaction,
   entity: keyof typeof SHORTCODE_TABLE,
