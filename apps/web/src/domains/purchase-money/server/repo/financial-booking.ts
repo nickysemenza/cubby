@@ -57,6 +57,7 @@ import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { reconcileSiblingSettlementReviews } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   keptApart,
   matchOpenOrder,
@@ -721,21 +722,6 @@ async function withProvenLoanEscrow(
   return proven;
 }
 
-/**
- * Preview several bookings against the same state: each read takes one
- * statement for the whole set, and each preview equals its own single
- * preview. Bookings that share state must not be previewed together for one
- * commit (see `commitFinancialBookingBatch`).
- */
-export async function previewFinancialBookings(
-  db: Database,
-  raws: readonly FinancialBookingInput[],
-  projections: readonly (BookingProjection | undefined)[] = [],
-  loanEscrowIds: ReadonlySet<string> = new Set(),
-) {
-  return prepareBookingPreviews(db, raws, projections, loanEscrowIds);
-}
-
 const loadBookingAccounts = (db: Database, ids: readonly string[]) =>
   getRelationalDb(db).query.financialAccount.findMany({
     where: {
@@ -842,7 +828,12 @@ async function bookingAccountProofs(
   }));
 }
 
-async function prepareBookingPreviews(
+/**
+ * Preview several bookings against the same state so each preview equals its
+ * own single preview. Bookings that share state must not be previewed together
+ * for one commit (see `commitFinancialBookingBatch`).
+ */
+export async function previewFinancialBookings(
   db: Database,
   raws: readonly FinancialBookingInput[],
   projections: readonly (BookingProjection | undefined)[] = [],
@@ -977,9 +968,9 @@ async function prepareBookingPreviews(
     db,
     aggregates.map((index) => {
       return {
-        purchaseId: purchaseIds[index]!,
-        vendorId: vendorIds[index]!,
-        spendingCategoryId: overrideIds[index]!,
+        purchaseId: purchaseIds[index] ?? null,
+        vendorId: vendorIds[index] ?? null,
+        spendingCategoryId: overrideIds[index] ?? null,
         name: names[index]!,
       };
     }),
@@ -1379,13 +1370,7 @@ export async function commitFinancialBooking(
       );
     if (fresh.openOrders)
       return constraintViolation(openOrderRefusal(fresh.openOrders));
-    const actorKind =
-      actor.channel === "system"
-        ? ("system" as const)
-        : actor.agentId
-          ? ("agent" as const)
-          : ("member" as const);
-    const actorId = actor.agentId ?? actor.userId;
+    const { actorKind, actorId } = decisionActor(actor);
     const choices = Object.entries({
       ...freshInput,
       book: true,

@@ -75,10 +75,6 @@ type Db = Database | DrizzleTransaction;
 
 const experienceId = (id: string) => id as ProductExperienceId;
 
-// ---------------------------------------------------------------------------
-// Reads
-// ---------------------------------------------------------------------------
-
 /** Every ranking members have, or the one a named category belongs to. */
 export async function productRatingScopes(
   db: Db,
@@ -344,10 +340,6 @@ const saved = async (
   experiences: await readChanged(tx, ids),
   candidates: [],
 });
-
-// ---------------------------------------------------------------------------
-// Writes
-// ---------------------------------------------------------------------------
 
 /** One lock covers matching, creating and retrying, so two people logging one bottle get one Product. */
 const inRatingWrite = <T>(

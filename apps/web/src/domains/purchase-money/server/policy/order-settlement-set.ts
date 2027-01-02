@@ -333,7 +333,6 @@ export function extractNormalizedUnitIdentifiers(
   for (const match of sanitized.matchAll(LONG_NUMERIC_ID_RE)) {
     const token = match[1];
     if (!token || isCovered(match)) continue;
-    if (token.replace(/\D/gu, "").length < 6) continue;
     addNormalized(token);
   }
 
@@ -826,12 +825,6 @@ function buildProvedSettlementPlan(
         source: "unallocated",
         bankLumpPurchaseId: null,
       });
-    } else {
-      return {
-        kind: "conflict",
-        reason: "overlapping_already_allocated",
-        transactionIds: [charge.id],
-      };
     }
   }
 
@@ -1101,14 +1094,8 @@ export function planOrderSettlementSet(
     return { kind: "incomplete", reason: "required_transaction_missing" };
   }
 
-  for (const { leg, charge } of allMatchedCharges) {
-    if (
-      !charge ||
-      charge.status !== "posted" ||
-      charge.kind !== "purchase" ||
-      charge.amountMinor <= 0n ||
-      charge.amountMinor !== leg.amountMinor
-    ) {
+  for (const { charge } of allMatchedCharges) {
+    if (charge.status !== "posted" || charge.kind !== "purchase") {
       return { kind: "incomplete", reason: "unposted_or_non_purchase_charge" };
     }
   }

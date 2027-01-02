@@ -277,6 +277,7 @@ export async function commitFinancialBookingCorrection(
       return constraintViolation(
         "The correction changed after review. Preview it again.",
       );
+    let result;
     if (review.action.kind === "attach_reimbursement") {
       const { purchaseId } = review.action;
       await updateExpenses(
@@ -302,54 +303,47 @@ export async function commitFinancialBookingCorrection(
         transactionId,
         review.transactionId,
       );
-      const result = financialBookingCorrectionResult.parse({
+      result = financialBookingCorrectionResult.parse({
         transactionId: review.transactionId,
         purchaseId: review.action.purchaseId,
         transferId: null,
         retiredExpenseIds: [],
       });
-      await getDb(txDb)
-        .update(financialTransaction)
-        .set({
-          bookingDecisionFingerprint: `corrected:${decisionDigest}`,
-          bookingCorrectionReceipt: { digest: decisionDigest, result },
-        })
-        .where(eq(financialTransaction.id, transactionId));
-      return result;
+    } else {
+      const target = await readLedgerTransfer(txDb, review.action.transferId);
+      if (!target)
+        return constraintViolation("The selected transfer is no longer live.");
+      await deleteExpensesWithPurchaseEffects(
+        txDb,
+        review.lines.map((line) => line.expenseId),
+        actor,
+      );
+      await updateFinancialTransaction(
+        txDb,
+        review.transactionId,
+        { allocations: [], kind: "account_transfer" },
+        actor,
+      );
+      await updateLedgerTransfer(
+        txDb,
+        review.action.transferId,
+        {
+          evidenceTransactionIds: [
+            ...target.evidenceTransactionIds.filter(
+              (code) => code !== review.transactionId,
+            ),
+            review.transactionId,
+          ],
+        },
+        actor,
+      );
+      result = financialBookingCorrectionResult.parse({
+        transactionId: review.transactionId,
+        purchaseId: null,
+        transferId: review.action.transferId,
+        retiredExpenseIds: review.lines.map((line) => line.expenseId),
+      });
     }
-    const target = await readLedgerTransfer(txDb, review.action.transferId);
-    if (!target)
-      return constraintViolation("The selected transfer is no longer live.");
-    await deleteExpensesWithPurchaseEffects(
-      txDb,
-      review.lines.map((line) => line.expenseId),
-      actor,
-    );
-    await updateFinancialTransaction(
-      txDb,
-      review.transactionId,
-      { allocations: [], kind: "account_transfer" },
-      actor,
-    );
-    await updateLedgerTransfer(
-      txDb,
-      review.action.transferId,
-      {
-        evidenceTransactionIds: [
-          ...target.evidenceTransactionIds.filter(
-            (code) => code !== review.transactionId,
-          ),
-          review.transactionId,
-        ],
-      },
-      actor,
-    );
-    const result = financialBookingCorrectionResult.parse({
-      transactionId: review.transactionId,
-      purchaseId: null,
-      transferId: review.action.transferId,
-      retiredExpenseIds: review.lines.map((line) => line.expenseId),
-    });
     await getDb(txDb)
       .update(financialTransaction)
       .set({

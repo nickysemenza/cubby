@@ -194,16 +194,6 @@ const line = alias(expense, "candidate_line");
  * `limit` bounds only a display; the prepare guard reads every candidate, and
  * `lumpAmount` keeps only lumps of that exact total before any limit.
  */
-/**
- * A mail order with no target must not silently become a second Purchase of
- * an order Cubby already holds. When no Purchase carries its order id, every
- * existing-order candidate (a Purchase from the same thread whose order id
- * does not differ, a statement lump of the printed total, or a Purchase with
- * the order's receipt identity on any member's account) must be the target
- * or named in `distinctFromPurchases`. Candidacy alone never chooses the
- * target. Prepare runs it and commit runs it again under the gate, where a
- * candidate that appeared since preparation refuses.
- */
 export async function readOrderReviewCandidates(
   db: Database,
   input: {
@@ -449,33 +439,32 @@ export async function readOrderReviewCandidates(
       date: row.date,
       amount: row.amount === null ? null : Number(row.amount),
     })),
-    ...receipts
-      .filter((row) => !listed.has(row.shortcode))
-      .map((row) => ({
-        id: parseShortcodeFor("purchase", row.shortcode),
-        basis: "receipt_identity" as const,
-        orderId: row.orderId,
-        date: row.date,
-        amount: minorToMoney(row.statedTotal ?? BigInt(row.spent)),
-        sameLines:
-          receipt !== null &&
-          receipt !== undefined &&
-          receipt.lineAmountsMinor.length > 0 &&
-          pricedLines(row.lines).length > 0 &&
-          sortedAmounts(pricedLines(row.lines)) ===
-            sortedAmounts(receipt.lineAmountsMinor),
-        differentLines:
-          !!receipt &&
-          !receipt.cited &&
-          !row.cited &&
-          pricedLines(row.lines).length >= 2 &&
-          receipt.lineAmountsMinor.length >= 2 &&
-          sortedAmounts(pricedLines(row.lines)) !==
-            sortedAmounts(receipt.lineAmountsMinor),
-        otherMember:
-          row.accountPartyId !== null &&
-          row.accountPartyId !== input.ledgerPartyId,
-      })),
+    ...(receipt
+      ? receipts
+          .filter((row) => !listed.has(row.shortcode))
+          .map((row) => ({
+            id: parseShortcodeFor("purchase", row.shortcode),
+            basis: "receipt_identity" as const,
+            orderId: row.orderId,
+            date: row.date,
+            amount: minorToMoney(row.statedTotal ?? BigInt(row.spent)),
+            sameLines:
+              receipt.lineAmountsMinor.length > 0 &&
+              pricedLines(row.lines).length > 0 &&
+              sortedAmounts(pricedLines(row.lines)) ===
+                sortedAmounts(receipt.lineAmountsMinor),
+            differentLines:
+              !receipt.cited &&
+              !row.cited &&
+              pricedLines(row.lines).length >= 2 &&
+              receipt.lineAmountsMinor.length >= 2 &&
+              sortedAmounts(pricedLines(row.lines)) !==
+                sortedAmounts(receipt.lineAmountsMinor),
+            otherMember:
+              row.accountPartyId !== null &&
+              row.accountPartyId !== input.ledgerPartyId,
+          }))
+      : []),
   ];
 }
 
@@ -649,6 +638,16 @@ async function otherPaidInThread(
   );
 }
 
+/**
+ * A mail order with no target must not silently become a second Purchase of
+ * an order Cubby already holds. When no Purchase carries its order id, every
+ * existing-order candidate (a Purchase from the same thread whose order id
+ * does not differ, a statement lump of the printed total, or a Purchase with
+ * the order's receipt identity on any member's account) must be the target
+ * or named in `distinctFromPurchases`. Candidacy alone never chooses the
+ * target. Prepare runs it and commit runs it again under the gate, where a
+ * candidate that appeared since preparation refuses.
+ */
 async function assertExistingOrdersReviewed(
   db: Database,
   input: {
@@ -1344,10 +1343,6 @@ async function resolveOrderOwner(
   return own;
 }
 
-/**
- * Order-phase target and graph basis. Prepare returns the target to review.
- * Commit supplies the stored target and verifies the same basis under the money gate.
- */
 /** Promote one historical accepted source to its observation; null when it has none. */
 type PromoteAcceptedObservation = (
   tx: DrizzleTransaction,
@@ -1549,6 +1544,10 @@ function orderTargetFingerprint(value: {
   return sha256Hex(JSON.stringify(value));
 }
 
+/**
+ * Order-phase target and graph basis. Prepare returns the target to review.
+ * Commit supplies the stored target and verifies the same basis under the money gate.
+ */
 export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
   const orderId = canonicalOrderId(given.candidate.orderId);
   const { id: requestedId, memberChooses } = await requestedTarget(

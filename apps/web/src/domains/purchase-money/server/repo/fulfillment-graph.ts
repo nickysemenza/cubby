@@ -1176,13 +1176,10 @@ async function filterCarrierOnlyCandidates(
 
   if (!toPrefilter.length) return candidates;
 
+  // Every pushed item has refKey.length >= 8, so emailTrackingRefCandidatesSql is non-null.
   const refBranch = emailTrackingRefCandidatesSql(
     toPrefilter.map((row) => row.refKey),
-  );
-  if (!refBranch) {
-    for (const row of toPrefilter) candidates.add(row.shipmentId);
-    return candidates;
-  }
+  )!;
 
   const req = requestedRows(
     toPrefilter.map((row) => ({
@@ -1456,13 +1453,13 @@ async function resolveCarrierOnlyShipmentsBatch(
   carrierOnlyItems: readonly CarrierOnlyCandidateInput[],
   resolved: Map<ShipmentId, ResolvedShipmentPurchase>,
 ): Promise<void> {
+  if (carrierOnlyItems.length === 0) return;
   if (carrierOnlyItems.length === 1) {
     const item = carrierOnlyItems[0]!;
     const match = await resolveCarrierOnlyPurchase(db, item);
     if (match) resolved.set(item.shipmentId, match);
     return;
   }
-  if (carrierOnlyItems.length <= 1) return;
   const candidateIds = await filterCarrierOnlyCandidates(db, carrierOnlyItems);
   for (const item of carrierOnlyItems) {
     if (!candidateIds.has(item.shipmentId)) continue;

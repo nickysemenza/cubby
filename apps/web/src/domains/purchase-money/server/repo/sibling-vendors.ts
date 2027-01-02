@@ -39,16 +39,11 @@ export async function loadVendorDomains(
   return new Map(rows.map((row) => [row.id, row]));
 }
 
-/**
- * Live Vendors of the known sibling retailer of `source` (Amazon for a Whole
- * Foods Market Vendor and the reverse), never `source` itself. A Vendor of no
- * sibling pair returns none: with its domains passed in, without a query.
- */
-export async function loadSiblingVendorIds(
+async function loadSiblingVendorRows(
   db: RepositoryQueryInput,
   source: VendorId | string | VendorDomainsRow,
   options?: { siblingDomainGroups?: readonly SiblingRetailerDomainGroup[] },
-): Promise<VendorId[]> {
+): Promise<ResolvedSiblingVendor[]> {
   const row =
     typeof source === "string"
       ? ((await loadVendorDomains(db, [source])).get(source) ?? null)
@@ -61,6 +56,9 @@ export async function loadSiblingVendorIds(
   const rows = await repositoryQueries(db)
     .select({
       id: vendor.id,
+      shortcode: vendor.shortcode,
+      name: vendor.name,
+      aliases: vendor.aliases,
       website: vendor.website,
       browserDomains: vendor.browserDomains,
     })
@@ -102,8 +100,28 @@ export async function loadSiblingVendorIds(
     );
   return rows
     .filter((candidate) => areSiblingRetailerVendors(row, candidate, groups))
-    .map((candidate) => parseEntityId("vendor", candidate.id))
-    .toSorted();
+    .map((candidate) => ({
+      id: parseEntityId("vendor", candidate.id),
+      shortcode: candidate.shortcode,
+      name: candidate.name,
+      aliases: candidate.aliases ?? [],
+      website: candidate.website,
+      browserDomains: candidate.browserDomains ?? [],
+    }));
+}
+
+/**
+ * Live Vendors of the known sibling retailer of `source` (Amazon for a Whole
+ * Foods Market Vendor and the reverse), never `source` itself. A Vendor of no
+ * sibling pair returns none: with its domains passed in, without a query.
+ */
+export async function loadSiblingVendorIds(
+  db: RepositoryQueryInput,
+  source: VendorId | string | VendorDomainsRow,
+  options?: { siblingDomainGroups?: readonly SiblingRetailerDomainGroup[] },
+): Promise<VendorId[]> {
+  const rows = await loadSiblingVendorRows(db, source, options);
+  return rows.map((candidate) => candidate.id).toSorted();
 }
 
 type ResolvedSiblingVendor = {
@@ -125,32 +143,11 @@ export async function resolveMoreSpecificSiblingVendor(
   targetDomain: string | null,
 ): Promise<ResolvedSiblingVendor | null> {
   if (!targetDomain) return null;
-  const siblingIds = await loadSiblingVendorIds(db, source);
-  if (!siblingIds.length) return null;
-  const rows = await repositoryQueries(db)
-    .select({
-      id: vendor.id,
-      shortcode: vendor.shortcode,
-      name: vendor.name,
-      aliases: vendor.aliases,
-      website: vendor.website,
-      browserDomains: vendor.browserDomains,
-    })
-    .from(vendor)
-    .where(and(inArray(vendor.id, siblingIds), notDeleted(vendor)));
+  const rows = await loadSiblingVendorRows(db, source);
   const matches = rows.filter(
     (candidate) =>
       vendorHasDomain(candidate, targetDomain) &&
       isMoreSpecificSiblingVendor(candidate, source),
   );
-  if (matches.length !== 1) return null;
-  const match = matches[0]!;
-  return {
-    id: parseEntityId("vendor", match.id),
-    shortcode: match.shortcode,
-    name: match.name,
-    aliases: match.aliases ?? [],
-    website: match.website,
-    browserDomains: match.browserDomains ?? [],
-  };
+  return matches.length === 1 ? matches[0]! : null;
 }

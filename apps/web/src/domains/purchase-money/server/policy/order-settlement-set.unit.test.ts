@@ -389,6 +389,28 @@ describe("planOrderSettlementSet", () => {
     // Regression (P1 #3): 2 same-account equal-amount positioned records from
     // separate imports carrying different raw `providerTransactionId` values
     // MUST be rejected (NOT `proved`)!
+    const occPos1 = {
+      id: "occ-pos-1",
+      source: "csv" as const,
+      identityKind: "positioned" as const,
+      identityScope: "collection:import-a",
+      providerIdentity: null,
+      providerTransactionId: "raw-csv-tx-001",
+      physicalImportId: "import-a",
+      physicalPosition: 1,
+      providerStatus: "posted",
+    };
+    const occPos2 = {
+      id: "occ-pos-2",
+      source: "csv" as const,
+      identityKind: "positioned" as const,
+      identityScope: "collection:import-b",
+      providerIdentity: null,
+      providerTransactionId: "raw-csv-tx-002",
+      physicalImportId: "import-b",
+      physicalPosition: 1,
+      providerStatus: "posted",
+    };
     const positionedWithRawProviderTxIds = planOrderSettlementSet(
       baseInput({
         candidates: [
@@ -398,31 +420,9 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              sourceOccurrences: [
-                {
-                  id: "occ-pos-1",
-                  source: "csv",
-                  identityKind: "positioned",
-                  identityScope: "collection:import-a",
-                  providerIdentity: null,
-                  providerTransactionId: "raw-csv-tx-001",
-                  physicalImportId: "import-a",
-                  physicalPosition: 1,
-                  providerStatus: "posted",
-                },
-              ],
+              sourceOccurrences: [occPos1],
               providerIdentityKeys: extractVerifiedProviderIdentityKeys([
-                {
-                  id: "occ-pos-1",
-                  source: "csv",
-                  identityKind: "positioned",
-                  identityScope: "collection:import-a",
-                  providerIdentity: null,
-                  providerTransactionId: "raw-csv-tx-001",
-                  physicalImportId: "import-a",
-                  physicalPosition: 1,
-                  providerStatus: "posted",
-                },
+                occPos1,
               ]),
             },
           ),
@@ -432,31 +432,9 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              sourceOccurrences: [
-                {
-                  id: "occ-pos-2",
-                  source: "csv",
-                  identityKind: "positioned",
-                  identityScope: "collection:import-b",
-                  providerIdentity: null,
-                  providerTransactionId: "raw-csv-tx-002",
-                  physicalImportId: "import-b",
-                  physicalPosition: 1,
-                  providerStatus: "posted",
-                },
-              ],
+              sourceOccurrences: [occPos2],
               providerIdentityKeys: extractVerifiedProviderIdentityKeys([
-                {
-                  id: "occ-pos-2",
-                  source: "csv",
-                  identityKind: "positioned",
-                  identityScope: "collection:import-b",
-                  providerIdentity: null,
-                  providerTransactionId: "raw-csv-tx-002",
-                  physicalImportId: "import-b",
-                  physicalPosition: 1,
-                  providerStatus: "posted",
-                },
+                occPos2,
               ]),
             },
           ),

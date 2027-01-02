@@ -342,8 +342,7 @@ export async function ensureStoredValueMovement(
       reason: "movement_changed",
       detail: "A candidate is pending or only partially allocated.",
     };
-  if (onPurchase.length === 1)
-    return tag(db, actor, onPurchase[0]!, ref, "adopted");
+  if (onPurchase.length === 1) return tag(db, actor, onPurchase[0]!, ref);
   if (onPurchase.length > 1 || free.length > 0)
     return {
       status: "held",
@@ -391,19 +390,16 @@ export async function ensureStoredValueMovement(
   }
 }
 
-async function currentRefs(db: Database, row: MovementRow) {
-  return (await financialSourceRefsFor(db, [row.id])).get(row.id) ?? [];
-}
-
 async function tag(
   db: Database,
   actor: ActorContext,
   row: MovementRow,
   ref: FinancialTransactionSourceRef,
-  status: "adopted",
 ): Promise<StoredValueMovementOutcome> {
   try {
-    const sourceRefs = [...(await currentRefs(db, row)), ref];
+    const existingRefs =
+      (await financialSourceRefsFor(db, [row.id])).get(row.id) ?? [];
+    const sourceRefs = [...existingRefs, ref];
     await withTransactionDatabase(db, (txDb) =>
       updateFinancialTransactions(
         txDb,
@@ -417,7 +413,7 @@ async function tag(
       ),
     );
     return {
-      status,
+      status: "adopted",
       transactionId: row.id,
       transactionShortcode: row.shortcode,
     };

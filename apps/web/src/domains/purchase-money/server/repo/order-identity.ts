@@ -238,7 +238,6 @@ const ORDER_KEY_REKEY_PREFIXES = [
 type OrderScopeMove = {
   old_key: string;
   tuple_key: string;
-  mapping_class: string;
   new_key: string;
 };
 
@@ -302,13 +301,13 @@ export async function rekeyMergedVendorOrders(
       SELECT old_key, tuple_key FROM requested UNION ALL
       SELECT tuple_key, tuple_key FROM present
     ), mapping AS (
-      SELECT old_key, tuple_key, 'keyed' AS mapping_class,
+      SELECT old_key, tuple_key,
         CASE WHEN count(*) OVER (PARTITION BY tuple_key) > 1
           THEN 'order:occurrence:' || encode(sha256(convert_to(old_key, 'UTF8')), 'hex')
           ELSE tuple_key END AS new_key
       FROM roster
     )
-    SELECT old_key, tuple_key, mapping_class, new_key
+    SELECT old_key, tuple_key, new_key
     FROM mapping
     WHERE old_key <> new_key
   `,
@@ -482,26 +481,23 @@ export async function rekeyMergedVendorOrders(
   // Read the canonical discovery roster while the accepted occurrence keeps its
   // own keys. Merchant payment lookups can follow the surviving Vendor while
   // accepted payment scopes retain their independent bank bindings.
-  const keyedMoves = moves.filter((move) => move.mapping_class === "keyed");
-  if (keyedMoves.length > 0) {
-    await tx.execute(sql`
-      WITH scope_move AS MATERIALIZED (
-        SELECT tuple_key, mapping_class, new_key
-        FROM jsonb_to_recordset(${JSON.stringify(keyedMoves)}::jsonb)
-          AS m(tuple_key text, mapping_class text, new_key text)
-      )
-      UPDATE "SourceOrderObservation" o SET "factKeys" = ARRAY(
-        SELECT DISTINCT fact.key FROM (
-          SELECT unnest(o."factKeys") AS key
-          UNION ALL
-          SELECT m.tuple_key FROM scope_move m
-          WHERE m.new_key <> m.tuple_key AND o."factKeys" @> ARRAY[m.new_key]
-          UNION ALL
-          SELECT 'payment:order:' || substr(m.tuple_key, length('order:vendor:') + 1) FROM scope_move m
-          WHERE o."factKeys" @> ARRAY[m.new_key]
-        ) AS fact(key) ORDER BY 1
+  await tx.execute(sql`
+    WITH scope_move AS MATERIALIZED (
+      SELECT tuple_key, new_key
+      FROM jsonb_to_recordset(${JSON.stringify(moves)}::jsonb)
+        AS m(tuple_key text, new_key text)
+    )
+    UPDATE "SourceOrderObservation" o SET "factKeys" = ARRAY(
+      SELECT DISTINCT fact.key FROM (
+        SELECT unnest(o."factKeys") AS key
+        UNION ALL
+        SELECT m.tuple_key FROM scope_move m
+        WHERE m.new_key <> m.tuple_key AND o."factKeys" @> ARRAY[m.new_key]
+        UNION ALL
+        SELECT 'payment:order:' || substr(m.tuple_key, length('order:vendor:') + 1) FROM scope_move m
+        WHERE o."factKeys" @> ARRAY[m.new_key]
+      ) AS fact(key) ORDER BY 1
       )
       WHERE o."factKeys" && ARRAY(SELECT new_key FROM scope_move)
     `);
-  }
 }

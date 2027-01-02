@@ -63,10 +63,6 @@ type Db = Database | DrizzleTransaction;
 const RANKING_FIT_CACHE_MAX_ENTRIES = 128;
 const RECENT_COMPARISON_LIMIT = 10;
 
-// ---------------------------------------------------------------------------
-// Revision key and fit cache
-// ---------------------------------------------------------------------------
-
 /**
  * Deterministic revision over everything a fit reads: scope, member, the
  * eligible targets with their priors and set types, and every comparison row
@@ -86,10 +82,6 @@ export function createRankingFitCache(
 }
 
 const defaultFitCache = createRankingFitCache();
-
-// ---------------------------------------------------------------------------
-// Orchestration
-// ---------------------------------------------------------------------------
 
 async function loadRankingTargets(
   db: Db,
