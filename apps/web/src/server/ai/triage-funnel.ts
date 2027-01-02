@@ -41,12 +41,6 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
-export {
-  isAutoApplyEligible,
-  NON_SPENDING_AUTO_APPLY_CAP_MINOR,
-  SPENDING_AUTO_APPLY_CAP_MINOR,
-} from "~/server/ai/policy/triage-features";
-
 /**
  * What one uncached fast-tier triage question is priced at before it runs:
  * a ~1k-token prompt and a short structured reply, rounded up. A live call

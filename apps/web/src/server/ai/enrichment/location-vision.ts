@@ -319,10 +319,6 @@ async function publishLocationAnalysis(
   });
 }
 
-/**
- * Analyze location photos and generate a description of contents.
- * Persists the description to the location record.
- */
 export async function describeLocation(
   db: Database,
   locationId: LocationId,
@@ -641,11 +637,11 @@ async function matchDetectedItems(
           if (
             semanticMatch &&
             semanticEntityId &&
+            semanticShortcode &&
             semanticMatch.similarity >=
               (semanticMatch.reranked
                 ? SEMANTIC_PRODUCT_RERANK_THRESHOLD
-                : SEMANTIC_PRODUCT_COSINE_THRESHOLD) &&
-            semanticShortcode != null
+                : SEMANTIC_PRODUCT_COSINE_THRESHOLD)
           ) {
             matched = {
               shortcode: semanticShortcode,
@@ -693,10 +689,6 @@ interface DetectedInventoryResult extends DetectedInventory {
   analyzedAt: Date;
 }
 
-/**
- * Detect inventory items from location photos.
- * Appends the observation as evidence and returns detected items for review.
- */
 export async function detectInventoryItems(
   db: Database,
   locationId: LocationId,

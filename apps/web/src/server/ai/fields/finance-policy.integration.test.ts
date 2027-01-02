@@ -23,6 +23,7 @@ import * as classify from "~/server/ai/classify";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { preparingAiInputs } from "~/server/ai/evaluation-inputs";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { pickDecisionPort } from "~/server/ai/fields/integration-test.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -58,28 +59,13 @@ import { suggestFields } from "./suggest";
 // proposals overwriting explicit decisions before a separate reviewed update.
 // Only the external model response is supplied; roster/read/write paths are real.
 function modelPicking(...needles: string[]) {
-  return vi.fn<DecisionPort>(async (input) => {
-    const entries = Object.entries(input.questions.selection.criteria);
+  return pickDecisionPort((entries) => {
     const winner = entries.find(([, label]) =>
       needles.some((needle) => label.includes(needle)),
     );
     if (!winner) throw new Error(`Missing model choice: ${needles.join(", ")}`);
-    return {
-      answers: {
-        selection: {
-          type: "choice",
-          choice: winner[0],
-          confidence: 0.95,
-          probabilities: Object.fromEntries(
-            entries.map(([key]) => [
-              key,
-              key === winner[0] ? 0.95 : 0.05 / (entries.length - 1),
-            ]),
-          ),
-        },
-      },
-    };
-  });
+    return winner[0];
+  }, 0.95);
 }
 
 describe("reviewed finance suggestions", () => {

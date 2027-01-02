@@ -43,11 +43,11 @@ describe("decisionCatalogRows", () => {
 
   it("attaches canonical field metadata icons to every basis field", () => {
     const rows = decisionCatalogRows().filter(
-      (row) => row.entity !== null && row.basis.length > 0,
+      (row): row is typeof row & { entity: NonNullable<typeof row.entity> } =>
+        row.entity !== null && row.basis.length > 0,
     );
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
-      if (!row.entity) continue;
       for (const item of row.basis) {
         expect(item.icon).toBe(entityFieldByKey(row.entity, item.key)?.icon);
       }

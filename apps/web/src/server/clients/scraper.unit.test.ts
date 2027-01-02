@@ -6,10 +6,10 @@ import {
   ExternalFetchError,
   type ExternalFetchOptions,
 } from "~/server/external-fetch";
+import type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
 import { extractHtmlStructuredMetadata } from "~/server/generic/web-fetch/service/readable-markdown";
 
 import {
-  type BrowserRunBinding,
   fetchPageMarkdownWithBrowserFallback,
   fetchRecipePageOrScrape,
 } from "./scraper";
@@ -789,7 +789,24 @@ describe("fetchPageMarkdownWithBrowserFallback structured metadata", () => {
 });
 
 describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => {
-  it("shares a 14s wall-clock budget across direct fetch (5s) and Browser Run for non-enrichment callers", async () => {
+  it.each([
+    {
+      label:
+        "shares a 14s wall-clock budget across direct fetch (5s) and Browser Run for non-enrichment callers",
+      url: "https://receipts.example.test/slow",
+      caller: "receipt_page" as const,
+      browserBudgetMs: 9_000,
+      totalMs: 14_000,
+    },
+    {
+      label:
+        "caps direct fetch at 5s inside product_enrichment's 9s wall budget and returns typed unavailable",
+      url: "https://shop.example.test/slow",
+      caller: undefined,
+      browserBudgetMs: 4_000,
+      totalMs: 9_000,
+    },
+  ])("$label", async ({ url, caller, browserBudgetMs, totalMs }) => {
     vi.useFakeTimers();
     try {
       const fetchResponse = vi.fn(
@@ -807,76 +824,25 @@ describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => 
 
       const startedAt = Date.now();
       let settledAt: number | undefined;
-      const promise = fetchPageMarkdownWithBrowserFallback(
-        "https://receipts.example.test/slow",
-        {
-          caller: "receipt_page",
-          fetchResponse,
-          browser: browser.binding,
-        },
-      ).then((value) => {
-        settledAt = Date.now();
-        return value;
-      });
-
-      // Direct fetch caps at 5s, leaving 9s of the 14s budget for Browser Run.
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(fetchResponse).toHaveBeenCalledWith(
-        "https://receipts.example.test/slow",
-        expect.objectContaining({ timeoutMs: 5_000 }),
-      );
-      expect(browser.quickAction).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(9_000);
-      const result = await promise;
-      expect(settledAt).toBe(startedAt + 14_000);
-      expect(result).toMatchObject({
-        outcome: "unavailable",
-        reason: "timeout",
-        nextAction: "retry_later",
-        browserFallbackAttempted: true,
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("caps direct fetch at 5s inside product_enrichment's 9s wall budget and returns typed unavailable", async () => {
-    vi.useFakeTimers();
-    try {
-      const fetchResponse = vi.fn(
-        async (_url: string | URL, init?: ExternalFetchOptions) =>
-          new Promise<Response>((_resolve, reject) => {
-            const onAbort = () =>
-              reject(new DOMException("Aborted", "AbortError"));
-            if (init?.timeoutMs) {
-              setTimeout(onAbort, init.timeoutMs);
-            }
-            init?.signal?.addEventListener("abort", onAbort, { once: true });
-          }),
-      );
-      const browser = createBrowserMock(() => new Promise<Response>(() => {}));
-
-      const startedAt = Date.now();
-      let settledAt: number | undefined;
-      const promise = fetchPageMarkdownWithBrowserFallback(
-        "https://shop.example.test/slow",
-        { fetchResponse, browser: browser.binding },
-      ).then((value) => {
+      const promise = fetchPageMarkdownWithBrowserFallback(url, {
+        ...(caller ? { caller } : {}),
+        fetchResponse,
+        browser: browser.binding,
+      }).then((value) => {
         settledAt = Date.now();
         return value;
       });
 
       await vi.advanceTimersByTimeAsync(5_000);
       expect(fetchResponse).toHaveBeenCalledWith(
-        "https://shop.example.test/slow",
+        url,
         expect.objectContaining({ timeoutMs: 5_000 }),
       );
       expect(browser.quickAction).toHaveBeenCalledTimes(1);
 
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(browserBudgetMs);
       const result = await promise;
-      expect(settledAt).toBe(startedAt + 9_000);
+      expect(settledAt).toBe(startedAt + totalMs);
       expect(result).toMatchObject({
         outcome: "unavailable",
         reason: "timeout",

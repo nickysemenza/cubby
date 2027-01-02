@@ -5,24 +5,11 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { GatewayQuery } from "~/server/ai/gateway-request";
 
 import { createOidcJwksVerifier } from "./oidc-id-token";
-import {
-  ChatGptSession,
-  type CredentialStore,
-  type StoredPlanValue,
-} from "./session";
+import { ChatGptSession, type StoredPlanValue } from "./session";
+import { memoryCredentialStore as memoryStore } from "./session.fixtures";
 
 // Failure modes: concurrent token rotation, losing the replacement on restart,
 // absent permission, stale model selection, and accidentally returning tokens.
-function memoryStore(initial: Iterable<[string, StoredPlanValue]> = []) {
-  const records = new Map<string, StoredPlanValue>(initial);
-  const store: CredentialStore = {
-    get: async (key) => records.get(key),
-    put: async (key, value) => {
-      records.set(key, value);
-    },
-  };
-  return { records, store };
-}
 
 describe("ChatGPT credential ownership", () => {
   // A temporary catalog failure must not orphan a newly authorized renewable session.

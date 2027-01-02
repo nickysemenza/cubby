@@ -102,7 +102,7 @@ type DynamicFundingPolicy =
 export type ChatRoutingPolicy =
   | {
       mode: "direct";
-      /** Explicit direct funding; omitted selects implicit plan/paid or route credit. */
+      /** Explicit direct funding; omitted defaults to the route's provider credit. */
       funding?: InferenceFunding;
     }
   | {
@@ -739,7 +739,7 @@ export function cubbyPiProviders(
   const startAttemptStream = (
     routeBase: RouteCatalog,
     targetModel: Model<Api>,
-    attemptFunding: InferenceFunding | undefined,
+    attemptFunding: InferenceFunding,
     context: Parameters<Provider["streamSimple"]>[1],
     callOptions: FundedStreamOptions | undefined,
     simple: boolean,
@@ -750,25 +750,16 @@ export function cubbyPiProviders(
     let setupUnbilled = false;
     let inCall = false;
     let unbilled = false;
-    let lastTransport: ChatTransportKind | undefined;
     let wireVerdict: AttemptWireVerdict | undefined;
 
     const markUnbilled = () => {
       if (!inCall) setupUnbilled = true;
       unbilled = true;
     };
-    const rawFetch = fetchFor(
-      routeBase.route,
-      markUnbilled,
-      attemptFunding,
-      (transport) => {
-        lastTransport = transport;
-      },
-    );
+    const rawFetch = fetchFor(routeBase.route, markUnbilled, attemptFunding);
     const observedFetch: typeof globalThis.fetch = async (input, init) => {
       inCall = true;
       unbilled = setupUnbilled;
-      lastTransport = undefined;
       wireVerdict = undefined;
       let response: Response;
       try {
@@ -802,11 +793,7 @@ export function cubbyPiProviders(
       routeBase.adapter.prepareFetch?.(observedFetch) ?? observedFetch;
 
     const resolveOutcome = (message: AssistantMessage): ChatAttemptOutcome => {
-      const resolvedFunding: InferenceFunding | null =
-        attemptFunding ??
-        (lastTransport === "chatgpt"
-          ? "subscription"
-          : routeBase.defaultFunding);
+      const resolvedFunding: InferenceFunding = attemptFunding;
       const failed =
         message.stopReason === "error" &&
         message.rawStopReason?.split(".", 1)[0] !== "incomplete" &&

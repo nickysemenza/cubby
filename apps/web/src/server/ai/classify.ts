@@ -3,10 +3,6 @@
  * a value; suggestion targets may opt into an evaluated `none` outcome.
  * The decision model writes no prose, so `reasoning` is the empty string the wire shape
  * requires.
- *
- * Moved out of `clients/ai.ts` so both `AiClient`'s two decision-tier
- * methods and `fields/suggest.ts`'s enum targets share the one
- * implementation.
  */
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { preparingAiInputs } from "~/server/ai/evaluation-inputs";

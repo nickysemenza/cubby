@@ -527,7 +527,6 @@ export async function runClairicWithEscalation<
 
   const escalatedFields = requiredFields.filter((key) => {
     const answer = initial.answers[key];
-    if (!answer) return false;
     return (
       answer.confidence < minConfidence ||
       (escalateOnNull && answer.value === null)

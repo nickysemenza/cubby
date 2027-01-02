@@ -3,16 +3,6 @@ import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { type DataType } from "@cubby/schemas/usda-food";
 
 import type { USDAService } from "~/domains/usda-food/server/service/usda.service";
-/**
- * USDA shortlist assembly for the AI food matcher.
- *
- * Cookbook ingredients ("AP flour", "orange juice") rarely match the USDA
- * description verbatim, and a single raw name-search is dominated by branded
- * products. This derives structured query profiles from the v2 WASM ingredient
- * parser (`canonical_name`, `form`, `edible_state`, `brand`), queries generic
- * whole-food tables (`sr_legacy_food` + `foundation_food`) first, and only
- * queries `branded_food` when a brand is present or generic results are sparse.
- */
 import { USDA_FOOD_SUGGEST_FEATURE } from "~/server/ai/policy/features";
 import type { UsdaShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import { wasm } from "~/server/wasm";

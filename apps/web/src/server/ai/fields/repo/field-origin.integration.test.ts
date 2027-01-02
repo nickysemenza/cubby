@@ -16,6 +16,7 @@ import {
   setFieldsFixture,
 } from "~/server/ai/fields/fields.fixtures";
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
+import { runTestOperation } from "~/server/ai/fields/integration-test.fixtures";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -29,9 +30,6 @@ import {
 import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
-import { systemPrincipal } from "~/server/http/authenticate";
-import { requireActor } from "~/server/http/request-context";
-import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
@@ -141,25 +139,8 @@ describe("field-origin provenance and guess isolation", () => {
     return { merchant, order, line };
   }
 
-  async function runOperation(operation: string, input: unknown) {
-    const session = requireActor(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
-      }),
-    );
-    const http = createOperationDispatch({
-      authenticate: async () =>
-        systemPrincipal(session, { channel: "cli", credential: "api-key" }),
-    }).handleOperationRequest;
-    const response = await http(
-      new Request(`https://cubby.example/api/operations/${operation}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ operation, input }),
-      }),
-    );
-    return response.json();
-  }
+  const runOperation = (operation: string, input: unknown) =>
+    runTestOperation(ctx.db, ctx.actor.userId, operation, input);
 
   async function currentHashes(
     entity: FieldEntity,

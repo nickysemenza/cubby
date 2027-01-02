@@ -54,6 +54,8 @@ const base = {
   },
 };
 
+import { decisionPortFor } from "./decision-port.fixtures";
+
 function answerFor(
   choice: string,
   probabilities: Record<string, number>,
@@ -65,15 +67,19 @@ function answerFor(
   };
 }
 
-function keyedC0Answers(ids: Iterable<string>) {
+function keyedC0Answers(
+  ids: Iterable<string>,
+  confidence = 1,
+  probabilities: Record<string, number> = { c0: 1 },
+) {
   return Object.fromEntries(
     Array.from(ids, (id) => [
       id,
       {
         type: "choice" as const,
         choice: "c0",
-        confidence: 1,
-        probabilities: { c0: 1 },
+        confidence,
+        probabilities,
       },
     ]),
   );
@@ -82,16 +88,6 @@ function keyedC0Answers(ids: Iterable<string>) {
 /** The model a REST `/ai/run` request names in its body. */
 function sentModel(init: RequestInit | undefined): string {
   return JSON.parse(String(init?.body)).model;
-}
-
-function decisionPortFor(
-  choice: string,
-  probabilities: Record<string, number>,
-) {
-  const port: DecisionPort = vi.fn(async () =>
-    answerFor(choice, probabilities),
-  );
-  return port;
 }
 
 // This suite owns decision parsing/batching; the Worker suite owns direct egress.
@@ -1061,17 +1057,7 @@ describe("runDecisionChoices", () => {
       const ids = Object.keys(body.questions ?? body.input.questions);
       sizes.push(ids.length);
       return Response.json({
-        answers: Object.fromEntries(
-          ids.map((id) => [
-            id,
-            {
-              type: "choice",
-              choice: "c0",
-              confidence: 0.9,
-              probabilities: { c0: 0.9, c1: 0.1 },
-            },
-          ]),
-        ),
+        answers: keyedC0Answers(ids, 0.9, { c0: 0.9, c1: 0.1 }),
       });
     });
     const results = await settleDecisionWorkItems(
@@ -1221,17 +1207,10 @@ describe("shared-image decision batches", () => {
       expect(input.images).toEqual([{ content_type: "image/png", base64 }]);
       expect(Object.keys(input.questions)).toHaveLength(2);
       return Response.json({
-        answers: Object.fromEntries(
-          Object.keys(input.questions).map((id) => [
-            id,
-            {
-              type: "choice",
-              choice: "c0",
-              confidence: 0.9,
-              probabilities: { c0: 0.9, none: 0.1 },
-            },
-          ]),
-        ),
+        answers: keyedC0Answers(Object.keys(input.questions), 0.9, {
+          c0: 0.9,
+          none: 0.1,
+        }),
       });
     });
     const inputs = ["composition", "scope"].map((subject) => ({
@@ -1254,17 +1233,10 @@ describe("shared-image decision batches", () => {
       const { input } = JSON.parse(String(init?.body));
       media.push(input.images ?? null);
       return Response.json({
-        answers: Object.fromEntries(
-          Object.keys(input.questions).map((id) => [
-            id,
-            {
-              type: "choice",
-              choice: "c0",
-              confidence: 0.9,
-              probabilities: { c0: 0.9, none: 0.1 },
-            },
-          ]),
-        ),
+        answers: keyedC0Answers(Object.keys(input.questions), 0.9, {
+          c0: 0.9,
+          none: 0.1,
+        }),
       });
     });
     const make = (subject: string) => ({

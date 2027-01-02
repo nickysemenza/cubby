@@ -73,7 +73,7 @@ const request: AiChatRequest = {
   messages: [{ role: "user", content: "subject" }],
 };
 
-/** A valid instance of each real feature's schema, so `placeStructuredCall`'s
+/** A valid instance of the feature's schema, so `placeStructuredCall`'s
  * unconditional `spec.schema.parse()` never rejects a fixture — only the
  * fields a given test actually varies carry meaning. */
 const PRODUCT_IDENTIFICATION_FIXTURE = {
@@ -981,6 +981,27 @@ describe("runStructuredFeature repair", () => {
     ).toEqual({ mode: "pinned", funding: "included" });
   });
 
+  const createPiTarget = (
+    model: Parameters<typeof getChatModelConfig>[0],
+    policy: Parameters<typeof cubbyPiProviders>[1]["policy"],
+    fetchFor: Parameters<typeof cubbyPiProviders>[0],
+    onRefusedAttempt?: Parameters<
+      typeof cubbyPiProviders
+    >[1]["onRefusedAttempt"],
+  ) => {
+    const models = createModels();
+    for (const provider of cubbyPiProviders(fetchFor, {
+      policy,
+      ...(onRefusedAttempt ? { onRefusedAttempt } : {}),
+    }))
+      models.setProvider(provider);
+    const resolved = models.getModel(
+      getChatModelConfig(model).gatewayProvider,
+      model,
+    )!;
+    return { models, resolved };
+  };
+
   it("keeps local refusals out of usage and does not pause for funding on 500 balance prose", async () => {
     const recordFeatureUsage = usageModule.recordFeatureUsage;
     const usageSpy = vi
@@ -995,8 +1016,9 @@ describe("runStructuredFeature repair", () => {
     try {
       const ports: StructuredRunPorts = {
         callTarget: (model, call, policy, onRefusedAttempt) => {
-          const models = createModels();
-          for (const provider of cubbyPiProviders(
+          const { models, resolved } = createPiTarget(
+            model,
+            policy,
             (_route, _unbilled, funding) => async () => {
               if (funding === "openai_credit")
                 return creditRefusedResponse(
@@ -1033,13 +1055,8 @@ describe("runStructuredFeature repair", () => {
                 },
               );
             },
-            { policy, onRefusedAttempt },
-          ))
-            models.setProvider(provider);
-          const resolved = models.getModel(
-            getChatModelConfig(model).gatewayProvider,
-            model,
-          )!;
+            onRefusedAttempt,
+          );
           return {
             model: resolved,
             complete: (context, options) =>
@@ -1091,16 +1108,11 @@ describe("runStructuredFeature repair", () => {
     try {
       const ports: StructuredRunPorts = {
         callTarget: (model, call, policy) => {
-          const models = createModels();
-          for (const provider of cubbyPiProviders(
-            () => async () => new Response(),
-            { policy },
-          ))
-            models.setProvider(provider);
-          const resolved = models.getModel(
-            getChatModelConfig(model).gatewayProvider,
+          const { resolved } = createPiTarget(
             model,
-          )!;
+            policy,
+            () => async () => new Response(),
+          );
           return {
             model: resolved,
             complete: async () => {
@@ -1187,8 +1199,9 @@ describe("runStructuredFeature repair", () => {
     try {
       const ports: StructuredRunPorts = {
         callTarget: (model, call, policy, onRefusedAttempt) => {
-          const models = createModels();
-          for (const provider of cubbyPiProviders(
+          const { models, resolved } = createPiTarget(
+            model,
+            policy,
             () => async () => {
               call.onErrorResponse?.({
                 status: 429,
@@ -1204,13 +1217,8 @@ describe("runStructuredFeature repair", () => {
                 },
               );
             },
-            { policy, onRefusedAttempt },
-          ))
-            models.setProvider(provider);
-          const resolved = models.getModel(
-            getChatModelConfig(model).gatewayProvider,
-            model,
-          )!;
+            onRefusedAttempt,
+          );
           return {
             model: resolved,
             complete: (context, options) =>

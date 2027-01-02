@@ -8,8 +8,7 @@ import { z } from "zod";
 import type { DecisionChoicePrompt } from "~/server/ai/policy/decision-choice";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 
-const boundedText = (value: string, max: number): string =>
-  value.length > max ? `${value.slice(0, max)}\n[truncated]` : value;
+import { boundedText } from "./bounded-text";
 
 // ---------------------------------------------------------------------------
 // 1. Spine / section triage (`DECISION_MODEL` -> `VISION_DECISION_MODEL`)

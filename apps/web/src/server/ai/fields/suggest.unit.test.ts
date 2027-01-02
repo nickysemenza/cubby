@@ -590,32 +590,31 @@ describe("suggestFields", () => {
     expect(decisionPort).not.toHaveBeenCalled();
   });
 
-  const makeCategoryTreeSpec = () => {
-    interface Node {
-      id: string;
-      name: string;
-      parent: string | null;
-    }
-    const tree: Node[] = [
-      { id: "CAT-AAAA", name: "Food", parent: null },
-      { id: "CAT-BBBB", name: "Prepared", parent: "CAT-AAAA" },
-      { id: "CAT-CCCC", name: "Snacks", parent: "CAT-AAAA" },
-      { id: "CAT-DDDD", name: "Household", parent: null },
-    ];
-    const spec: ReferenceSuggestSpec<Node> = {
-      kind: "reference",
-      entity: "productCategory",
-      rules: "Pick the one classification.",
-      maxCandidates: 10,
-      roster: async () => tree,
-      idOf: (c) => c.id,
-      labelOf: (c) => c.name,
-      renderLine: (c) => `${c.id} | ${c.name}`,
-      subject: (basis) => String(basis.name),
-      parentIdOf: (c) => c.parent,
-    };
-    return spec;
-  };
+  interface CategoryTreeNode {
+    id: string;
+    name: string;
+    parent: string | null;
+  }
+  const DEFAULT_CATEGORY_TREE: CategoryTreeNode[] = [
+    { id: "CAT-AAAA", name: "Food", parent: null },
+    { id: "CAT-BBBB", name: "Prepared", parent: "CAT-AAAA" },
+    { id: "CAT-CCCC", name: "Snacks", parent: "CAT-AAAA" },
+    { id: "CAT-DDDD", name: "Household", parent: null },
+  ];
+  const makeCategoryTreeSpec = (
+    tree: CategoryTreeNode[] = DEFAULT_CATEGORY_TREE,
+  ): ReferenceSuggestSpec<CategoryTreeNode> => ({
+    kind: "reference",
+    entity: "productCategory",
+    rules: "Pick the one classification.",
+    maxCandidates: 10,
+    roster: async () => tree,
+    idOf: (c) => c.id,
+    labelOf: (c) => c.name,
+    renderLine: (c) => `${c.id} | ${c.name}`,
+    subject: (basis) => String(basis.name),
+    parentIdOf: (c) => c.parent,
+  });
 
   it("preserves a model's leaf pick and confidence when its branch has more probability", async () => {
     const spec = makeCategoryTreeSpec();
@@ -726,28 +725,7 @@ describe("suggestFields", () => {
   });
 
   it("does not let a saved independent category override suppress an ancestor pick", async () => {
-    interface Node {
-      id: string;
-      name: string;
-      parent: string | null;
-    }
-    const productTree: Node[] = [
-      { id: "CAT-AAAA", name: "Food", parent: null },
-      { id: "CAT-BBBB", name: "Prepared", parent: "CAT-AAAA" },
-      { id: "CAT-CCCC", name: "Snacks", parent: "CAT-AAAA" },
-    ];
-    const productSpec: ReferenceSuggestSpec<Node> = {
-      kind: "reference",
-      entity: "productCategory",
-      rules: "Pick the one classification.",
-      maxCandidates: 10,
-      roster: async () => productTree,
-      idOf: (c) => c.id,
-      labelOf: (c) => c.name,
-      renderLine: (c) => `${c.id} | ${c.name}`,
-      subject: (basis) => String(basis.name),
-      parentIdOf: (c) => c.parent,
-    };
+    const productSpec = makeCategoryTreeSpec(DEFAULT_CATEGORY_TREE.slice(0, 3));
     const pickParent = vi.fn<DecisionPort>(async () => ({
       answers: {
         selection: {

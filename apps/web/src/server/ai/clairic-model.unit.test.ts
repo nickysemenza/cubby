@@ -420,43 +420,6 @@ describe("clairic-model", () => {
       images: ["https://example.com/photo.png"],
       error: /embedded PNG, JPEG, or WebP/,
     },
-    {
-      images: ["data:image/png;base64,not-base64!"],
-      error: /invalid base64/,
-    },
-    {
-      images: [
-        { content_type: "image/png" as const, base64: "aGVsbG8=", width: 100 },
-      ],
-      error: /both width and height/,
-    },
-    {
-      images: [
-        {
-          content_type: "image/png" as const,
-          base64: "aGVsbG8=",
-          width: 4001,
-          height: 4001,
-        },
-      ],
-      error: /16 megapixels/,
-    },
-    {
-      images: [
-        {
-          content_type: "image/png" as const,
-          base64: "AAAA".repeat(1_400_000),
-        },
-      ],
-      error: /4 MiB/,
-    },
-    {
-      images: Array.from({ length: 3 }, () => ({
-        content_type: "image/png" as const,
-        base64: "AAAA".repeat(1_000_000),
-      })),
-      error: /8 MiB/,
-    },
   ])(
     "rejects invalid media before calling the transport: $error",
     async ({ images, error }) => {

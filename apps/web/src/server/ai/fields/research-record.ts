@@ -111,8 +111,6 @@ const inheritsValue = async (
 const researchToken = z.object({
   /** The field's research question hash. */
   b: z.string(),
-  /** Retired: the field Asks Cubby owed when the basis was read. */
-  a: z.array(z.string()).optional(),
 });
 
 const encodeToken = (token: z.output<typeof researchToken>) =>

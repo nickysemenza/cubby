@@ -121,11 +121,6 @@ interface VerifyOidcIdTokenOptions {
   requiredClaims: readonly string[];
 }
 
-/**
- * Remote JWKS verifier for OIDC ID tokens using WebCrypto `crypto.subtle`.
- * Keeps `jose` off the Cloudflare Worker entry bundle while enforcing strict
- * asymmetric algorithm allowlisting and standard OIDC claim checks.
- */
 const MIN_RSA_MODULUS_BITS = 2048;
 
 function rsaModulusBits(jwk: JwkKey): number | null {
@@ -141,6 +136,11 @@ function rsaModulusBits(jwk: JwkKey): number | null {
   return (bytes.length - firstNonZero) * 8 - leadingZeroBits;
 }
 
+/**
+ * Remote JWKS verifier for OIDC ID tokens using WebCrypto `crypto.subtle`.
+ * Keeps `jose` off the Cloudflare Worker entry bundle while enforcing strict
+ * asymmetric algorithm allowlisting and standard OIDC claim checks.
+ */
 export function createOidcJwksVerifier(jwksUrl: URL) {
   let cachedKeys: JwkKey[] | null = null;
   let fetchedAt = 0;

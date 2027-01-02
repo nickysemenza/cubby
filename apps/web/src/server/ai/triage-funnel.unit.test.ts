@@ -2,6 +2,9 @@ import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "@cubby/schemas/statement-decisio
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isAutoApplyEligible,
+  NON_SPENDING_AUTO_APPLY_CAP_MINOR,
+  SPENDING_AUTO_APPLY_CAP_MINOR,
   TRIAGE_DUPLICATE_JUDGE_FEATURE,
   TRIAGE_P2P_COUNTERPARTY_FEATURE,
   TRIAGE_STATEMENT_KIND_FEATURE,
@@ -16,12 +19,9 @@ import {
   createBankTriageJudge,
   createTriageCallLimiter,
   DEFAULT_TRIAGE_CONCURRENCY,
-  isAutoApplyEligible,
-  NON_SPENDING_AUTO_APPLY_CAP_MINOR,
   previewFinanceDrainAiCost,
   resolveBankTriagePrompts,
   runAiTriageFunnel,
-  SPENDING_AUTO_APPLY_CAP_MINOR,
   triageMemoKey,
   type TriageFunnelPorts,
   warmTriageQuestions,
@@ -617,15 +617,6 @@ describe("previewFinanceDrainAiCost", () => {
   });
 });
 
-describe("triageMemoKey", () => {
-  it("names a question by feature, prompt version and subject", () => {
-    const feature = TRIAGE_STATEMENT_KIND_FEATURE;
-    expect(triageMemoKey(feature, "kind-subject")).toBe(
-      `${feature.feature}:${feature.promptVersion}:kind-subject`,
-    );
-  });
-});
-
 describe("createBankTriageJudge", () => {
   it("serves preloaded answers from memory with no query and no call", async () => {
     const { ports, calls, reads } = fakePorts();
@@ -704,11 +695,6 @@ describe("p2pCounterpartySubject", () => {
 });
 
 describe("resolveBankTriagePrompts", () => {
-  const memoKey = (
-    feature: { feature: string; promptVersion: string },
-    subject: string,
-  ) => `${feature.feature}:${feature.promptVersion}:${subject}`;
-
   it("runs all three funnels at once and preloads every answer for the judge", async () => {
     const { ports, calls, seen } = slowPorts();
     const spent = { value: 0 };
@@ -732,9 +718,9 @@ describe("resolveBankTriagePrompts", () => {
     expect(spent.value).toBe(3_000);
     expect([...preloaded.keys()].sort()).toEqual(
       [
-        memoKey(TRIAGE_STATEMENT_KIND_FEATURE, "kind-subject"),
-        memoKey(TRIAGE_P2P_COUNTERPARTY_FEATURE, "p2p-subject"),
-        memoKey(TRIAGE_DUPLICATE_JUDGE_FEATURE, "duplicate-subject"),
+        triageMemoKey(TRIAGE_STATEMENT_KIND_FEATURE, "kind-subject"),
+        triageMemoKey(TRIAGE_P2P_COUNTERPARTY_FEATURE, "p2p-subject"),
+        triageMemoKey(TRIAGE_DUPLICATE_JUDGE_FEATURE, "duplicate-subject"),
       ].sort(),
     );
 

@@ -1318,8 +1318,8 @@ const ESCALATION_TIERS = ["fast", "standard", "quality"] as const;
 /**
  * The tiers one structured call may use, cheapest first (or starting at
  * `minTier`), up to its declared tier. A pinned model (an evaluation comparing
- * models) answers alone, and a declared model of a single tier keeps one
- * attempt plus its own repair.
+ * models) and a declared model of a single tier keep one attempt, plus their own
+ * repair when `repairable`.
  */
 function escalationLadder(
   spec: Pick<AiChatFeature, "tier" | "model">,
