@@ -70,7 +70,8 @@ enum RecordPageTabs {
                 "receiving", "inventory", "connected", "products", "project-allocation", "notes",
                 "emails", "shop-orders", "documents", "photos", "runs", "activity",
             ]
-            let kept = Set(page.sections.filter(RecordPageTabs.staysMounted).map(\.id))
+            // Keep receiving mounted across Purchase tab switches so its loaded per-line state survives.
+            let kept = Set(page.sections.filter(RecordPageTabs.staysMounted).map(\.id)).union(["receiving"])
             if tab == .changes, available["activity"] == nil,
                 let activity = page.sections.first(where: { $0.id == "activity" })
             {
