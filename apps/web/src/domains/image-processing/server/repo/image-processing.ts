@@ -142,6 +142,7 @@ import {
 import {
   appendInitialImageReceipt,
   attachSubmissionJobs,
+  closeImageExecutionReceipt,
   createImageProcessingSubmission,
   readImageSubmissionJobIds,
   recordImageProcessingEvent,
@@ -595,29 +596,6 @@ type RetiringImageJob = Pick<
   keyof typeof retiringImageJobColumns
 >;
 
-async function closeRunningImageReceipt(
-  tx: DrizzleTransaction,
-  jobId: ImageJobId,
-  attemptId: string,
-  reason: string,
-) {
-  const previous = latestImageExecutionReceipt(jobId, attemptId);
-  const [running] = await tx
-    .select({ id: previous.id })
-    .from(previous)
-    .where(eq(previous.state, "running"));
-  if (running)
-    await appendExecutionReceipt(tx, {
-      id: attemptId,
-      jobId,
-      patch: {
-        state: "released",
-        completedAt: new Date().toISOString(),
-        error: reason,
-      },
-    });
-}
-
 /** The owning job row is locked and its attempt is being permanently fenced. */
 async function retireLockedImageAttempt(
   tx: DrizzleTransaction,
@@ -626,7 +604,12 @@ async function retireLockedImageAttempt(
 ) {
   const { id, attemptId, leaseUntil, derivativeId } = job;
   if (!leaseUntil || !attemptId) return;
-  await closeRunningImageReceipt(tx, id, attemptId, reason);
+  await closeImageExecutionReceipt(tx, {
+    jobId: id,
+    attemptId,
+    reason,
+    requireRunning: true,
+  });
   if (!derivativeId) return;
   const [output] = await tx
     .select({ key: imageDerivative.key })
@@ -1698,12 +1681,12 @@ export async function claimImageProcessingJob(
         return refuse();
       }
       if (previousLease && previousAttemptId)
-        await closeRunningImageReceipt(
-          tx,
-          candidate.id,
-          previousAttemptId,
-          expiredReason,
-        );
+        await closeImageExecutionReceipt(tx, {
+          jobId: candidate.id,
+          attemptId: previousAttemptId,
+          reason: expiredReason,
+          requireRunning: true,
+        });
       // A device lease can lapse while every device idles; the ring covers it.
       if (candidate.lane === "device" && !input.deviceBatch)
         await ringDeviceWorkAt(tx, leaseExpiresAt);
@@ -1938,20 +1921,11 @@ async function releaseImageProcessingLeaseInTx(
         })
         .onConflictDoNothing();
   }
-  const currentReceipt = latestImageExecutionReceipt(job.id, input.attemptId);
-  const [receipt] = await tx
-    .select({ id: currentReceipt.id })
-    .from(currentReceipt);
-  if (receipt)
-    await appendExecutionReceipt(tx, {
-      id: input.attemptId,
-      jobId: job.id,
-      patch: {
-        state: "released",
-        completedAt: new Date().toISOString(),
-        error: input.reason,
-      },
-    });
+  await closeImageExecutionReceipt(tx, {
+    jobId: job.id,
+    attemptId: input.attemptId,
+    reason: input.reason,
+  });
   const runAt = new Date(Date.now() + (input.delayMs ?? 0));
   await tx
     .update(imageProcessingJob)

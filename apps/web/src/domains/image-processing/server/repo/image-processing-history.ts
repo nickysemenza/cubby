@@ -41,6 +41,36 @@ import {
   ringImageProcessingCompanionsAfterCommit,
 } from "./image-processing-ring";
 
+export async function closeImageExecutionReceipt(
+  tx: DrizzleTransaction,
+  input: {
+    jobId: ImageJobId;
+    attemptId: string;
+    reason: string;
+    state?: "released" | "failed";
+    requireRunning?: boolean;
+  },
+): Promise<void> {
+  const currentReceipt = latestImageExecutionReceipt(
+    input.jobId,
+    input.attemptId,
+  );
+  const query = tx.select({ id: currentReceipt.id }).from(currentReceipt);
+  const [receipt] = input.requireRunning
+    ? await query.where(eq(currentReceipt.state, "running"))
+    : await query;
+  if (!receipt) return;
+  await appendExecutionReceipt(tx, {
+    id: input.attemptId,
+    jobId: input.jobId,
+    patch: {
+      state: input.state ?? "released",
+      completedAt: new Date().toISOString(),
+      error: input.reason,
+    },
+  });
+}
+
 export async function recordImageProcessingEvent(
   db: Database | DrizzleTransaction,
   input: {
@@ -459,23 +489,12 @@ export async function deferImageProcessingJob(
       // Configuration or rendition waits resume on a writer wake. Ring timed device waits when due.
       if (!parked && row.lane === "device")
         await ringDeviceWorkAt(tx, input.until);
-      const currentReceipt = latestImageExecutionReceipt(
-        row.id,
-        input.attemptId,
-      );
-      const [receipt] = await tx
-        .select({ id: currentReceipt.id })
-        .from(currentReceipt);
-      if (receipt)
-        await appendExecutionReceipt(tx, {
-          id: input.attemptId,
-          jobId: row.id,
-          patch: {
-            state: input.spendAttempt ? "failed" : "released",
-            completedAt: new Date().toISOString(),
-            error: input.reason,
-          },
-        });
+      await closeImageExecutionReceipt(tx, {
+        jobId: row.id,
+        attemptId: input.attemptId,
+        reason: input.reason,
+        state: input.spendAttempt ? "failed" : "released",
+      });
       await recordImageProcessingEvent(tx, {
         jobId: row.id,
         eventKey: `${input.attemptId}:deferred`,

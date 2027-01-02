@@ -7,7 +7,7 @@ import { ledgerTransferRawOut as rawLedgerTransferOut } from "@cubby/schemas/ent
 import type { LedgerTransferShortcode } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { LedgerSourceClaimOut } from "@cubby/schemas/ledger-transfer-fields";
-import { minorToMoney } from "@cubby/schemas/values/money";
+import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, getTableColumns, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
@@ -16,7 +16,6 @@ import { financialEvidenceAmountMinor } from "~/domains/financial-transaction/se
 import { rethrowMoneyRefusal } from "~/domains/financial-transaction/server/repo/money-patches";
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import {
-  assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
   replaceLedgerSourceClaimSets,
 } from "~/domains/ledger-party/server/repo/ledger-source-claim";
@@ -385,14 +384,23 @@ async function writeLedgerTransferSet(
         amount !== undefined &&
         amount !== previousAmount &&
         current.sourceClaims.length
-      )
-        await assertExplicitSourceClaimsForAmountChange(
-          tx,
-          { ledgerTransferId: current.id },
-          previousAmount,
-          amount,
-          sourceClaims,
-        );
+      ) {
+        let nextAmountMinor: bigint;
+        try {
+          nextAmountMinor = moneyToMinor(amount);
+        } catch {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The source claim target amount must be an exact, supported whole-cent amount.",
+          );
+        }
+        if (nextAmountMinor !== current.amount) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Changing the transfer amount while source claims exist requires sourceClaims to be replaced or cleared explicitly.",
+          );
+        }
+      }
 
       const values = {
         ...columns,

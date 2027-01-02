@@ -21,6 +21,7 @@ import {
 } from "~/domains/household-contribution/server/repo/allocation-seeds";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
+import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
@@ -35,60 +36,128 @@ import {
   type DerivedPublishOptions,
 } from "~/server/generic/derived/repo/compute";
 
+const expenseContributionInputs = (() => {
+  const declaration = entityStoredDerivedDeclarations().find(
+    (entry) => entry.compute === "expense.contributions",
+  );
+  if (!declaration?.inputs) {
+    throw new Error(
+      "Missing stored derived declaration inputs for expense.contributions",
+    );
+  }
+  return declaration.inputs;
+})();
+
+const contributionInputColumns = (
+  table: string,
+  predicate?: (input: (typeof expenseContributionInputs)[number]) => boolean,
+): readonly string[] => {
+  const matched = expenseContributionInputs.filter(
+    (input) => input.table === table && (predicate ? predicate(input) : true),
+  );
+  const columns = [...new Set(matched.flatMap((input) => input.columns ?? []))];
+  if (columns.length === 0) {
+    throw new Error(
+      `Missing stored derived columns for ${table} in expense.contributions`,
+    );
+  }
+  return columns;
+};
+
 const BROAD_CONTRIBUTION_TABLES = [
   {
     compute: "table:LedgerParty",
-    columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
+    columns: contributionInputColumns("LedgerParty"),
   },
+  // VendorAccount capture omits a column allowlist in beneficiary-inputs.ts; keep
+  // broad-dirty invalidation narrowed to the two columns affecting contributions.
   { compute: "table:VendorAccount", columns: ["ledgerPartyId", "deletedAt"] },
-  { compute: "table:Project", columns: ["deletedAt"] },
+  {
+    compute: "table:Project",
+    columns: contributionInputColumns("Project"),
+  },
   {
     compute: "table:ProductCategory",
-    columns: ["parentId", "feature", "deletedAt"],
+    columns: contributionInputColumns("ProductCategory"),
   },
-  { compute: "table:Product", columns: ["categoryId", "deletedAt"] },
+  {
+    compute: "table:Product",
+    columns: contributionInputColumns("Product"),
+  },
 ] as const;
 
-const CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS = [
-  "ledgerPartyId",
-  "fundingPeriods",
-  "authorizedUsers",
-  "cardNumbers",
-  "providerVendorId",
-  "primaryCardholderId",
-  "primaryCardholderMode",
-  "identity",
-  "deletedAt",
-] as const;
+const CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS =
+  contributionInputColumns("FinancialAccount");
 
-const CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS = [
-  "canonicalClaimId",
-  "ledgerPartyId",
-  "kind",
-  "externalKey",
-] as const;
+const CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS =
+  contributionInputColumns("ImportSourceClaim");
 
-const CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS = [
-  "purchaseId",
-  "emailId",
-  "ledgerPartyId",
-] as const;
+const CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS = contributionInputColumns(
+  "SourceOrderObservation",
+);
 
+// Derive from the purchase-sibling Expense input (omitting `name`), keeping
+// `productQuantityUnit` until beneficiary-inputs.ts declares it directly.
 const CONTRIBUTION_EXPENSE_COLUMNS = [
-  "costMinor",
-  "date",
-  "future",
-  "purchaseId",
-  "projectId",
-  "productId",
-  "productQuantity",
-  "productQuantityUnit",
-  "lineKind",
-  "economicRole",
-  "bookingTransactionCode",
-  "offsetsExpenseId",
-  "deletedAt",
-] as const;
+  ...new Set([
+    ...contributionInputColumns(
+      "Expense",
+      (input) => input.match.purchaseId === "purchaseId",
+    ),
+    "productQuantityUnit",
+  ]),
+];
+
+/**
+ * Largest-remainder rounding CTE chain (`weighted` -> `based` -> `ranked`)
+ * shared by materialized refresh, project-scoped reads, and live allocation reads.
+ */
+export const largestRemainderRoundingCtesSql = (
+  sourceCte: "seeded" | "stored",
+): SQL => {
+  const source = sql.raw(sourceCte);
+  return sql`weighted AS (
+      SELECT
+        ${source}.*,
+        sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
+      FROM ${source}
+    ), based AS (
+      SELECT
+        weighted.*,
+        floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
+        /* Keep this numerator numeric: multiplying a near-bigint cost by an
+           int32-max accepted weight can overflow before mod reduces it. */
+        mod(
+          abs(cost_cents)::numeric * weight::numeric,
+          total_weight::numeric
+        ) AS fractional_remainder
+      FROM weighted
+    ), ranked AS (
+      SELECT
+        based.*,
+        sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
+        row_number() OVER (
+          PARTITION BY "expenseId", role
+          ORDER BY fractional_remainder DESC, "allocationKey" ASC
+        ) AS remainder_rank
+      FROM based
+    )`;
+};
+
+export const largestRemainderSignedCentsSql = (alias?: "r"): SQL => {
+  const prefix = alias ? `${alias}.` : "";
+  const costCents = sql.raw(`${prefix}cost_cents`);
+  const baseCents = sql.raw(`${prefix}base_cents`);
+  const remainderRank = sql.raw(`${prefix}remainder_rank`);
+  const assignedCents = sql.raw(`${prefix}assigned_cents`);
+  return sql`(
+        CASE WHEN ${costCents} < 0 THEN -1 ELSE 1 END
+        * (${baseCents} + CASE
+            WHEN ${remainderRank} <= abs(${costCents}) - ${assignedCents} THEN 1
+            ELSE 0
+          END)
+      )`;
+};
 
 const dirtyMatchesColumns = (
   alias: string,
@@ -134,30 +203,7 @@ export async function refreshExpenseContributions(
   const q = unwrapDb(db);
   await q.execute(sql`
     ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, expandPurchaseSiblings: !options.exhaustivePass, includeFuture: true })},
-    weighted AS (
-      SELECT
-        seeded.*,
-        sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
-      FROM seeded
-    ), based AS (
-      SELECT
-        weighted.*,
-        floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
-        mod(
-          abs(cost_cents)::numeric * weight::numeric,
-          total_weight::numeric
-        ) AS fractional_remainder
-      FROM weighted
-    ), ranked AS (
-      SELECT
-        based.*,
-        sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
-        row_number() OVER (
-          PARTITION BY "expenseId", role
-          ORDER BY fractional_remainder DESC, "allocationKey" ASC
-        ) AS remainder_rank
-      FROM based
-    ), desired AS MATERIALIZED (
+    ${largestRemainderRoundingCtesSql("seeded")}, desired AS MATERIALIZED (
       SELECT
         r."expenseId",
         r.role,
@@ -168,13 +214,7 @@ export async function refreshExpenseContributions(
         r."partyDeleted",
         r.basis,
         r.weight,
-        (
-          CASE WHEN r.cost_cents < 0 THEN -1 ELSE 1 END
-          * (r.base_cents + CASE
-              WHEN r.remainder_rank <= abs(r.cost_cents) - r.assigned_cents THEN 1
-              ELSE 0
-            END)
-        )::bigint AS "amountCents"
+        ${largestRemainderSignedCentsSql("r")}::bigint AS "amountCents"
       FROM ranked r
       JOIN "Expense" e ON e.id = r."expenseId"
     ), replaced_ids AS MATERIALIZED (
@@ -317,30 +357,7 @@ export async function loadStoredOrLiveExpenseAllocations(
           JOIN ${expense} ON ${expense.id} = ec."expenseId"
           JOIN derived_cost dc ON dc."expenseId" = ec."expenseId"
           WHERE ${condition} ${excludeDirty}
-        ), weighted AS (
-          SELECT
-            stored.*,
-            sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
-          FROM stored
-        ), based AS (
-          SELECT
-            weighted.*,
-            floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
-            mod(
-              abs(cost_cents)::numeric * weight::numeric,
-              total_weight::numeric
-            ) AS fractional_remainder
-          FROM weighted
-        ), ranked AS (
-          SELECT
-            based.*,
-            sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
-            row_number() OVER (
-              PARTITION BY "expenseId", role
-              ORDER BY fractional_remainder DESC, "allocationKey" ASC
-            ) AS remainder_rank
-          FROM based
-        )
+        ), ${largestRemainderRoundingCtesSql("stored")}
         SELECT
           "expenseId",
           "expenseShortcode",
@@ -350,13 +367,7 @@ export async function loadStoredOrLiveExpenseAllocations(
           "allocationKey",
           "partyDeleted",
           basis,
-          (
-            CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
-            * (base_cents + CASE
-                WHEN remainder_rank <= abs(cost_cents) - assigned_cents THEN 1
-                ELSE 0
-              END)
-          )::text AS cents
+          ${largestRemainderSignedCentsSql()}::text AS cents
         FROM ranked
         ORDER BY "expenseId", role, "allocationKey"
       `)

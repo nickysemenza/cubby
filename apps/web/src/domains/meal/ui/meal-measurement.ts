@@ -24,6 +24,30 @@ export const DIARY_MACRO_FILL = {
   fiber: "bg-category-4",
 } as const;
 
+const QUALIFIER_KNOWN_SUBTOTAL = "Known subtotal";
+const QUALIFIER_INFERRED_ZERO = "Includes inferred zero";
+const QUALIFIER_USDA_ESTIMATE = "Includes USDA estimate";
+const QUALIFIER_INCOMPLETE_SOURCES = "Includes incomplete source choices";
+const QUALIFIER_ROUGH_ESTIMATE = "Rough estimate";
+
+const coverageLabel = (alternativesCovered: number | undefined) =>
+  alternativesCovered === 1 ? "Proxy" : "Coverage";
+
+const spokenUnit = (unit: string) =>
+  unit === "g" ? "grams" : unit === "kcal" ? "kilocalories" : unit;
+
+const measureRange = (
+  estimate: Extract<MeasureEstimate, { lower: number }>,
+  kind: "kcal" | "macro",
+  target?: number | null,
+) =>
+  amountRange(
+    estimate.lower,
+    estimate.upper ?? estimate.lower,
+    kind === "kcal" ? 0 : 1,
+    target ?? undefined,
+  );
+
 export function estimateQualification(
   estimate: MeasureEstimate,
 ): string | undefined {
@@ -46,16 +70,16 @@ export function estimateQualification(
   if (hasMissingAlternatives(estimate)) {
     const { alternativesCovered, alternativesTotal } = estimate.coverage;
     notes.push(
-      `${alternativesCovered === 1 ? "Proxy" : "Coverage"} ${alternativesCovered}/${alternativesTotal}`,
+      `${coverageLabel(alternativesCovered)} ${alternativesCovered}/${alternativesTotal}`,
     );
   }
   if (estimate.status === "partial" && !notes.length)
-    notes.push("Known subtotal");
+    notes.push(QUALIFIER_KNOWN_SUBTOTAL);
   if ((estimate.coverage.inferredZero ?? 0) > 0)
-    notes.push("Includes inferred zero");
+    notes.push(QUALIFIER_INFERRED_ZERO);
   const sources = estimate.coverage.supplementFdcIds;
   if (sources?.length)
-    notes.push(`Includes USDA estimate · FDC ${sources.join(", ")}`);
+    notes.push(`${QUALIFIER_USDA_ESTIMATE} · FDC ${sources.join(", ")}`);
   if (notes.length) return notes.join(" · ");
   return undefined;
 }
@@ -130,28 +154,23 @@ export function mealEstimateText(
     const label = qualification ?? "No data";
     return { text: label, spoken: label };
   }
-  const bounds = amountRange(
-    estimate.lower,
-    estimate.upper ?? estimate.lower,
-    kind === "kcal" ? 0 : 1,
-    options.target ?? undefined,
-  );
+  const bounds = measureRange(estimate, kind, options.target);
   const qualifiers = [
     qualification,
-    estimate.status === "partial" && !qualification?.includes("Known subtotal")
-      ? "Known subtotal"
+    estimate.status === "partial" &&
+    !qualification?.includes(QUALIFIER_KNOWN_SUBTOTAL)
+      ? QUALIFIER_KNOWN_SUBTOTAL
       : undefined,
     options.incompleteAlternatives && !hasMissingAlternatives(estimate)
-      ? "Includes incomplete source choices"
+      ? QUALIFIER_INCOMPLETE_SOURCES
       : undefined,
-    options.rough ? "Rough estimate" : undefined,
+    options.rough ? QUALIFIER_ROUGH_ESTIMATE : undefined,
   ].filter(Boolean);
   return {
     text: [`${bounds.text} ${unit}`.trim(), ...qualifiers].join(" · "),
-    spoken: [
-      `${bounds.spoken} ${unit === "g" ? "grams" : unit === "kcal" ? "kilocalories" : unit}`.trim(),
-      ...qualifiers,
-    ].join(". "),
+    spoken: [`${bounds.spoken} ${spokenUnit(unit)}`.trim(), ...qualifiers].join(
+      ". ",
+    ),
   };
 }
 
@@ -291,15 +310,14 @@ export function mealMeasureText(
     return { text, spoken: partial ? `${spoken}, known subtotal` : spoken };
   }
   const { unit } = MEAL_MEASURES[measure];
-  const bounds = amountRange(
-    estimate.lower,
-    estimate.upper ?? estimate.lower,
-    measure === "kcal" ? 0 : 1,
-    target ?? undefined,
+  const bounds = measureRange(
+    estimate,
+    measure === "kcal" ? "kcal" : "macro",
+    target,
   );
   return {
     text: `${bounds.text}${partial ? "+" : ""} ${unit}`,
-    spoken: `${bounds.spoken} ${unit === "g" ? "grams" : "kilocalories"}${partial ? ", known subtotal" : ""}`,
+    spoken: `${bounds.spoken} ${spokenUnit(unit)}${partial ? ", known subtotal" : ""}`,
   };
 }
 
@@ -329,7 +347,7 @@ export function mealMeasureNotes(
   const coverageNote = (label: "Proxy" | "Coverage") => {
     const matches = missing.filter(
       ({ estimate }) =>
-        (estimate.coverage.alternativesCovered === 1) === (label === "Proxy"),
+        coverageLabel(estimate.coverage.alternativesCovered) === label,
     );
     const fractions = matches
       .map(({ estimate: { coverage } }) => ({
@@ -350,18 +368,18 @@ export function mealMeasureNotes(
     ...coverageNote("Proxy"),
     ...coverageNote("Coverage"),
     ...scoped(
-      "Includes incomplete source choices",
+      QUALIFIER_INCOMPLETE_SOURCES,
       known.filter(
         ({ estimate, incompleteAlternatives }) =>
           incompleteAlternatives && !hasMissingAlternatives(estimate),
       ),
     ),
     ...scoped(
-      "Known subtotal",
+      QUALIFIER_KNOWN_SUBTOTAL,
       known.filter(({ estimate }) => estimate.status === "partial"),
     ),
     ...scoped(
-      "Includes inferred zero",
+      QUALIFIER_INFERRED_ZERO,
       known.filter(
         ({ estimate }) =>
           estimate.status === "complete" &&
@@ -370,12 +388,12 @@ export function mealMeasureNotes(
       ),
     ),
     ...scoped(
-      "Includes USDA estimate",
+      QUALIFIER_USDA_ESTIMATE,
       known.filter(
         ({ estimate }) => !!estimate.coverage.supplementFdcIds?.length,
       ),
     ),
-    ...(rough ? ["Rough estimate"] : []),
+    ...(rough ? [QUALIFIER_ROUGH_ESTIMATE] : []),
   ];
 }
 

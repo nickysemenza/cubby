@@ -1038,22 +1038,6 @@ export const reconcileLocationSession = async (
       const removedIds: InventoryId[] = [];
       let recomputeNeeded = false;
 
-      const rememberTargetRow = (
-        targetKey: string,
-        row: typeof inventoryEntry.$inferSelect,
-      ) => {
-        targetRowsByLocationProduct.set(targetKey, {
-          id: row.id,
-          productId: row.productId,
-          locationId: row.locationId,
-          placement: row.placement,
-          ownershipMode: row.ownershipMode,
-          ownerLedgerPartyId: row.ownerLedgerPartyId,
-          amountValue: row.amountValue,
-          amountUnit: row.amountUnit,
-        });
-      };
-
       for (const r of resolutions) {
         const before = existingById.get(r.inventoryEntryId);
         if (!before)
@@ -1151,7 +1135,6 @@ export const reconcileLocationSession = async (
               );
               if (mergedCare) {
                 await saveInventoryShelfCare(tx, target.id, mergedCare);
-                targetCare.set(target.id, mergedCare);
               }
               const targetChanges = computeChanges(
                 inventoryAuditRow(target),
@@ -1164,7 +1147,6 @@ export const reconcileLocationSession = async (
                 .where(eq(inventoryEntry.id, before.id));
               removedIds.push(before.id);
               resultIds.push(updatedTarget.id);
-              rememberTargetRow(targetKey, updatedTarget);
             } else {
               const updated = await updateAndReturn(
                 tx,
@@ -1175,9 +1157,6 @@ export const reconcileLocationSession = async (
               const changes = computeChanges(before, updated, ["locationId"]);
               auditEntries.push(inventoryAuditUpdate(before.id, changes));
               resultIds.push(updated.id);
-              const care = sourceCare.get(before.id);
-              if (care) targetCare.set(before.id, care);
-              rememberTargetRow(targetKey, updated);
             }
             recomputeNeeded = true;
           })

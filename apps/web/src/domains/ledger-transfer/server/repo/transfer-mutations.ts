@@ -7,6 +7,7 @@ import {
   type MoneyPatch,
 } from "~/domains/financial-transaction/server/repo/money-patches";
 import { classifyTransferLegs } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
+import { transferEvidenceLegFields } from "~/domains/ledger-transfer/server/repo/transfer-evidence-leg";
 import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouByDedupeKeys,
@@ -22,7 +23,6 @@ import {
 import {
   financialAccount,
   financialTransaction,
-  financialTransactionAllocation,
   ledgerTransfer,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -51,16 +51,8 @@ export async function loadTransferLegs(
       bank: financialTransaction,
       accountDeletedAt: financialAccount.deletedAt,
       accountPartyId: financialAccount.ledgerPartyId,
-      hasAllocation: sql<boolean>`EXISTS (
-        SELECT 1 FROM ${financialTransactionAllocation}
-        WHERE ${financialTransactionAllocation.transactionId} = ${financialTransaction.id}
-          AND ${notDeleted(financialTransactionAllocation)}
-      )`,
-      hasBooking: sql<boolean>`EXISTS (
-        SELECT 1 FROM "Expense" booked_expense
-        WHERE booked_expense."bookingTransactionCode" = ${financialTransaction.shortcode}
-          AND ${notDeleted("booked_expense")}
-      )`,
+      allocationCount: transferEvidenceLegFields.allocationCount,
+      bookingLineCount: transferEvidenceLegFields.bookingLineCount,
     })
     .from(financialTransaction)
     .innerJoin(
@@ -80,7 +72,14 @@ export async function loadTransferLegs(
         ),
       ),
     );
-  return rows.map(({ bank, ...admission }) => ({ ...bank, ...admission }));
+  return rows.map(
+    ({ bank, allocationCount, bookingLineCount, ...admission }) => ({
+      ...bank,
+      ...admission,
+      hasAllocation: allocationCount > 0,
+      hasBooking: bookingLineCount > 0,
+    }),
+  );
 }
 
 type TransferLeg = Awaited<ReturnType<typeof loadTransferLegs>>[number];

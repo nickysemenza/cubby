@@ -14,7 +14,8 @@ import type {
   ShelfCardOverride,
 } from "~/entity/list-columns/types";
 import { CategoryLabel } from "~/entity/presentation/category-label";
-import { formatCurrency, formatUnits } from "~/lib/number-format";
+import { formatCurrency } from "~/lib/number-format";
+import { tryFormatAmount } from "~/lib/quantity-presentation-core";
 
 type InventoryListItem = EntityFieldEnvelopeRead<"inventory", "list">;
 
@@ -122,13 +123,6 @@ function isFilteredToSingleOwner(
   return typeof filter.value === "string" && filter.value.length > 0;
 }
 
-function formatCompactQuantity(amount: {
-  value: number;
-  unit: string;
-}): string {
-  return `${formatUnits(amount.value)} ${amount.unit}`;
-}
-
 function buildSpecStrip(params: {
   compact: boolean;
   fieldSet: ReadonlySet<string>;
@@ -163,7 +157,7 @@ function buildSpecStrip(params: {
         key="qty"
         className="inline-flex shrink-0 items-center rounded-chip bg-well px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums"
       >
-        {formatCompactQuantity(params.amount)}
+        {tryFormatAmount(params.amount)}
       </span>,
     );
   }
@@ -196,7 +190,7 @@ function buildShelfFacts(params: {
         key="qty"
         className="shrink-0 font-mono text-2xs font-medium text-foreground tabular-nums"
       >
-        {formatCompactQuantity(params.amount)}
+        {tryFormatAmount(params.amount)}
       </span>,
     );
   }
@@ -316,7 +310,7 @@ export function buildInventoryShelfCard(
       compact={context.compact}
     />
   ) : showNonSingleAmount && amount ? (
-    formatCompactQuantity(amount)
+    tryFormatAmount(amount)
   ) : undefined;
 
   const specStrip = buildSpecStrip({

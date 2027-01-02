@@ -398,7 +398,7 @@ const stageBrowserUploadsWithPorts = async <TDatabase>(
     files.map(async (file, index) => {
       const filename =
         file.filename ??
-        `browser-clip-${index + 1}.${file.contentType === PDF_CONTENT_TYPE ? "pdf" : ports.objectStorage.contentTypeToExtension(file.contentType)}`;
+        filenameForContentType(`browser-clip-${index + 1}`, file.contentType);
       const key =
         file.contentType === PDF_CONTENT_TYPE
           ? allocateAttachmentDocumentKey(ports, filename, "browser-companion")

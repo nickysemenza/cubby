@@ -190,11 +190,15 @@ async function loadFoodEditReceiptById(
   return rows[0] ? parseLoadedReceiptRow(rows[0]) : null;
 }
 
-async function loadLatestFoodEditReceipt(
+async function loadRecentFoodEditReceipts(
   db: Database | DrizzleTransaction,
   entityKind: FoodEditEntityKind,
   entityId: string,
-): Promise<LoadedFoodEditReceipt | null> {
+): Promise<{
+  latest: LoadedFoodEditReceipt | null;
+  extraIngredientIds: IngredientId[];
+}> {
+  const limit = entityKind === "recipe" ? 1 : 10;
   const { rows } = await unwrapDb(db).execute<LoadedReceiptQueryRow>(sql`
     SELECT ${RECEIPT_SELECT_FIELDS}
     FROM "WriteReceipt" r
@@ -205,35 +209,60 @@ async function loadLatestFoodEditReceipt(
       AND r."survivorId" = ${entityId}::uuid
       AND r."sealedAt" IS NOT NULL
     ORDER BY r.seq DESC
-    LIMIT 1
+    LIMIT ${limit}
   `);
-  return rows[0] ? parseLoadedReceiptRow(rows[0]) : null;
+  const parsedRows = rows.map(parseLoadedReceiptRow);
+  const latest = parsedRows[0] ?? null;
+  const extraIngredientIds =
+    entityKind === "recipe"
+      ? []
+      : uniq(
+          parsedRows.flatMap((parsed) =>
+            parsed ? extraIngredientsForReceipt(parsed) : [],
+          ),
+        );
+  return { latest, extraIngredientIds };
 }
 
-async function loadRecentFoodEditExtraIngredients(
-  db: Database | DrizzleTransaction,
-  entityKind: FoodEditEntityKind,
-  entityId: string,
-): Promise<IngredientId[]> {
-  if (entityKind === "recipe") return [];
-  const { rows } = await unwrapDb(db).execute<LoadedReceiptQueryRow>(sql`
-    SELECT ${RECEIPT_SELECT_FIELDS}
-    FROM "WriteReceipt" r
-    JOIN "WriteReceiptEntry" e
-      ON e."receiptId" = r.id AND e."tableName" = ${FOOD_EDIT_UNDO_TABLE}
-    WHERE r.section = ${FOOD_EDIT_UNDO_SECTION}
-      AND r."entityKind" = ${entityKind}
-      AND r."survivorId" = ${entityId}::uuid
-      AND r."sealedAt" IS NOT NULL
-    ORDER BY r.seq DESC
-    LIMIT 10
-  `);
-  const ids: IngredientId[] = [];
-  for (const row of rows) {
-    const parsed = parseLoadedReceiptRow(row);
-    if (parsed) ids.push(...extraIngredientsForReceipt(parsed));
-  }
-  return uniq(ids);
+async function buildRecalculationInput(
+  db: Database,
+  subject: {
+    entityKind: FoodEditEntityKind;
+    entityId: string;
+    shortcode: string;
+  },
+  extraIngredientIds: readonly IngredientId[],
+) {
+  const ingredientShortcodes = await resolveIngredientShortcodes(
+    db,
+    extraIngredientIds,
+  );
+  return {
+    ...subject,
+    extraIngredientIds: [...extraIngredientIds],
+    ingredientShortcodes,
+  };
+}
+
+async function loadFoodEditRecalculationContext(
+  db: Database,
+  subject: {
+    entityKind: FoodEditEntityKind;
+    entityId: string;
+    shortcode: string;
+  },
+) {
+  const { latest, extraIngredientIds } = await loadRecentFoodEditReceipts(
+    db,
+    subject.entityKind,
+    subject.entityId,
+  );
+  const recalcInput = await buildRecalculationInput(
+    db,
+    subject,
+    extraIngredientIds,
+  );
+  return { latest, recalcInput };
 }
 
 function buildRecalculationStatus(input: {
@@ -768,7 +797,7 @@ export async function inspectLatestFoodEditUndo(
   subject: DiaryHistorySubject,
 ): Promise<FoodEditUndoStatusOut> {
   const resolved = await resolveFoodSubject(db, subject);
-  const latest = await loadLatestFoodEditReceipt(
+  const { latest, extraIngredientIds } = await loadRecentFoodEditReceipts(
     db,
     resolved.entityKind,
     resolved.entityId,
@@ -790,20 +819,10 @@ export async function inspectLatestFoodEditUndo(
       };
     }
   }
-  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
+  const recalc = await inspectRecalculationState(
     db,
-    resolved.entityKind,
-    resolved.entityId,
+    await buildRecalculationInput(db, resolved, extraIngredientIds),
   );
-  const ingredientShortcodes = await resolveIngredientShortcodes(
-    db,
-    extraIngredientIds,
-  );
-  const recalc = await inspectRecalculationState(db, {
-    ...resolved,
-    extraIngredientIds,
-    ingredientShortcodes,
-  });
   if (latest.undoneAt) {
     return {
       status: "already_undone",
@@ -1229,29 +1248,11 @@ export async function retryFoodEditRecalculation(
   services: RecalculationServicePort,
 ): Promise<RetryFoodEditRecalculationOut> {
   const resolved = await resolveFoodSubject(db, subject);
-  const latest = await loadLatestFoodEditReceipt(
+  const { latest, recalcInput } = await loadFoodEditRecalculationContext(
     db,
-    resolved.entityKind,
-    resolved.entityId,
+    resolved,
   );
-  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
-    db,
-    resolved.entityKind,
-    resolved.entityId,
-  );
-  const ingredientShortcodes = await resolveIngredientShortcodes(
-    db,
-    extraIngredientIds,
-  );
-  const result = await runRecalculationForSubject(
-    db,
-    {
-      ...resolved,
-      extraIngredientIds,
-      ingredientShortcodes,
-    },
-    services,
-  );
+  const result = await runRecalculationForSubject(db, recalcInput, services);
   return {
     subject,
     recomputedRecipes: result.recomputedRecipes,
@@ -1290,23 +1291,12 @@ export async function foodEditUndoOperatorBlocks(
   const counts = rows[0];
   const total = Number(counts?.total ?? 0);
   if (total === 0) return [];
-  const latest = await loadLatestFoodEditReceipt(db, entityKind, entityId);
-  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
-    db,
-    entityKind,
-    entityId,
-  );
-  const ingredientShortcodes = await resolveIngredientShortcodes(
-    db,
-    extraIngredientIds,
-  );
-  const recalc = await inspectRecalculationState(db, {
+  const { latest, recalcInput } = await loadFoodEditRecalculationContext(db, {
     entityKind,
     entityId,
     shortcode,
-    extraIngredientIds,
-    ingredientShortcodes,
   });
+  const recalc = await inspectRecalculationState(db, recalcInput);
   const pendingTotal =
     recalc.staleRecipeIds.length + recalc.staleMealRecipeIds.length;
   return [

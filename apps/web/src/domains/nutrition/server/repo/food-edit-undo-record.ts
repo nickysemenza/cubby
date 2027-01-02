@@ -211,7 +211,7 @@ async function insertFoodEditUndoReceipt(
         version: payload.version,
       },
       op: "UPDATE",
-      before: { ...meta, snapshot: payload.before },
+      before: { snapshot: payload.before },
       after: { ...meta, snapshot: payload.after },
     });
 

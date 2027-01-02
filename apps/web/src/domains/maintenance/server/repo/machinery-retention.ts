@@ -1044,21 +1044,9 @@ function prunableClassificationObservationWhereSql(cutoff: Date) {
         )
       )
     )
-    AND NOT (
-      o.checksum IS NOT DISTINCT FROM e.checksum
-      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
-      AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
-      AND e.classification IS DISTINCT FROM ${"related"}
-      AND e."structuredSignals"->>'carrierFeed' IS NOT NULL
-    )
-    AND NOT (
-      o.checksum IS NOT DISTINCT FROM e.checksum
-      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
-      AND (
-        starts_with(coalesce(e."classificationReason", ''), ${"Isolated classification exception: "})
-        OR e."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
-      )
-    )
+    AND NOT ${protectedClassificationObservationSql(sql.raw("e"), {
+      requireNotRelatedForCarrierFeed: true,
+    })}
     AND NOT EXISTS (
       SELECT 1 FROM "Decision" d
       WHERE d.channel = ${"assignment"}
@@ -1072,20 +1060,43 @@ function prunableClassificationObservationWhereSql(cutoff: Date) {
           OR d.value->>'observationId' = o.id::text
         )
     )
-    AND NOT EXISTS (
+  `;
+}
+
+function protectedClassificationObservationSql(
+  emailRef: SQL,
+  options: { requireNotRelatedForCarrierFeed?: boolean } = {},
+): SQL {
+  return sql`(
+    (
+      o.checksum IS NOT DISTINCT FROM ${emailRef}.checksum
+      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
+      AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
+      ${options.requireNotRelatedForCarrierFeed ? sql`AND ${emailRef}.classification IS DISTINCT FROM ${"related"}` : sql``}
+      AND ${emailRef}."structuredSignals"->>'carrierFeed' IS NOT NULL
+    )
+    OR (
+      o.checksum IS NOT DISTINCT FROM ${emailRef}.checksum
+      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
+      AND (
+        starts_with(coalesce(${emailRef}."classificationReason", ''), ${"Isolated classification exception: "})
+        OR ${emailRef}."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
+      )
+    )
+    OR EXISTS (
       SELECT 1 FROM "Decision" d
       WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
         AND d.field = 'reimport-purchase'
         AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
         AND d.value->>'observationId' = o.id::text
     )
-    AND NOT EXISTS (
+    OR EXISTS (
       SELECT 1 FROM "MailHandlingReceipt" m
       WHERE m."runId" = o."runId"
         AND jsonb_typeof(m.receipt) = 'object'
         AND m.receipt->>'observationId' = o.id::text
     )
-  `;
+  )`;
 }
 
 export async function pruneOldClassificationObservations(
@@ -1377,33 +1388,7 @@ function compactableUnrelatedEmailWhereSql(
                 )
             )
           )
-          OR (
-            o.checksum IS NOT DISTINCT FROM "Email".checksum
-            AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
-            AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
-            AND "Email"."structuredSignals"->>'carrierFeed' IS NOT NULL
-          )
-          OR (
-            o.checksum IS NOT DISTINCT FROM "Email".checksum
-            AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
-            AND (
-              starts_with(coalesce("Email"."classificationReason", ''), ${"Isolated classification exception: "})
-              OR "Email"."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
-            )
-          )
-          OR EXISTS (
-            SELECT 1 FROM "Decision" d
-            WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-              AND d.field = 'reimport-purchase'
-              AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
-              AND d.value->>'observationId' = o.id::text
-          )
-          OR EXISTS (
-            SELECT 1 FROM "MailHandlingReceipt" m
-            WHERE m."runId" = o."runId"
-              AND jsonb_typeof(m.receipt) = 'object'
-              AND m.receipt->>'observationId' = o.id::text
-          )
+          OR ${protectedClassificationObservationSql(sql.raw('"Email"'))}
         )
     )
     AND NOT (${emailReviewConflictSql()})
