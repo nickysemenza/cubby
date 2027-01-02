@@ -16768,15 +16768,6 @@ async function tryHandleManualItemizedOrderMatch(
   return null;
 }
 
-/**
- * An order matched to its sibling retailer's Purchase by the exact order id
- * (Amazon mail, then the Whole Foods Market receipt) books under the more
- * specific Vendor: an Amazon Purchase moves to Whole Foods Market, taking the
- * incoming account only when it is that Vendor's and the same member's. A
- * Whole Foods Market Purchase never moves back to Amazon. Another Purchase
- * already holding this order id at the target Vendor keeps the move off, so
- * the order identity guard never sees two.
- */
 async function resolveConvergedSiblingOwnership(
   tx: Database,
   input: {
@@ -16912,6 +16903,15 @@ async function reverifyConvergedVendorAllocations(
   }
 }
 
+/**
+ * An order matched to its sibling retailer's Purchase by the exact order id
+ * (Amazon mail, then the Whole Foods Market receipt) books under the more
+ * specific Vendor: an Amazon Purchase moves to Whole Foods Market, taking the
+ * incoming account only when it is that Vendor's and the same member's. A
+ * Whole Foods Market Purchase never moves back to Amazon. Another Purchase
+ * already holding this order id at the target Vendor keeps the move off, so
+ * the order identity guard never sees two.
+ */
 async function convergeSiblingOrderVendor(
   tx: Database,
   input: {

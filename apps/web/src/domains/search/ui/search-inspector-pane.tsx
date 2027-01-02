@@ -42,11 +42,6 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 
 const PREVIEW_DWELL_MS = 180;
 
-/**
- * Shared live inspector pane for search results across both Cmd+K and /search.
- * Renders synchronously from the SearchDocument payload and lazy-loads full
- * Product placements only after a short dwell.
- */
 function InspectorChildButton({
   leading,
   title,
@@ -79,6 +74,11 @@ function InspectorChildButton({
   );
 }
 
+/**
+ * Shared live inspector pane for search results across both Cmd+K and /search.
+ * Renders synchronously from the SearchDocument payload and lazy-loads full
+ * Product placements only after a short dwell.
+ */
 export function SearchInspectorPane({
   group,
   onSelect,

@@ -136,11 +136,6 @@ function rsaModulusBits(jwk: JwkKey): number | null {
   return (bytes.length - firstNonZero) * 8 - leadingZeroBits;
 }
 
-/**
- * Remote JWKS verifier for OIDC ID tokens using WebCrypto `crypto.subtle`.
- * Keeps `jose` off the Cloudflare Worker entry bundle while enforcing strict
- * asymmetric algorithm allowlisting and standard OIDC claim checks.
- */
 function parseJwtEnvelope(token: string) {
   const parts = token.split(".");
   if (parts.length !== 3) throw new Error("Invalid JWT format");
@@ -258,6 +253,11 @@ function validateIdTokenClaims(
   }
 }
 
+/**
+ * Remote JWKS verifier for OIDC ID tokens using WebCrypto `crypto.subtle`.
+ * Keeps `jose` off the Cloudflare Worker entry bundle while enforcing strict
+ * asymmetric algorithm allowlisting and standard OIDC claim checks.
+ */
 export function createOidcJwksVerifier(jwksUrl: URL) {
   let cachedKeys: JwkKey[] | null = null;
   let fetchedAt = 0;

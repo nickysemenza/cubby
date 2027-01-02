@@ -1603,11 +1603,14 @@ async function restoreItemizationPurchaseRow(
     spendingCategoryOrigin: was.spendingCategoryOrigin,
     updatedAt: now,
   });
-  if (receipt.downgradedAllocationIds?.length) {
+  const restoreAllocationIds = (receipt.downgradedAllocationIds ?? []).filter(
+    (allocationId) => allocationId !== receipt.addedAllocationId,
+  );
+  if (restoreAllocationIds.length) {
     await restoreSettlementAllocations(
       tx,
       {
-        updates: receipt.downgradedAllocationIds.map((allocationId) => ({
+        updates: restoreAllocationIds.map((allocationId) => ({
           allocationId,
           confirmsMerchant: true,
         })),
