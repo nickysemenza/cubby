@@ -22,7 +22,6 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import {
-  formatPlaceLocality,
   type OutingAttendanceInput,
   type OutingAttendanceOut,
   type OutingSetAttendanceInput,
@@ -34,10 +33,7 @@ import { uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
-import {
-  loadPlaceSubtreeIds,
-  resolvePlaceInheritanceFromGraph,
-} from "~/domains/place/server/repo/place";
+import { resolvePlaceInheritanceFromGraph } from "~/domains/place/server/repo/place";
 import {
   outingRepositoryReadSchema,
   outingSchemaBindings,
@@ -99,6 +95,16 @@ const outingSetCountSql = sql<number>`(
   FROM "OutingSet" os
   WHERE os."outingId" = "Outing"."id" AND ${liveAliasSql("os")}
 )`;
+
+const outingPlacesRowsSql = sql`
+  SELECT o."id" AS "owner", o."placeId" AS "place"
+  FROM "Outing" o
+  WHERE o."placeId" IS NOT NULL AND ${liveAliasSql("o")}
+  UNION
+  SELECT os."outingId" AS "owner", os."placeOverrideId" AS "place"
+  FROM "OutingSet" os
+  WHERE os."placeOverrideId" IS NOT NULL AND ${liveAliasSql("os")}
+`;
 
 const numericToNumber = (value: string | null): number | null => {
   if (value === null) return null;
@@ -166,6 +172,9 @@ export const outingScaffold = listScaffold("outing", outing, {
   readSchema: outingRepositoryReadSchema,
   derived: {
     setCount: outingSetCountSql,
+  },
+  rows: {
+    outingPlaces: outingPlacesRowsSql,
   },
   read: {
     columns: {
@@ -1242,121 +1251,6 @@ export async function setProductArtists(
     });
     return { artistIds: afterCodes, auditEntryKey };
   });
-}
-
-/**
- * Detail roll-up for a Place: supports both direct view and ancestor subtree roll-up,
- * deduplicated by outing ID so multi-venue outings never double-count.
- */
-export async function getPlaceOutings(
-  db: Database,
-  input: { placeId: PlaceShortcode; includeDescendants: boolean },
-) {
-  const queryDb = repositoryQueries(db);
-  const rootPlaceId = await resolveOrThrow(db, "place", input.placeId);
-  const placeIds = input.includeDescendants
-    ? await loadPlaceSubtreeIds(db, rootPlaceId)
-    : [rootPlaceId];
-
-  const [directOutings, overrideSetRows, childPlaceRows] = await Promise.all([
-    queryDb
-      .select({
-        id: outing.id,
-        shortcode: outing.shortcode,
-        name: outing.name,
-        kind: outing.kind,
-        startDate: outing.startDate,
-        endDate: outing.endDate,
-        placeId: outing.placeId,
-      })
-      .from(outing)
-      .where(and(inArray(outing.placeId, placeIds), notDeleted(outing)))
-      .orderBy(desc(outing.startDate), asc(outing.name)),
-    queryDb
-      .select({
-        outingId: outingSet.outingId,
-        setId: outingSet.id,
-        placeOverrideId: outingSet.placeOverrideId,
-      })
-      .from(outingSet)
-      .where(
-        and(
-          inArray(outingSet.placeOverrideId, placeIds),
-          notDeleted(outingSet),
-        ),
-      ),
-    queryDb
-      .select({
-        id: place.id,
-        shortcode: place.shortcode,
-        name: place.name,
-        kind: place.kind,
-        city: place.city,
-        region: place.region,
-        country: place.country,
-      })
-      .from(place)
-      .where(and(eq(place.parentPlaceId, rootPlaceId), notDeleted(place)))
-      .orderBy(asc(place.name)),
-  ]);
-
-  const directIds = new Set(directOutings.map((o) => o.id));
-  const extraOutingIds = uniq(
-    overrideSetRows.map((s) => s.outingId).filter((id) => !directIds.has(id)),
-  );
-  const extraOutings =
-    extraOutingIds.length > 0
-      ? await queryDb
-          .select({
-            id: outing.id,
-            shortcode: outing.shortcode,
-            name: outing.name,
-            kind: outing.kind,
-            startDate: outing.startDate,
-            endDate: outing.endDate,
-            placeId: outing.placeId,
-          })
-          .from(outing)
-          .where(and(inArray(outing.id, extraOutingIds), notDeleted(outing)))
-      : [];
-
-  const allOutings = [...directOutings, ...extraOutings].sort(
-    (a, b) =>
-      b.startDate.localeCompare(a.startDate) || a.name.localeCompare(b.name),
-  );
-
-  const outingPlaceIds = uniq(
-    allOutings.flatMap((row) => (row.placeId ? [row.placeId] : [])),
-  );
-  const placeRows = outingPlaceIds.length
-    ? await queryDb
-        .select({ id: place.id, name: place.name })
-        .from(place)
-        .where(and(inArray(place.id, outingPlaceIds), notDeleted(place)))
-    : [];
-  const placeById = new Map(placeRows.map((p) => [p.id, p]));
-
-  return {
-    placeId: input.placeId,
-    includeDescendants: input.includeDescendants,
-    childPlaces: childPlaceRows.map((c) => ({
-      id: parseShortcodeFor("place", c.shortcode),
-      name: c.name,
-      kind: c.kind,
-      locality: formatPlaceLocality(c),
-    })),
-    outings: allOutings.map((o) => {
-      const p = o.placeId ? placeById.get(o.placeId) : null;
-      return {
-        id: parseShortcodeFor("outing", o.shortcode),
-        name: o.name,
-        kind: o.kind,
-        startDate: o.startDate,
-        endDate: o.endDate,
-        placeName: p?.name ?? null,
-      };
-    }),
-  };
 }
 
 /**

@@ -28,6 +28,7 @@ import { ledgerPartyScaffold } from "~/domains/ledger-party/server/repo/ledger-p
 import { locationScaffold } from "~/domains/location/server/repo/crud";
 import type { LocationFilters } from "~/domains/location/server/repo/internal-types";
 import { mealScaffold } from "~/domains/meal/server/repo/crud";
+import { outingScaffold } from "~/domains/outing/server/repo/outing";
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
@@ -445,5 +446,25 @@ describe("task prepareWhere", () => {
     },
   ])("compiles $name from its declaration", async ({ filters, contains }) => {
     expect(await where(filters)).toContain(contains);
+  });
+});
+
+describe("outingScaffold.where", () => {
+  const place = parseShortcodeFor("place", "PLC-2345");
+  const where = (filters: {
+    placeId?: readonly (typeof place)[];
+    includeSubPlaces?: boolean;
+  }) => renderWhereSql(outingScaffold.where(filters));
+
+  it("matches outings by direct placeId and OutingSet.placeOverrideId, with sub-places unless toggled off", () => {
+    const withDescendants = where({ placeId: [place] });
+    expect(withDescendants).toContain('o."placeId"');
+    expect(withDescendants).toContain('os."placeOverrideId"');
+    expect(withDescendants).toContain("WITH RECURSIVE descendants");
+
+    const directOnly = where({ placeId: [place], includeSubPlaces: false });
+    expect(directOnly).toContain('o."placeId"');
+    expect(directOnly).toContain('os."placeOverrideId"');
+    expect(directOnly).not.toContain("WITH RECURSIVE descendants");
   });
 });

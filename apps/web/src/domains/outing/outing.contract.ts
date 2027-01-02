@@ -4,7 +4,6 @@ import {
   expenseShortcode,
   ledgerPartyShortcode,
   outingShortcode,
-  placeShortcode,
   productShortcode,
   purchaseShortcode,
 } from "@cubby/schemas/identifiers";
@@ -102,40 +101,6 @@ export const outingContract = defineContract(
       invalidates: ["product", "artist"],
       description:
         "Replace the set of Artists linked to a Product (merch, vinyl, poster, or gear). Pass auditEntryKey as undoEntryKey with the prior artistIds to revert when no later edit intervened.",
-    }),
-    placeOutings: query({
-      input: z.strictObject({
-        placeId: placeShortcode,
-        includeDescendants: z.boolean().default(true),
-      }),
-      output: z.object({
-        placeId: placeShortcode,
-        includeDescendants: z.boolean(),
-        childPlaces: z.array(
-          z.object({
-            id: placeShortcode,
-            name: z.string(),
-            kind: z.string(),
-            locality: z.string().nullable(),
-          }),
-        ),
-        outings: z.array(
-          z.object({
-            id: outingShortcode,
-            name: z.string(),
-            kind: z.string(),
-            startDate: z.string(),
-            endDate: z.string().nullable(),
-            placeName: z.string().nullable(),
-          }),
-        ),
-      }),
-      cache: {
-        tags: [["place"], ["outing"]],
-        profile: "live-status",
-      },
-      description:
-        "List child places and outings at a Place, optionally rolling up descendant sub-venues deduplicated by outing.",
     }),
     artistActivity: query({
       input: z.strictObject({

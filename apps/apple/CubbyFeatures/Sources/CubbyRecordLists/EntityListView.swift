@@ -170,13 +170,13 @@ package struct EntityListView: View {
 
     private var listPresentation: NativeListPresentation? { model?.visiblePresentation }
 
-    private var listActions: [String]? {
-        listPresentation?.actions ?? (model?.expectsNativePresentation == true ? [] : nil)
+    private var listActions: [String] {
+        listPresentation?.actions ?? []
     }
 
     private var canCreate: Bool {
         appModel.phase == .signedIn && model != nil && key.nativeActions.contains(.create)
-            && listActions?.contains("create") != false
+            && listActions.contains("create")
     }
 
     private func actionPlacement(_ row: EntityRow) -> ActionPlacement {
@@ -188,17 +188,9 @@ package struct EntityListView: View {
     }
 
     private var hiddenTableColumns: Set<String> {
-        guard let listPresentation else { return Self.defaultHiddenTableColumns(descriptor) }
+        guard let listPresentation else { return [] }
         let hidden = Set(listPresentation.hiddenColumns)
         return Set(allTableFields.filter { hidden.contains($0.columnId ?? $0.key) }.map(\.key))
-    }
-
-    /// Table columns start hidden where the manifest declares `listHidden` or `priority:
-    /// "optional"`, except a relation's context fields, which stand in for a column web shows.
-    private static func defaultHiddenTableColumns(_ descriptor: EntityDescriptor) -> Set<String> {
-        Set(descriptor.fields.filter { $0.listHidden || $0.priority == "optional" }.map(\.key))
-            .subtracting(EntityRowPresentation.listContextKeys(descriptor: descriptor))
-            .subtracting((descriptor.presentation.listRail ?? []).map(\.field))
     }
 
     /// Filtering by the coverage registry keeps an entity-qualified slot from being mistaken

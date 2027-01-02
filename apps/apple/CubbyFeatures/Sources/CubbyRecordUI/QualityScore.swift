@@ -144,8 +144,8 @@ package struct QualityScore: Hashable {
         passed = breakdown.passed
         missing = breakdown.missing
         exempt = breakdown.exempt
-        earnedWeight = breakdown.earnedWeight.map(Double.init) ?? breakdown.satisfiedWeight
-        totalWeight = breakdown.totalWeight.map(Double.init) ?? breakdown.expectedWeight
+        earnedWeight = breakdown.earnedWeight.map(Double.init) ?? 0
+        totalWeight = breakdown.totalWeight.map(Double.init) ?? 0
         halved = breakdown.scoreHalved == true
         scoreCap = breakdown.scoreCap
         status = breakdown.status.rawValue

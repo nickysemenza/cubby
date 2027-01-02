@@ -1,7 +1,9 @@
+import type { HealthStatusPresentation } from "@cubby/schemas/health";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import { STALE_RUN_MS } from "@cubby/schemas/values/client-constants";
 import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { createElement, type ReactNode, useState } from "react";
 
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
@@ -35,32 +37,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { MeasurementChart } from "./measurement-chart";
 import { displayValue, displayUnit } from "./measurement-units";
-import {
-  STALE_RUN_MS,
-  type SyncNarrative,
-  syncNarrative,
-} from "./sync-narrative";
 
-function title(type: string) {
-  if (type === "HKQuantityTypeIdentifierStepCount") return "Steps";
-  if (type === "HKQuantityTypeIdentifierActiveEnergyBurned")
-    return "Active energy";
-  if (type === "HKQuantityTypeIdentifierDistanceWalkingRunning")
-    return "Walking & running distance";
-  if (type === "HKQuantityTypeIdentifierBodyMass") return "Weight";
-  if (type === "CubbyHealthTypeWorkoutEffortRelationship")
-    return "Workout Effort Relationships";
-  return (
-    type
-      .replace(
-        /^HK(?:Quantity|Category|Characteristic|Correlation)?TypeIdentifier/,
-        "",
-      )
-      .replace(/^HK|TypeIdentifier$/g, "")
-      .replace(/([a-z])([A-Z])/g, "$1 $2") ||
-    type.replace(/^HK|TypeIdentifier$/g, "")
-  );
-}
 function healthMeasurementIcon(type: string): Icon {
   if (type.endsWith("BodyMass")) return WeightIcon;
   if (
@@ -147,6 +124,153 @@ export function HealthArchive({
     </Stack>
   );
 }
+function MeasurementRow({
+  type,
+  title,
+  current,
+  record,
+  check,
+  item,
+  now,
+  onSelect,
+}: {
+  type: string;
+  title: string;
+  current: string | undefined;
+  record:
+    | NonNullable<
+        ReturnType<typeof useHealthStatus>["data"]
+      >["coverage"][number]
+    | undefined;
+  check:
+    | NonNullable<ReturnType<typeof useHealthStatus>["data"]>["checks"][number]
+    | undefined;
+  item: HealthStatusPresentation["measurements"][number] | undefined;
+  now: number;
+  onSelect: () => void;
+}) {
+  const checkedAt = item?.checkedAt ?? record?.checkedAt;
+  const stale = Boolean(checkedAt && now - Date.parse(checkedAt) > 86400000);
+  const subtitle =
+    item?.dateSpan ??
+    (record
+      ? record.count
+        ? "Date unavailable"
+        : "No samples returned"
+      : "Waiting for first sync");
+  const syncIssue =
+    !record &&
+    check &&
+    ["failed", "unavailable", "waitingForUnlock"].includes(check.state)
+      ? check.state === "waitingForUnlock"
+        ? "Waiting for iPhone unlock"
+        : "Sync unavailable"
+      : null;
+  const recordStateLabel =
+    record?.count === 0 && item?.stateLabel === "No samples returned"
+      ? "Checked"
+      : (item?.stateLabel ?? "Checked");
+  return (
+    <button
+      type="button"
+      aria-pressed={type === current}
+      onClick={onSelect}
+      className="flex w-full items-start gap-2 rounded-md px-2 py-2.5 text-left hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 aria-pressed:bg-accent aria-pressed:ring-1 aria-pressed:ring-primary aria-pressed:ring-inset"
+    >
+      {createElement(healthMeasurementIcon(type), {
+        className: "mt-0.5 size-4 shrink-0 text-primary",
+        "aria-hidden": true,
+      })}
+      <div className="min-w-0">
+        <span className="block text-sm font-medium">{title}</span>
+        <Description size="xs">{subtitle}</Description>
+        {check?.earliestAuthorized && (
+          <Description size="xs">
+            Access from {formatInstant(check.earliestAuthorized, "dateShort")}
+          </Description>
+        )}
+        {syncIssue && <Description size="xs">{syncIssue}</Description>}
+      </div>
+      {record && (
+        <div className="ml-auto shrink-0 text-right text-sm">
+          <span className="font-mono tabular-nums">
+            {formatCount(record.count)}
+          </span>
+          <Description
+            size="xs"
+            className={stale ? "text-warning-ink" : undefined}
+          >
+            {recordStateLabel}
+            {stale && checkedAt ? ` · ${formatRelative(checkedAt)}` : null}
+          </Description>
+        </div>
+      )}
+    </button>
+  );
+}
+
+function deriveArchiveView(
+  data: NonNullable<ReturnType<typeof useHealthStatus>["data"]>,
+  filter: string,
+  showAll: boolean,
+  selected: string | undefined,
+) {
+  const { checks, coverage, types, presentation } = data;
+  const measurementByType = new Map(
+    (presentation?.measurements ?? []).map((item) => [item.type, item]),
+  );
+  const titleOf = (type: string) => measurementByType.get(type)?.title ?? type;
+  const known = new Map(coverage.map((row) => [row.type, row]));
+  const all = [...new Set([...known.keys(), ...types])];
+  const query = filter.trim().toLowerCase();
+  const empty = new Set(all.filter((type) => !known.get(type)?.count));
+  const visible = all
+    .filter((type) =>
+      query
+        ? titleOf(type).toLowerCase().includes(query)
+        : showAll || !empty.has(type),
+    )
+    .sort(
+      (a, b) =>
+        (known.get(b)?.count ?? 0) - (known.get(a)?.count ?? 0) ||
+        titleOf(a).localeCompare(titleOf(b)),
+    );
+  const current =
+    (selected && all.includes(selected) ? selected : undefined) ??
+    ["BodyMass", "ActiveEnergyBurned", "HeartRate", "StepCount"]
+      .map((t) => "HKQuantityTypeIdentifier" + t)
+      .find((t) => known.get(t)?.count) ??
+    visible.find((t) => known.get(t)?.count);
+  const hasHiddenSyncError =
+    !showAll &&
+    checks.some(
+      (check) =>
+        empty.has(check.type) &&
+        ["failed", "unavailable", "waitingForUnlock"].includes(check.state),
+    );
+  return {
+    measurementByType,
+    titleOf,
+    known,
+    query,
+    empty,
+    visible,
+    current,
+    hasHiddenSyncError,
+    story: presentation?.narrative ?? null,
+    active: Boolean(presentation?.narrative.syncing),
+    oldest: presentation?.summary.oldestSample ?? null,
+    total: presentation?.summary.totalSamples ?? 0,
+    withData: presentation?.summary.measurementsWithSamples ?? 0,
+    currentSupportsChart: Boolean(
+      current &&
+      (measurementByType.get(current)?.supportsSeriesChart ??
+        (current.startsWith("HKQuantityTypeIdentifier") ||
+          current === "HKActivitySummaryTypeIdentifier")),
+    ),
+  };
+}
+
 function ArchiveForMember({
   member,
   status,
@@ -178,50 +302,41 @@ function ArchiveForMember({
       </output>
     );
   const { checks, coverage, owner, types, connected } = status.data;
-  const oldest = coverage
-    .flatMap((r) => (r.earliest ? [r.earliest] : []))
-    .sort()
-    .at(0);
-  const story = syncNarrative(status.data, title);
-  const active = story.syncing;
-  const total = coverage.reduce((a, r) => a + r.count, 0);
-  const withData = coverage.filter((row) => row.count > 0).length;
-  const known = new Map(coverage.map((row) => [row.type, row]));
-  const all = [...new Set([...known.keys(), ...types])];
-  const query = filter.trim().toLowerCase();
-  const empty = new Set(all.filter((type) => !known.get(type)?.count));
-  const visible = all
-    .filter((type) =>
-      query
-        ? title(type).toLowerCase().includes(query)
-        : showAll || !empty.has(type),
-    )
-    .sort(
-      (a, b) =>
-        (known.get(b)?.count ?? 0) - (known.get(a)?.count ?? 0) ||
-        title(a).localeCompare(title(b)),
-    );
-  const current =
-    (selected && all.includes(selected) ? selected : undefined) ??
-    ["BodyMass", "ActiveEnergyBurned", "HeartRate", "StepCount"]
-      .map((t) => "HKQuantityTypeIdentifier" + t)
-      .find((t) => known.get(t)?.count) ??
-    visible.find((t) => known.get(t)?.count);
+  const view = deriveArchiveView(status.data, filter, showAll, selected);
+  const {
+    measurementByType,
+    titleOf,
+    known,
+    query,
+    empty,
+    visible,
+    current,
+    hasHiddenSyncError,
+    story,
+    active,
+    oldest,
+    total,
+    withData,
+    currentSupportsChart,
+  } = view;
   return (
     <Stack gap="lg">
-      <SyncHeader story={story} connected={connected}>
-        <span>
-          <strong>{formatCount(total)}</strong> samples
-        </span>
-        <span>
-          {SHARED_COPY.health.withData} <strong>{formatCount(withData)}</strong>
-        </span>
-        {oldest && (
+      {story && (
+        <SyncHeader story={story} connected={connected}>
           <span>
-            Oldest <strong>{formatInstant(oldest, "dateShort")}</strong>
+            <strong>{formatCount(total)}</strong> samples
           </span>
-        )}
-      </SyncHeader>
+          <span>
+            {SHARED_COPY.health.withData}{" "}
+            <strong>{formatCount(withData)}</strong>
+          </span>
+          {oldest && (
+            <span>
+              Oldest <strong>{formatInstant(oldest, "dateShort")}</strong>
+            </span>
+          )}
+        </SyncHeader>
+      )}
       {!coverage.length && !types.length ? (
         <EmptyState size="inline">
           {owner
@@ -238,7 +353,7 @@ function ArchiveForMember({
                 aria-expanded={choosing}
                 onClick={() => setChoosing(!choosing)}
               >
-                {title(current)}
+                {titleOf(current)}
                 <span>{choosing ? "Close" : "Change measurement"}</span>
               </Button>
             )}
@@ -260,19 +375,11 @@ function ArchiveForMember({
                       ? "Hide empty measurements"
                       : "Show all measurements"}
                   </Button>
-                  {!showAll &&
-                    checks.some(
-                      (check) =>
-                        empty.has(check.type) &&
-                        ["failed", "unavailable", "waitingForUnlock"].includes(
-                          check.state,
-                        ),
-                    ) && (
-                      <Description>
-                        Some measurements couldn’t sync. Show all to review
-                        them.
-                      </Description>
-                    )}
+                  {hasHiddenSyncError && (
+                    <Description>
+                      Some measurements couldn’t sync. Show all to review them.
+                    </Description>
+                  )}
                 </Row>
               )}
               {visible.length === 0 && (
@@ -283,97 +390,22 @@ function ArchiveForMember({
                 </EmptyState>
               )}
               <div className="max-h-52 divide-y divide-border overflow-y-auto lg:max-h-[65vh]">
-                {visible.map((type) => {
-                  const record = known.get(type);
-                  const check = checks.find((check) => check.type === type);
-                  const checkedAt =
-                    record &&
-                    check?.checkedAt &&
-                    Date.parse(check.checkedAt) > Date.parse(record.checkedAt)
-                      ? check.checkedAt
-                      : record?.checkedAt;
-                  const stale =
-                    checkedAt && now - Date.parse(checkedAt) > 86400000;
-                  const Icon = healthMeasurementIcon(type);
-                  return (
-                    <button
-                      type="button"
-                      key={type}
-                      aria-pressed={type === current}
-                      onClick={() => {
-                        setSelected(type);
-                        setChoosing(false);
-                      }}
-                      className="flex w-full items-start gap-2 rounded-md px-2 py-2.5 text-left hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 aria-pressed:bg-accent aria-pressed:ring-1 aria-pressed:ring-primary aria-pressed:ring-inset"
-                    >
-                      <Icon
-                        className="mt-0.5 size-4 shrink-0 text-primary"
-                        aria-hidden
-                      />
-                      <div className="min-w-0">
-                        <span className="block text-sm font-medium">
-                          {title(type)}
-                        </span>
-                        <Description size="xs">
-                          {record?.earliest && record.latest
-                            ? record.earliest === record.latest
-                              ? formatInstant(record.latest, "dateShort")
-                              : `${formatInstant(record.earliest, "dateShort")} – ${formatInstant(record.latest, "dateShort")}`
-                            : record
-                              ? record.count
-                                ? "Date unavailable"
-                                : "No samples returned"
-                              : "Waiting for first sync"}
-                        </Description>
-                        {check?.earliestAuthorized && (
-                          <Description size="xs">
-                            Access from{" "}
-                            {formatInstant(
-                              check.earliestAuthorized,
-                              "dateShort",
-                            )}
-                          </Description>
-                        )}
-                        {check &&
-                          [
-                            "failed",
-                            "unavailable",
-                            "waitingForUnlock",
-                          ].includes(check.state) && (
-                            <Description size="xs">
-                              {check.state === "waitingForUnlock"
-                                ? "Waiting for iPhone unlock"
-                                : "Sync unavailable"}
-                            </Description>
-                          )}
-                      </div>
-                      {record && (
-                        <div className="ml-auto shrink-0 text-right text-sm">
-                          <span className="font-mono tabular-nums">
-                            {formatCount(record.count)}
-                          </span>
-                          <Description
-                            size="xs"
-                            className={stale ? "text-warning-ink" : undefined}
-                          >
-                            {!connected
-                              ? "Saved"
-                              : !types.includes(type)
-                                ? "Sync off"
-                                : !record.complete
-                                  ? "Backfill incomplete"
-                                  : stale
-                                    ? "Possibly stale"
-                                    : "Checked"}{" "}
-                            {stale && checkedAt
-                              ? ` · ${formatRelative(checkedAt)}`
-                              : null}
-                          </Description>
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
+                {visible.map((type) => (
+                  <MeasurementRow
+                    key={type}
+                    type={type}
+                    title={titleOf(type)}
+                    current={current}
+                    record={known.get(type)}
+                    check={checks.find((check) => check.type === type)}
+                    item={measurementByType.get(type)}
+                    now={now}
+                    onSelect={() => {
+                      setSelected(type);
+                      setChoosing(false);
+                    }}
+                  />
+                ))}
               </div>
             </div>
           </div>
@@ -381,6 +413,8 @@ function ArchiveForMember({
             <Measurement
               key={current}
               type={current}
+              title={titleOf(current)}
+              supportsSeriesChart={currentSupportsChart}
               member={member}
               active={active}
             />
@@ -395,7 +429,7 @@ function SyncHeader({
   connected,
   children,
 }: {
-  story: SyncNarrative;
+  story: HealthStatusPresentation["narrative"];
   connected: boolean;
   children: ReactNode;
 }) {
@@ -455,17 +489,18 @@ function SyncHeader({
               {story.runLine}
             </Description>
           )}
-          {story.stalledSince && (
-            <Description>
-              Last progress {formatRelative(story.stalledSince)}
-            </Description>
-          )}
+          {story.stalledSince &&
+            !story.runLine?.startsWith("Last progress") && (
+              <Description>
+                Last progress {formatRelative(story.stalledSince)}
+              </Description>
+            )}
           {story.nowLine && <Description>{story.nowLine}</Description>}
           {story.nextLine && <Description>{story.nextLine}</Description>}
           {story.keepOpenLine && (
             <Description>{story.keepOpenLine}</Description>
           )}
-          {story.retryAt && (
+          {story.retryAt && !story.nextLine && (
             <Description>
               Server busy. Retrying at {formatInstant(story.retryAt, "clock")}
             </Description>
@@ -479,10 +514,14 @@ function SyncHeader({
 function Measurement({
   member,
   type,
+  title,
+  supportsSeriesChart,
   active,
 }: {
   member?: LedgerPartyShortcode;
   type: string;
+  title: string;
+  supportsSeriesChart: boolean;
   active: boolean;
 }) {
   const [cursors, setCursors] = useState<string[]>([]);
@@ -501,10 +540,9 @@ function Measurement({
   return (
     <div className="min-w-0 space-y-4">
       <h2 className="sr-only text-lg font-semibold lg:not-sr-only lg:text-lg lg:font-semibold">
-        {title(type)}
+        {title}
       </h2>
-      {(type.startsWith("HKQuantityTypeIdentifier") ||
-        type === "HKActivitySummaryTypeIdentifier") && (
+      {supportsSeriesChart && (
         <MeasurementChart type={type} member={member} active={active} />
       )}
       <Section title="Recorded samples" headingAs="h3" caption="Newest first">

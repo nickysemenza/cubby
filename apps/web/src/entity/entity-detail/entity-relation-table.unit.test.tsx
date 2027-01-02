@@ -876,4 +876,67 @@ describe("EntityRelationTable", () => {
       ),
     );
   });
+
+  it("reveals the back-reference column when widening a hierarchical relation table", async () => {
+    harness.queryClient.setDefaultOptions(QUERY_CLIENT_DEFAULT_OPTIONS);
+    const plan = planFor("place", "place-outings");
+    const outingListItem = getEntityListItemSchema("outing");
+    const inputs: EntityListInputByEntity["outing"][] = [];
+    const list = entityList.list.withTransport(async ({ input }) => {
+      const request = input as EntityListInputByEntity["outing"];
+      inputs.push(request);
+      return {
+        selectedFields: input.fields,
+        items: [
+          {
+            ...mock(outingListItem, { seed: 3 }),
+            id: testShortcode("outing", "OUT-WIDE"),
+            name: "Synthetic show",
+            actions: [],
+          },
+        ],
+        meta: {
+          hasNextPage: false,
+          pageIndex: 0,
+          pageSize: plan.pageSize,
+          totalCount: 1,
+          sums: {},
+        },
+      };
+    });
+    function Section() {
+      const [included, setIncluded] = useState(false);
+      return (
+        <EntityRelationTable
+          plan={plan}
+          recordId={testShortcode("place", "PLC-ROOT")}
+          title="Outings"
+          fillViewport
+          descendants={{ included, setIncluded }}
+          operations={{ list }}
+        />
+      );
+    }
+    render(<Section />, { wrapper: harness.wrapper });
+    await screen.findByText("Synthetic show");
+    expect(
+      document.querySelector('thead th[data-column-id="placeId"]'),
+    ).toBeNull();
+
+    const toggle = screen.getByRole("button", { name: "Include descendants" });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(
+        document.querySelector('thead th[data-column-id="placeId"]'),
+      ).not.toBeNull(),
+    );
+    expect(inputs.at(-1)?.fields).toContain("placeId");
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(
+        document.querySelector('thead th[data-column-id="placeId"]'),
+      ).toBeNull(),
+    );
+  });
 });

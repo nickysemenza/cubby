@@ -289,7 +289,7 @@ export default defineEntity(
           column: true,
           reference: { entity: "place" },
           control: true,
-          filter: { optionsKey: "place" },
+          filter: { optionsKey: "place", derived: true },
           display: {
             preview: true,
             columnGroup: "Location",
@@ -356,8 +356,19 @@ export default defineEntity(
         hiddenField("attendances", z.array(outingAttendanceOut)),
         ...recordBaseFields(outingShortcode),
       ],
+      rows: {
+        // Every place an outing belongs to: its direct place plus any live
+        // set's venue override, matching `placeOutingCountSql` and Place delete-blocking.
+        outingPlaces: {
+          label: "Outing places",
+          repository: {
+            place: { reference: "place" },
+          },
+        },
+      },
       derived: {
         setCount: { type: "number" },
+        placeId: { via: "outingPlaces.place" },
       },
       sort: {
         fields: [

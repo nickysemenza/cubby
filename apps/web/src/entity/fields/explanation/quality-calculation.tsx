@@ -1,7 +1,10 @@
 import {
+  QUALITY_TIER_GROUPS,
   dataCheck,
-  dataCheckEssential,
   dataCheckPresentation,
+  isQualityScoreCapped,
+  isQualityScoreHalved,
+  qualityCheckTierOf,
 } from "@cubby/schemas/data-quality";
 import { displayImagesField } from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity";
@@ -160,8 +163,6 @@ export function QualityCalculation({
     checks,
     expectedWeight,
     satisfiedWeight,
-    scoreHalved,
-    scoreCap,
   } = breakdown;
   const counted = passed + missing;
   const totalWeight = expectedWeight > 0 ? expectedWeight : counted;
@@ -189,42 +190,20 @@ export function QualityCalculation({
             : 3);
   const ordered = checks.toSorted((a, b) => rank(a) - rank(b));
   const assessed = ordered.filter((check) => check.weight > 0);
-  const essentialGaps = assessed.filter((check) => {
-    if (check.state !== "gap") return false;
-    if (check.tier === "essential" || check.weight === 3) return true;
-    const parsedCheck = dataCheck.safeParse(check.check);
-    return parsedCheck.success && dataCheckEssential[parsedCheck.data];
-  });
+  const essentialGaps = assessed.filter(
+    (check) =>
+      check.state === "gap" && qualityCheckTierOf(check) === "essential",
+  );
   const defects = ordered.filter((check) => check.weight === 0);
   const openDefects = defects.filter((check) => check.state === "gap");
   const visible = assessed.filter(
     (check) => filter === "all" || check.state === filter,
   );
-  const tierGroups = [
-    {
-      key: "essential",
-      title: "Essential · 3× weight · halves score if open",
-      items: visible.filter(
-        (check) => check.tier === "essential" || check.weight === 3,
-      ),
-    },
-    {
-      key: "core",
-      title: "Core · 2× weight",
-      items: visible.filter(
-        (check) =>
-          check.tier === "core" || (check.tier == null && check.weight === 2),
-      ),
-    },
-    {
-      key: "polish",
-      title: "Polish · 1× weight",
-      items: visible.filter(
-        (check) =>
-          check.tier === "polish" || (check.tier == null && check.weight === 1),
-      ),
-    },
-  ].filter((group) => group.items.length > 0);
+  const tierGroups = QUALITY_TIER_GROUPS.map((group) => ({
+    key: group.tier,
+    title: group.title,
+    items: visible.filter((check) => qualityCheckTierOf(check) === group.tier),
+  })).filter((group) => group.items.length > 0);
   const [picked, setPicked] = useState<string | null>(focusCheck ?? null);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => {
     const first =
@@ -232,11 +211,11 @@ export function QualityCalculation({
     return new Set(first ? [first] : []);
   });
   const toggle = (key: string) =>
-    setOpen((current) => {
-      const next = new Set(current);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
+    setOpen((current) =>
+      current.has(key)
+        ? new Set([...current].filter((entry) => entry !== key))
+        : new Set([...current, key]),
+    );
   const pick = (key: string) => {
     setPicked((current) => (current === key ? null : key));
     setFilter("all");
@@ -360,12 +339,12 @@ export function QualityCalculation({
     ["excepted", "Exempt", exempt],
   ] as const;
   const published = envelope.result.kind === "cached" ? envelope.result : null;
-  const isHalved = scoreHalved === true || essentialGaps.length > 0;
-  const isCappedByWaiver =
-    !isHalved &&
-    openDefects.length === 0 &&
-    (scoreCap === 99 ||
-      (breakdown.status === "complete_with_exceptions" && score === 99));
+  const isHalved = isQualityScoreHalved(breakdown, essentialGaps.length);
+  const isCappedByWaiver = isQualityScoreCapped(
+    breakdown,
+    isHalved,
+    openDefects.length,
+  );
   return (
     <section className="grid gap-2.5">
       <h3 className="sr-only">Score calculation</h3>

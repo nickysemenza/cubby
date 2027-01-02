@@ -156,11 +156,11 @@ export const purchasePresentation = defineEntityPresentation({
       filter: { descriptor: "related:product.purchases" },
     },
     {
-      kind: "custom",
+      kind: "report",
       id: "project-allocation",
       title: "Projects",
       tab: "always",
-      draws: ["report:purchase.project-allocation"],
+      report: "purchase.project-allocation",
       when: { path: "expenseCount", op: "gt", value: 0 },
     },
     {

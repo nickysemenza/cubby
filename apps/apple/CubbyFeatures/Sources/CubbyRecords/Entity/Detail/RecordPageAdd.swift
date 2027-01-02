@@ -29,7 +29,6 @@ enum RecordPageAdd: Equatable {
         "productCategory.catalog": "categoryId",
         "ingredient.recipe-usages": nil,
         "product.prices": "productId",
-        "place.place-outings": "placeId",
         "outing.outing-sets-attendance": "outingId",
     ]
 
