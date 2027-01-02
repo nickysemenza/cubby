@@ -202,10 +202,45 @@ type CandidateMatchTier =
   | "display_name"
   | "subject";
 
+const CANDIDATE_TIER_RANK: Record<CandidateMatchTier, number> = {
+  subject: 1,
+  display_name: 2,
+  browser_domain: 3,
+  direct: 4,
+};
+
 type CandidateMatch = {
   candidate: CandidateVendorRow;
   tier: CandidateMatchTier;
 };
+
+/**
+ * Picks the one Vendor a sender's waiting Emails agree on: the only Vendor
+ * matched at the strongest tier any of them reached. Takes the whole set, so
+ * the answer never depends on which Email arrived or synced first.
+ * - `winnerId` is null when 2+ Vendors tie at that tier (e.g. an unlisted
+ *   tracking service or multi-brand relay), so the sender fits none of them.
+ * - `contested` is true when any Email matched a Vendor other than the winner.
+ */
+function resolveSenderConsensus(matches: readonly CandidateMatch[]): {
+  winnerId: VendorId | null;
+  contested: boolean;
+} {
+  const topRank = Math.max(
+    ...matches.map((match) => CANDIDATE_TIER_RANK[match.tier]),
+  );
+  const topVendorIds = new Set(
+    matches
+      .filter((match) => CANDIDATE_TIER_RANK[match.tier] === topRank)
+      .map((match) => match.candidate.id),
+  );
+  const [firstId = null] = topVendorIds;
+  const winnerId = topVendorIds.size === 1 ? firstId : null;
+  return {
+    winnerId,
+    contested: matches.some((match) => match.candidate.id !== winnerId),
+  };
+}
 
 /**
  * Pass-scoped in-memory snapshot of all live Vendors loaded in a single SQL
@@ -516,11 +551,12 @@ export async function lockOpenVendorSenderQuestionsForSender(
 /**
  * Closes open `vendor_sender` questions for one normalized sender address
  * (for example, once the sender is verified, excluded, or no longer unmapped).
+ * `keepVendorId` leaves that Vendor's question open and closes the rest.
  */
 export async function dismissOpenVendorSenderQuestionsForSender(
   db: Database,
   sender: string,
-  options?: { excludeId?: string },
+  options?: { excludeId?: string; keepVendorId?: VendorId | null },
 ): Promise<number> {
   const parsed = vendorEmailSender.safeParse(senderAddress(sender) ?? sender);
   if (!parsed.success) return 0;
@@ -545,6 +581,9 @@ export async function dismissOpenVendorSenderQuestionsForSender(
         sql`${needsYouQuestion.metadata}->>'senderAddress' = ${normalized}`,
         options?.excludeId
           ? ne(needsYouQuestion.id, options.excludeId)
+          : undefined,
+        options?.keepVendorId
+          ? sql`${needsYouQuestion.secondaryEntityId} IS DISTINCT FROM ${options.keepVendorId}`
           : undefined,
       ),
     )
@@ -614,14 +653,14 @@ type SenderLevelCheckResult =
   | { ok: true }
   | { ok: false; reason: SenderBlockedReason };
 
+type EligibleVendorSender = CandidateMatch & {
+  eligible: true;
+  address: string;
+  domain: string;
+};
+
 type VendorSenderEligibilityResult =
-  | {
-      eligible: true;
-      address: string;
-      domain: string;
-      candidate: CandidateVendorRow;
-      tier: CandidateMatchTier;
-    }
+  | EligibleVendorSender
   | {
       eligible: false;
       reason: VendorSenderEligibilityFailureReason;
@@ -1169,6 +1208,23 @@ function preFilterWaitingEmailsForSender(
   return preFiltered;
 }
 
+/** Full eligibility of each pre-filtered waiting Email, dropping the ineligible. */
+function evaluateWaitingEmails(
+  waiting: ReturnType<typeof preFilterWaitingEmailsForSender>,
+  address: string,
+  loaded: { senderStatus: SenderLevelCheckResult; catalog: VendorCatalog },
+): Array<{ row: typeof email.$inferSelect; match: EligibleVendorSender }> {
+  return waiting.flatMap(({ row, context }) => {
+    const match = evaluateEligibilityFromLoadedData(
+      row,
+      context,
+      { hasPurchaserHold: false, hasProvenSenderClaim: false, ...loaded },
+      { expectedSender: address },
+    );
+    return match.eligible ? [{ row, match }] : [];
+  });
+}
+
 async function loadLiveEmailById(
   db: Database,
   emailId: EmailId,
@@ -1213,27 +1269,12 @@ async function findEligibleWaitingEmailsForVendorSender(
   ]);
   if (!senderStatus.ok) return [];
 
-  const eligible: (typeof email.$inferSelect)[] = [];
-  for (const { row: candidateRow, context: candidateContext } of preFiltered) {
-    const result = evaluateEligibilityFromLoadedData(
-      candidateRow,
-      candidateContext,
-      {
-        hasPurchaserHold: false,
-        hasProvenSenderClaim: false,
-        senderStatus,
-        catalog,
-      },
-      {
-        expectedSender: input.senderAddress,
-        expectedVendorId: input.vendorId,
-      },
-    );
-    if (result.eligible) {
-      eligible.push(candidateRow);
-    }
-  }
-  return eligible;
+  return evaluateWaitingEmails(preFiltered, input.senderAddress, {
+    senderStatus,
+    catalog,
+  })
+    .filter(({ match }) => match.candidate.id === input.vendorId)
+    .map(({ row }) => row);
 }
 
 /**
@@ -1589,57 +1630,31 @@ async function syncVendorSenderWithLoadedContext(
     return null;
   }
 
-  let otherSameVendorCount = 0;
-  let hasStrongerConflictingSibling = false;
-  for (const {
-    row: siblingRow,
-    context: siblingContext,
-  } of preFilterWaitingEmailsForSender(batch, row.id, eligibility.address)) {
-    const siblingResult = evaluateEligibilityFromLoadedData(
-      siblingRow,
-      siblingContext,
-      {
-        hasPurchaserHold: false,
-        hasProvenSenderClaim: false,
-        senderStatus,
-        catalog,
-      },
-      { expectedSender: eligibility.address },
-    );
-    if (!siblingResult.eligible) continue;
-    if (siblingResult.candidate.id === eligibility.candidate.id) {
-      otherSameVendorCount += 1;
-    } else if (!context.explicitVendorId) {
-      const relation = compareSiblingConflictTiers(
-        eligibility.tier,
-        siblingResult.tier,
-      );
-      if (relation === "equal") {
-        // Unsettled emails from this unmapped sender resolve to 2+ distinct
-        // Vendors at equal signal strength (e.g. an unlisted tracking service
-        // or multi-brand relay). Never assign it exclusively to one Vendor.
-        await dismissOpenVendorSenderQuestionsForSender(
-          db,
-          eligibility.address,
-        );
-        return null;
-      }
-      if (relation === "weaker") {
-        hasStrongerConflictingSibling = true;
-      }
+  const { candidate } = eligibility;
+  const matches: CandidateMatch[] = [
+    eligibility,
+    ...evaluateWaitingEmails(
+      preFilterWaitingEmailsForSender(batch, row.id, address),
+      address,
+      { senderStatus, catalog },
+    ).map(({ match }) => match),
+  ];
+  if (!context.explicitVendorId) {
+    const { winnerId, contested } = resolveSenderConsensus(matches);
+    if (contested) {
+      await dismissOpenVendorSenderQuestionsForSender(db, address, {
+        keepVendorId: winnerId,
+      });
     }
+    if (candidate.id !== winnerId) return null;
   }
-  if (hasStrongerConflictingSibling) {
-    return null;
-  }
-  const unblocksCount = 1 + otherSameVendorCount;
 
   return upsertVendorSenderNeedsYouQuestion(
     db,
     row,
-    eligibility.address,
-    eligibility.candidate,
-    unblocksCount,
+    address,
+    candidate,
+    matches.filter((match) => match.candidate.id === candidate.id).length,
   );
 }
 
@@ -1922,31 +1937,6 @@ export async function proposeVendorSenderQuestion(
   });
 }
 
-const CANDIDATE_TIER_RANK: Record<CandidateMatchTier, number> = {
-  subject: 1,
-  display_name: 2,
-  browser_domain: 3,
-  direct: 4,
-};
-
-/**
- * Compares the signal strength of the email being synced against a sibling
- * email that resolved to a different Vendor:
- * - `"equal"`: genuine multi-vendor conflict (dismiss sender's open questions).
- * - `"weaker"`: do not open for this weaker email, and leave the stronger
- *   sibling's question untouched.
- * - `"stronger"`: ignore the weaker sibling coincidence.
- */
-function compareSiblingConflictTiers(
-  primaryTier: CandidateMatchTier,
-  siblingTier: CandidateMatchTier,
-): "equal" | "weaker" | "stronger" {
-  const diff =
-    CANDIDATE_TIER_RANK[primaryTier] - CANDIDATE_TIER_RANK[siblingTier];
-  if (diff === 0) return "equal";
-  return diff < 0 ? "weaker" : "stronger";
-}
-
 function partitionOpenVendorSenderQuestions(
   openRows: readonly NeedsYouQuestionRow[],
 ): {
@@ -2081,10 +2071,17 @@ function groupOpenQuestionsByLockKey(
 }
 
 /**
- * Revalidates currently open `vendor_sender` Needs You questions against the
- * live shared-platform, delivery/relay, browser-domain, and multi-vendor rules,
- * dismissing stale questions that would no longer be proposed. Safe to run
- * outside `cubby:money` (e.g. during nightly or manual maintenance).
+ * Dismisses open `vendor_sender` Needs You questions that would no longer be
+ * proposed, in three passes:
+ * 1. close every question whose sender address is no longer allowed (e.g. a
+ *    shared platform or delivery/relay host),
+ * 2. re-sync each remaining question's primary Email. Only this pass compares
+ *    Vendors across all of the sender's waiting Emails, and
+ * 3. revalidate each question still open against its own primary Email and
+ *    Vendor alone, without looking at sibling Emails.
+ * A failed re-sync or revalidation is logged and its question left for the
+ * next run. Safe to run outside `cubby:money` (e.g. during nightly or manual
+ * maintenance).
  */
 export async function pruneInvalidOpenVendorSenderQuestions(
   db: Database,

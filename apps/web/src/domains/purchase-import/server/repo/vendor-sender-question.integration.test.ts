@@ -3788,7 +3788,7 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
 
     // Order B: weak subject email arrives first, strong display-name email second.
     const resellerSenderB = "orders@mail.synth-reseller-b.example";
-    await settleUnresolvedIdentityEmail({
+    const resellerBWeakMail = await settleUnresolvedIdentityEmail({
       partyId: party.id,
       mailboxId,
       messageId: "msg-tier-b-weak",
@@ -3806,17 +3806,103 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       checksum: "1f".repeat(32),
       claimSenderVendor: null,
     });
-    const [resellerBStrongQuestion] = await getDb(ctx.db)
-      .select({ status: needsYouQuestion.status })
+    const resellerBQuestions = await getDb(ctx.db)
+      .select({
+        secondaryEntityId: needsYouQuestion.secondaryEntityId,
+        status: needsYouQuestion.status,
+      })
       .from(needsYouQuestion)
       .where(
         and(
           eq(needsYouQuestion.kind, "vendor_sender"),
-          eq(needsYouQuestion.secondaryEntityId, reseller.entityId),
           sql`${needsYouQuestion.metadata}->>'senderAddress' = ${resellerSenderB}`,
         ),
       );
-    expect(resellerBStrongQuestion?.status).toBe("open");
+    expect(resellerBQuestions.filter((row) => row.status === "open")).toEqual([
+      { secondaryEntityId: reseller.entityId, status: "open" },
+    ]);
+
+    // A weaker question left open beside the winner (e.g. from before this rule)
+    // closes when its own weaker Email re-syncs, without touching the winner.
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({ status: "open" })
+      .where(
+        eq(
+          needsYouQuestion.dedupeKey,
+          vendorSenderDedupeKey(resellerSenderB, botanical.entityId),
+        ),
+      );
+    await vendorSenderQuestionModule.syncVendorSenderNeedsYouForEmailPostCommit(
+      ctx.db,
+      { emailId: resellerBWeakMail.emailRow.id, sender: resellerSenderB },
+    );
+    expect(
+      await getDb(ctx.db)
+        .select({ secondaryEntityId: needsYouQuestion.secondaryEntityId })
+        .from(needsYouQuestion)
+        .where(
+          and(
+            eq(needsYouQuestion.status, "open"),
+            sql`${needsYouQuestion.metadata}->>'senderAddress' = ${resellerSenderB}`,
+          ),
+        ),
+    ).toEqual([{ secondaryEntityId: reseller.entityId }]);
+
+    // Order C (three-email arrival orders: strong+w1+w2, w1+strong+w2, w1+w2+strong):
+    // two conflicting weak subject matches must NEVER dismiss a stronger display-name
+    // question, and only the stronger Vendor's question may remain open.
+    for (const [label, order] of [
+      ["strong-w1-w2", ["strong", "w1", "w2"]],
+      ["w1-strong-w2", ["w1", "strong", "w2"]],
+      ["w1-w2-strong", ["w1", "w2", "strong"]],
+    ] as const) {
+      const sender = `orders@mail.synth-reseller-${label}.example`;
+      const messages = {
+        strong: {
+          messageId: `msg-3-${label}-strong`,
+          sender: `Synthetic Reseller Co <${sender}>`,
+          subject: "Your order #9100 shipped",
+          checksum: `30${label.length}`.padEnd(64, "a"),
+        },
+        w1: {
+          messageId: `msg-3-${label}-w1`,
+          sender: `Orders <${sender}>`,
+          subject: "Your order of Synthetic Botanical Seeds shipped",
+          checksum: `31${label.length}`.padEnd(64, "b"),
+        },
+        w2: {
+          messageId: `msg-3-${label}-w2`,
+          sender: `Orders <${sender}>`,
+          subject: "Your order of Synthetic Orchard Devices shipped",
+          checksum: `32${label.length}`.padEnd(64, "c"),
+        },
+      };
+      for (const step of order) {
+        await settleUnresolvedIdentityEmail({
+          partyId: party.id,
+          mailboxId,
+          ...messages[step],
+          claimSenderVendor: null,
+        });
+      }
+      const openRows = await getDb(ctx.db)
+        .select({
+          secondaryEntityId: needsYouQuestion.secondaryEntityId,
+          status: needsYouQuestion.status,
+        })
+        .from(needsYouQuestion)
+        .where(
+          and(
+            eq(needsYouQuestion.kind, "vendor_sender"),
+            eq(needsYouQuestion.status, "open"),
+            sql`${needsYouQuestion.metadata}->>'senderAddress' = ${sender}`,
+          ),
+        );
+      expect(openRows).toEqual([
+        { secondaryEntityId: reseller.entityId, status: "open" },
+      ]);
+    }
 
     // Equal-tier conflict: two direct (`waitingOn.vendorId`) matches for
     // different Vendors on the same unmapped sender dismiss all open questions.
