@@ -11,7 +11,7 @@ import {
   type NutrientKey,
 } from "@cubby/schemas/usda-food";
 
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrencyRange } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
 import { wasmFormat } from "~/lib/wasm";
 
@@ -52,14 +52,12 @@ export const compactEstimateText = (
  */
 export function compactCostText(estimate: MeasureEstimate): string {
   if (!hasKnownEstimate(estimate)) return "—";
-  const lower = formatCurrency(estimate.lower);
-  const upper = estimate.upper == null ? null : formatCurrency(estimate.upper);
-  const range =
-    upper && upper !== lower
-      ? `${lower}–${upper}`
-      : estimate.upper != null && estimate.upper > estimate.lower
-        ? `≈${lower}`
-        : lower;
+  const range = formatCurrencyRange(
+    estimate.lower,
+    estimate.upper != null && estimate.upper > estimate.lower
+      ? estimate.upper
+      : undefined,
+  );
   return estimate.status === "partial" ? `${range}+` : range;
 }
 

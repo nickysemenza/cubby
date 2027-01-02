@@ -590,8 +590,9 @@ export const tooltipRowHtml = (
   swatchHtml: string,
   label: string,
   value: string,
+  detailHtml = "",
 ) =>
-  `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${swatchHtml}<span>${escapeTooltipHtml(label)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(value)}</strong></div>`;
+  `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${swatchHtml}<span>${escapeTooltipHtml(label)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(value)}</strong>${detailHtml}</div>`;
 
 /** The hovered category, then one row per series; `format` returns `null` to skip a value. */
 export function seriesTooltipHtml(
@@ -915,16 +916,14 @@ export function tooltipRowsHtml(
   rows: readonly TooltipRow[],
   tokens: ChartTokens,
 ): string {
-  const head = title
-    ? `<div style="font-weight:600;margin-bottom:4px;color:${escapeTooltipHtml(tokens.foreground)}">${escapeTooltipHtml(title)}</div>`
-    : "";
+  const head = title ? tooltipHeadingHtml(title) : "";
   const body = rows
     .map((row) => {
       const swatch = row.color ? tooltipSwatchHtml(row.color, row.pattern) : "";
       const detail = row.detail
         ? `<span style="color:${escapeTooltipHtml(tokens.mutedForeground)}">${escapeTooltipHtml(row.detail)}</span>`
         : "";
-      return `<div style="display:flex;align-items:center;gap:6px;line-height:1.5">${swatch}<span style="flex:1">${escapeTooltipHtml(row.label)}</span><span style="font-family:${escapeTooltipHtml(tokens.fontMono)};font-variant-numeric:tabular-nums">${escapeTooltipHtml(row.value)}</span>${detail}</div>`;
+      return tooltipRowHtml(swatch, row.label, row.value, detail);
     })
     .join("");
   return head + body;

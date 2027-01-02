@@ -7,9 +7,14 @@ import type { FoldedGroupMeta } from "~/entity/hooks/use-server-tree-children";
 import { rowLineClasses } from "~/ui/data-ink/table/density";
 import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 import { Image } from "~/ui/domain/image";
-import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
-import { Button } from "~/ui/primitives/button";
-import { TableCell, TableRow } from "~/ui/primitives/table";
+import { TableRow } from "~/ui/primitives/table";
+
+import {
+  SyntheticExpandButton,
+  SyntheticRowCell,
+  SyntheticRowSpacer,
+  visibleMainSyntheticCells,
+} from "./batch-row";
 
 /**
  * A folded Product group row in the web Products table: read-only, never
@@ -63,26 +68,13 @@ export function FoldedGroupRow<TItem extends RowData>({
           className="flex min-w-0 items-center gap-1.5"
           style={{ paddingLeft: `${row.depth * 1.25}rem` }}
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-expanded={expanded}
-            aria-label={toggleLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              toggle();
-            }}
+          <SyntheticExpandButton
+            expanded={expanded}
+            label={toggleLabel}
+            onToggle={toggle}
+            iconClassName="size-3.5"
             className="shrink-0"
-          >
-            <ChevronRightIcon
-              aria-hidden
-              className={cn(
-                "size-3.5 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
-                expanded && "rotate-90",
-              )}
-            />
-          </Button>
+          />
           <span className="min-w-0 truncate text-sm font-medium text-foreground">
             {group.name}
           </span>
@@ -105,12 +97,9 @@ export function FoldedGroupRow<TItem extends RowData>({
     ) : null;
   };
 
-  const visibleCells = [
-    ...row.getStartVisibleCells(),
-    ...row.getCenterVisibleCells(),
-  ]
-    .filter((cell) => !unpaintedColumns.has(cell.column.id))
-    .map((cell) => ({ cell, node: renderCell(cell) }));
+  const visibleCells = visibleMainSyntheticCells(row, unpaintedColumns).map(
+    (cell) => ({ cell, node: renderCell(cell) }),
+  );
   const endCells = row
     .getEndVisibleCells()
     .map((cell) => ({ cell, node: renderCell(cell) }));
@@ -144,22 +133,15 @@ export function FoldedGroupRow<TItem extends RowData>({
     { cell, node }: { cell: Cell; node: ReactNode },
     colSpan?: number,
   ) => (
-    <TableCell
+    <SyntheticRowCell
       key={cell.id}
-      colSpan={colSpan && colSpan > 1 ? colSpan : undefined}
-      data-column-id={cell.column.id}
-      data-entity-column-role={cell.column.columnDef.meta?.entityColumnRole}
-      className={cn(
-        cellClassName,
-        colSpan && colSpan > 1
-          ? undefined
-          : cell.column.columnDef.meta?.className,
-      )}
+      cell={cell}
+      cellClassName={cellClassName}
+      cellContentClass={lines.cellContentClass}
+      colSpan={colSpan}
     >
-      <div className={lines.cellContentClass}>
-        <div className="min-w-0">{node}</div>
-      </div>
-    </TableCell>
+      {node}
+    </SyntheticRowCell>
   );
 
   return (
@@ -188,7 +170,7 @@ export function FoldedGroupRow<TItem extends RowData>({
           : paint(entry, index === identityIdx ? identityColSpan : undefined),
       )}
       {spansThroughSpacer ? null : (
-        <TableCell data-spacer aria-hidden className={cellClassName} />
+        <SyntheticRowSpacer cellClassName={cellClassName} />
       )}
       {spansThroughEnd ? null : endCells.map((entry) => paint(entry))}
     </TableRow>

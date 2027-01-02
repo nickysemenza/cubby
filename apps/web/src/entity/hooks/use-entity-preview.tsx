@@ -445,6 +445,47 @@ export function useEntityPreview(
     [fixedEntity, idField],
   );
 
+  const openPreviewRow = useCallback(
+    (
+      resolved: PreviewState,
+      options?: { targetLevel?: "sheet"; stopPendingIntent?: boolean },
+    ) => {
+      const open = openPreviewRef.current;
+      if (
+        open?.entityKind === resolved.entityKind &&
+        open.id === resolved.id &&
+        (options?.targetLevel !== "sheet" || levelRef.current === "docked")
+      ) {
+        return;
+      }
+      guardAction(() => {
+        if (options?.stopPendingIntent) {
+          const intent = intentRef.current;
+          if (
+            intent?.preview.entityKind === resolved.entityKind &&
+            intent.preview.id === resolved.id
+          ) {
+            stopIntent(intent, false);
+          }
+        }
+        // Start the record beside its lazy code, rather than after it mounts.
+        if (renderInspector === renderDefaultInspector)
+          prefetchPreview(resolved);
+        clearEditing();
+        setPreview(resolved);
+        openAt(options?.targetLevel);
+      });
+    },
+    [
+      clearEditing,
+      guardAction,
+      openAt,
+      prefetchPreview,
+      renderInspector,
+      stopIntent,
+    ],
+  );
+
   // Accept a TanStack Row<T> or a lightweight row with an 'original' property.
   // The row key controls list selection; idField independently identifies the
   // canonical entity target for heterogeneous relationship rosters.
@@ -465,36 +506,9 @@ export function useEntityPreview(
         );
         return;
       }
-      const open = openPreviewRef.current;
-      if (open?.entityKind === resolved.entityKind && open.id === resolved.id) {
-        return;
-      }
-      guardAction(() => {
-        const intent = intentRef.current;
-        if (
-          intent?.preview.entityKind === resolved.entityKind &&
-          intent.preview.id === resolved.id
-        ) {
-          stopIntent(intent, false);
-        }
-        // Start the record beside its lazy code, rather than after it mounts.
-        if (renderInspector === renderDefaultInspector)
-          prefetchPreview(resolved);
-        clearEditing();
-        setPreview(resolved);
-        openAt();
-      });
+      openPreviewRow(resolved, { stopPendingIntent: true });
     },
-    [
-      browserOperations,
-      clearEditing,
-      guardAction,
-      openAt,
-      prefetchPreview,
-      renderInspector,
-      resolveRow,
-      stopIntent,
-    ],
+    [browserOperations, openPreviewRow, resolveRow],
   );
 
   /** Double-click: the row straight into the Nested Sheet. */
@@ -504,30 +518,9 @@ export function useEntityPreview(
       if (isHostedRecords()) return;
       const resolved = resolveRow(row);
       if (!resolved || !isBrowserRoutedEntity(resolved.entityKind)) return;
-      const open = openPreviewRef.current;
-      if (
-        open?.entityKind === resolved.entityKind &&
-        open.id === resolved.id &&
-        levelRef.current === "docked"
-      ) {
-        return;
-      }
-      guardAction(() => {
-        if (renderInspector === renderDefaultInspector)
-          prefetchPreview(resolved);
-        clearEditing();
-        setPreview(resolved);
-        openAt("sheet");
-      });
+      openPreviewRow(resolved, { targetLevel: "sheet" });
     },
-    [
-      clearEditing,
-      guardAction,
-      openAt,
-      prefetchPreview,
-      renderInspector,
-      resolveRow,
-    ],
+    [openPreviewRow, resolveRow],
   );
 
   /**
@@ -559,28 +552,15 @@ export function useEntityPreview(
         return;
       }
 
-      const open = openPreviewRef.current;
-      if (open?.entityKind === resolved.entityKind && open.id === resolved.id) {
-        return;
-      }
-
-      guardAction(() => {
-        if (renderInspector === renderDefaultInspector)
-          prefetchPreview(resolved);
-        clearEditing();
-        setPreview(resolved);
-        openAt();
-      });
+      openPreviewRow(resolved);
     },
     [
       browserOperations,
       clearEditing,
       guardAction,
       mobileBehavior,
-      openAt,
+      openPreviewRow,
       presentation,
-      prefetchPreview,
-      renderInspector,
       resolveRow,
       responsiveInspector,
     ],

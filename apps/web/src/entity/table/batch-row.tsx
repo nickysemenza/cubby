@@ -3,7 +3,7 @@ import { LIST_BATCH_COMMAND_LIMIT } from "@cubby/schemas/pagination";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 
 import { verbDef } from "~/entity/actions/action-verbs";
@@ -27,6 +27,93 @@ import { TableCell, TableRow } from "~/ui/primitives/table";
 import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 
 import type { BatchCommand } from "./batch-command";
+
+export function visibleMainSyntheticCells<TItem extends RowData>(
+  row: Row<TItem>,
+  unpaintedColumns: ReadonlySet<string>,
+) {
+  return [...row.getStartVisibleCells(), ...row.getCenterVisibleCells()].filter(
+    (cell) => !unpaintedColumns.has(cell.column.id),
+  );
+}
+
+export function SyntheticExpandButton({
+  expanded,
+  label,
+  onToggle,
+  iconClassName = "size-3",
+  className,
+}: {
+  expanded: boolean;
+  label: string;
+  onToggle: () => void;
+  iconClassName?: string;
+  className?: string;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      aria-expanded={expanded}
+      aria-label={label}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      className={className}
+    >
+      <ChevronRightIcon
+        aria-hidden
+        className={cn(
+          "transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
+          iconClassName,
+          expanded && "rotate-90",
+        )}
+      />
+    </Button>
+  );
+}
+
+export function SyntheticRowCell<TItem extends RowData>({
+  cell,
+  cellClassName,
+  cellContentClass,
+  colSpan,
+  children,
+}: {
+  cell: ReturnType<Row<TItem>["getVisibleCells"]>[number];
+  cellClassName: string;
+  cellContentClass: string;
+  colSpan?: number;
+  children: ReactNode;
+}) {
+  return (
+    <TableCell
+      colSpan={colSpan && colSpan > 1 ? colSpan : undefined}
+      data-column-id={cell.column.id}
+      data-entity-column-role={cell.column.columnDef.meta?.entityColumnRole}
+      className={cn(
+        cellClassName,
+        colSpan && colSpan > 1
+          ? undefined
+          : cell.column.columnDef.meta?.className,
+      )}
+    >
+      <div className={cellContentClass}>
+        <div className="min-w-0">{children}</div>
+      </div>
+    </TableCell>
+  );
+}
+
+export function SyntheticRowSpacer({
+  cellClassName,
+}: {
+  cellClassName: string;
+}) {
+  return <TableCell data-spacer aria-hidden className={cellClassName} />;
+}
 
 /**
  * A batch of automatic siblings folded into one row: "16 Email imports" with
@@ -108,21 +195,11 @@ export function BatchRow<TItem extends RowData>({
           className="flex min-w-0 items-center gap-1"
           style={{ paddingLeft: `${row.depth * 1.25}rem` }}
         >
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-expanded={expanded}
-            aria-label={`${expanded ? "Collapse" : "Expand"} ${title}`}
-            onClick={row.getToggleExpandedHandler()}
-          >
-            <ChevronRightIcon
-              aria-hidden
-              className={cn(
-                "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy",
-                expanded && "rotate-90",
-              )}
-            />
-          </Button>
+          <SyntheticExpandButton
+            expanded={expanded}
+            label={`${expanded ? "Collapse" : "Expand"} ${title}`}
+            onToggle={row.getToggleExpandedHandler()}
+          />
           <StackIcon
             aria-hidden
             className="size-4 shrink-0 text-muted-foreground"
@@ -200,16 +277,14 @@ export function BatchRow<TItem extends RowData>({
   };
 
   const paint = (cell: ReturnType<typeof row.getVisibleCells>[number]) => (
-    <TableCell
+    <SyntheticRowCell
       key={cell.id}
-      data-column-id={cell.column.id}
-      data-entity-column-role={cell.column.columnDef.meta?.entityColumnRole}
-      className={cn(cellClassName, cell.column.columnDef.meta?.className)}
+      cell={cell}
+      cellClassName={cellClassName}
+      cellContentClass={lines.cellContentClass}
     >
-      <div className={lines.cellContentClass}>
-        <div className="min-w-0">{content(cell)}</div>
-      </div>
-    </TableCell>
+      {content(cell)}
+    </SyntheticRowCell>
   );
 
   return (
@@ -219,12 +294,10 @@ export function BatchRow<TItem extends RowData>({
       className={cn("border-b border-hairline-soft", lines.rowClass)}
       style={{ height }}
     >
-      {[...row.getStartVisibleCells(), ...row.getCenterVisibleCells()]
-        .filter((cell) => !unpaintedColumns.has(cell.column.id))
-        .map(paint)}
+      {visibleMainSyntheticCells(row, unpaintedColumns).map(paint)}
       {/* The same trailing spacer as a record row, so pinned end columns
           (the actions menu) line up with the rows around the batch. */}
-      <TableCell data-spacer aria-hidden className={cellClassName} />
+      <SyntheticRowSpacer cellClassName={cellClassName} />
       {row
         .getEndVisibleCells()
         .filter((cell) => !unpaintedColumns.has(cell.column.id))

@@ -1,11 +1,10 @@
 import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import { type CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import { recordStage as kernelStage } from "@cubby/schemas/field-provenance";
 import { progressValueSchema } from "@cubby/schemas/progress";
 import type { QueryClient } from "@tanstack/react-query";
-import { z } from "zod";
 
+import { fieldOptions } from "~/entity/display/list-renderers/generic-state";
 import type {
   DetailRecordOf,
   GenericDetailEntity,
@@ -24,15 +23,6 @@ type Field = EntityFieldModel["fields"][number];
 type DetailRecord = DetailRecordOf<GenericDetailEntity>;
 /** The runtime's own detail rows (`SHARED_DETAIL_RENDERERS` in native coverage). */
 type SharedDetailRendererId = "state" | "progress" | "json";
-
-const optionSchema = z.looseObject({
-  value: z.string(),
-  label: z.string(),
-  color: z.string().optional(),
-  phase: z.enum(["needs", "active", "finished"]).optional(),
-  stage: kernelStage.optional(),
-  closed: z.literal(true).optional(),
-});
 
 const readField = (record: DetailRecord, field: Field) =>
   readPathValue(record, field.display.readPath ?? field.readKey ?? field.key);
@@ -69,12 +59,10 @@ function stateRenderer(
       };
     }
     const raw = readField(record, field);
-    const options = z
-      .array(optionSchema)
-      .catch([])
-      .parse(field.control?.options ?? field.display.valueOptions ?? []);
-    const option = options.find((candidate) => candidate.value === raw);
     if (typeof raw !== "string") return { value: <NoneValue /> };
+    const option = fieldOptions(queryClient, entity, field.key).find(
+      (candidate) => candidate.value === raw,
+    );
     return {
       value: (
         <StateBadge

@@ -1044,22 +1044,13 @@ const productLabelNutritionFromDraft = (value: unknown): EntityEditValue => {
 };
 
 /** Surfaces the stored schema's own "serving set, no nutrients" refine
- * beside the field instead of as a thrown build error. */
+ * beside the field instead of as a thrown build error. `kernel.ts` always
+ * runs `productLabelNutritionFromDraft` (`normalize`) before `validate`. */
 const productLabelNutritionValidate: NonNullable<
   FieldOptions<"product">["validate"]
 > = ({ value }) => {
-  const parsed = productLabelNutritionDraft
-    .nullable()
-    .optional()
-    .safeParse(value);
-  if (
-    !parsed.success ||
-    parsed.data == null ||
-    parsed.data.servingGrams == null
-  )
-    return noIssues();
-  const normalized = productLabelNutritionFromDraft(parsed.data);
-  const stored = productLabelNutrition.safeParse(normalized);
+  if (value == null) return noIssues();
+  const stored = productLabelNutrition.safeParse(value);
   return stored.success
     ? noIssues()
     : stored.error.issues.map((issue) => ({

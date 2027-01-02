@@ -8,7 +8,10 @@ import {
   type EntityBrowserMutationInput,
 } from "~/server/entity-kernel/contracts";
 
-import { entityMutationOptionsFactory } from "./entity-contracts";
+import {
+  bulkUpdateMutationOptionsFactory,
+  entityMutationOptionsFactory,
+} from "./entity-contracts";
 
 function inMemoryMutationTransport(
   result: ReturnType<typeof entityBrowserMutationResultSchema.parse>,
@@ -114,5 +117,49 @@ describe("kernel browser transport", () => {
         sideEffects: {},
       }).success,
     ).toBe(true);
+  });
+
+  it("executes bulkUpdate consistently across both mutation option factories", async () => {
+    const bulkResult = entityBrowserMutationResultSchema.parse({
+      action: "bulkUpdate",
+      entity: "product",
+      updatedReferences: [
+        { entity: "product", id: "PRD-4K7M" },
+        { entity: "product", id: "PRD-2F9Q" },
+      ],
+      skipped: [],
+      sideEffects: {},
+    });
+    const direct = inMemoryMutationTransport(bulkResult);
+    const factory = inMemoryMutationTransport(bulkResult);
+    const directObserver = new MutationObserver(
+      new QueryClient(),
+      bulkUpdateMutationOptionsFactory("product", direct.transport)(),
+    );
+    const factoryObserver = new MutationObserver(
+      new QueryClient(),
+      entityMutationOptionsFactory(
+        "product",
+        "bulkUpdate",
+        factory.transport,
+      )(),
+    );
+
+    const payload = {
+      ids: ["PRD-4K7M", "PRD-2F9Q"],
+      data: { notes: "Synthetic note" },
+    };
+    const [directOut, factoryOut] = await Promise.all([
+      directObserver.mutate(payload),
+      factoryObserver.mutate(payload),
+    ]);
+
+    expect(directOut).toEqual({
+      updated: 2,
+      sideEffects: {},
+      receipt: bulkResult,
+    });
+    expect(factoryOut).toEqual(directOut);
+    expect(direct.commands).toEqual(factory.commands);
   });
 });

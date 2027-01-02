@@ -7,8 +7,44 @@ import {
   columnMoneySummary,
   tableMoneyTotals,
 } from "~/ui/data-ink/table/bulk/table-money";
-import type { CubbyTable as ITable } from "~/ui/data-ink/table/table-features";
+import type {
+  CubbyColumn,
+  CubbyRow,
+  CubbyTable as ITable,
+} from "~/ui/data-ink/table/table-features";
 import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
+
+/**
+ * Resolves a single money column's footer summary: prefers the authoritative
+ * server sum when present, otherwise falls back to summing loaded rows unless
+ * client fallback is disallowed (e.g. while other rows are held).
+ */
+export function resolveColumnMoneySummary<TItem extends RowData>(
+  column: CubbyColumn<TItem, unknown>,
+  rows: CubbyRow<TItem>[],
+  options: {
+    serverSums?: Record<string, number>;
+    allowClientFallback?: boolean;
+    hasMore?: boolean;
+  } = {},
+) {
+  if (column.columnDef.meta?.valueKind !== "money") return null;
+  const kind = columnMoneySummary(column);
+  if (kind === "none") return null;
+  const server = options.serverSums?.[column.id];
+  if (server !== undefined) {
+    return {
+      columnId: column.id,
+      label: mobileColumnLabel(column),
+      value: server,
+      kind,
+      partial: false,
+    };
+  }
+  if (options.allowClientFallback === false) return null;
+  const client = tableMoneyTotals([column], rows)[0];
+  return client ? { ...client, partial: options.hasMore ?? false } : null;
+}
 
 /** "48 products", or "20+ products" while the server has not counted them. */
 function recordCount({
@@ -73,24 +109,11 @@ function TableFooterBarImpl<TItem extends RowData>({
   const money = useMemo(() => {
     if (!visibleColumns || !filteredRows || previousRows) return [];
     return visibleColumns.flatMap((column) => {
-      if (column.columnDef.meta?.valueKind !== "money") return [];
-      const kind = columnMoneySummary(column);
-      if (kind === "none") return [];
-      const server = sums?.[column.id];
-      if (server !== undefined)
-        return [
-          {
-            columnId: column.id,
-            label: mobileColumnLabel(column),
-            value: server,
-            kind,
-            partial: false,
-          },
-        ];
-      return tableMoneyTotals([column], filteredRows).map((total) => ({
-        ...total,
-        partial: hasMore,
-      }));
+      const summary = resolveColumnMoneySummary(column, filteredRows, {
+        serverSums: sums,
+        hasMore,
+      });
+      return summary ? [summary] : [];
     });
   }, [visibleColumns, filteredRows, sums, hasMore, previousRows]);
   const count = recordCount({

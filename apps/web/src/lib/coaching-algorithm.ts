@@ -43,6 +43,7 @@ import {
 
 import { kgToLb } from "~/lib/body-weight";
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
+import { roundTo } from "~/lib/round-to";
 
 /**
  * Transparent, independently developed adaptive energy-balance algorithm.
@@ -230,11 +231,6 @@ export interface ComputeSeriesParams {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-function roundTo(value: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.round(value * factor) / factor;
 }
 
 function roundToNearest5(value: number): number {

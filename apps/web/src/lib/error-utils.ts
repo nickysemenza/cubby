@@ -14,6 +14,7 @@ import type { PublicStartValidationIssue } from "~/lib/operation-result";
 import {
   type ErrorDiagnostics,
   errorDiagnosticsSchema,
+  findErrorCause,
 } from "./error-diagnostics";
 import { OperationError } from "./operation-error";
 
@@ -58,32 +59,21 @@ const NETWORK_CAUSE_CODES = new Set([
   "ERR_NETWORK",
 ]);
 
-function hasNetworkCauseCode(error: unknown): boolean {
-  const visited = new Set<unknown>();
-  let current: unknown = error;
-  while (current !== undefined && current !== null && !visited.has(current)) {
-    visited.add(current);
-    if (
-      typeof current === "object" &&
-      "code" in current &&
-      typeof current.code === "string"
-    ) {
-      const code = current.code;
-      if (
-        NETWORK_CAUSE_CODES.has(code) ||
-        code.startsWith("UND_ERR_") ||
-        code.startsWith("ERR_SOCKET_")
-      ) {
-        return true;
-      }
-    }
-    if (typeof current === "object" && "cause" in current) {
-      current = current.cause;
-      continue;
-    }
-    break;
+function isNetworkCauseCodeError(value: unknown): value is { code: string } {
+  if (typeof value !== "object" || value === null || !("code" in value)) {
+    return false;
   }
-  return false;
+  const { code } = value;
+  return (
+    typeof code === "string" &&
+    (NETWORK_CAUSE_CODES.has(code) ||
+      code.startsWith("UND_ERR_") ||
+      code.startsWith("ERR_SOCKET_"))
+  );
+}
+
+function hasNetworkCauseCode(error: unknown): boolean {
+  return findErrorCause(error, isNetworkCauseCodeError) !== undefined;
 }
 
 /**
@@ -122,31 +112,25 @@ function hasDirectAbortName(error: UnparsedError): boolean {
   return details?.name === "AbortError";
 }
 
+function isDirectOrDiagnosticAbort(value: unknown): value is unknown {
+  if (hasDirectAbortName(value)) return true;
+  // Start may deserialize an OperationError as a plain transport envelope.
+  const diagnostics =
+    value instanceof OperationError
+      ? value.data.diagnostics
+      : transportErrorSchema.safeParse(value).data?.data.diagnostics;
+  return (
+    diagnostics?.causes.some((cause) => cause.name === "AbortError") ?? false
+  );
+}
+
 /**
  * Matches direct `AbortError`s as well as transport errors that wrapped an
- * unsignalled `AbortError` via `cause` or serialized `diagnostics.causes`.
+ * unsignalled `AbortError` via `cause`, `originalError`, `errors`, or
+ * serialized `diagnostics.causes`.
  */
 export function isAbortError(error: UnparsedError): boolean {
-  const visited = new Set<unknown>();
-  let current: unknown = error;
-  while (current !== undefined && current !== null && !visited.has(current)) {
-    visited.add(current);
-    if (hasDirectAbortName(current)) return true;
-    // Start may deserialize an OperationError as a plain transport envelope.
-    const diagnostics =
-      current instanceof OperationError
-        ? current.data.diagnostics
-        : transportErrorSchema.safeParse(current).data?.data.diagnostics;
-    if (diagnostics?.causes.some((cause) => cause.name === "AbortError")) {
-      return true;
-    }
-    if (typeof current === "object" && "cause" in current) {
-      current = current.cause;
-      continue;
-    }
-    break;
-  }
-  return false;
+  return findErrorCause(error, isDirectOrDiagnosticAbort) !== undefined;
 }
 
 function isDefiniteHttpClientRefusal(status: number | undefined): boolean {

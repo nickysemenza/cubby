@@ -181,6 +181,25 @@ describe("error-utils uncertain-ack classification", () => {
     });
     expect(isFetchNetworkTypeError(unrelatedCause)).toBe(false);
 
+    // Cycle-safe traversal via findErrorCause covers originalError and AggregateError.
+    const cyclic: { cause?: unknown } = {};
+    cyclic.cause = cyclic;
+    expect(isAbortError(cyclic)).toBe(false);
+    expect(
+      isAbortError(
+        new AggregateError([new Error("other"), directAbort], "batch failed"),
+      ),
+    ).toBe(true);
+    expect(
+      isFetchNetworkTypeError(
+        Object.assign(new TypeError("wrapped"), {
+          originalError: Object.assign(new Error("reset"), {
+            code: "ECONNRESET",
+          }),
+        }),
+      ),
+    ).toBe(true);
+
     const replayConflict = new OperationError({
       code: "CONFLICT",
       reason: "RUN_OPERATION_REPLAY_CONFLICT",

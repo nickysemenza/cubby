@@ -20,6 +20,8 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { basisValueOf } from "./field-suggestion";
 import {
   type FieldSuggestionContextValue,
+  resetAppliedFinanceField,
+  sameFinanceEditor,
   useFieldSuggestionContext,
 } from "./field-suggestion-provider";
 
@@ -160,18 +162,6 @@ function financeProposalBelongsToEditor(
     context.mode === "edit" &&
     context.entity === review.entity &&
     context.entityId === review.entityId
-  );
-}
-
-function sameFinanceEditor(
-  current: FieldSuggestionContextValue | null,
-  expected: FieldSuggestionContextValue,
-) {
-  return (
-    current?.entityId === expected.entityId &&
-    current?.entity === expected.entity &&
-    current?.mode === expected.mode &&
-    current?.editorScope === expected.editorScope
   );
 }
 
@@ -358,13 +348,13 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
         !sameFinanceEditor(activeContext.current, context)
       )
         return;
-      const latestValue = form.getValues(name);
-      const changedDuringApply =
-        basisValueOf(latestValue) !== basisValueOf(current);
       // SAFETY: the caller-declared valueKind is the same field/value contract
       // as local suggestion application; the server confirms the category ID.
-      form.resetField(name, {
-        defaultValue: suggestionValueFor(
+      resetAppliedFinanceField({
+        form,
+        name,
+        previousDraft: current,
+        savedDefaultValue: suggestionValueFor(
           {
             ...suggestion,
             value:
@@ -373,15 +363,8 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
           },
           valueKind,
         ) as PathValue<TFieldValues, Path<TFieldValues>>,
+        clearAutoFilled: () => context.clearAutoFilled(field),
       });
-      if (changedDuringApply) {
-        // Keep the newer draft against the category actually saved by the RPC.
-        form.setValue(name, latestValue, {
-          shouldDirty: true,
-          shouldTouch: true,
-        });
-      }
-      context.clearAutoFilled(field);
       return;
     }
     // SAFETY: see the auto-fill effect above — same caller-declared

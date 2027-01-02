@@ -3,7 +3,6 @@ import type {
   IngredientUsage,
   WAmount,
   WCostingInput,
-  WLineOption,
   WMeasureResult,
   WNutrientsResult,
   WProductInput,
@@ -24,10 +23,7 @@ import type {
   ProductMeasuredPrice,
 } from "@cubby/schemas/product-fields";
 import type { RawProductWithMappingsAndFood } from "@cubby/schemas/product-raw-read";
-import type {
-  RecipeLineOptionOut,
-  RecipeSectionLineRead as SectionIngredientOut,
-} from "@cubby/schemas/recipe";
+import type { RecipeSectionLineRead as SectionIngredientOut } from "@cubby/schemas/recipe";
 import type {
   RawRecipeGraph,
   RawRecipeSection,
@@ -51,7 +47,7 @@ import {
   fromWTotals,
   nutrientOptOutCodes,
 } from "~/lib/nutrition-estimates";
-import { toWRecipeDecisions } from "~/lib/recipe-decisions";
+import { toWLineOption, toWRecipeDecisions } from "~/lib/recipe-decisions";
 import type { Result } from "~/lib/result-types";
 import {
   packageIdentity,
@@ -239,12 +235,6 @@ export type CalculateTotalsResult = {
   nutrients: NutrientsPer100;
   /** Parallel upper-bound record, only the ranged nutrient codes present. */
   nutrientsUpper?: NutrientsPer100;
-  /**
-   * Count of fully covered recipe rows for every requested nutrient code.
-   * The WASM projection always supplies this; optional keeps older focused
-   * callers and historical test fixtures source-compatible.
-   */
-  nutrientCoverage?: Record<string, number>;
   weight: number;
   weightUpper?: number;
   totalIngredients: number;
@@ -290,15 +280,6 @@ export const fromWAmount = (a: WAmount): Amount => {
   if (a.upper_value != null) amount.upperValue = a.upper_value;
   return amount;
 };
-
-export const toWLineOption = (opt: RecipeLineOptionOut): WLineOption => ({
-  kind: opt.type,
-  target_id: opt.type === "ingredient" ? opt.ingredient.id : opt.recipe.id,
-  name: opt.type === "ingredient" ? opt.ingredient.name : opt.recipe.name,
-  amounts: opt.amounts.map(toWAmount),
-  ...(opt.quantity ? { quantity: opt.quantity } : {}),
-  ...(opt.modifier != null ? { modifier: opt.modifier } : {}),
-});
 
 const toWRow = (
   row: CostingRow,
@@ -481,7 +462,6 @@ const projectRecipeCosting = (
 ): RecipeCosting => {
   const nutrients: NutrientsPer100 = {};
   const nutrientsUpper: NutrientsPer100 = {};
-  const nutrientCoverage: Record<string, number> = {};
   let anyNutrientUpper = false;
   for (const n of w.nutrients) {
     nutrients[n.code] = n.value;
@@ -490,14 +470,10 @@ const projectRecipeCosting = (
       anyNutrientUpper = true;
     }
   }
-  for (const coverage of w.nutrient_coverage) {
-    nutrientCoverage[coverage.code] = coverage.covered;
-  }
 
   const totals: CalculateTotalsResult = {
     price: w.price,
     nutrients,
-    nutrientCoverage,
     weight: w.weight,
     totalIngredients: w.total_ingredients,
     missingByType: {

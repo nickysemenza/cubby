@@ -266,7 +266,7 @@ const fromWAmountLocal = (a: ReadonlyDeep<WAmount>): Amount => {
   return out;
 };
 
-const toWDecisionOption = (opt: DecisionLineOption): WLineOption => ({
+export const toWLineOption = (opt: DecisionLineOption): WLineOption => ({
   kind: opt.type,
   target_id: opt.type === "ingredient" ? opt.ingredient.id : opt.recipe.id,
   name: opt.type === "ingredient" ? opt.ingredient.name : opt.recipe.name,
@@ -287,7 +287,7 @@ const toWDecisionLine = (row: DecisionLineRow): WDecisionLineInput => ({
   ...(row.densityQualifier ? { density_qualifier: row.densityQualifier } : {}),
   ...(row.optional ? { optional: true } : {}),
   ...(row.options && row.options.length > 0
-    ? { options: row.options.map(toWDecisionOption) }
+    ? { options: row.options.map(toWLineOption) }
     : {}),
   ...(row.type === "recipe" && row.recipe.defaultSubstituteIngredientId
     ? {

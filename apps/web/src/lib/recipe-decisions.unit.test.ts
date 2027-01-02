@@ -8,7 +8,6 @@ import {
   type RecipeCostingIngredient,
   type RecipeCostingInput,
   toWAmount,
-  toWLineOption,
 } from "~/lib/recipe-costing";
 import {
   applySubRecipeDecision,
@@ -21,6 +20,7 @@ import {
   pruneDefaultDecisions,
   recipeProductChoiceFits,
   resolveLineChoice,
+  toWLineOption,
   toWRecipeDecisions,
   withoutRecipeProductChoices,
 } from "~/lib/recipe-decisions";
