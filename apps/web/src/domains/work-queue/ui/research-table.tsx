@@ -52,9 +52,9 @@ const automaticState = {
 
 const deviceId = z.uuid();
 
-export type ResearchActionRequest = ProductResearchActionInput;
+type ResearchActionRequest = ProductResearchActionInput;
 
-export type ResearchActionState =
+type ResearchActionState =
   | {
       status: "pending";
       rowId: string;
@@ -85,7 +85,7 @@ function actionable(row: WorkResearchRow) {
   });
 }
 
-export function handoffGroup(row: WorkResearchRow) {
+function handoffGroup(row: WorkResearchRow) {
   const handoff = row.handoff;
   const host = handoff && normalizeBrowserDomain(handoff.host);
   return host && handoff ? JSON.stringify([host, handoff.accountId]) : null;

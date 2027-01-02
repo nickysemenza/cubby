@@ -1,35 +1,28 @@
-import { dataQuality, type DataQuality } from "@cubby/schemas/data-quality";
-import { entityRoster, searchableEntities } from "@cubby/schemas/entity-roster";
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { UsdaFoodListRow } from "@cubby/schemas/usda";
-import { dataTypeLabel } from "@cubby/schemas/usda-food";
-import { countLabel } from "@cubby/schemas/values/pluralize";
+import { searchableEntities } from "@cubby/schemas/entity-roster";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { and, sql, type SQL } from "drizzle-orm";
-import { z } from "zod";
 
 import {
+  countAllListEntities,
+  findFallbackShortcodesSlice,
+} from "~/domains/work/server/repo/work-records";
+import {
+  browseItemFromEntityRow,
+  browseItemFromUsdaRow,
+  listProjectionFields,
+} from "~/domains/work/work-records-projection";
+import {
   WORK_RECORD_ORDER,
+  workRecordBrowseInput,
   type WorkRecordBrowseInput,
   type WorkRecordBrowseItem,
   type WorkRecordBrowseOut,
-  type WorkRecordCountsByListEntity,
   type WorkRecordCountsOut,
   type WorkRecordEntity,
 } from "~/domains/work/work-records.contract";
-import {
-  recordFact,
-  recordQualifier,
-} from "~/entity/components/record-pill-identity";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { listOperations } from "~/server/entity-kernel/list-operations";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
-import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
-import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import {
   countLexicalSearchCandidates,
   findLexicalSearchCandidates,
@@ -57,144 +50,6 @@ const NATIVE_TEXT_FILTER_KEY: Partial<Record<ListEntity, string>> = {
 export type WorkRecordsContext = EntityKernelContext & {
   usdaService: NonNullable<EntityKernelContext["usdaService"]>;
 };
-
-export function projectionFieldsForListEntity(entity: ListEntity): string[] {
-  const roster = entityRoster[entity];
-  const fields = ["id", roster.titleField, "dataQuality"];
-  if (roster.recordQualifierField) fields.push(roster.recordQualifierField);
-  if (roster.recordFact?.field) fields.push(roster.recordFact.field);
-  return [...new Set(fields)];
-}
-
-function readProjectedText(
-  row: Record<string, unknown>,
-  field: string,
-): string | null {
-  const direct = row[field];
-  if (typeof direct === "string") {
-    const trimmed = direct.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  const fields = row.fields;
-  if (fields && typeof fields === "object" && field in fields) {
-    const unwrapped: unknown = fieldValueOf(
-      (fields as Record<string, unknown>)[field] as never,
-    );
-    if (typeof unwrapped === "string") {
-      const trimmed = unwrapped.trim();
-      return trimmed.length > 0 ? trimmed : null;
-    }
-  }
-  return null;
-}
-
-function readProjectedQuality(
-  row: Record<string, unknown>,
-): DataQuality | null {
-  const fields = row.fields;
-  const raw =
-    fields && typeof fields === "object" && "dataQuality" in fields
-      ? fieldValueOf((fields as Record<string, unknown>).dataQuality as never)
-      : row.dataQuality;
-  const parsed = dataQuality.safeParse(raw);
-  return parsed.success ? parsed.data : null;
-}
-
-function toBrowseItem(
-  entity: ListEntity,
-  row: Record<string, unknown>,
-): WorkRecordBrowseItem {
-  const roster = entityRoster[entity];
-  const id = typeof row.id === "string" ? row.id : "";
-  const name = readProjectedText(row, roster.titleField) ?? roster.singular;
-  const qualifier = recordQualifier(entity, row);
-  const fact = recordFact(entity, row);
-  return {
-    entity,
-    id,
-    name,
-    qualifier,
-    keyFact: fact?.text ?? null,
-    ...(fact?.negative ? { keyFactNegative: true } : {}),
-    dataQuality: readProjectedQuality(row),
-  };
-}
-
-function toUsdaBrowseItem(food: UsdaFoodListRow): WorkRecordBrowseItem {
-  const linkedProducts = food.linkedProducts.map((product) => ({
-    id: product.id,
-    name: product.name,
-  }));
-  const count = linkedProducts.length;
-  const keyFact = [
-    dataTypeLabel(food.foodInfo.data_type),
-    `FDC ${food.fdc_id}`,
-    count > 0 ? countLabel(count, "linked product") : "Not linked",
-  ].join(" · ");
-  return {
-    entity: "usda-food",
-    id: String(food.fdc_id),
-    name: food.foodInfo.description,
-    qualifier: dataTypeLabel(food.foodInfo.data_type),
-    keyFact,
-    dataQuality: null,
-    usdaMeta: {
-      fdcId: food.fdc_id,
-      dataType: food.foodInfo.data_type,
-      linkedProductCount: count,
-      linkedProducts,
-    },
-  };
-}
-
-/**
- * Count every live visible row for all 38 list entities in one SQL round trip
- * using each entity's owning generic list scaffold with empty filters (no
- * `initialFilter` truncation, no eager row hydration).
- */
-async function countAllListEntities(
-  db: Database,
-): Promise<WorkRecordCountsByListEntity> {
-  const plainEntities = new Set<ListEntity>();
-  const filteredWheres = new Map<ListEntity, SQL | undefined>();
-
-  await Promise.all(
-    listEntities.map(async (entity) => {
-      const scaffold = await loadKernelScaffold(entity);
-      if (!scaffold) throw new Error(`No list scaffold counts ${entity}`);
-      if (scaffold.countsAllLiveRows({})) {
-        plainEntities.add(entity);
-        return;
-      }
-      filteredWheres.set(entity, await scaffold.prepareWhere(db, {}));
-    }),
-  );
-
-  const countCol = (entity: ListEntity): SQL => {
-    if (plainEntities.has(entity)) {
-      return sql`GREATEST(0, (
-        coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entity}), 0)
-        + coalesce((SELECT sum(delta)::int FROM "EntityKindCountDelta" WHERE kind = ${entity}), 0)
-      ))::int`;
-    }
-    const where = filteredWheres.get(entity);
-    const from = sql`${SHORTCODE_TABLE[entity]}`;
-    return where
-      ? sql`(SELECT count(*)::int FROM ${from} WHERE ${where})`
-      : sql`(SELECT count(*)::int FROM ${from})`;
-  };
-
-  const fragments = listEntities.map(
-    (entity) => sql`${countCol(entity)} AS ${sql.identifier(entity)}`,
-  );
-  const res = await getDb(db).execute<Record<string, number>>(
-    sql`SELECT ${sql.join(fragments, sql`, `)}`,
-  );
-  const row = res.rows[0] ?? {};
-  return Object.fromEntries(
-    listEntities.map((entity) => [entity, Number(row[entity] ?? 0)]),
-  ) as WorkRecordCountsByListEntity;
-}
 
 async function countLinkedUsdaFoods(
   usdaService: WorkRecordsContext["usdaService"],
@@ -255,6 +110,40 @@ export async function readWorkRecordCounts(
   };
 }
 
+async function slicePages(
+  offset: number,
+  take: number,
+  readPage: (
+    pageIndex: number,
+    pageSize: number,
+    includeCount: boolean,
+  ) => Promise<{
+    items: WorkRecordBrowseItem[];
+    totalCount: number;
+    hasNextPage: boolean;
+  }>,
+): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
+  if (take <= 0) return { items: [], totalCount: 0 };
+  const chunkSize = Math.min(100, Math.max(take, 50));
+  const firstPage = Math.floor(offset / chunkSize);
+  const lastPage = Math.floor((offset + take - 1) / chunkSize);
+  const collected: WorkRecordBrowseItem[] = [];
+  let totalCount = 0;
+
+  for (let pageIndex = firstPage; pageIndex <= lastPage; pageIndex++) {
+    const page = await readPage(pageIndex, chunkSize, pageIndex === firstPage);
+    if (pageIndex === firstPage) totalCount = page.totalCount;
+    collected.push(...page.items);
+    if (!page.hasNextPage) break;
+  }
+
+  const start = offset - firstPage * chunkSize;
+  return {
+    items: collected.slice(start, start + take),
+    totalCount,
+  };
+}
+
 /**
  * Fetch an arbitrary `[offset, offset + take)` slice from one entity's owning
  * generic list projection without hydrating rows outside the slice.
@@ -268,38 +157,26 @@ async function readEntitySlice(
 ): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
   if (take <= 0) return { items: [], totalCount: 0 };
   const operations = await listOperations(entity);
-  const fields = projectionFieldsForListEntity(entity);
-  const chunkSize = Math.min(100, Math.max(take, 50));
-  const firstPage = Math.floor(offset / chunkSize);
-  const lastPage = Math.floor((offset + take - 1) / chunkSize);
-  const collected: WorkRecordBrowseItem[] = [];
-  let totalCount = 0;
-
-  for (let pageIndex = firstPage; pageIndex <= lastPage; pageIndex++) {
+  const fields = listProjectionFields(entity);
+  return slicePages(offset, take, async (pageIndex, pageSize, includeCount) => {
     const page = await operations.listFields(
       context,
       {
         filters,
-        pagination: { pageIndex, pageSize: chunkSize },
-        includeCount: pageIndex === firstPage,
+        pagination: { pageIndex, pageSize },
+        includeCount,
         includeTotals: false,
         includeSummaries: false,
         includeActions: false,
       },
       fields,
     );
-    if (pageIndex === firstPage) totalCount = page.meta.totalCount ?? 0;
-    for (const row of page.items) {
-      collected.push(toBrowseItem(entity, row));
-    }
-    if (!page.meta.hasNextPage) break;
-  }
-
-  const start = offset - firstPage * chunkSize;
-  return {
-    items: collected.slice(start, start + take),
-    totalCount,
-  };
+    return {
+      items: page.items.map((row) => browseItemFromEntityRow(entity, row)),
+      totalCount: page.meta.totalCount ?? 0,
+      hasNextPage: page.meta.hasNextPage,
+    };
+  });
 }
 
 async function readLinkedUsdaSlice(
@@ -308,97 +185,24 @@ async function readLinkedUsdaSlice(
   take: number,
   nameFilter?: string,
 ): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
-  if (take <= 0) return { items: [], totalCount: 0 };
-  const chunkSize = Math.min(100, Math.max(take, 50));
-  const firstPage = Math.floor(offset / chunkSize);
-  const lastPage = Math.floor((offset + take - 1) / chunkSize);
-  const collected: WorkRecordBrowseItem[] = [];
-  let totalCount = 0;
-
-  for (let pageIndex = firstPage; pageIndex <= lastPage; pageIndex++) {
+  return slicePages(offset, take, async (pageIndex, pageSize) => {
     const page = await context.usdaService.listFoods(
       nameFilter,
       undefined,
       nameFilter
         ? { orderBy: "relevance", direction: "asc" }
         : { orderBy: "fdc_id", direction: "asc" },
-      { pageIndex, pageSize: chunkSize },
+      { pageIndex, pageSize },
       true,
       undefined,
       true,
     );
-    if (pageIndex === firstPage) totalCount = page.count;
-    for (const food of page.data) {
-      collected.push(toUsdaBrowseItem(food));
-    }
-    if ((pageIndex + 1) * chunkSize >= page.count) break;
-  }
-
-  const start = offset - firstPage * chunkSize;
-  return {
-    items: collected.slice(start, start + take),
-    totalCount,
-  };
-}
-
-/**
- * Fallback shortcode + title match for the 7 non-searchable entities that have
- * no native text filter in their manifest (`run`, `imageJob`, `wishlistItem`,
- * `place`, `outing`, `inventorySet`, `price`). Returns only matched shortcodes
- * so row projection still goes through `listOperations(entity).listFields`.
- */
-async function findFallbackShortcodesSlice(
-  db: Database,
-  entity: ListEntity,
-  query: string,
-  offset: number,
-  take: number,
-): Promise<{ shortcodes: string[]; totalCount: number }> {
-  const scaffold = await loadKernelScaffold(entity);
-  const table = SHORTCODE_TABLE[entity];
-  if (!scaffold || !table) return { shortcodes: [], totalCount: 0 };
-  const baseWhere = await scaffold.prepareWhere(db, {});
-  const titleExpr = await labelSql(entity, "");
-  const escaped = query.replaceAll(/[\\%_]/g, (match) => `\\${match}`);
-  const pattern = `%${escaped}%`;
-  const textMatch = sql`(${table.shortcode} ILIKE ${pattern} ESCAPE '\\' OR (${titleExpr})::text ILIKE ${pattern} ESCAPE '\\')`;
-  const where = baseWhere ? and(baseWhere, textMatch) : textMatch;
-  if (take <= 0) {
-    const countRows = await getDb(db).execute<{ total: number }>(sql`
-      SELECT count(*)::int AS total
-      FROM ${table}
-      WHERE ${where}
-    `);
     return {
-      shortcodes: [],
-      totalCount: Number(countRows.rows[0]?.total ?? 0),
+      items: page.data.map(browseItemFromUsdaRow),
+      totalCount: page.count,
+      hasNextPage: (pageIndex + 1) * pageSize < page.count,
     };
-  }
-  const rows = await getDb(db).execute<{ shortcode: string; total: number }>(
-    sql`
-      SELECT ${table.shortcode} AS shortcode, count(*) OVER ()::int AS total
-      FROM ${table}
-      WHERE ${where}
-      ORDER BY ${table.shortcode} ASC
-      LIMIT ${take} OFFSET ${offset}
-    `,
-  );
-  if (rows.rows.length > 0) {
-    return {
-      shortcodes: rows.rows.map((row) => row.shortcode),
-      totalCount: Number(rows.rows[0]?.total ?? 0),
-    };
-  }
-  if (offset === 0) return { shortcodes: [], totalCount: 0 };
-  const countRows = await getDb(db).execute<{ total: number }>(sql`
-    SELECT count(*)::int AS total
-    FROM ${table}
-    WHERE ${where}
-  `);
-  return {
-    shortcodes: [],
-    totalCount: Number(countRows.rows[0]?.total ?? 0),
-  };
+  });
 }
 
 async function hydrateByShortcodes(
@@ -415,7 +219,7 @@ async function hydrateByShortcodes(
   const resolved = new Map<string, WorkRecordBrowseItem>();
   await mapConcurrently([...byEntity.entries()], 3, async ([entity, ids]) => {
     const operations = await listOperations(entity);
-    const fields = projectionFieldsForListEntity(entity);
+    const fields = listProjectionFields(entity);
     const page = await operations.listFields(
       context,
       {
@@ -429,7 +233,7 @@ async function hydrateByShortcodes(
       fields,
     );
     for (const row of page.items) {
-      const item = toBrowseItem(entity, row);
+      const item = browseItemFromEntityRow(entity, row);
       resolved.set(`${entity}:${item.id}`, item);
     }
   });
@@ -477,19 +281,12 @@ async function searchSingleListEntity(
   return { items, totalCount };
 }
 
-const browseInputSchema = z.object({
-  type: z.enum([...listEntities, "usda-food"]).optional(),
-  query: z.string().trim().max(200).optional(),
-  pageIndex: z.number().int().min(0).default(0),
-  pageSize: z.number().int().min(1).max(100).default(50),
-});
-
 export async function browseWorkRecords(
   context: WorkRecordsContext,
   rawInput: WorkRecordBrowseInput,
   now: Date = new Date(),
 ): Promise<WorkRecordBrowseOut> {
-  const input = browseInputSchema.parse(rawInput);
+  const input = workRecordBrowseInput.parse(rawInput);
   const { type, pageIndex, pageSize } = input;
   const query = input.query && input.query.length > 0 ? input.query : undefined;
   const partialWarnings: string[] = [];

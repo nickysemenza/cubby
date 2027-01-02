@@ -488,6 +488,7 @@ const renderNames = (tools: ResolvedTool[]): string =>
     consts: [
       {
         name: "CUBBY_MCP_TOOL_ACTIONS",
+        exported: false,
         value: Object.fromEntries(
           tools.map((tool) => [
             tool.name,

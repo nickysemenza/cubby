@@ -33,7 +33,7 @@ import {
   type VmStartData,
   type WorkerToHostMessage,
 } from "@earendil-works/pi-codemode/portable";
-import { env, RpcTarget } from "cloudflare:workers";
+import { RpcTarget } from "cloudflare:workers";
 
 /** Default Dynamic Worker compatibility date aligned with the host Worker. */
 const DEFAULT_COMPATIBILITY_DATE = "2026-09-19";
@@ -44,7 +44,7 @@ const DEFAULT_SUBREQUESTS = 128;
 /** Bumped when runner-observable deterministic semantics change. */
 const RUNNER_VERSION = 1;
 
-export interface DynamicWorkerCodemodeSandboxOptions extends CodemodeSandboxBaseOptions {
+interface DynamicWorkerCodemodeSandboxOptions extends CodemodeSandboxBaseOptions {
   /** Cloudflare Worker Loader binding (`env.LOADER`). */
   loader: WorkerLoader;
   /** Compatibility date for spawned dynamic isolates. */
@@ -1340,11 +1340,4 @@ export class DynamicWorkerCodemodeSandbox extends CodemodeSandboxBase {
   constructor(options: DynamicWorkerCodemodeSandboxOptions) {
     super(options, dynamicWorkerLauncher(options));
   }
-}
-
-export function createMemberReadSandbox(
-  options: Omit<DynamicWorkerCodemodeSandboxOptions, "loader">,
-) {
-  if (!env.LOADER) throw new Error("Code Mode requires the Worker Loader.");
-  return new DynamicWorkerCodemodeSandbox({ ...options, loader: env.LOADER });
 }

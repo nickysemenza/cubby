@@ -71,25 +71,15 @@ import {
   WORK_ALL_RECORDS_PAGE_SIZE,
   WORK_RECORD_GROUPS,
   WORK_RECORD_ORDER,
-  workAllRecordsSearchFields,
-  workAllRecordsSubViewSchema,
   workRecordTypeLabel,
   type WorkAllRecordsEntity,
   type WorkAllRecordsSearch,
   type WorkAllRecordsSubView,
 } from "./work-all-records-model";
 
-export {
-  WORK_RECORD_GROUPS,
-  WORK_RECORD_ORDER,
-  workAllRecordsSearchFields,
-  workAllRecordsSubViewSchema,
-  type WorkAllRecordsEntity,
-  type WorkAllRecordsSearch,
-  type WorkAllRecordsSubView,
-};
+export { WORK_RECORD_ORDER, type WorkAllRecordsSearch };
 
-export type WorkAllRecordsProps = {
+type WorkAllRecordsProps = {
   /** URL-backed search state owned by the `/work` route. */
   search: WorkAllRecordsSearch;
   /** Update URL search params (`replace` for keystrokes/paging). */
@@ -760,6 +750,73 @@ function RecordPeekPanel({
   );
 }
 
+function WorkRecordsSearchForm({
+  ariaLabel,
+  searchClassName,
+  formClassName,
+  fieldLabel,
+  placeholder,
+  value,
+  onChange,
+  onSearch,
+}: {
+  ariaLabel: string;
+  searchClassName: string;
+  formClassName: string;
+  fieldLabel: string;
+  placeholder: string;
+  value: string;
+  onChange: (next: string) => void;
+  onSearch: SearchPatch;
+}) {
+  return (
+    <search aria-label={ariaLabel} className={searchClassName}>
+      <form
+        className={formClassName}
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSearch(
+            {
+              recordQuery: value.trim().slice(0, 200) || undefined,
+              recordPage: undefined,
+              peekRecord: undefined,
+            },
+            true,
+          );
+        }}
+      >
+        <SearchField
+          label={fieldLabel}
+          placeholder={placeholder}
+          value={value}
+          onChange={onChange}
+          onClear={() => {
+            onChange("");
+            onSearch(
+              {
+                recordQuery: undefined,
+                recordPage: undefined,
+                peekRecord: undefined,
+              },
+              true,
+            );
+          }}
+          className="min-w-0 flex-1"
+          hotkey
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          className="max-sm:min-h-11"
+        >
+          Search
+        </Button>
+      </form>
+    </search>
+  );
+}
+
 function UsdaCatalogPanel({
   query,
   pageIndex,
@@ -829,50 +886,16 @@ function UsdaCatalogPanel({
         once a product or recipe uses it.
       </p>
 
-      <search aria-label="Search USDA catalog" className="flex flex-wrap gap-2">
-        <form
-          className="flex min-w-0 flex-auto basis-60 items-center gap-2 sm:max-w-md"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSearch(
-              {
-                recordQuery: draft.trim().slice(0, 200) || undefined,
-                recordPage: undefined,
-                peekRecord: undefined,
-              },
-              true,
-            );
-          }}
-        >
-          <SearchField
-            label="Search USDA foods"
-            placeholder="Search USDA foods"
-            value={draft}
-            onChange={setDraft}
-            onClear={() => {
-              setDraft("");
-              onSearch(
-                {
-                  recordQuery: undefined,
-                  recordPage: undefined,
-                  peekRecord: undefined,
-                },
-                true,
-              );
-            }}
-            className="min-w-0 flex-1"
-            hotkey
-          />
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            className="max-sm:min-h-11"
-          >
-            Search
-          </Button>
-        </form>
-      </search>
+      <WorkRecordsSearchForm
+        ariaLabel="Search USDA catalog"
+        searchClassName="flex flex-wrap gap-2"
+        formClassName="flex min-w-0 flex-auto basis-60 items-center gap-2 sm:max-w-md"
+        fieldLabel="Search USDA foods"
+        placeholder="Search USDA foods"
+        value={draft}
+        onChange={setDraft}
+        onSearch={onSearch}
+      />
 
       {catalogQuery.isError ? (
         <QueryError query={catalogQuery} title="USDA catalog" />
@@ -1181,57 +1204,20 @@ function WorkAllRecordsToolbar({
   const pickerOptions = buildRecordTypeOptions(countsData);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <search
-        aria-label="Search All records"
-        className="min-w-0 flex-auto basis-56 sm:max-w-xs"
-      >
-        <form
-          className="flex min-w-0 items-center gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSearch(
-              {
-                recordQuery: draftQuery.trim().slice(0, 200) || undefined,
-                recordPage: undefined,
-                peekRecord: undefined,
-              },
-              true,
-            );
-          }}
-        >
-          <SearchField
-            label="Find a record"
-            placeholder={
-              selectedType
-                ? `Find ${workRecordTypeLabel(selectedType).toLowerCase()}`
-                : "Find a record"
-            }
-            value={draftQuery}
-            onChange={setDraftQuery}
-            onClear={() => {
-              setDraftQuery("");
-              onSearch(
-                {
-                  recordQuery: undefined,
-                  recordPage: undefined,
-                  peekRecord: undefined,
-                },
-                true,
-              );
-            }}
-            className="min-w-0 flex-1"
-            hotkey
-          />
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            className="max-sm:min-h-11"
-          >
-            Search
-          </Button>
-        </form>
-      </search>
+      <WorkRecordsSearchForm
+        ariaLabel="Search All records"
+        searchClassName="min-w-0 flex-auto basis-56 sm:max-w-xs"
+        formClassName="flex min-w-0 items-center gap-2"
+        fieldLabel="Find a record"
+        placeholder={
+          selectedType
+            ? `Find ${workRecordTypeLabel(selectedType).toLowerCase()}`
+            : "Find a record"
+        }
+        value={draftQuery}
+        onChange={setDraftQuery}
+        onSearch={onSearch}
+      />
 
       <div className="w-full sm:w-52 lg:hidden">
         <Picker

@@ -137,6 +137,27 @@ export async function dismissNeedsYouByDedupeKeys(
   return (await closeNeedsYouQuestions(db, keys)).length;
 }
 
+export async function dismissOpenNeedsYouByIds(
+  db: Database,
+  ids: readonly string[],
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const dismissed = await repositoryQueries(db)
+    .update(needsYouQuestion)
+    .set({
+      status: needsYouQuestionStatus.enum.dismissed,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        inArray(needsYouQuestion.id, [...ids]),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    )
+    .returning({ id: needsYouQuestion.id });
+  return dismissed.length;
+}
+
 const closedRepairTarget = {
   repair: isRepairQuestion,
   primaryEntity: needsYouQuestion.primaryEntity,

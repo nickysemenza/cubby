@@ -36,6 +36,7 @@ import {
   type TwinTransactionCandidate,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import type { ProofTier } from "~/domains/financial-transaction/server/policy/fungible-dedup";
+import { dismissOpenNeedsYouByIds } from "~/domains/needs-you/server/repo/needs-you";
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
 import { nothingDueSql } from "~/domains/purchase-money/server/repo/open-order-charge";
 import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -589,21 +590,8 @@ export async function dismissStaleDuplicatePurchaseQuestions(
       ),
     );
   if (openRows.length === 0) return 0;
-  const dismissed = await q
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.dismissed,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        inArray(
-          needsYouQuestion.id,
-          openRows.map((row) => row.id),
-        ),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    )
-    .returning({ id: needsYouQuestion.id });
-  return dismissed.length;
+  return dismissOpenNeedsYouByIds(
+    db,
+    openRows.map((row) => row.id),
+  );
 }

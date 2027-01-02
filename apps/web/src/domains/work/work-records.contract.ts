@@ -14,11 +14,11 @@ const WORK_RECORDS_TAGS: readonly CacheTag[] = [
   ["workRecords"],
 ];
 
-export const workRecordEntities = [...listEntities, "usda-food"] as const;
+const workRecordEntities = [...listEntities, "usda-food"] as const;
 export const workRecordEntitySchema = z.enum(workRecordEntities);
 export type WorkRecordEntity = z.infer<typeof workRecordEntitySchema>;
 
-export type WorkRecordGroup = {
+type WorkRecordGroup = {
   readonly id: string;
   readonly label: string;
   readonly domain: WayfindingDomain | null;
@@ -107,13 +107,13 @@ export const WORK_RECORD_GROUPS = [
 export const WORK_RECORD_ORDER: readonly WorkRecordEntity[] =
   WORK_RECORD_GROUPS.flatMap((group) => group.entities);
 
-export const workRecordCountsByListEntitySchema = z.object(
+const workRecordCountsByListEntitySchema = z.object(
   mapRecord(listEntities, () => z.number().int().nonnegative()),
 );
 
 export type WorkRecordCountsByListEntity = Record<ListEntity, number>;
 
-export const workRecordCountsOut = z.object({
+const workRecordCountsOut = z.object({
   observedAt: z.iso.datetime(),
   counts: workRecordCountsByListEntitySchema,
   usdaLinked: z.object({
@@ -125,7 +125,7 @@ export const workRecordCountsOut = z.object({
 });
 export type WorkRecordCountsOut = z.infer<typeof workRecordCountsOut>;
 
-export const workRecordUsdaMetaSchema = z.object({
+const workRecordUsdaMetaSchema = z.object({
   fdcId: z.number().int(),
   dataType: dataTypeEnum,
   linkedProductCount: z.number().int().nonnegative(),
@@ -137,7 +137,7 @@ export const workRecordUsdaMetaSchema = z.object({
   ),
 });
 
-export const workRecordBrowseItemSchema = z.object({
+const workRecordBrowseItemSchema = z.object({
   entity: workRecordEntitySchema,
   id: z.string().min(1),
   name: z.string(),
@@ -157,7 +157,7 @@ export const workRecordBrowseInput = z.strictObject({
 });
 export type WorkRecordBrowseInput = z.input<typeof workRecordBrowseInput>;
 
-export const workRecordBrowseOut = z.object({
+const workRecordBrowseOut = z.object({
   observedAt: z.iso.datetime(),
   items: z.array(workRecordBrowseItemSchema),
   totalCount: z.number().int().nonnegative(),

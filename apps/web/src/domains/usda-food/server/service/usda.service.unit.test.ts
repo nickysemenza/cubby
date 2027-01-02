@@ -1,4 +1,4 @@
-import type { FoodSummary } from "@cubby/schemas/usda-food";
+import type { FoodLookupParam, FoodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { USDAService } from "./usda.service";
@@ -18,17 +18,16 @@ function brandedFood(
       gtin_upc: upc,
       brand_owner: "Synthetic Foods",
       brand_name: "Synthetic Brand",
-      subbrand_name: null,
-      ingredients: null,
-      not_a_significant_source_of: null,
-      serving_size: 30,
-      serving_size_unit: "g",
-      household_serving_fulltext: null,
       branded_food_category: null,
-      package_weight: null,
+      ingredients: null,
+      serving: {
+        serving_size: 30,
+        serving_size_unit: "g",
+        household_serving_fulltext: null,
+      },
     },
     legacyFoodInfo: null,
-    nutritionInfo: { nutrientsPer100: {} },
+    nutritionInfo: { nutrientSummary: [], nutrientsPer100: {} },
     portionInfoRaw: [],
   };
 }
@@ -83,7 +82,7 @@ describe("USDAService linked-product lookups and counting", () => {
     const prodUpcOnly = { id: "PRD-0002", name: "UPC-linked product" } as never;
     const prodBoth = { id: "PRD-0003", name: "Both-linked product" } as never;
 
-    const getLinkedProductsBatch = vi.fn(async (lookups) =>
+    const getLinkedProductsBatch = vi.fn(async (lookups: FoodLookupParam[]) =>
       lookups.map((lookup) => {
         if (lookup.kind === "fdc" && lookup.fdc_id === 920001) {
           return [prodFdcOnly, prodBoth];
@@ -100,14 +99,17 @@ describe("USDAService linked-product lookups and counting", () => {
         return [];
       }),
     );
-    const countLinkedProducts = vi.fn(async (groups) =>
-      groups.map((group) => {
-        const list = Array.isArray(group) ? group : [group];
-        const hasFdcA = list.some(
-          (item) => item.kind === "fdc" && item.fdc_id === 920001,
-        );
-        return hasFdcA ? 2 : 1;
-      }),
+    const countLinkedProducts = vi.fn(
+      async (
+        groups: readonly (FoodLookupParam | readonly FoodLookupParam[])[],
+      ) =>
+        groups.map((group) => {
+          const list = Array.isArray(group) ? group : [group];
+          const hasFdcA = list.some(
+            (item) => item.kind === "fdc" && item.fdc_id === 920001,
+          );
+          return hasFdcA ? 2 : 1;
+        }),
     );
 
     const service = new USDAService(

@@ -28,7 +28,7 @@ const reviewProgress = z.object({
   deferredUntil: z.iso.datetime().optional(),
 });
 
-export async function reviewShopSource(
+async function reviewShopSource(
   db: Database,
   party: LedgerPartyId,
   connection: Pick<ShopStatus, "connected" | "accountEmail">,

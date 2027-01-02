@@ -89,7 +89,6 @@ import {
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { bookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
-import { identitySubjectPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { paymentAmountKey } from "~/domains/financial-transaction/server/policy/payment-amount-key";
 import {
   availableSpendingMinor,
@@ -108,7 +107,6 @@ import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
-import { loadDistinctFinancePairs } from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
 import {
   commitSettlementAllocations,
   restoreSettlementAllocations,
@@ -129,6 +127,7 @@ import {
 import {
   dismissNeedsYouForRecord,
   dismissNeedsYouByDedupeKey,
+  dismissOpenNeedsYouByIds,
   upsertNeedsYouQuestion,
   purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
@@ -4642,10 +4641,10 @@ function isDelegatedSettlement(actor: ActorContext) {
   return actor.agentId?.startsWith("pi:") === true && !!piPublicationCheck();
 }
 
-function isStoredGroupedReviewStillActive(
+async function isStoredGroupedReviewStillActive(
   row: { primaryEntityId: string; metadata: Record<string, unknown> | null },
-  distinctPairs: ReadonlySet<string>,
-): boolean {
+  distinctIdsFor: (purchaseId: string) => Promise<ReadonlySet<string>>,
+): Promise<boolean> {
   const meta = row.metadata;
   if (!meta || typeof meta !== "object") return true;
   const candidatesRaw = meta.candidates;
@@ -4666,13 +4665,9 @@ function isStoredGroupedReviewStillActive(
     }
   }
   if (allCandidateIds.length === 0) return true;
+  const distinctFromOrder = await distinctIdsFor(row.primaryEntityId);
   const isDistinctFromOrder = (donorId: string) =>
-    distinctPairs.has(
-      identitySubjectPairKey(
-        `purchase:${row.primaryEntityId}`,
-        `purchase:${donorId}`,
-      ),
-    );
+    distinctFromOrder.has(donorId);
   if (meta.subsetSearchOverflow === true) {
     return allCandidateIds.some((donorId) => !isDistinctFromOrder(donorId));
   }
@@ -4700,32 +4695,26 @@ function isStoredGroupedReviewStillActive(
   return allCandidateIds.some((donorId) => !isDistinctFromOrder(donorId));
 }
 
-function isStoredPurchaseDuplicateStillActive(
+async function isStoredPurchaseDuplicateStillActive(
   row: {
     clusterKey: string;
     primaryEntityId: string;
     metadata: Record<string, unknown> | null;
   },
-  distinctPairs: ReadonlySet<string>,
-): boolean {
+  distinctIdsFor: (purchaseId: string) => Promise<ReadonlySet<string>>,
+): Promise<boolean> {
   if (row.clusterKey !== "likelyDuplicates") {
-    return isStoredGroupedReviewStillActive(row, distinctPairs);
+    return isStoredGroupedReviewStillActive(row, distinctIdsFor);
   }
   const meta = parseLikelyDuplicateMetadata(row.metadata);
   if (!meta) return true;
   if (meta.members.kind === "pair") {
     const [a, b] = meta.members.memberIds;
-    return !distinctPairs.has(
-      identitySubjectPairKey(`purchase:${a}`, `purchase:${b}`),
-    );
+    return !(await distinctIdsFor(a)).has(b);
   }
   const { targetId, donorIds } = meta.members;
-  return donorIds.every(
-    (donorId) =>
-      !distinctPairs.has(
-        identitySubjectPairKey(`purchase:${targetId}`, `purchase:${donorId}`),
-      ),
-  );
+  const distinctFromTarget = await distinctIdsFor(targetId);
+  return donorIds.every((donorId) => !distinctFromTarget.has(donorId));
 }
 
 /**
@@ -4755,16 +4744,22 @@ async function assertDelegatedOrderHasNoOpenDuplicate(
       ),
     );
   if (openRows.length > 0) {
-    const distinctPairs = await loadDistinctFinancePairs(tx);
-    if (
-      openRows.some((row) =>
-        isStoredPurchaseDuplicateStillActive(row, distinctPairs),
-      )
-    ) {
-      throw createAppError(
-        "MACHINERY_DECISION_NOT_OFFERED",
-        "Review the competing payments before linking this charge.",
-      );
+    const distinctCache = new Map<string, Promise<Set<string>>>();
+    const distinctIdsFor = (purchaseId: string) => {
+      let pending = distinctCache.get(purchaseId);
+      if (!pending) {
+        pending = loadDistinctPurchaseIds(tx, [`purchase:${purchaseId}`]);
+        distinctCache.set(purchaseId, pending);
+      }
+      return pending;
+    };
+    for (const row of openRows) {
+      if (await isStoredPurchaseDuplicateStillActive(row, distinctIdsFor)) {
+        throw createAppError(
+          "MACHINERY_DECISION_NOT_OFFERED",
+          "Review the competing payments before linking this charge.",
+        );
+      }
     }
   }
   if (!options.liveCheck) return;
@@ -4857,22 +4852,7 @@ export async function dismissStaleGroupedDuplicateSettlementReviews(
       (row) => expectedKeyByOrder.get(row.primaryEntityId) !== row.dedupeKey,
     )
     .map((row) => row.id);
-  if (staleIds.length === 0) return 0;
-
-  const dismissed = await q
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.dismissed,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        inArray(needsYouQuestion.id, staleIds),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    )
-    .returning({ id: needsYouQuestion.id });
-  return dismissed.length;
+  return dismissOpenNeedsYouByIds(db, staleIds);
 }
 
 /**

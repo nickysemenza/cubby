@@ -167,7 +167,7 @@ export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadat
  * Readable via `duplicates.list`, but excluded from every Work / Needs you
  * count, badge, notification, and "next item" query.
  */
-export const isPossibleDuplicateQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata}->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
+const isPossibleDuplicateQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata}->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
 
 /** Raw-SQL form of {@link isPossibleDuplicateQuestion} for aliased queries. */
 export const isPossibleDuplicateQuestionSql = (alias: string): SQL<boolean> =>
