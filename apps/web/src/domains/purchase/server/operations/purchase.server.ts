@@ -43,6 +43,7 @@ import {
   loadSettlementTransactions,
 } from "~/domains/purchase/server/repo/purchase-settlement-transactions";
 import { startSplitDraft } from "~/domains/purchase/server/repo/purchase-split-draft";
+import { readPurchaseReceipt } from "~/domains/purchase/server/repo/report-purchase-receipt";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { suggestSettlementMatch } from "~/server/ai/settlement-candidate-rank";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
@@ -302,4 +303,6 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
       context,
       await reclassifyPurchaseDocument(context.db, input, context.actorContext),
     ),
+  receipt: (context, input) =>
+    readPurchaseReceipt(context.db, input.purchaseId),
 });

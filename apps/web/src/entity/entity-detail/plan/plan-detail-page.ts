@@ -46,7 +46,7 @@ export type ReadLoad =
 interface DetailPageInput {
   page: ResolvedRecordPage;
   surface: PageSurface;
-  presentation?: DetailPresentation;
+  presentation: DetailPresentation;
   /** `undefined` counts as pending. A `view:` output its component loads itself can stay so. */
   loadOf: (output: OutputKey) => ReadLoad | undefined;
   /**
@@ -54,7 +54,7 @@ interface DetailPageInput {
    * `create:<entity>` and `include-descendants`.
    */
   can: (action: string) => boolean;
-  /** Whether this record has a custom section at all; one it lacks takes no tab, slot or link in More. */
+  /** Client-visit applicability (e.g. live-opening predicates); stored-record `when` runs on the server. */
   applies?: (sectionId: string) => boolean;
   /** The opening order a workflow section uses. Fixed by the caller for the visit. */
   opening?: "live" | "finished";
@@ -154,6 +154,84 @@ export const overviewReadSize = (limit: number) => limit + SPARE_ROWS;
 
 const MAIN_ORDER = ["answer", "content", "evidence"] as const;
 
+interface DetailPlacementInput {
+  page: ResolvedRecordPage;
+  surface: PageSurface;
+  /**
+   * What this member may do to this record now: record verbs, section actions,
+   * `create:<entity>` and `include-descendants`.
+   */
+  can: (action: string) => boolean;
+  /** Whether a section applies to this record; returning false omits it from placement. */
+  applies?: (sectionId: string, section: ResolvedSection) => boolean;
+}
+
+/**
+ * Projects static section placement and allowed actions for one record and
+ * surface, independent of live read state. Runs on the server inside
+ * `entityDetailPresentation` without invoking `planDetailPage`.
+ */
+export function projectDetailPlacement(
+  input: DetailPlacementInput,
+): Pick<DetailPresentation, "actions" | "sections"> {
+  const { page, surface, can, applies } = input;
+  const applicable = sectionsOn(page, surface).filter(
+    (section) => applies?.(section.id, section) !== false,
+  );
+  const weightById = new Map(
+    applicable.map((section) => [section.id, section.weight]),
+  );
+  const main: DetailPresentation["sections"][number][] = [];
+  const side: DetailPresentation["sections"][number][] = [];
+  const tab: DetailPresentation["sections"][number][] = [];
+  const record: DetailPresentation["sections"][number][] = [];
+  for (const section of applicable) {
+    const place = section.tab
+      ? surface === "inspector"
+        ? ("record" as const)
+        : ("tab" as const)
+      : section.weight === "reference"
+        ? ("side" as const)
+        : ("main" as const);
+    const placement: DetailPresentation["sections"][number] = {
+      id: section.id,
+      place,
+      folded: place !== "tab" && section.folded,
+      keepWhenEmpty:
+        (section.body.kind === "report" && section.weight === "answer") ||
+        (section.body.kind === "custom" && section.body.workflow) ||
+        (section.empty.keep !== null && can(section.empty.keep)),
+      emptyActions: [
+        ...new Set([
+          ...(section.empty.keep === null ? [] : [section.empty.keep]),
+          ...section.empty.offer,
+        ]),
+      ].filter(can),
+    };
+    switch (place) {
+      case "main":
+        main.push(placement);
+        break;
+      case "side":
+        side.push(placement);
+        break;
+      case "tab":
+        tab.push(placement);
+        break;
+      case "record":
+        record.push(placement);
+        break;
+    }
+  }
+  const orderedMain = MAIN_ORDER.flatMap((weight) =>
+    main.filter(({ id }) => weightById.get(id) === weight),
+  );
+  return {
+    actions: page.actions.filter(can),
+    sections: [...orderedMain, ...side, ...tab, ...record],
+  };
+}
+
 const settle = (load: ReadLoad | undefined): ReadLoad => {
   if (load === undefined) return { state: "pending" };
   if (load.state === "ready" && load.count === 0 && !load.kept)
@@ -174,29 +252,7 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
   const { page, surface, can, presentation } = input;
   const sections = sectionsOn(page, surface);
   const byId = new Map(sections.map((section) => [section.id, section]));
-  const placements =
-    presentation?.sections ??
-    sections.map((section) => ({
-      id: section.id,
-      place: section.tab
-        ? surface === "inspector"
-          ? ("record" as const)
-          : ("tab" as const)
-        : section.weight === "reference"
-          ? ("side" as const)
-          : ("main" as const),
-      folded: section.folded,
-      keepWhenEmpty:
-        (section.body.kind === "report" && section.weight === "answer") ||
-        (section.body.kind === "custom" && section.body.workflow) ||
-        (section.empty.keep !== null && can(section.empty.keep)),
-      emptyActions: [
-        ...new Set([
-          ...(section.empty.keep === null ? [] : [section.empty.keep]),
-          ...section.empty.offer,
-        ]),
-      ],
-    }));
+  const placements = presentation.sections;
   const load = (output: OutputKey) => settle(input.loadOf(output));
   /** A figure is its report's number, which can outlast the report's rows. */
   const figureLoad = (output: OutputKey): ReadLoad => {
@@ -327,13 +383,9 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
   return {
     header: {
       draws: page.header.draws,
-      actions: (presentation?.actions ?? page.actions).filter(can),
+      actions: presentation.actions.filter(can),
     },
-    main: presentation
-      ? main
-      : MAIN_ORDER.flatMap((weight) =>
-          main.filter(({ id }) => byId.get(id)?.weight === weight),
-        ),
+    main,
     side,
     tabs,
     moreTabs,

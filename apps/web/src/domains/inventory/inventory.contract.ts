@@ -143,6 +143,23 @@ export const inventoryContract = defineContract(
       output: wardrobe.wardrobeInsightsOut,
       cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
     }),
+    wardrobeOutfits: query({
+      native: { method: "wardrobeOutfits" },
+      exposure: "view",
+      input: wardrobe.wardrobeOutfitsInput,
+      output: wardrobe.wardrobeOutfitsOut,
+      cache: {
+        tags: [
+          ["inventory"],
+          ["product"],
+          ["location"],
+          ["image"],
+          ["ledgerParty"],
+          ["color"],
+          ["productCategory"],
+        ],
+      },
+    }),
     wardrobeStylePreview: query({
       native: { method: "wardrobeStylePreview" },
       exposure: "view",

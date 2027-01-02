@@ -8,8 +8,56 @@ import {
   SECTION_WEIGHTS,
   type FigureOutputKey,
   type OutputKey,
+  type SectionCreateSpec,
+  type SectionWhen,
 } from "../../record-page";
+import { createSeedMapSchema, createSeedScalarSchema } from "../relation-plan";
 import { flag, orNull, type SchemaPrimitives } from "./primitives";
+
+const sectionWhenPathRegex =
+  /^[A-Za-z_]\w*(?:\[\d+\])*(?:\.[A-Za-z_]\w*(?:\[\d+\])*)*$/u;
+
+const sectionWhenPath = z
+  .string()
+  .regex(sectionWhenPathRegex, { error: "must be a dotted record path" });
+
+/** Declarative stored-record applicability predicate evaluated on the server. */
+export const sectionWhenSchema: z.ZodType<SectionWhen, SectionWhen> = z.lazy(
+  () =>
+    z.union([
+      z.strictObject({
+        path: sectionWhenPath,
+        op: z.enum(["eq", "neq"]),
+        value: createSeedScalarSchema,
+      }),
+      z.strictObject({
+        path: sectionWhenPath,
+        op: z.enum(["in", "notIn"]),
+        values: z.array(createSeedScalarSchema).min(1),
+      }),
+      z.strictObject({
+        path: sectionWhenPath,
+        op: z.enum(["gt", "gte", "lt", "lte"]),
+        value: z.number().finite(),
+      }),
+      z.strictObject({
+        path: sectionWhenPath,
+        op: z.enum(["truthy", "falsy", "nonEmpty", "empty"]),
+      }),
+      z.strictObject({ all: z.array(sectionWhenSchema).min(1) }),
+      z.strictObject({ any: z.array(sectionWhenSchema).min(1) }),
+      z.strictObject({ not: sectionWhenSchema }),
+    ]),
+);
+
+/** Declarative scoped create action for a report section. */
+const sectionCreateSpecSchema: z.ZodType<SectionCreateSpec, SectionCreateSpec> =
+  z.strictObject({
+    entity: z.string().min(1),
+    intent: z.string().min(1).optional(),
+    label: z.string().min(1).optional(),
+    seed: createSeedMapSchema,
+  });
 
 /** The record page's `presentation.sections`. Guide: `SECTIONS.md` beside this file. */
 export const buildSectionSchemas = (p: SchemaPrimitives) => {
@@ -64,6 +112,8 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
     whenEmpty: z
       .union([z.enum(SECTION_ACTION_IDS), z.templateLiteral(["create:", name])])
       .optional(),
+    /** Stored-record applicability rule evaluated on the server. */
+    when: sectionWhenSchema.optional(),
   };
 
   /**
@@ -105,6 +155,8 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
         intent: nonEmptyString().optional(),
       }),
     ),
+    /** Additional create-form fields seeded from parent record paths or literals. */
+    createSeed: createSeedMapSchema.optional(),
     sort: orNull(
       z.strictObject({ field: nonEmptyString(), direction: sortDirection }),
     ),
@@ -127,6 +179,7 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
         /** Figures only render at the top of the side column. */
         weight: z.literal("reference").optional(),
         whenEmpty: base.whenEmpty,
+        when: base.when,
         figures: z
           .array(
             z.strictObject({
@@ -166,6 +219,12 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
         report: reportSlot,
         /** The computed field whose Why applies to this report. */
         explains: orNull(nonEmptyString()),
+        /** Promote strong warning notes in this report to a page notice. */
+        raiseWarnings: z.boolean().optional(),
+        /** Quality check ids this report already states in its own words. */
+        statedChecks: z.array(nonEmptyString()).min(1).optional(),
+        /** Scoped create action offered alongside this report. */
+        create: sectionCreateSpecSchema.optional(),
       }),
       z.strictObject({
         kind: z.literal("chart"),
@@ -208,6 +267,17 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
           path: ["workflow"],
           message:
             'a workflow cannot sit in the side column. Give it a main-column weight, or tab: "always"',
+        });
+      if (
+        section.kind === "custom" &&
+        section.workflow &&
+        section.when !== undefined
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["when"],
+          message:
+            "a workflow cannot declare when; it stays mounted in every state",
         });
       if (
         "rows" in section &&

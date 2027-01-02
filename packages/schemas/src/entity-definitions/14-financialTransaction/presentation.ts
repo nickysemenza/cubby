@@ -91,6 +91,28 @@ export const financialTransactionPresentation = defineEntityPresentation({
       title: "Booking",
       weight: "answer",
       draws: ["view:booking", "relation:ledger-transfer"],
+      when: {
+        any: [
+          {
+            path: "coverage.booking",
+            op: "in",
+            values: ["missing", "partial", "not_applicable"],
+          },
+          {
+            all: [
+              { path: "coverage.booking", op: "eq", value: "recorded" },
+              { path: "ledgerTransferId", op: "falsy" },
+            ],
+          },
+          {
+            all: [
+              { path: "kind", op: "eq", value: "income" },
+              { path: "amount", op: "lt", value: 0 },
+              { path: "allocations", op: "empty" },
+            ],
+          },
+        ],
+      },
     },
     {
       kind: "relation",

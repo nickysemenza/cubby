@@ -1072,6 +1072,11 @@ function PageSheet<E extends GenericDetailEntity>({
   });
   usePublishPageLoads(owner ? loadsContext : null);
   const presentation = negotiatedDetail(record, surface);
+  if (!presentation) {
+    throw new Error(
+      `Missing DetailPresentation for ${entity} on ${surface} surface`,
+    );
+  }
   const plan = planDetailPage({
     page,
     surface,

@@ -434,11 +434,7 @@ export const resolveRecordPage = (
           fail(`${quoted(section.id)} has no compiled relation plan.`),
         );
       case "report":
-        return {
-          kind: "report",
-          report: section.report,
-          explains: section.explains,
-        };
+        return reportBody(section, entity, facts.checks, fail);
       case "chart":
         return { kind: "chart", view: section.view };
       case "timeline":
@@ -461,6 +457,8 @@ export const resolveRecordPage = (
     switch (body.kind) {
       case "relation":
         return tableActions(body.plan);
+      case "report":
+        return body.create ? [`create:${body.create.entity}`] : [];
       case "facts":
         return editable(body.fields);
       case "details":
@@ -518,6 +516,7 @@ export const resolveRecordPage = (
       surfaces: surfacesOf(section),
       weight,
       folded,
+      ...(section.when ? { when: section.when } : {}),
       selfReporting:
         "selfReporting" in section && section.selfReporting === true,
       loadOnOpen: loadOnOpenOf(
@@ -752,9 +751,20 @@ const checkEmptyAction = (
 ) => {
   const keep = section.whenEmpty;
   if (!keep?.startsWith("create:") || section.kind === "custom") return;
+  if (section.kind === "report") {
+    if (!section.create)
+      fail(
+        `${quoted(section.id)} keeps ${keep}, but this report section declares no create action.`,
+      );
+    else if (keep !== `create:${section.create.entity}`)
+      fail(
+        `${quoted(section.id)} keeps ${keep}, but its create action adds ${section.create.entity}.`,
+      );
+    return;
+  }
   if (section.kind !== "relation")
     fail(
-      `${quoted(section.id)} keeps ${keep}, but only a table or custom section can add a record.`,
+      `${quoted(section.id)} keeps ${keep}, but only a table, report with create, or custom section can add a record.`,
     );
   else if (section.plan && section.plan.seed === null)
     fail(
@@ -812,6 +822,33 @@ const tableActions = (
   ...(plan.subtree === null ? [] : ["include-descendants"]),
 ];
 
+const reportBody = (
+  section: Extract<DeclaredSection, { kind: "report" }>,
+  entity: string,
+  checks: RecordPageFacts["checks"],
+  fail: (message: string) => never,
+): Extract<SectionBody, { kind: "report" }> => {
+  if (section.statedChecks) {
+    const checkIds = new Set(checks.map((check) => check.id));
+    for (const checkId of section.statedChecks) {
+      if (!checkIds.has(checkId))
+        fail(
+          `${quoted(section.id)} states quality check "${checkId}", which ${entity} does not declare.`,
+        );
+    }
+  }
+  return {
+    kind: "report",
+    report: section.report,
+    explains: section.explains,
+    ...(section.raiseWarnings ? { raiseWarnings: true } : {}),
+    ...(section.statedChecks?.length
+      ? { statedChecks: [...section.statedChecks] }
+      : {}),
+    ...(section.create ? { create: section.create } : {}),
+  };
+};
+
 const relationBody = (
   section: DeclaredRelationSection & Pick<CompiledSection, "plan">,
   missingPlan: () => never,
@@ -825,6 +862,7 @@ const relationBody = (
     filter: section.filter,
     columns: plan.columns ?? section.columns,
     prefill: section.prefill,
+    ...(section.createSeed ? { createSeed: section.createSeed } : {}),
     sort: section.sort,
     limit: section.limit,
     groupBy: section.groupBy,

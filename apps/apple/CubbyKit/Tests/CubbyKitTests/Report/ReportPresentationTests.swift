@@ -176,6 +176,7 @@ struct ReportPresentationTests {
             case .table: "table"
             case .note: "note"
             case .records: "records"
+            case .checklist: "checklist"
             case .unsupported: "unsupported"
             }
         }
@@ -531,5 +532,82 @@ struct ReportPresentationTests {
         #expect(
             table.rows[2].accessibilitySummary
                 == "Corner Shop, Feb 2, 2026, Seen, $3.00, 1 bunch, $3/bunch, not averaged")
+    }
+
+    @Test func decodesChecklistBlockAndPreservesUnsupportedFallback() throws {
+        let json = #"""
+            {
+              "blocks": [
+                {
+                  "kind": "checklist",
+                  "title": "Essential checks",
+                  "summary": "1 of 2 passed",
+                  "disclosureLabel": "Show checks",
+                  "items": [
+                    {
+                      "id": "product_brand",
+                      "label": "Brand",
+                      "state": "pass",
+                      "stateLabel": "Done",
+                      "tone": "positive",
+                      "detail": "Brand is set.",
+                      "value": "+30 pts",
+                      "weight": 3,
+                      "tier": "essential",
+                      "badge": {"label": "Verified", "tone": "positive"},
+                      "ref": {"entity": "product", "id": "PRD-1A2B"}
+                    },
+                    {
+                      "id": "product_category",
+                      "label": "Category",
+                      "state": "warning",
+                      "stateLabel": "Missing data",
+                      "tone": "warning",
+                      "detail": "Pick a category.",
+                      "listLink": {"entity": "productCategory", "filters": {"search": "kitchen"}},
+                      "stagePatch": {
+                        "kind": "stagePatch",
+                        "field": "categoryId",
+                        "mode": "useInherited",
+                        "label": "Use inherited",
+                        "description": "Stage inherited category"
+                      }
+                    }
+                  ],
+                  "empty": "No checks"
+                },
+                {
+                  "kind": "future_unknown_block",
+                  "payload": 42
+                }
+              ]
+            }
+            """#
+        let decoded = try JSONDecoder.cubby().decode(EntityReportOut.self, from: Data(json.utf8))
+        let report = ReportPresentation(decoded)
+        #expect(report.blocks.count == 2)
+        guard case .checklist(let checklist) = report.blocks[0] else {
+            Issue.record("Expected checklist block")
+            return
+        }
+        #expect(checklist.title == "Essential checks")
+        #expect(checklist.summary == "1 of 2 passed")
+        #expect(checklist.disclosureLabel == "Show checks")
+        #expect(checklist.items.count == 2)
+        #expect(checklist.items[0].state == .pass)
+        #expect(checklist.items[0].tone == .positive)
+        #expect(checklist.items[0].badge == .init(label: "Verified", tone: .positive))
+        #expect(checklist.items[0].ref == .init(entity: "product", id: "PRD-1A2B"))
+        #expect(checklist.items[1].state == .warning)
+        #expect(checklist.items[1].listLink?.entity == .productCategory)
+        #expect(checklist.items[1].stagePatch?.field == "categoryId")
+        #expect(checklist.items[1].stagePatch?.mode == .useInherited)
+        #expect(!report.isEmpty)
+
+        guard case .unsupported(let raw) = report.blocks[1] else {
+            Issue.record("Expected unsupported fallback for unknown block kind")
+            return
+        }
+        #expect(raw["kind"] == .string("future_unknown_block"))
     }
 }

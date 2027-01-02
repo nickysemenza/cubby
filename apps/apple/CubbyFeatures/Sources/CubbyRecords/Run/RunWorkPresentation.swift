@@ -3,16 +3,29 @@ import CubbyDesignSystem
 import CubbyKit
 import Foundation
 
-/// Partitions a Run's server-provided `availableCommands` so every command appears in exactly one
-/// place: non-destructive buttons in the action bar up to `barLimit`, and overflow plus destructive
-/// commands (such as `cancel` / Stop run) in the More menu.
+/// Partitions a Run's server-provided `availableCommands` using `RunSnapshotPresentation.commandPlacement`
+/// when present, falling back to non-destructive bar / overflow + destructive menu only when talking
+/// to an older server without `presentation`.
 enum RunCommandPlacement {
     struct Partition: Equatable {
         let bar: [RunCommand]
         let menu: [RunCommand]
     }
 
-    static func partition(_ commands: [RunCommand], barLimit: Int = 3) -> Partition {
+    static func partition(
+        _ commands: [RunCommand],
+        presentation: RunSnapshotPresentation? = nil,
+        barLimit: Int = 3
+    ) -> Partition {
+        if let placement = presentation?.commandPlacement {
+            let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let bar = placement.barIds.compactMap { byID[$0] }
+            let barSet = Set(bar.map(\.id))
+            var menu = placement.menuIds.compactMap { byID[$0] }.filter { !barSet.contains($0.id) }
+            let placed = barSet.union(menu.map(\.id))
+            menu.append(contentsOf: commands.filter { !placed.contains($0.id) })
+            return Partition(bar: bar, menu: menu)
+        }
         let bar = Array(commands.filter { $0.tone != .destructive }.prefix(barLimit))
         let barIDs = Set(bar.map(\.id))
         let menu = commands.filter { !barIDs.contains($0.id) }
@@ -20,36 +33,18 @@ enum RunCommandPlacement {
     }
 }
 
-/// Pure presentation logic for Run's Work section: keeps only the work itself (needs you, current
-/// work, outcome), removes facts owned elsewhere (`Changed by this Run`, `Records changed`, raw
-/// attempt/execution IDs, loose `Stop run` links), drops empty placeholders, and collapses live
-/// progress into one concise status block.
+/// Thin adapter over server `RunSnapshotPresentation` (`run.workSnapshot.presentation`). Server
+/// owns status classification, failure/stall/repair notice wording, handoffs, command placement,
+/// slot order, empty outcomes, and log humanization.
 enum RunWorkPresentation {
-    struct FailureNotice: Equatable {
-        let title: String
-        let detail: String?
+    struct WorkHandoff: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let target: WebHandoff.Target
     }
 
     private static let terminalStatuses: Set<String> = [
         "completed", "failed", "cancelled", "dispatch_failed", "retried",
-    ]
-
-    private static let failedStatuses: Set<String> = [
-        "failed", "dispatch_failed", "cancelled", "retried",
-    ]
-
-    /// Matches web's `failureCodeTitle` for record payloads that carry the code and raw diagnostic.
-    private static let failureCodeLabels: [String: String] = [
-        "agent_failed": "Agent stopped with an error",
-        "agent_aborted": "Agent was interrupted",
-        "dispatch_failed": "Could not start the agent",
-        "dispatch_aborted": "Dispatch was aborted",
-        "execution_limit": "AI funding limit reached",
-        "job_failed": "Background work failed",
-        "user_cancelled": "Stopped by member",
-        "run_cancelled": "Run cancelled",
-        "stale_run_reaped": "Stopped after timing out",
-        "auth_required": "Account needs re-authorization",
     ]
 
     private static let redundantWorkNotes: Set<String> = [
@@ -66,216 +61,212 @@ enum RunWorkPresentation {
         "input total unknown",
     ]
 
-    static func isEnded(in raw: JSONValue) -> Bool {
+    static func isEnded(in raw: JSONValue, presentation: RunSnapshotPresentation? = nil) -> Bool {
+        if let presentation { return presentation.isEnded }
         if RunFieldPresentation.endedAtDate(in: raw) != nil { return true }
+        return terminalStatuses.contains(raw.recordValue("status")?.stringValue ?? "")
+    }
+
+    static func isFailedOrStopped(
+        in raw: JSONValue, presentation: RunSnapshotPresentation? = nil
+    ) -> Bool {
+        if let presentation { return presentation.isFailedOrStopped }
         let status = raw.recordValue("status")?.stringValue ?? ""
-        return terminalStatuses.contains(status)
+        return status == "failed" || status == "dispatch_failed" || status == "cancelled"
+            || status == "retried"
     }
 
-    static func isFailedOrStopped(in raw: JSONValue) -> Bool {
-        let status = raw.recordValue("status")?.stringValue ?? ""
-        return failedStatuses.contains(status) || failureNotice(in: raw) != nil
-    }
-
-    /// Sentence-case failure notice shown first in Work, above photo counts and progress.
-    static func failureNotice(in raw: JSONValue) -> FailureNotice? {
-        let rawCode = raw.recordValue("failureCode")?.stringValue?.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        let rawError = raw.recordValue("dispatchError")?.stringValue?.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        let code = rawCode?.isEmpty == false ? rawCode : nil
-        let error = rawError?.isEmpty == false ? rawError : nil
-        guard code != nil || error != nil else { return nil }
-        let title: String
-        if let code {
-            title = failureCodeLabels[code] ?? sentenceCase(code)
-        } else {
-            title = "Run failed"
-        }
-        return FailureNotice(title: title, detail: error)
-    }
-
-    /// Builds the page-level notices owned by Run's Work section (failure, stuck/waiting with
-    /// recovery actions inside it, or a browser repair question waiting on member input).
+    /// Projects server `presentation.notices` into page-level `RecordPageNoticeItem`s.
     static func pageNotices(
         runID: String,
         in raw: JSONValue,
+        presentation: RunSnapshotPresentation? = nil,
         commands: [RunCommand] = [],
         busyCommandID: String? = nil,
         onCommand: ((RunCommand) -> Void)? = nil
     ) -> [RecordPageNoticeItem] {
-        var items: [RecordPageNoticeItem] = []
+        guard let presentation else {
+            return legacyPageNotices(
+                runID: runID, in: raw, commands: commands, busyCommandID: busyCommandID,
+                onCommand: onCommand)
+        }
+        let commandByID = Dictionary(
+            commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return presentation.notices.map { notice in
+            let tone: RecordPageNoticeItem.Tone =
+                switch notice.tone {
+                case "destructive": .destructive
+                case "warning": .warning
+                default: .info
+                }
+            let actions: [RecordPageNoticeItem.Action] = notice.commandIds.compactMap { id in
+                guard let command = commandByID[id] else { return nil }
+                return noticeAction(
+                    for: command,
+                    accessibilityIdentifier: "\(notice.id).action.\(command.id)",
+                    busyCommandID: busyCommandID,
+                    onCommand: onCommand)
+            }
+            let handoff: RecordPageNoticeItem.Handoff? = notice.webHandoff.map { item in
+                let sectionKey =
+                    RecordSectionKey(entity: .run, rawValue: item.section)
+                    ?? RecordSectionKey.Run.work
+                return .init(
+                    label: item.label, target: .record(id: runID, section: sectionKey))
+            }
+            return RecordPageNoticeItem(
+                id: notice.id,
+                tone: tone,
+                title: notice.title,
+                message: notice.message,
+                footnote: notice.footnote,
+                stateReasonText: notice.message,
+                actions: actions,
+                handoff: handoff,
+                accessibilityIdentifier: notice.id
+            )
+        }
+    }
 
-        if let failure = failureNotice(in: raw) {
+    private static func legacyPageNotices(
+        runID: String,
+        in raw: JSONValue,
+        commands: [RunCommand],
+        busyCommandID: String?,
+        onCommand: ((RunCommand) -> Void)?
+    ) -> [RecordPageNoticeItem] {
+        var items: [RecordPageNoticeItem] = []
+        if let error = raw.recordValue("dispatchError")?.stringValue?.trimmingCharacters(
+            in: .whitespacesAndNewlines), !error.isEmpty
+        {
             items.append(
                 RecordPageNoticeItem(
                     id: "run.failure",
                     tone: .destructive,
-                    title: failure.title,
-                    message: failure.detail,
-                    stateReasonText: failure.detail,
-                    accessibilityIdentifier: "run.work.failureNotice"
-                )
-            )
+                    title: "Run failed",
+                    message: error,
+                    stateReasonText: error,
+                    accessibilityIdentifier: "run.work.failureNotice"))
         }
-
         if let stall = RunFieldPresentation.stallNotice(in: raw) {
             let liveCommands =
                 commands.isEmpty
                 ? stall.commands
-                : commands.filter { cmd in
-                    stall.commands.contains(where: { $0.id == cmd.id })
-                }
-            let noticeActions: [RecordPageNoticeItem.Action] = liveCommands.map { command in
-                RecordPageNoticeItem.Action(
-                    id: command.id,
-                    label: command.label,
-                    icon: nil,
-                    style: command.tone == .destructive
-                        ? .destructive
-                        : (command.tone == .primary ? .primary : .secondary),
-                    isBusy: busyCommandID == command.id,
-                    isDisabled: busyCommandID != nil,
-                    revision: command.revision,
+                : commands.filter { cmd in stall.commands.contains(where: { $0.id == cmd.id }) }
+            let actions = liveCommands.map { command in
+                noticeAction(
+                    for: command,
                     accessibilityIdentifier: "run.work.stallNotice.action.\(command.id)",
-                    perform: { onCommand?(command) }
-                )
+                    busyCommandID: busyCommandID,
+                    onCommand: onCommand)
             }
             items.append(
                 RecordPageNoticeItem(
-                    id: "run.stall",
-                    tone: .warning,
-                    title: stall.title,
-                    message: stall.reason,
-                    footnote: stall.nextStep,
-                    stateReasonText: stall.reason,
-                    actions: noticeActions,
-                    accessibilityIdentifier: "run.work.stallNotice"
-                )
-            )
+                    id: "run.stall", tone: .warning, title: stall.title, message: stall.reason,
+                    footnote: stall.nextStep, stateReasonText: stall.reason, actions: actions,
+                    accessibilityIdentifier: "run.work.stallNotice"))
         }
-
-        let purpose = raw.recordValue("purpose")?.stringValue ?? ""
-        let status = raw.recordValue("status")?.stringValue ?? ""
-        if purpose == "purchase_repair" && status == "needs_review" {
-            let stateReason = raw.recordValue("stateReason")?.stringValue?.trimmingCharacters(
-                in: .whitespacesAndNewlines)
-            let message =
-                (stateReason?.isEmpty == false ? stateReason : nil)
-                ?? "Review the staged evidence and answer the repair question on web."
-            items.append(
-                RecordPageNoticeItem(
-                    id: "run.repair",
-                    tone: .warning,
-                    title: "Repair needs your input",
-                    message: message,
-                    stateReasonText: stateReason,
-                    handoff: .init(
-                        label: "Open browser repair on web",
-                        target: .record(id: runID, section: RecordSectionKey.Run.work)
-                    ),
-                    accessibilityIdentifier: "run.work.repairNotice"
-                )
-            )
-        }
-
         return items
     }
 
-    /// Photo progress only shows on active photo runs or finished photo runs that actually have
-    /// uploaded images or proposals; never show "Waiting for photos to upload" or 0/0 counts on a
-    /// failed/terminal run that will not continue.
-    static func shouldShowPhotoProgress(
-        in raw: JSONValue,
-        review: PhotoRunReviewResponse?
-    ) -> Bool {
-        guard raw.recordValue("purpose")?.stringValue == "photo_inventory" else { return false }
-        let hasPhotosOrProposals =
-            review.map { !$0.images.isEmpty || !$0.review.proposals.isEmpty } ?? false
-        if isFailedOrStopped(in: raw) || isEnded(in: raw) {
-            return hasPhotosOrProposals
-        }
-        return true
+    private static func noticeAction(
+        for command: RunCommand,
+        accessibilityIdentifier: String,
+        busyCommandID: String?,
+        onCommand: ((RunCommand) -> Void)?
+    ) -> RecordPageNoticeItem.Action {
+        RecordPageNoticeItem.Action(
+            id: command.id,
+            label: command.label,
+            icon: nil,
+            style: command.tone == .destructive
+                ? .destructive
+                : (command.tone == .primary ? .primary : .secondary),
+            isBusy: busyCommandID == command.id,
+            isDisabled: busyCommandID != nil,
+            revision: command.revision,
+            accessibilityIdentifier: accessibilityIdentifier,
+            perform: { onCommand?(command) }
+        )
     }
 
-    /// Whether what a photo run says about its photos waits for its review: it will not continue, so
-    /// "none yet" would read as "none".
-    static func awaitsPhotoReview(in raw: JSONValue) -> Bool {
-        raw.recordValue("purpose")?.stringValue == "photo_inventory"
+    static func shouldShowPhotoProgress(
+        in raw: JSONValue,
+        review: PhotoRunReviewResponse?,
+        presentation: RunSnapshotPresentation? = nil
+    ) -> Bool {
+        if let review, !review.images.isEmpty || !review.review.proposals.isEmpty {
+            return raw.recordValue("purpose")?.stringValue == "photo_inventory"
+        }
+        if let presentation { return presentation.shouldShowPhotoProgress }
+        guard raw.recordValue("purpose")?.stringValue == "photo_inventory" else { return false }
+        return !isEnded(in: raw) && !isFailedOrStopped(in: raw)
+    }
+
+    static func awaitsPhotoReview(
+        in raw: JSONValue, presentation: RunSnapshotPresentation? = nil
+    ) -> Bool {
+        if let presentation { return presentation.awaitsPhotoReview }
+        return raw.recordValue("purpose")?.stringValue == "photo_inventory"
             && (isFailedOrStopped(in: raw) || isEnded(in: raw))
     }
 
-    /// Message shown below the failure notice on a photo run that ended/failed before any photo
-    /// arrived, once its review has said so. Matches web's wording; pairs with suppressing zero
-    /// counts and progress blocks.
-    static func emptyPhotoBatchMessage(in raw: JSONValue, photos: RunPhotoReview) -> String? {
-        guard awaitsPhotoReview(in: raw), photos == .loaded(hasPhotos: false) else { return nil }
+    static func emptyPhotoBatchMessage(
+        in raw: JSONValue, photos: RunPhotoReview, presentation: RunSnapshotPresentation? = nil
+    ) -> String? {
+        guard photos == .loaded(hasPhotos: false) else { return nil }
+        if let presentation { return presentation.emptyPhotoBatchMessage }
+        guard awaitsPhotoReview(in: raw) else { return nil }
         return "No photos have been uploaded for this batch."
     }
 
-    /// Reviewed web handoffs inside Run Work for Run types that publish evaluation progress or
-    /// decisions on web (`ownedAiWorkRunPurposes` and `stepRunPurposes`).
-    struct WorkHandoff: Identifiable, Equatable {
-        let id: String
-        let label: String
-        let target: WebHandoff.Target
+    static func workHandoffs(
+        runID: String, presentation: RunSnapshotPresentation?
+    ) -> [WorkHandoff] {
+        guard let presentation else { return [] }
+        return presentation.handoffs.map { item in
+            let sectionKey =
+                RecordSectionKey(entity: .run, rawValue: item.section) ?? RecordSectionKey.Run.work
+            return WorkHandoff(
+                id: item.id,
+                label: item.label,
+                target: .record(id: runID, section: sectionKey))
+        }
     }
 
-    static func workHandoffs(runID: String, purpose: String) -> [WorkHandoff] {
-        var handoffs: [WorkHandoff] = []
-        if SharedConstants.ownedAiWorkRunPurposes.contains(purpose) {
-            handoffs.append(
-                WorkHandoff(
-                    id: "run.evaluations",
-                    label: "Open evaluation progress on web",
-                    target: .record(id: runID, section: RecordSectionKey.Run.work)
-                ))
+    /// Ordered Work report slots drawn inside Work, preferring server `presentation.orderedWorkSlots`.
+    static func orderedWorkSlots(
+        declaredDraws: [String],
+        presentation: RunSnapshotPresentation? = nil
+    ) -> [ReportSlot] {
+        if let presentation, !presentation.orderedWorkSlots.isEmpty {
+            return presentation.orderedWorkSlots.filter { $0 != .runResults }
         }
-        if SharedConstants.stepRunPurposes.contains(purpose) {
-            handoffs.append(
-                WorkHandoff(
-                    id: "run.decisions",
-                    label: "Open decisions on web",
-                    target: .record(id: runID, section: RecordSectionKey.Run.work)
-                ))
-        }
-        return handoffs
-    }
-
-    /// Ordered Work report slots drawn inside Work. Excludes `run.results` because the Records
-    /// changed figure and the Changes tab own "Changed by this Run" and "Records changed".
-    static func orderedWorkSlots(declaredDraws: [String], isLive: Bool) -> [ReportSlot] {
-        let declaredSlots = declaredDraws.compactMap { output -> ReportSlot? in
+        return declaredDraws.compactMap { output -> ReportSlot? in
             guard output.hasPrefix("report:") else { return nil }
             let raw = String(output.dropFirst("report:".count))
             guard !raw.isEmpty else { return nil }
             let slot = ReportSlot(rawValue: raw)
-            // Records changed figure + Changes tab own `run.results`.
-            guard slot != .runResults else { return nil }
-            return slot
+            return slot == .runResults ? nil : slot
         }
-        // Web order: needs you (`open-work`), then current work (`live-progress`, `steps`,
-        // import progress), then domain work outputs.
-        let preferredOrder: [ReportSlot] =
-            if isLive {
-                [
-                    .runOpenWork, .runLiveProgress, .runImportProgressLive, .runSteps,
-                    .runImportStats, .runImportPurchases, .runImportPreparedOrders,
-                    .runImportTargets,
-                ]
-            } else {
-                [
-                    .runOpenWork, .runImportStats, .runImportPurchases,
-                    .runImportPreparedOrders, .runImportTargets, .runImportProgressStopped,
-                    .runSteps, .runLiveProgress,
-                ]
-            }
-        let declaredSet = Set(declaredSlots)
-        var ordered = preferredOrder.filter { declaredSet.contains($0) }
-        for slot in declaredSlots where !ordered.contains(slot) {
-            ordered.append(slot)
+    }
+
+    static func emptyWorkOutcome(
+        in raw: JSONValue, presentation: RunSnapshotPresentation? = nil
+    ) -> String? {
+        if let presentation { return presentation.emptyWorkOutcome }
+        guard isEnded(in: raw), !isFailedOrStopped(in: raw) else { return nil }
+        if let outcome = raw.recordValue("outcomeLine")?.stringValue?.trimmingCharacters(
+            in: .whitespacesAndNewlines), !outcome.isEmpty
+        {
+            return outcome
         }
-        return ordered
+        if let notes = raw.recordValue("notes")?.stringValue?.trimmingCharacters(
+            in: .whitespacesAndNewlines), !notes.isEmpty
+        {
+            return notes
+        }
+        return nil
     }
 
     /// Keeps Work outcomes while suppressing execution metadata from live progress and results
@@ -324,7 +315,6 @@ enum RunWorkPresentation {
                         continue
                     }
                     if (isLive || isEnded) && keptProgress {
-                        // One concise status block instead of stacking headline notes.
                         continue
                     }
                 }
@@ -337,6 +327,10 @@ enum RunWorkPresentation {
             case .chart(let chart):
                 guard !chart.bars.isEmpty else { continue }
                 result.append(.chart(chart))
+
+            case .checklist(let checklist):
+                guard !checklist.items.isEmpty else { continue }
+                result.append(.checklist(checklist))
 
             case .unsupported:
                 result.append(block)
@@ -356,25 +350,6 @@ enum RunWorkPresentation {
         )
     }
 
-    /// One-line outcome fallback shown when a finished run's Work section has nothing else to draw.
-    static func emptyWorkOutcome(in raw: JSONValue) -> String? {
-        guard isEnded(in: raw), !isFailedOrStopped(in: raw) else { return nil }
-        if let outcome = raw.recordValue("outcomeLine")?.stringValue?.trimmingCharacters(
-            in: .whitespacesAndNewlines), !outcome.isEmpty
-        {
-            return outcome
-        }
-        if let notes = raw.recordValue("notes")?.stringValue?.trimmingCharacters(
-            in: .whitespacesAndNewlines), !notes.isEmpty
-        {
-            return notes
-        }
-        if raw.recordValue("status")?.stringValue == "completed" {
-            return "Completed with no recorded changes."
-        }
-        return nil
-    }
-
     private static func keepsLiveProgressRow(_ row: ReportPresentation.RecordRow) -> Bool {
         guard row.key == "workflow" else { return true }
         return row.lines.contains { $0.tone == .destructive || $0.tone == .warning }
@@ -383,7 +358,6 @@ enum RunWorkPresentation {
     }
 
     private static func hasLegacyWorkflowError(_ row: ReportPresentation.RecordRow) -> Bool {
-        // Older producers joined the diagnostic to the first execution status line.
         guard let firstLine = row.lines.first?.text else { return false }
         return firstLine.contains(": ")
             && (firstLine.hasPrefix("Execution ") || firstLine.hasPrefix("Workflow instance "))
@@ -403,16 +377,6 @@ enum RunWorkPresentation {
                 return true
             }
         return parts.joined(separator: " · ")
-    }
-
-    static func sentenceCase(_ raw: String) -> String {
-        let words =
-            raw
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: ".", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = words.first else { return "" }
-        return first.uppercased() + words.dropFirst().lowercased()
     }
 }
 
@@ -435,62 +399,5 @@ enum RunPhotoReview: Equatable {
                 // The session stores a snapshot only together with its review.
                 session.snapshot == nil ? .pending : .loaded(hasPhotos: false)
             }
-    }
-}
-
-/// Humanizes raw diagnostic log event names and source tags in Telemetry to match web wording.
-enum RunTelemetryPresentation {
-    private static let sourceLabels: [String: String] = [
-        "run": "Run log",
-        "server": "Server log",
-        "mac": "Mac log",
-    ]
-
-    static func humanizeSource(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return sourceLabels[trimmed.lowercased()] ?? trimmed
-    }
-
-    static func humanizeEventName(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.contains(".") || trimmed.contains("_") else { return trimmed }
-        let words =
-            trimmed
-            .replacingOccurrences(of: ".", with: " ")
-            .replacingOccurrences(of: "_", with: " ")
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-        guard !words.isEmpty else { return trimmed }
-        let formatted = words.enumerated().map { index, word -> String in
-            let upper = word.uppercased()
-            if ["AI", "URL", "HTTP", "API", "MCP", "ID"].contains(upper) {
-                return upper
-            }
-            if index == 0 {
-                return word.prefix(1).uppercased() + word.dropFirst().lowercased()
-            }
-            return word.lowercased()
-        }
-        return formatted.joined(separator: " ")
-    }
-
-    static func formatDiagnostics(_ report: ReportPresentation) -> ReportPresentation {
-        let transformed: [ReportPresentation.Block] = report.blocks.map { block in
-            guard case .records(var records) = block else { return block }
-            records.rows = records.rows.map { row in
-                var next = row
-                next.title = humanizeEventName(row.title)
-                next.lines = row.lines.map { line in
-                    var nextLine = line
-                    if line.tone == .muted {
-                        nextLine.text = humanizeSource(line.text)
-                    }
-                    return nextLine
-                }
-                return next
-            }
-            return .records(records)
-        }
-        return report.replacingBlocks(transformed)
     }
 }

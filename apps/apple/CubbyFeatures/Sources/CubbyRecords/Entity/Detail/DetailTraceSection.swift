@@ -27,7 +27,7 @@ struct DetailTraceSection: View {
                         PurchaseTraceEvidenceView(evidence: evidence, locale: locale)
                     }
                     if !model.steps.isEmpty {
-                        traceStack(steps: model.steps)
+                        traceStack(model: model)
                     }
                 }
             } else {
@@ -43,9 +43,10 @@ struct DetailTraceSection: View {
     }
 
     @ViewBuilder
-    private func traceStack(steps: [RecordTraceStep]) -> some View {
-        let rows = RecordTracePresentation.displayRows(for: steps, expanded: expanded)
-        let hiddenCount = max(steps.count - 3, 0)
+    private func traceStack(model: RecordTraceModel) -> some View {
+        let rows = RecordTracePresentation.displayRows(
+            for: model.steps, compactRows: model.compactRows, expanded: expanded)
+        let hiddenCount = model.foldHiddenCount
         let showsInferredNote = rows.contains { row in
             if case .step(let step) = row { return step.isInferred }
             return false
@@ -65,9 +66,10 @@ struct DetailTraceSection: View {
                         outgoing: outgoing,
                         locale: locale
                     )
-                case .fold(let count):
+                case .fold(let count, let label):
                     TraceFoldRow(
                         hiddenCount: count,
+                        label: label ?? "+\(count) more",
                         incoming: incoming,
                         outgoing: outgoing
                     ) {
@@ -191,9 +193,10 @@ private struct PurchaseTraceEvidenceView: View {
     @ViewBuilder
     private func link(entity: String, id: String, title: String) -> some View {
         if let key = EntityKey(rawValue: entity), key.nativeActions.contains(.get) {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let name =
-                RecordTracePresentation.isRawShortcode(title, knownShortcodes: [id.uppercased()])
-                ? nil : title
+                trimmed.isEmpty || trimmed.caseInsensitiveCompare(id) == .orderedSame
+                ? nil : trimmed
             RecordReferenceLink(
                 ref: RecordReference(entity: key, id: id, title: name), style: .inline, showsMark: true
             )
@@ -325,6 +328,7 @@ private struct TraceStepRow: View {
 
 private struct TraceFoldRow: View {
     let hiddenCount: Int
+    let label: String
     let incoming: RecordTraceStep.Connector
     let outgoing: RecordTraceStep.Connector
     let onExpand: () -> Void
@@ -332,7 +336,7 @@ private struct TraceFoldRow: View {
     private static var railWidth: CGFloat { 14 }
 
     var body: some View {
-        Button("+\(hiddenCount) more", action: onExpand)
+        Button(label, action: onExpand)
             .buttonStyle(.borderless)
             .font(.subheadline)
             .foregroundStyle(CubbyTokens.interaction)

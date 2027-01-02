@@ -279,18 +279,15 @@ struct SharedPortionAndLeftoversSheet: View {
                         if let details, details.mealRecipeId == prep.id {
                             provenanceSection(details)
                             Section {
-                                if let snapshot = try? PreparationProductDecisions(details) {
-                                    PreparationProductChoices(
-                                        snapshot: snapshot, before: details.batchNutrition.totals,
-                                        client: model.client
-                                    ) { baseline, decisions in
-                                        try await saveBatchProducts(
-                                            prep, baseline: baseline, decisions: decisions)
-                                    }
-                                    .id(prep.id)
-                                } else {
-                                    NutritionWarningLine(message: "Could not read the saved batch choices.")
+                                PreparationProductChoices(
+                                    snapshot: PreparationProductDecisions(details),
+                                    before: details.batchNutrition.totals,
+                                    client: model.client
+                                ) { baseline, decisions in
+                                    try await saveBatchProducts(
+                                        prep, baseline: baseline, decisions: decisions)
                                 }
+                                .id(prep.id)
                             }
                             if let warnings = details.warnings, !warnings.isEmpty {
                                 Section("Nutrition") {
@@ -854,7 +851,7 @@ struct SharedPortionAndLeftoversSheet: View {
         // The native client reads the source meal directly using authoritative operation routing.
         let current = try await model.preparation(prep)
         let body = try baseline.updateBody(
-            current: current.map { try PreparationProductDecisions($0) }, decisions: decisions)
+            current: current.map(PreparationProductDecisions.init), decisions: decisions)
         try Task.checkCancellation()
         _ = try await model.client.executeCommand(operation: "meal.updateRecipe", body: body)
 
@@ -862,7 +859,7 @@ struct SharedPortionAndLeftoversSheet: View {
             guard let refreshed = try await model.preparation(prep) else {
                 throw PreparationProductError.batchChanged
             }
-            let saved = try PreparationProductDecisions(refreshed)
+            let saved = PreparationProductDecisions(refreshed)
             details = refreshed
             if saved.saved == decisions, let portionBaseline, let revision = portionBaseline.revision,
                 current?.revision == revision, refreshed.revision != nil,

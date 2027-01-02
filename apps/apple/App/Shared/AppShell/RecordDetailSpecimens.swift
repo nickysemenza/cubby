@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyDesignSystemKitchenSink
@@ -499,19 +500,28 @@ private struct PricesReportTableSpecimen: View {
 private struct ReceiptTotalsSpecimen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            totals(raw: ["statedTotal": 24.5, "expenseTotal": 24.5])
+            totals(
+                """
+                {"statedTotal":24.5,"formattedStatedTotal":"$24.50","expenseTotal":24.5,"formattedExpenseTotal":"$24.50","expenseTotalLabel":"Expense lines","unpricedLineNote":null,"varianceAmount":0,"varianceLabel":null,"varianceTone":"positive","reconciliationStatus":"match","reconciliationSummary":"Matches stated total."}
+                """)
             Divider()
-            totals(raw: [
-                "statedTotal": 24.5, "expenseTotal": 16, "expenseCount": 2, "unpricedExpenseCount": 1,
-            ])
+            totals(
+                """
+                {"statedTotal":24.5,"formattedStatedTotal":"$24.50","expenseTotal":16,"formattedExpenseTotal":"$16.00","expenseTotalLabel":"Priced lines subtotal","unpricedLineNote":"1 expense line unpriced","varianceAmount":8.5,"varianceLabel":"$8.50 under stated total","varianceTone":"warning","reconciliationStatus":"mismatch","reconciliationSummary":"Unpriced line remains."}
+                """)
             Divider()
-            totals(raw: ["incurredExpenseCount": 0, "unpricedIncurredExpenseCount": 0])
+            totals(
+                """
+                {"statedTotal":null,"formattedStatedTotal":null,"expenseTotal":0,"formattedExpenseTotal":null,"expenseTotalLabel":null,"unpricedLineNote":"No incurred expenses","varianceAmount":null,"varianceLabel":null,"varianceTone":"muted","reconciliationStatus":"unknown","reconciliationSummary":"Planned only."}
+                """)
         }
     }
 
-    private func totals(raw: JSONValue) -> some View {
-        PurchaseReceiptTotals(
-            row: EntityRow(id: "PUR-4K7M", title: "Sample tea order", subtitle: nil, imageURL: nil, raw: raw))
+    @ViewBuilder
+    private func totals(_ json: String) -> some View {
+        if let decoded = try? JSONDecoder().decode(PurchaseReceiptOutTotals.self, from: Data(json.utf8)) {
+            PurchaseReceiptTotals(totals: decoded)
+        }
     }
 }
 

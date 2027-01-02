@@ -26,7 +26,20 @@ import {
   imageDisplaySourceClass,
 } from "./display-images";
 import { imageRepresentations } from "./image-summary";
-import { reportRecordsBlock } from "./entity-report";
+import {
+  reportBlock,
+  reportRecordsBlock,
+  stagePatchAction,
+  stagePatchMode,
+  type StagePatchAction,
+  type StagePatchMode,
+} from "./entity-report";
+export {
+  stagePatchAction,
+  stagePatchMode,
+  type StagePatchAction,
+  type StagePatchMode,
+};
 import { fieldResolutionSourceSchema } from "./field-resolution";
 
 /** Comparison data only: its JSON is never trusted as provenance or entity references. */
@@ -219,6 +232,15 @@ export const fieldExplanationOutput = z.object({
     .nullable()
     .optional(),
   truncated: z.boolean(),
+  /** Server-composed report blocks (e.g. checklist/notes) for unified explanation rendering. */
+  blocks: z.array(reportBlock).optional(),
+  /**
+   * Draft-staging actions owned by the open editor's Save (`useInherited`,
+   * `keepValue`, `setNone`, `setValue`). Kept separate from `actions` (source
+   * navigation) and immediate `reportCommand` writes so installed builds stay
+   * compatible and drafts are never bypassed.
+   */
+  draftActions: z.array(stagePatchAction).optional(),
   actions: z.array(
     z.object({
       kind: z.enum(["editSource"]),

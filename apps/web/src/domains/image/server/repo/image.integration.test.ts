@@ -1,3 +1,4 @@
+import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { buildActorContext } from "@cubby/schemas/context";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
@@ -13,6 +14,7 @@ import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import { runTargetState } from "@cubby/schemas/purchase-import";
 import { testShortcode } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -27,6 +29,7 @@ import {
   imageUploadHandlers,
   markImageUploadedWorkflow,
 } from "~/domains/image/server/operations/image.server";
+import { backfillMissingPhotoHash } from "~/domains/image/server/service/photo-hash.service";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
@@ -78,6 +81,7 @@ import {
   publishAttachedImages,
   imageScaffold,
   getImageHashIndex,
+  setImagePerceptualHashIfMissing,
   setImagePerceptualHashes,
   updateImage,
   readImageById,
@@ -734,6 +738,132 @@ describe("image repository", () => {
     ).rejects.toMatchObject({
       cause: { constraint: "Image_perceptualHash_format_check" },
     });
+  });
+
+  it("persists Worker post-upload photo hashes only when perceptualHash IS NULL on live displayable uploads", async () => {
+    const unhashed = await createUploadedImageRecord(ctx.db, {
+      key: `images/${crypto.randomUUID()}.png`,
+      filename: "worker-hash.png",
+      contentType: "image/png",
+      size: ONE_PIXEL_PNG.byteLength,
+    });
+    const appleHashed = await createPendingImageRecord(ctx.db, {
+      key: `images/${crypto.randomUUID()}.png`,
+      filename: "apple-hash.png",
+      contentType: "image/png",
+      size: ONE_PIXEL_PNG.byteLength,
+      perceptualHash: "0123456789abcdef",
+    });
+    const pending = await createPendingImageRecord(ctx.db, {
+      key: `images/${crypto.randomUUID()}.png`,
+      filename: "still-pending.png",
+      contentType: "image/png",
+      size: ONE_PIXEL_PNG.byteLength,
+    });
+    const document = await createUploadedImageRecord(ctx.db, {
+      key: `documents/${crypto.randomUUID()}.pdf`,
+      filename: "receipt.pdf",
+      contentType: "application/pdf",
+      size: 128,
+    });
+    const storage = stubStagedUploadStorage();
+    storage.objects.set(appleHashed.key, ONE_PIXEL_PNG);
+    try {
+      await markImageUploadedWorkflow(
+        ctx.db,
+        getImageByIdSchema.parse({ id: appleHashed.shortcode }),
+      );
+    } finally {
+      storage.restore();
+    }
+
+    const images = fromPartial<Env["IMAGES"]>({
+      input: () => ({
+        transform: () => ({
+          output: async () => ({
+            response: () => new Response(ONE_PIXEL_PNG, { status: 200 }),
+          }),
+        }),
+      }),
+    });
+    const readMediaObject = async () =>
+      fromPartial<R2ObjectBody>({
+        size: ONE_PIXEL_PNG.byteLength,
+        body: new Response(ONE_PIXEL_PNG).body!,
+      });
+
+    const unhashedId = parseEntityId("image", unhashed.id);
+    const appleId = parseEntityId("image", appleHashed.id);
+    const pendingId = parseEntityId("image", pending.id);
+    const documentId = parseEntityId("image", document.id);
+
+    const firstOutcome = await backfillMissingPhotoHash(
+      ctx.db,
+      {
+        id: unhashedId,
+        key: unhashed.key,
+        contentType: "image/png",
+        perceptualHash: null,
+      },
+      { images, readMediaObject },
+    );
+    expect(firstOutcome.status).toBe("persisted");
+    if (firstOutcome.status !== "persisted")
+      throw new Error("Expected persisted");
+    expect(firstOutcome.source).toBe("images_binding");
+    expect(firstOutcome.hash).toMatch(/^[0-9a-f]{16}$/);
+
+    // Guarded SQL UPDATE must refuse overwriting an existing Apple hash even if
+    // the caller holds a stale `perceptualHash: null` snapshot.
+    const racedAppleOutcome = await backfillMissingPhotoHash(
+      ctx.db,
+      {
+        id: appleId,
+        key: appleHashed.key,
+        contentType: "image/png",
+        perceptualHash: null,
+      },
+      { images, readMediaObject },
+    );
+    expect(racedAppleOutcome).toEqual({
+      status: "already_present",
+      hash: null,
+    });
+
+    expect(
+      await setImagePerceptualHashIfMissing(
+        ctx.db,
+        unhashedId,
+        "ffffffffffffffff",
+      ),
+    ).toBe(false);
+    expect(
+      await setImagePerceptualHashIfMissing(
+        ctx.db,
+        pendingId,
+        "aaaaaaaaaaaaaaaa",
+      ),
+    ).toBe(false);
+    expect(
+      await setImagePerceptualHashIfMissing(
+        ctx.db,
+        documentId,
+        "bbbbbbbbbbbbbbbb",
+      ),
+    ).toBe(false);
+
+    const persisted = await getDb(ctx.db)
+      .select({
+        id: image.id,
+        perceptualHash: image.perceptualHash,
+      })
+      .from(image)
+      .where(inArray(image.id, [unhashedId, appleId, pendingId, documentId]));
+    const byId = new Map(persisted.map((row) => [row.id, row.perceptualHash]));
+    expect(byId.get(unhashedId)).toBe(firstOutcome.hash);
+    expect(byId.get(appleId)).toBe("0123456789abcdef");
+    expect(byId.get(pendingId)).toBeNull();
+    expect(byId.get(documentId)).toBeNull();
   });
 
   it("deduplicates association retries and never activates a staged upload", async () => {

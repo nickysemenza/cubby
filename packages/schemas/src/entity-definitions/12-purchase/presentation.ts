@@ -86,11 +86,13 @@ export const purchasePresentation = defineEntityPresentation({
       explains: "financialReconciliation",
     },
     {
-      kind: "custom",
+      kind: "report",
       id: "reconciliation",
       title: "Does it add up?",
-      draws: ["report:purchase.reconciliation"],
+      report: "purchase.reconciliation",
       explains: "reconciliation",
+      raiseWarnings: true,
+      statedChecks: ["paperwork_mismatch"],
     },
     {
       kind: "facts",
@@ -159,6 +161,7 @@ export const purchasePresentation = defineEntityPresentation({
       title: "Projects",
       tab: "always",
       draws: ["report:purchase.project-allocation"],
+      when: { path: "expenseCount", op: "gt", value: 0 },
     },
     {
       kind: "report",

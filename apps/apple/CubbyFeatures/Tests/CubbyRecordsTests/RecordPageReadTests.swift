@@ -258,9 +258,11 @@ struct RecordPageReadTests {
         let vendor = try row(.vendor, ["id": "VEN-2222", "name": "Synthetic"])
         let store = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: vendor.id)
         func totals() -> DetailPagePlanner.PlannedSection? {
-            DetailPagePlanner.plan(
-                page: EntityCatalog[.vendor].presentation.page, actions: [],
-                loadOf: { load(store, $0, vendor) }, can: { _ in false }
+            let page = EntityCatalog[.vendor].presentation.page
+            return DetailPagePlanner.plan(
+                page: page, actions: [],
+                loadOf: { load(store, $0, vendor) }, can: { _ in false },
+                presentation: .testProjection(for: page)
             ).side.first { $0.id == "totals" }
         }
         await store.loadChart(viewKey: "relation:expenses", client: client)
@@ -478,12 +480,15 @@ struct RecordPageReadTests {
     func moreOffersPlannedAdds() throws {
         func menu(_ key: EntityKey, _ raw: JSONValue, empty: Set<String>) throws -> RecordPageMenu {
             let row = try row(key, raw)
+            let page = EntityCatalog[key].presentation.page
+            let can: (String) -> Bool = { RecordPageAdd.allows($0, row: row, canEdit: false) }
             let menu = RecordPageMenu()
             menu.items =
                 DetailPagePlanner.plan(
-                    page: EntityCatalog[key].presentation.page, actions: [],
+                    page: page, actions: [],
                     loadOf: { empty.contains($0) ? .empty : .ready() },
-                    can: { RecordPageAdd.allows($0, row: row, canEdit: false) }
+                    can: can,
+                    presentation: .testProjection(for: page, can: can)
                 ).more
             return menu
         }
@@ -523,9 +528,11 @@ struct RecordPageReadTests {
     // MARK: Tabs
 
     private func runPlan(opening: DetailPagePlanner.Opening = .live) -> DetailPagePlanner.Plan {
-        DetailPagePlanner.plan(
-            page: EntityCatalog[.run].presentation.page, actions: [],
-            loadOf: { _ in .ready() }, can: { _ in true }, opening: opening)
+        let page = EntityCatalog[.run].presentation.page
+        return DetailPagePlanner.plan(
+            page: page, actions: [],
+            loadOf: { _ in .ready() }, can: { _ in true }, opening: opening,
+            presentation: .testProjection(for: page, can: { _ in true }))
     }
 
     @Test("Work stays mounted under every tab, drawn or not")
@@ -955,7 +962,8 @@ struct RecordPageReadTests {
                     output, row: runRow, relationSections: [], connectedRecords: nil, quality: nil,
                     reportBatch: eager, reportBatches: batches)
             },
-            can: { _ in false })
+            can: { _ in false },
+            presentation: .testProjection(for: EntityCatalog[.run].presentation.page))
         #expect(closedPlan.main.first { $0.id == "operations" }?.folded == true)
 
         // Opening operations creates its own batch and reads only its slot.
@@ -1088,7 +1096,8 @@ struct RecordPageReadTests {
             page: EntityCatalog[.vendor].presentation.page,
             actions: [],
             loadOf: { load(vendorStore, $0, vendor) },
-            can: { _ in false })
+            can: { _ in false },
+            presentation: .testProjection(for: EntityCatalog[.vendor].presentation.page))
         let frequent = try #require(vendorPlan.main.first { $0.id == "frequent-products" })
         #expect(frequent.rows == 6)
         #expect(frequent.viewAll == .tab)
@@ -1161,7 +1170,8 @@ struct RecordPageReadTests {
             page: EntityCatalog[.location].presentation.page,
             actions: [],
             loadOf: { load(store, $0, locationRow, relations: relationSections) },
-            can: { _ in false })
+            can: { _ in false },
+            presentation: .testProjection(for: EntityCatalog[.location].presentation.page))
         let overviewSection = try #require(plan.main.first { $0.id == inventory.id })
         #expect(overviewSection.viewAll == .tab)
         #expect(plan.tabs.contains { $0.id == inventory.id })
@@ -1230,7 +1240,8 @@ struct RecordPageReadTests {
         let midReloadPlan = DetailPagePlanner.plan(
             page: page, actions: [],
             loadOf: { load(store, $0, locationRow, relations: relationSections) },
-            can: { _ in false })
+            can: { _ in false },
+            presentation: .testProjection(for: page))
         #expect(midReloadPlan.tabs.contains { $0.id == inventory.id })
         #expect(
             RecordPageTabs.drawn(midReloadPlan, page: page, tab: inventory.id)
@@ -1243,7 +1254,8 @@ struct RecordPageReadTests {
         let emptyPlan = DetailPagePlanner.plan(
             page: page, actions: [],
             loadOf: { load(store, $0, locationRow, relations: relationSections) },
-            can: { _ in false })
+            can: { _ in false },
+            presentation: .testProjection(for: page))
         let drawnEmpty = RecordPageTabs.drawn(emptyPlan, page: page, tab: inventory.id)
         #expect(drawnEmpty.contains { $0.id == inventory.id && $0.full && !$0.hidden })
     }

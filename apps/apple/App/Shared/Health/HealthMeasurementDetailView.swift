@@ -11,10 +11,8 @@ struct HealthMeasurementDetailView: View {
     let type: String
     let member: LedgerPartyShortcode
     let coverage: HealthStatusCoverageItem?
-    let check: HealthStatusChecksItem?
+    let presentation: HealthMeasurementPresentation?
     let liveType: HealthLiveTypeSnapshot?
-    let connected: Bool
-    let isActiveType: Bool
 
     @State private var range: HealthDayRange = .thirty
     @State private var samples: [HealthPageSamplesItem] = []
@@ -24,22 +22,19 @@ struct HealthMeasurementDetailView: View {
     @State private var samplesFailed = false
 
     private var title: String {
-        HealthPresentation.measurementTitle(type)
+        presentation?.title ?? HealthPresentation.measurementTitle(type)
     }
 
     private var rowState: HealthMeasurementRowState {
         HealthMeasurementRowState(
-            connected: connected,
-            isActiveType: isActiveType,
-            coverage: coverage,
-            check: check,
+            presentation: presentation,
             liveType: liveType
         )
     }
 
     var body: some View {
         List {
-            if HealthPresentation.supportsSeriesChart(type) {
+            if presentation?.supportsSeriesChart ?? HealthPresentation.supportsSeriesChart(type) {
                 Section {
                     HealthSeriesChartSection(
                         type: type,
@@ -76,7 +71,8 @@ struct HealthMeasurementDetailView: View {
                 } else {
                     ForEach(samples, id: \.uuid) { sample in
                         NavigationLink {
-                            HealthReadingDetailView(type: type, member: member, sample: sample)
+                            HealthReadingDetailView(
+                                type: type, title: title, member: member, sample: sample)
                         } label: {
                             HealthSampleRow(sample: sample)
                         }
@@ -532,11 +528,9 @@ private struct HealthSampleRow: View {
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
             }
 
-            Text(
-                "\(DatePresentation.absolute(sample.start)) · \(HealthPresentation.readableSource(sample.source))"
-            )
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            Text("\(DatePresentation.absolute(sample.start)) · \(sample.source)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
         .padding(.vertical, CubbyTokens.Space.xs)
     }
@@ -546,10 +540,11 @@ struct HealthReadingDetailView: View {
     @Environment(AppModel.self) private var model
 
     let type: String
+    let title: String
     let member: LedgerPartyShortcode
     let sample: HealthPageSamplesItem
 
-    @State private var provenance: HealthProvenanceDetail?
+    @State private var provenance: HealthProvenancePresentation?
     @State private var loadingDetail = false
     @State private var detailFailed = false
 
@@ -557,7 +552,7 @@ struct HealthReadingDetailView: View {
         if let name = provenance?.sourceName, !name.isEmpty {
             return name
         }
-        return HealthPresentation.readableSource(sample.source)
+        return provenance?.readableSource ?? sample.source
     }
 
     var body: some View {
@@ -672,7 +667,7 @@ struct HealthReadingDetailView: View {
 
             if let facts = provenance?.extraFacts, !facts.isEmpty {
                 Section("Sample details") {
-                    ForEach(facts) { fact in
+                    ForEach(facts, id: \.id) { fact in
                         LabeledContent(fact.label) {
                             Text(fact.value)
                                 .font(.subheadline.monospacedDigit())
@@ -686,7 +681,7 @@ struct HealthReadingDetailView: View {
         }
         .sunroomListCanvas()
         .cubbyScreen()
-        .navigationTitle(HealthPresentation.measurementTitle(type))
+        .navigationTitle(title)
         .task(id: sample.uuid) {
             await loadDetail()
         }
@@ -702,10 +697,7 @@ struct HealthReadingDetailView: View {
                 .init(member: member, type: type, uuid: sample.uuid, index: 0)
             )
             guard !Task.isCancelled else { return }
-            provenance = HealthProvenanceDetail.parse(
-                jsonString: out.data,
-                fallbackSource: sample.source
-            )
+            provenance = out.presentation
         } catch let error as CubbyAPIError where error.status == 403 || error.status == 404 {
             if !Task.isCancelled { provenance = nil }
         } catch {

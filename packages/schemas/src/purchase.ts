@@ -16,6 +16,7 @@ import {
   dollars,
 } from "@cubby/schemas/values/money";
 import { z } from "zod";
+import { reportBlock } from "./entity-report";
 import { emailAtChecksum, receiptNumberPreview } from "./email-actions";
 import { dateTime } from "./codec";
 import {
@@ -1035,3 +1036,104 @@ export const setPurchaseLinePersonOut = z.object({
   undo: purchaseLinePeopleUndo,
 });
 export const undoPurchaseLinePersonOut = z.object({ message: z.string() });
+
+export const purchaseReceiptInput = z.object({
+  purchaseId: purchaseShortcode,
+});
+export type PurchaseReceiptInput = z.infer<typeof purchaseReceiptInput>;
+
+const purchaseReceiptGap = z
+  .object({
+    check: z.string(),
+    message: z.string(),
+    missingFact: z.string().nullable(),
+  })
+  .meta({ id: "PurchaseReceiptGap" });
+
+const purchaseReceiptCategory = z
+  .object({
+    name: z.string(),
+    suggested: z.boolean(),
+    amount: z.number().nullable(),
+    incomplete: z.boolean(),
+    label: z.string(),
+  })
+  .meta({ id: "PurchaseReceiptCategory" });
+
+const purchaseReceiptLine = z
+  .object({
+    id: expenseShortcode,
+    title: z.string(),
+    isAdjustment: z.boolean(),
+    lineKind: z.string().nullable(),
+    lineKindLabel: z.string().nullable(),
+    cost: z.number().nullable(),
+    formattedCost: z.string().nullable(),
+    quantityLabel: z.string().nullable(),
+    date: z.string().nullable(),
+    otherDayLabel: z.string().nullable(),
+    planned: z.boolean(),
+    plannedNote: z.string().nullable(),
+    product: z
+      .object({
+        id: productShortcode,
+        title: z.string(),
+        shortenedLabel: z.string(),
+      })
+      .nullable(),
+    project: z
+      .object({
+        id: z.string(),
+        title: z.string(),
+      })
+      .nullable(),
+    categories: z.array(purchaseReceiptCategory),
+    expenseGaps: z.array(purchaseReceiptGap),
+    productGaps: z.array(purchaseReceiptGap),
+    gapSummary: z.string().nullable(),
+  })
+  .meta({ id: "PurchaseReceiptLine" });
+export type PurchaseReceiptLine = z.infer<typeof purchaseReceiptLine>;
+
+const purchaseReceiptTone = z.enum([
+  "positive",
+  "warning",
+  "destructive",
+  "muted",
+  "neutral",
+]);
+
+export const purchaseReceiptOut = z
+  .object({
+    purchaseId: purchaseShortcode,
+    /** Principal/unclassified items first, then taxes/shipping/discounts/adjustments. */
+    items: z.array(purchaseReceiptLine),
+    adjustments: z.array(purchaseReceiptLine),
+    totals: z.object({
+      statedTotal: z.number().nullable(),
+      formattedStatedTotal: z.string().nullable(),
+      expenseTotal: z.number().nullable(),
+      formattedExpenseTotal: z.string().nullable(),
+      expenseTotalLabel: z.string().nullable(),
+      unpricedLineNote: z.string().nullable(),
+      varianceAmount: z.number().nullable(),
+      varianceLabel: z.string().nullable(),
+      varianceTone: purchaseReceiptTone,
+      reconciliationStatus: purchaseReconciliation,
+      reconciliationSummary: z.string(),
+    }),
+    payment: z.object({
+      statusLabel: z.string().nullable(),
+      tone: purchaseReceiptTone,
+      hasNoPaymentFound: z.boolean(),
+      matchedBankPayments: z.number().nullable(),
+      formattedMatchedBankPayments: z.string().nullable(),
+    }),
+    shipping: z.object({
+      statusLabel: z.string().nullable(),
+      tone: purchaseReceiptTone,
+    }),
+    blocks: z.array(reportBlock),
+  })
+  .meta({ id: "PurchaseReceiptOut" });
+export type PurchaseReceiptOut = z.infer<typeof purchaseReceiptOut>;

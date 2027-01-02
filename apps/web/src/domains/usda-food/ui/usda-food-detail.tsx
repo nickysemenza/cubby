@@ -13,10 +13,14 @@ import {
   RecordTabs,
   type RecordTab,
 } from "~/entity/entity-detail/page/record-chrome";
-import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
+import {
+  planDetailPage,
+  projectDetailPlacement,
+} from "~/entity/entity-detail/plan/plan-detail-page";
 import { ScopedRecordTable } from "~/entity/entity-detail/scoped-record-table";
 import { StoredRecordPanel } from "~/entity/entity-detail/stored-record-panel";
 import { entityMetadata } from "~/entity/metadata";
+import type { DetailPresentation } from "~/entity/model/read-presentation";
 import { Page, usePageDetailContext } from "~/entity/page/page";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
 import { sourceNutritionEstimate } from "~/lib/nutrition-format";
@@ -142,9 +146,22 @@ function FoodSheet({
   const filled = new Set(
     page.sections.flatMap(({ id, draws }) => (bodies[id] ? draws : [])),
   );
+  const presentation = useMemo<DetailPresentation>(
+    () => ({
+      version: 1,
+      surface: "page",
+      ...projectDetailPlacement({
+        page,
+        surface: "page",
+        can: () => false,
+      }),
+    }),
+    [page],
+  );
   const plan = planDetailPage({
     page,
     surface: "page",
+    presentation,
     loadOf: (output) => ({ state: filled.has(output) ? "ready" : "empty" }),
     can: () => false,
   });

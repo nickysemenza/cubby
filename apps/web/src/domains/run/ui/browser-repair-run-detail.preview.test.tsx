@@ -19,6 +19,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import type { RunDetail } from "~/domains/run/run.contract";
+import { testDetailPresentation } from "~/entity/entity-detail/page/detail-presentation.fixtures";
 import { RecordPageBody } from "~/entity/entity-detail/page/record-page-body";
 import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { entityPreviewQueryOptions } from "~/entity/entity-query";
@@ -521,6 +522,11 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
     return origFetch(input, init);
   });
 
+  const { queryClient } = harness;
+  const present = (target: typeof record, surface: "page" | "inspector") => ({
+    ...target,
+    presentation: testDetailPresentation(queryClient, "run", target, surface),
+  });
   const { rerender } = render(
     <FloatingInspectorLayout
       title="Inspected repair run"
@@ -528,7 +534,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
         <div data-testid="inspector-run-pane">
           <RecordPageBody
             entity="run"
-            record={record}
+            record={present(record, "inspector")}
             onEdit={null}
             surface="inspector"
           />
@@ -543,7 +549,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
       >
         <RecordPageBody
           entity="run"
-          record={record}
+          record={present(record, "page")}
           onEdit={null}
           surface="page"
         />
@@ -643,6 +649,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
   // approval/intervention stops showing.
   runStatus = "completed";
   sse.close?.();
+  const completedRecord = { ...record, status: "completed" as const };
   rerender(
     <FloatingInspectorLayout
       title="Inspected repair run"
@@ -650,7 +657,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
         <div data-testid="inspector-run-pane">
           <RecordPageBody
             entity="run"
-            record={{ ...record, status: "completed" }}
+            record={present(completedRecord, "inspector")}
             onEdit={null}
             surface="inspector"
           />
@@ -665,7 +672,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
       >
         <RecordPageBody
           entity="run"
-          record={{ ...record, status: "completed" }}
+          record={present(completedRecord, "page")}
           onEdit={null}
           surface="page"
         />

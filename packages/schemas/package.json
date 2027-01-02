@@ -248,6 +248,8 @@
     "./vendor": "./src/vendor.ts",
     "./vendor-import-fields": "./src/vendor-import-fields.ts",
     "./run-commands": "./src/run-commands.ts",
+    "./run-presentation": "./src/run-presentation.ts",
+    "./record-state": "./src/record-state.ts",
     "./run-fields": "./src/run-fields.ts",
     "./run-step": "./src/run-step.ts",
     "./execution": "./src/execution.ts",

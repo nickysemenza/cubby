@@ -288,3 +288,62 @@ export type WardrobeStyleProviderInput = z.infer<
 >;
 export type WardrobeStyleProviderOut = z.infer<typeof wardrobeStyleProviderOut>;
 export type ProductFitVerdict = z.infer<typeof productFitVerdict>;
+
+const wardrobeOutfitSlot = z
+  .enum(["top", "bottom", "onePiece", "shoes", "outerwear", "accessory"])
+  .meta({ id: "WardrobeOutfitSlot" });
+export type WardrobeOutfitSlot = z.infer<typeof wardrobeOutfitSlot>;
+
+const wardrobeOutfitPiece = z
+  .object({
+    id: inventoryShortcode,
+    productId: productShortcode,
+    title: label,
+    type: label.nullable(),
+    slot: wardrobeOutfitSlot.nullable(),
+    color: label.nullable(),
+    secondaryColor: label.nullable(),
+    photoUrl: z.url().nullable(),
+    availableQuantity: z.number().nonnegative(),
+  })
+  .meta({ id: "WardrobeOutfitPiece" });
+export type WardrobeOutfitPiece = z.infer<typeof wardrobeOutfitPiece>;
+
+const wardrobeOutfit = z
+  .object({
+    id: z.string(),
+    pieces: z.array(wardrobeOutfitPiece),
+    explanation: z.string(),
+    gaps: z.array(z.string()),
+  })
+  .meta({ id: "WardrobeOutfit" });
+export type WardrobeOutfit = z.infer<typeof wardrobeOutfit>;
+
+export const wardrobeOutfitsInput = z.strictObject({
+  prompt: z.string().trim().max(1200).optional(),
+  photoColor: z.string().trim().max(64).optional(),
+  anchorProductId: productShortcode.optional(),
+  excludedProductIds: filteredProducts.optional(),
+  alternativesFor: z
+    .strictObject({
+      outfitProductIds: z.array(productShortcode).min(1).max(12),
+      replaceProductId: productShortcode,
+    })
+    .optional(),
+});
+export type WardrobeOutfitsInput = z.infer<typeof wardrobeOutfitsInput>;
+
+export const wardrobeOutfitsOut = z
+  .object({
+    outfits: z.array(wardrobeOutfit),
+    /** Immediate swap candidates for each piece appearing in `outfits`. */
+    swapsByProductId: z.record(z.string(), z.array(wardrobeOutfitPiece)),
+    /** Explicit alternatives when `alternativesFor` was requested. */
+    alternatives: z.array(wardrobeOutfitPiece).optional(),
+    /** Pre-filtered, slot-cycled candidates (up to 80) ready for AI styling. */
+    hostedCandidates: z.array(wardrobeOutfitPiece),
+    eligibleCount: z.int().nonnegative(),
+    excludedByPromptCount: z.int().nonnegative(),
+  })
+  .meta({ id: "WardrobeOutfitsOut" });
+export type WardrobeOutfitsOut = z.infer<typeof wardrobeOutfitsOut>;

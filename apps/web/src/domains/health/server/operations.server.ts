@@ -2,6 +2,10 @@ import { healthContract } from "~/domains/health/health.contract";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import {
+  buildHealthProvenancePresentation,
+  buildHealthStatusPresentation,
+} from "./health-presentation";
+import {
   archiveMember,
   browseHealth,
   browseOverlappingHealth,
@@ -18,7 +22,13 @@ async function acknowledge(write: Promise<void>) {
   return { accepted: true };
 }
 export const healthHandlers = implementOperationDomain(healthContract, {
-  status: (context, input) => healthStatus(context, input.member),
+  status: async (context, input) => {
+    const status = await healthStatus(context, input.member);
+    return {
+      ...status,
+      presentation: buildHealthStatusPresentation(status),
+    };
+  },
   series: async (context, input) =>
     healthSeries(
       context.db,
@@ -34,12 +44,17 @@ export const healthHandlers = implementOperationDomain(healthContract, {
         })
       : browseHealth(context.db, id, input);
   },
-  detail: async (context, input) =>
-    healthDetail(
+  detail: async (context, input) => {
+    const detail = await healthDetail(
       context.db,
       (await archiveMember(context, input.member)).id,
       input,
-    ),
+    );
+    return {
+      ...detail,
+      presentation: buildHealthProvenancePresentation(detail.data),
+    };
+  },
   connect: (context, input) => acknowledge(connectHealth(context, input)),
   disconnect: (context, input) =>
     acknowledge(disconnectHealth(context, input.erase)),

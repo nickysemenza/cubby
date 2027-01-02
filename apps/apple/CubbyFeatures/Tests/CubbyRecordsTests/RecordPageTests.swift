@@ -10,6 +10,49 @@ import Testing
 
 @testable import CubbyRecords
 
+extension NativeDetailPresentation {
+    /// Projects a static test presentation matching server `projectDetailPlacement` for tests that
+    /// exercise `RecordPageLoadStore` / `RecordPageTabs` / `RecordPageGaps` through `DetailPagePlanner`.
+    static func testProjection(
+        for page: RecordPageSpec,
+        actions: [String] = [],
+        can: (String) -> Bool = { _ in false }
+    ) -> NativeDetailPresentation {
+        var mainByWeight: [SectionWeight: [Section]] = [:]
+        var side: [Section] = []
+        var tab: [Section] = []
+        for section in page.sections {
+            let place: Section.Place =
+                section.tab ? .tab : (section.weight == .reference ? .side : .main)
+            let isWorkflow: Bool =
+                if case .custom(_, let workflow, _) = section.body { workflow } else { false }
+            let isAnswerReport: Bool =
+                if case .report = section.body, section.weight == .answer { true } else { false }
+            var seenEmpty = Set<String>()
+            let emptyActions =
+                ([section.emptyKeep].compactMap { $0 } + section.emptyOffer)
+                .filter { seenEmpty.insert($0).inserted && can($0) }
+            let entry = Section(
+                id: section.id,
+                place: place,
+                folded: place != .tab && section.folded,
+                keepWhenEmpty: isAnswerReport || isWorkflow || (section.emptyKeep.map(can) ?? false),
+                emptyActions: emptyActions
+            )
+            switch place {
+            case .main: mainByWeight[section.weight, default: []].append(entry)
+            case .side: side.append(entry)
+            case .tab: tab.append(entry)
+            case .record: break
+            }
+        }
+        let orderedMain: [Section] = [SectionWeight.answer, .content, .evidence].flatMap {
+            mainByWeight[$0] ?? []
+        }
+        return NativeDetailPresentation(actions: actions.filter(can), sections: orderedMain + side + tab)
+    }
+}
+
 @Suite("Record page renderer and load states")
 @MainActor
 struct RecordPageTests {
@@ -133,7 +176,11 @@ struct RecordPageTests {
                     quality: nil,
                     reportBatch: nil)
             },
-            can: { _ in true })
+            can: { _ in true },
+            presentation: .testProjection(
+                for: descriptor.presentation.page,
+                actions: descriptor.presentation.heroActions.map(\.rawValue),
+                can: { _ in true }))
 
         let sparseIDs = Set(sparsePlan.main.map(\.id) + sparsePlan.side.map(\.id))
         #expect(sparseIDs.contains("spending-classification"))
@@ -159,7 +206,11 @@ struct RecordPageTests {
                     quality: nil,
                     reportBatch: nil)
             },
-            can: { _ in false })
+            can: { _ in false },
+            presentation: .testProjection(
+                for: descriptor.presentation.page,
+                actions: descriptor.presentation.heroActions.map(\.rawValue),
+                can: { _ in false }))
         #expect(!readOnlyPlan.main.contains { $0.id == "catalog" })
 
         let fullRow = try #require(
@@ -187,7 +238,11 @@ struct RecordPageTests {
                     quality: nil,
                     reportBatch: nil)
             },
-            can: { _ in true })
+            can: { _ in true },
+            presentation: .testProjection(
+                for: descriptor.presentation.page,
+                actions: descriptor.presentation.heroActions.map(\.rawValue),
+                can: { _ in true }))
 
         let catalog = try #require(fullPlan.main.first { $0.id == "catalog" })
         #expect(catalog.rows == 12)
@@ -291,8 +346,7 @@ struct RecordPageTests {
                 "report:run.open-work",
                 "report:run.live-progress",
                 "report:run.steps",
-            ],
-            isLive: true
+            ]
         )
         #expect(!slots.contains(.runResults))
         #expect(slots.first == .runOpenWork)
@@ -396,46 +450,96 @@ struct RecordPageTests {
         #expect(RunWorkPresentation.emptyWorkOutcome(in: finishedRow) == "3 orders imported · 1 updated")
     }
 
-    @Test("Run failure uses sentence case and suppresses empty photo upload counts on failed runs")
-    func runFailureSentenceCaseAndPhotoSuppression() throws {
-        let failedRaw: JSONValue = [
-            "id": "RUN-FAIL1",
-            "purpose": "photo_inventory",
-            "status": "failed",
-            "failureCode": "agent_failed",
-            "dispatchError": "Synthetic failure",
+    @Test("Run Work consumes server RunSnapshotPresentation notices, handoffs, slots, and command placement")
+    func runWorkConsumesServerPresentation() throws {
+        let serverJSON = """
+            {
+              "isEnded": true,
+              "isFailedOrStopped": true,
+              "isLive": false,
+              "stageLabel": "Failed",
+              "failureNotice": {
+                "title": "Agent stopped with an error",
+                "detail": "Synthetic failure"
+              },
+              "notices": [
+                {
+                  "id": "run.failure",
+                  "tone": "destructive",
+                  "title": "Agent stopped with an error",
+                  "message": "Synthetic failure",
+                  "footnote": null,
+                  "commandIds": [],
+                  "webHandoff": null
+                },
+                {
+                  "id": "run.repair",
+                  "tone": "warning",
+                  "title": "Repair needs your input",
+                  "message": "Confirm prompt",
+                  "footnote": null,
+                  "commandIds": ["resume"],
+                  "webHandoff": {"label": "Open browser repair on web", "section": "work"}
+                }
+              ],
+              "handoffs": [
+                {"id": "run.evaluations", "label": "Open evaluation progress on web", "section": "work"}
+              ],
+              "orderedWorkSlots": ["run.open-work", "run.import-stats", "run.results"],
+              "emptyWorkOutcome": null,
+              "emptyPhotoBatchMessage": "No photos have been uploaded for this batch.",
+              "shouldShowPhotoProgress": false,
+              "awaitsPhotoReview": true,
+              "commandPlacement": {
+                "barIds": ["resume"],
+                "menuIds": ["cancel"]
+              },
+              "blocks": [
+                {"kind": "note", "text": "Synthetic failure", "tone": "destructive", "strong": true}
+              ]
+            }
+            """
+        let presentation = try JSONDecoder().decode(
+            RunSnapshotPresentation.self, from: Data(serverJSON.utf8))
+        let commands = [
+            RunCommand(
+                id: "resume", label: "Resume", description: "Resume", tone: .primary,
+                confirm: false, revision: "r1"),
+            RunCommand(
+                id: "cancel", label: "Stop run", description: "Stop", tone: .destructive,
+                confirm: true, revision: "r1"),
         ]
-        let notice = try #require(RunWorkPresentation.failureNotice(in: failedRaw))
-        #expect(notice.title == "Agent stopped with an error")
-        #expect(notice.detail == "Synthetic failure")
-        #expect(RunWorkPresentation.shouldShowPhotoProgress(in: failedRaw, review: nil) == false)
+        #expect(RunWorkPresentation.isEnded(in: [:], presentation: presentation))
+        #expect(RunWorkPresentation.isFailedOrStopped(in: [:], presentation: presentation))
+        #expect(
+            RunWorkPresentation.shouldShowPhotoProgress(
+                in: ["purpose": "photo_inventory"], review: nil, presentation: presentation) == false)
         #expect(
             RunWorkPresentation.emptyPhotoBatchMessage(
-                in: failedRaw, photos: .loaded(hasPhotos: false))
+                in: [:], photos: .loaded(hasPhotos: false), presentation: presentation)
                 == "No photos have been uploaded for this batch.")
-        // Only an answer can say there are none.
         for photos in [RunPhotoReview.pending, .failed, .loaded(hasPhotos: true)] {
-            #expect(RunWorkPresentation.emptyPhotoBatchMessage(in: failedRaw, photos: photos) == nil)
+            #expect(
+                RunWorkPresentation.emptyPhotoBatchMessage(
+                    in: [:], photos: photos, presentation: presentation) == nil)
         }
-
-        let unknownCodeRaw: JSONValue = [
-            "id": "RUN-FAIL2",
-            "status": "failed",
-            "failureCode": "custom_worker_timeout",
-        ]
         #expect(
-            RunWorkPresentation.failureNotice(in: unknownCodeRaw)?.title
-                == "Custom worker timeout")
-
-        let activePhotoRaw: JSONValue = [
-            "id": "RUN-LIVE1",
-            "purpose": "photo_inventory",
-            "status": "running",
-        ]
-        #expect(RunWorkPresentation.shouldShowPhotoProgress(in: activePhotoRaw, review: nil) == true)
+            RunWorkPresentation.orderedWorkSlots(declaredDraws: [], presentation: presentation)
+                == [.runOpenWork, .runImportStats])
         #expect(
-            RunWorkPresentation.emptyPhotoBatchMessage(
-                in: activePhotoRaw, photos: .loaded(hasPhotos: false)) == nil)
+            RunWorkPresentation.workHandoffs(runID: "RUN-1", presentation: presentation).map(\.id)
+                == ["run.evaluations"])
+
+        let notices = RunWorkPresentation.pageNotices(
+            runID: "RUN-1", in: [:], presentation: presentation, commands: commands)
+        #expect(notices.count == 2)
+        #expect(notices[0].title == "Agent stopped with an error")
+        #expect(notices[1].actions.map(\.id) == ["resume"])
+        #expect(notices[1].handoff?.label == "Open browser repair on web")
+
+        let partition = RunCommandPlacement.partition(commands, presentation: presentation)
+        #expect(partition.bar.map(\.id) == ["resume"])
+        #expect(partition.menu.map(\.id) == ["cancel"])
     }
 
     @Test("Run commands appear in exactly one place: action bar first, overflow and cancel in More")
@@ -460,15 +564,6 @@ struct RecordPageTests {
         let partition = RunCommandPlacement.partition(commands, barLimit: 3)
         #expect(partition.bar.map(\.id) == ["pause", "wake_now", "retry_dispatch"])
         #expect(partition.menu.map(\.id) == ["restart", "cancel"])
-    }
-
-    @Test("Telemetry humanizes raw log event names and source labels")
-    func telemetryHumanizesEventNamesAndSources() throws {
-        #expect(RunTelemetryPresentation.humanizeEventName("run.started") == "Run started")
-        #expect(RunTelemetryPresentation.humanizeEventName("agent.ai_call_failed") == "Agent AI call failed")
-        #expect(RunTelemetryPresentation.humanizeSource("run") == "Run log")
-        #expect(RunTelemetryPresentation.humanizeSource("server") == "Server log")
-        #expect(RunTelemetryPresentation.humanizeSource("mac") == "Mac log")
     }
 
     @Test("Active in_progress run does not show a Waiting warning notice")
@@ -624,7 +719,7 @@ struct RecordPageTests {
         ]
         let failedNotices = RunWorkPresentation.pageNotices(runID: "RUN-FAIL1", in: failedRaw)
         #expect(failedNotices.count == 1)
-        #expect(failedNotices[0].title == "Agent stopped with an error")
+        #expect(failedNotices[0].title == "Run failed")
         #expect(failedNotices[0].message == "Synthetic failure: processing stopped.")
         let failedState = descriptor.recordState(in: failedRaw)
         #expect(
@@ -692,7 +787,7 @@ struct RecordPageTests {
             RecordPageNotice.suppressesHeaderReason(notices: stuckNotices, state: stuckState)
                 == true)
 
-        // Browser repair question publishes a notice with its web handoff action inside it.
+        // Browser repair notice arrives from server RunSnapshotPresentation.
         let repairRaw: JSONValue = [
             "id": "RUN-REP1",
             "purpose": "purchase_repair",
@@ -700,7 +795,27 @@ struct RecordPageTests {
             "displayStatus": "needs_review",
             "stateReason": "Confirm the merchant sign-in prompt.",
         ]
-        let repairNotices = RunWorkPresentation.pageNotices(runID: "RUN-REP1", in: repairRaw)
+        let repairPresentation = try JSONDecoder().decode(
+            RunSnapshotPresentation.self,
+            from: Data(
+                """
+                {
+                  "isEnded": false, "isFailedOrStopped": false, "isLive": false,
+                  "stageLabel": "Needs review", "failureNotice": null,
+                  "notices": [{
+                    "id": "run.repair", "tone": "warning", "title": "Repair needs your input",
+                    "message": "Confirm the merchant sign-in prompt.", "footnote": null,
+                    "commandIds": [],
+                    "webHandoff": {"label": "Open browser repair on web", "section": "work"}
+                  }],
+                  "handoffs": [], "orderedWorkSlots": [], "emptyWorkOutcome": null,
+                  "emptyPhotoBatchMessage": null, "shouldShowPhotoProgress": false,
+                  "awaitsPhotoReview": false, "commandPlacement": {"barIds": [], "menuIds": []},
+                  "blocks": []
+                }
+                """.utf8))
+        let repairNotices = RunWorkPresentation.pageNotices(
+            runID: "RUN-REP1", in: repairRaw, presentation: repairPresentation)
         #expect(repairNotices.count == 1)
         #expect(repairNotices[0].title == "Repair needs your input")
         #expect(repairNotices[0].handoff?.label == "Open browser repair on web")
@@ -757,7 +872,8 @@ struct RecordPageTests {
                     opening: .finished)
             },
             can: { _ in false },
-            opening: .finished)
+            opening: .finished,
+            presentation: .testProjection(for: descriptor.presentation.page))
 
         // Pick checks owned by an open section (`about` or `work`) and by folded `trace`.
         let traceCheckID = try #require(
@@ -832,7 +948,8 @@ struct RecordPageTests {
                     opening: .finished)
             },
             can: { _ in false },
-            opening: .finished)
+            opening: .finished,
+            presentation: .testProjection(for: descriptor.presentation.page))
         let traceSection = try #require(failedPlan.main.first { $0.id == "trace" })
         #expect(traceSection.title == "Agent trace")
 
@@ -1048,6 +1165,7 @@ struct RecordPageTests {
                 "blockedByIds": ["TSK-1002"],
             ]))
         let blockedStore = RecordPageLoadStore(descriptor: taskDescriptor, recordID: blockedTask.id)
+        let blockedCan: (String) -> Bool = { RecordPageAdd.allows($0, row: blockedTask, canEdit: true) }
         let blockedPlan = DetailPagePlanner.plan(
             page: taskDescriptor.presentation.page,
             actions: taskDescriptor.presentation.heroActions.map(\.rawValue),
@@ -1056,7 +1174,11 @@ struct RecordPageTests {
                     $0, row: blockedTask, relationSections: [], connectedRecords: nil,
                     quality: nil, reportBatch: nil)
             },
-            can: { RecordPageAdd.allows($0, row: blockedTask, canEdit: true) })
+            can: blockedCan,
+            presentation: .testProjection(
+                for: taskDescriptor.presentation.page,
+                actions: taskDescriptor.presentation.heroActions.map(\.rawValue),
+                can: blockedCan))
         #expect(blockedPlan.side.contains { $0.id == "dependencies" })
 
         // Place keeps place-outings with create:outing ONLY when server grants the verdict.
@@ -1068,6 +1190,7 @@ struct RecordPageTests {
                 "actions": [["id": "create:outing", "enabled": true]],
             ]))
         let placeStore = RecordPageLoadStore(descriptor: placeDescriptor, recordID: placeWithAdd.id)
+        let placeCan: (String) -> Bool = { RecordPageAdd.allows($0, row: placeWithAdd, canEdit: true) }
         let placePlan = DetailPagePlanner.plan(
             page: placeDescriptor.presentation.page,
             actions: placeDescriptor.presentation.heroActions.map(\.rawValue),
@@ -1076,7 +1199,11 @@ struct RecordPageTests {
                     $0, row: placeWithAdd, relationSections: [], connectedRecords: nil,
                     quality: nil, reportBatch: nil)
             },
-            can: { RecordPageAdd.allows($0, row: placeWithAdd, canEdit: true) })
+            can: placeCan,
+            presentation: .testProjection(
+                for: placeDescriptor.presentation.page,
+                actions: placeDescriptor.presentation.heroActions.map(\.rawValue),
+                can: placeCan))
         let placeOutings = try #require(placePlan.main.first { $0.id == "place-outings" })
         #expect(placeOutings.emptyActions.contains("create:outing"))
     }
@@ -1102,6 +1229,7 @@ struct RecordPageTests {
         let locStore = RecordPageLoadStore(descriptor: locDescriptor, recordID: emptyLoc.id)
         locStore.setCustomLoad("relation:inventory", .empty)
         locStore.setCustomLoad("relation:children", .empty)
+        let locCan: (String) -> Bool = { RecordPageAdd.allows($0, row: emptyLoc, canEdit: true) }
         let locPlan = DetailPagePlanner.plan(
             page: locDescriptor.presentation.page,
             actions: locDescriptor.presentation.heroActions.map(\.rawValue),
@@ -1110,7 +1238,11 @@ struct RecordPageTests {
                     $0, row: emptyLoc, relationSections: [], connectedRecords: nil,
                     quality: nil, reportBatch: nil)
             },
-            can: { RecordPageAdd.allows($0, row: emptyLoc, canEdit: true) })
+            can: locCan,
+            presentation: .testProjection(
+                for: locDescriptor.presentation.page,
+                actions: locDescriptor.presentation.heroActions.map(\.rawValue),
+                can: locCan))
         let locMainIDs = locPlan.main.map(\.id)
         #expect(locMainIDs.contains("inventory"))
         #expect(locMainIDs.contains("children"))
@@ -1314,16 +1446,29 @@ struct RecordPageTests {
                 == .route(path: "/system/background", query: ["view": "mail", "account": "VAC-1001"]))
         #expect(VendorMailCoverageHandoff.target(for: .purchase, rowID: "PUR-1001") == nil)
 
-        // Money custom sections match native-coverage classifications.
+        // Money custom sections match native-coverage classifications; collapsed report sections
+        // (purchase.reconciliation, product.prices, product.recipe-appearances) render as generic reports.
         #expect(NativePresentationCoverage.detailSlot("purchase.receiving").handoff == nil)
         #expect(NativePresentationCoverage.detailSlot("purchase.financial-settlement").handoff == nil)
         #expect(NativePresentationCoverage.detailSlot("purchase.project-allocation").handoff == nil)
         #expect(NativePresentationCoverage.detailSlot("shipment.tracking").handoff == nil)
-        #expect(NativePresentationCoverage.detailSlot("purchase.reconciliation").handoff != nil)
+        #expect(RecordPageNotice.raisesWarnings(for: .purchaseReconciliation))
         #expect(NativePresentationCoverage.detailSlot("expense.settlement").handoff != nil)
         #expect(NativePresentationCoverage.detailSlot("financialTransaction.booking").handoff != nil)
         #expect(NativePresentationCoverage.detailSlot("vendor.spending-classification").handoff != nil)
         #expect(NativePresentationCoverage.detailSlot("shopOrder.payload").handoff != nil)
+
+        // Collapsed `product.prices` report section still resolves `create:price` with productId seed.
+        let pricesSection = try #require(
+            EntityCatalog[.product].presentation.page.sections.first { $0.id == "prices" })
+        #expect(
+            RecordPageAdd.resolve(
+                actions: ["create:price"], section: pricesSection, recordID: "PRD-1001",
+                relationSections: [])
+                == .create(
+                    RecordPageCreate(
+                        sectionID: "prices", target: .price, prefill: ["productId": "PRD-1001"],
+                        createFields: nil)))
     }
 
     @Test("Reference fields with readPath and detailLabelPath resolve to clickable record pills")
@@ -1553,18 +1698,27 @@ struct RecordPageTests {
             Issue.record("Expected unsupported block to be kept")
         }
 
-        // Finding #13: Decisions and Evaluation progress handoffs under main's purpose checks.
-        if let aiPurpose = SharedConstants.ownedAiWorkRunPurposes.first {
-            #expect(
-                RunWorkPresentation.workHandoffs(runID: "RUN-1", purpose: aiPurpose)
-                    .contains { $0.id == "run.evaluations" })
-        }
-        if let stepPurpose = SharedConstants.stepRunPurposes.first {
-            #expect(
-                RunWorkPresentation.workHandoffs(runID: "RUN-1", purpose: stepPurpose)
-                    .contains { $0.id == "run.decisions" })
-        }
-        #expect(RunWorkPresentation.workHandoffs(runID: "RUN-1", purpose: "purchase_repair").isEmpty)
+        // Server-composed handoffs project directly into WorkHandoff items.
+        let handoffPresentation = try JSONDecoder().decode(
+            RunSnapshotPresentation.self,
+            from: Data(
+                """
+                {
+                  "isEnded": false, "isFailedOrStopped": false, "isLive": true,
+                  "stageLabel": "Running", "failureNotice": null, "notices": [],
+                  "handoffs": [
+                    {"id": "run.evaluations", "label": "Open evaluation progress on web", "section": "work"},
+                    {"id": "run.decisions", "label": "Open decisions on web", "section": "work"}
+                  ],
+                  "orderedWorkSlots": [], "emptyWorkOutcome": null, "emptyPhotoBatchMessage": null,
+                  "shouldShowPhotoProgress": false, "awaitsPhotoReview": false,
+                  "commandPlacement": {"barIds": [], "menuIds": []}, "blocks": []
+                }
+                """.utf8))
+        #expect(
+            RunWorkPresentation.workHandoffs(runID: "RUN-1", presentation: handoffPresentation)
+                .map(\.id) == ["run.evaluations", "run.decisions"])
+        #expect(RunWorkPresentation.workHandoffs(runID: "RUN-1", presentation: nil).isEmpty)
 
         // Hosted Run evidence fragment: #evidence for purchase_repair, #trace for other purposes.
         #expect(RunEvidenceView.section(for: "purchase_repair") == "evidence")

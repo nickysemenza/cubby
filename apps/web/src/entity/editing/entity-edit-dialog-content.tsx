@@ -53,7 +53,6 @@ import {
   EntityIntentFieldsCore as EntityIntentFields,
 } from "./entity-primitive-fields-core";
 import { fieldEditConsequence } from "./field-edit-policy";
-import { discardHostedDraft } from "./hosted-draft";
 import type { EditableEntity, EntityEditRecord } from "./types";
 import { useDialogEditDraft } from "./use-dialog-edit-draft";
 import {
@@ -501,7 +500,6 @@ function useEditorDiscardGuard({
   docked,
   dirty,
   pending,
-  draftKey,
   dockedSectionRef,
   resetSession,
   onOpenChange,
@@ -511,7 +509,6 @@ function useEditorDiscardGuard({
   docked: boolean;
   dirty: boolean;
   pending: boolean;
-  draftKey: string | null;
   dockedSectionRef: RefObject<HTMLElement | null>;
   resetSession: () => void;
   onOpenChange: (open: boolean) => void;
@@ -566,7 +563,6 @@ function useEditorDiscardGuard({
         pendingExternalDiscardRef.current = null;
         if (externalAction) {
           resetSession();
-          discardHostedDraft(draftKey);
           setDiscarding(false);
           externalAction();
         } else {
@@ -757,7 +753,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const {
     session,
     record,
-    draftKey,
     changedFields,
     dirty,
     pending,
@@ -841,7 +836,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     purchaseGuard.clearGuardError();
     resetDiscarding();
     resetSession();
-    discardHostedDraft(draftKey);
     onOpenChange(false);
   };
   const { requestOpenChange, resetDiscarding, discardDialog } =
@@ -850,7 +844,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       docked,
       dirty,
       pending,
-      draftKey,
       dockedSectionRef,
       resetSession,
       onOpenChange,

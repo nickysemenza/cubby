@@ -89,6 +89,7 @@ import {
   listRuns,
   reportRunTargetDeviceWork,
 } from "~/domains/run/server/repo/run-target";
+import { buildRunWorkPresentation } from "~/domains/run/server/repo/run-work-presentation";
 import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import {
   readLinkedShopOrder,
@@ -682,10 +683,33 @@ export const runHandlers = implementOperationDomain(runContract, {
     const steps = await readRunSteps(context.db, runId);
     const [rollup] = await readRunRollups(context.db, [runId]);
     if (!workProgress) throw new Error("Run progress was not found");
+    const parsedPurpose = runPurpose.parse(run.purpose);
+    const parsedStatus = runStatus.parse(run.status);
+    const stallNotice =
+      run.health.verdict === "stalled"
+        ? {
+            title: "Run may be stalled",
+            reason: run.health.waitingOn?.detail ?? null,
+            nextStep: null,
+            commandIds: (run.availableCommands ?? []).map((cmd) => cmd.id),
+          }
+        : null;
+    const presentation = buildRunWorkPresentation({
+      purpose: parsedPurpose,
+      status: parsedStatus,
+      endedAt: run.endedAt,
+      failureCode: run.failureCode,
+      dispatchError: run.dispatch.error,
+      notes: run.notes,
+      stall: stallNotice,
+      availableCommands: run.availableCommands,
+      hasPhotosOrProposals:
+        parsedPurpose === "photo_inventory" ? run.targets.length > 0 : null,
+    });
     return {
       runId: input.runId,
-      purpose: runPurpose.parse(run.purpose),
-      status: runStatus.parse(run.status),
+      purpose: parsedPurpose,
+      status: parsedStatus,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
       retirementReason: run.retirementReason,
@@ -740,6 +764,7 @@ export const runHandlers = implementOperationDomain(runContract, {
               ledgerPartyId: party.id,
             })
           : undefined,
+      presentation,
     };
   },
   history: async (context, input) => {

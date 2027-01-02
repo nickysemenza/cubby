@@ -7,17 +7,14 @@ import SwiftUI
 import WebKit
 
 /// One web view showing one hosted surface: it opens the shared browser session, loads the page,
-/// and turns bridge messages into native navigation, refreshes and sign-out. Every hosted screen
-/// uses it; `HostedRecords` additionally keeps some alive between screens.
+/// and turns bridge messages into native navigation, refreshes and sign-out.
 @MainActor
 @Observable
-final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordRetaining {
-    /// What the screen showing this host does for it. Replaced whenever another screen takes it over.
+final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession {
+    /// What the screen showing this host does for it.
     struct Handlers {
         var externalURL: (URL) -> Void = { _ in }
         var navigate: (RecordSelection, _ replace: Bool) -> Void = { _, _ in }
-        var pickPhotos: (RecordSelection) -> Void = { _ in }
-        var close: () -> Void = {}
         var urlChanged: (URL) -> Void = { _ in }
     }
 
@@ -25,22 +22,14 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     let surface: NativeWorkspaceSurface
     let policy: NativeWorkspacePolicy
     let model: AppModel
-    /// The page is readable: the bridge is up and, for a hosted record, its content has rendered.
+    /// The page is readable: the bridge is up.
     private(set) var ready = false
     private(set) var error: String?
     /// True when the last load failed because the device could not reach the server.
     private(set) var isOfflineError = false
-    /// The hosted record page's own title.
-    private(set) var title: String?
     /// The last committed workspace document URL, updated across in-page edits and navigations.
     private(set) var currentURL: URL?
-    private(set) var isDirty = false
-    /// The path to open or reload, updated if the web page resolves it to a merged record's survivor.
-    private(set) var requested: HostedRecordPath?
-    var canonicalPath: HostedRecordPath? { requested }
     @ObservationIgnored var handlers = Handlers()
-    /// Tells the pool about anything that changes what it may keep. `shown` marks a page's arrival.
-    @ObservationIgnored var onRetentionChange: ((_ shown: Bool) -> Void)?
 
     @ObservationIgnored let documentURL: URL
     @ObservationIgnored let baseURL: URL
@@ -56,24 +45,17 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     @ObservationIgnored private(set) var documentRequested = false
     @ObservationIgnored var documentCommitted = false
     @ObservationIgnored var responseFailureStatus: Int?
-    /// The web bridge is listening, though the page may still be loading its content.
+    /// The web bridge is listening.
     @ObservationIgnored private var bridgeReady = false
-    @ObservationIgnored private var isVisible = true
-    /// A preloaded page nobody has opened: its bridge is enough, and WebKit may not render it.
-    @ObservationIgnored private var isSpare: Bool
-    @ObservationIgnored private var processEnded = false
-    @ObservationIgnored private var lastProcessReload: ContinuousClock.Instant?
     @ObservationIgnored private var lastReauthentication: ContinuousClock.Instant?
     @ObservationIgnored private var pendingRefresh: Set<EntityKey> = []
-    @ObservationIgnored private var opening: (start: ContinuousClock.Instant, warm: Bool)?
 
     init(
         model: AppModel, surface: NativeWorkspaceSurface, documentURL: URL? = nil,
-        isSpare: Bool = false, size: CGSize = .zero, handlers: Handlers = Handlers()
+        size: CGSize = .zero, handlers: Handlers = Handlers()
     ) {
         self.model = model
         self.surface = surface
-        self.isSpare = isSpare
         self.handlers = handlers
         baseURL = model.baseURL
         credentials = model.credentials
@@ -82,7 +64,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         self.documentURL =
             documentURL.flatMap { policy.isWorkspaceEntry($0, surface: surface) ? $0 : nil }
             ?? policy.workspaceURL(surface)
-        if case .records(let path) = surface { requested = path }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = NativeWorkspaceBrowserData.store(for: model.baseURL)
         webView = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
@@ -100,9 +81,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
                 self?.recordCurrentURL(next)
             }
         }
-        #if os(iOS)
-            if requested != nil { addPullToRefresh() }
-        #endif
         model.nativeWorkspaces.register(self)
     }
 
@@ -125,8 +103,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         return candidate
     }
 
-    var isHostedRecord: Bool { requested != nil }
-
     var current: Bool {
         !isStopped && model.phase == .signedIn && model.baseURL == baseURL
             && model.credentials === credentials
@@ -146,9 +122,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     /// Loads the document, from the start or again after a failure.
     func retry() {
         guard current else { return }
-        if isHostedRecord, !isSpare {
-            opening = (opening?.start ?? .now, false)
-        }
         loadTask?.cancel()
         webView.stopLoading()
         let attempt = beginAttempt()
@@ -157,8 +130,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         responseFailureStatus = nil
         currentURL = nil
         bridgeReady = false
-        processEnded = false
-        isDirty = false
         pendingRefresh = []
         loadTask = Task { [weak self] in
             guard let self else { return }
@@ -169,7 +140,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
                     baseURL: baseURL, credentials: credentials, observer: model.requestTrace)
                 guard await authorized(attempt), !Task.isCancelled else { return }
                 documentRequested = true
-                webView.load(URLRequest(url: isHostedRecord ? policy.recordsStartURL : documentURL))
+                webView.load(URLRequest(url: documentURL))
                 expectReady(within: .seconds(20), attempt: attempt) { $0.fail(URLError(.timedOut)) }
             } catch is CancellationError { return } catch {
                 guard await authorized(attempt), !Task.isCancelled else { return }
@@ -186,42 +157,12 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         }
     }
 
-    /// Shows `path` in an already loaded page. Anything short of that page arriving soon falls back
-    /// to loading the document.
-    func open(_ path: HostedRecordPath) {
-        requested = path
-        isSpare = false
-        opening = (.now, true)
-        guard current, bridgeReady, error == nil else { return retry() }
-        let attempt = beginAttempt()
-        // Writes the spare slept through. A refresh belongs to the attempt it starts in.
-        flushRefresh()
-        openRequested { $0.retry() }
-        // The page reports a slow read as it stands after 8 seconds; reloading sooner restarts it.
-        expectReady(within: .seconds(10), attempt: attempt) { $0.retry() }
-    }
-
-    /// Asks the listening page for the record this screen wants.
-    private func openRequested(otherwise: @escaping (HostedWorkspaceHost) -> Void) {
-        guard let requested else { return }
-        let attempt = attempt
-        Task { [weak self] in
-            guard let self, await authorized(attempt) else { return }
-            do {
-                try await dispatch("cubby-workspace-open", detail: ["path": requested.path])
-            } catch {
-                if await authorized(attempt) { otherwise(self) }
-            }
-        }
-    }
-
     private func beginAttempt() -> UUID {
         readinessTask?.cancel()
         attempt = UUID()
         ready = false
         error = nil
         isOfflineError = false
-        title = nil
         return attempt
     }
 
@@ -244,7 +185,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         urlObservation?.invalidate()
         urlObservation = nil
         handlers = Handlers()
-        onRetentionChange = nil
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -261,7 +201,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         error = failure.userMessage
         isOfflineError = NativeWorkspaceError.isOfflineError(failure)
         Diagnostics.report(failure, context: "nativeWorkspaces.load")
-        onRetentionChange?(false)
     }
 
     func requireUpdate() {
@@ -269,7 +208,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         ready = false
         error = "This version of Cubby is too old for the server. Update Cubby from TestFlight."
         Task { await model.requestTrace.record(operationID: "nativeWorkspace.bridge", ms: 0, status: 426) }
-        onRetentionChange?(false)
     }
 
     /// The page's session is dead. Open a new one and reload once; if that is refused too, the
@@ -294,18 +232,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     func processTerminated() {
         guard current else { return }
         bridgeReady = false
-        guard isHostedRecord else { return fail(Self.processTermination) }
-        guard isVisible else {
-            // Loading it unseen would only be killed again. It reloads when its screen returns.
-            processEnded = true
-            onRetentionChange?(false)
-            return
-        }
-        if let last = lastProcessReload, last.duration(to: .now) < .seconds(30) {
-            return fail(Self.processTermination)
-        }
-        lastProcessReload = .now
-        retry()
+        fail(Self.processTermination)
     }
 
     private static let processTermination = URLError(
@@ -313,20 +240,6 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         userInfo: [
             NSLocalizedDescriptionKey: "Hosted workspace web process terminated. Retry to reconnect."
         ])
-
-    // MARK: Retention
-
-    /// Still worth showing again. A dead spare has nothing to offer; a screen's own host can reload.
-    var isUsable: Bool { current && !(isSpare && (error != nil || processEnded)) }
-
-    /// A spare whose bridge is listening for `cubby-workspace-open`.
-    var isWarm: Bool { isSpare && isUsable && bridgeReady }
-
-    func setVisible(_ visible: Bool) {
-        isVisible = visible
-        guard visible else { return }
-        if processEnded { retry() } else { flushRefresh() }
-    }
 
     // MARK: Refreshing
 
@@ -336,27 +249,14 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         flushRefresh()
     }
 
-    /// Re-reads everything on the page, or loads it again if it never arrived.
-    func refreshAll() {
-        guard error == nil, ready else { return retry() }
-        entitiesChanged(Set(EntityKey.allCases))
-    }
-
-    /// A hidden page waits until it is seen, so one write does not make every retained page refetch.
-    /// A spare waits for `open`.
     private func flushRefresh() {
-        guard isVisible, !isSpare, bridgeReady, !pendingRefresh.isEmpty else { return }
-        let keys = pendingRefresh
+        guard bridgeReady, !pendingRefresh.isEmpty else { return }
         pendingRefresh = []
-        // Only hosted records understand a narrower refresh.
-        let detail: [String: Any]? =
-            isHostedRecord && keys.count < EntityKey.allCases.count
-            ? ["entities": keys.map(\.rawValue).sorted()] : nil
         let attempt = attempt
         Task { [weak self] in
             guard let self, await authorized(attempt) else { return }
             do {
-                try await dispatch("cubby-workspace-refresh", detail: detail)
+                try await dispatch("cubby-workspace-refresh", detail: nil)
             } catch {
                 guard await authorized(attempt) else { return }
                 fail(error)
@@ -370,55 +270,16 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
             arguments: ["event": event, "detail": detail ?? NSNull()], contentWorld: .page)
     }
 
-    #if os(iOS)
-        private func addPullToRefresh() {
-            let control = UIRefreshControl()
-            control.addAction(
-                UIAction { [weak self, weak control] _ in
-                    self?.refreshAll()
-                    Task {
-                        // The page reports no completion; this only acknowledges the pull.
-                        try? await Task.sleep(for: .milliseconds(600))
-                        control?.endRefreshing()
-                    }
-                }, for: .valueChanged)
-            webView.scrollView.refreshControl = control
-        }
-    #endif
-
     // MARK: Messages
 
     func handle(_ event: NativeWorkspaceMessage) async {
         switch event.kind {
         case .ready:
             bridgeReady = true
-            if isHostedRecord {
-                if isSpare {
-                    readinessTask?.cancel()
-                } else if !ready {
-                    openRequested { $0.fail(URLError(.cannotLoadFromNetwork)) }
-                }
-            } else {
-                ready = true
-                error = nil
-                readinessTask?.cancel()
-            }
+            ready = true
+            error = nil
+            readinessTask?.cancel()
             flushRefresh()
-        case .page:
-            if let page = event.page { show(page) }
-        case .draft:
-            guard isHostedRecord else { return }
-            isDirty = event.dirty
-            onRetentionChange?(false)
-        case .pickPhotos:
-            guard let record = event.record, record.id == requested?.id else { return }
-            handlers.pickPhotos(.init(key: record.entity, id: record.id))
-        case .close:
-            guard !isSpare, requested?.id != nil else { return }
-            // The record may be deleted, so nothing on this page is worth keeping.
-            isDirty = false
-            onRetentionChange?(false)
-            handlers.close()
         case .navigate:
             guard let record = event.record else { return }
             handlers.navigate(.init(key: record.entity, id: record.id), event.replace)
@@ -427,26 +288,5 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         case .authRequired: await reauthenticate()
         case .updateRequired: requireUpdate()
         }
-    }
-
-    private func show(_ page: NativeWorkspaceMessage.Page) {
-        guard let requested, !isSpare else { return }
-        // A merged record's page opens as its survivor. A list never stands in for a record: that
-        // is the spare's old page reporting late.
-        guard page.path == requested || (page.path.id != nil && requested.id != nil) else { return }
-        self.requested = page.path
-        title = page.title.isEmpty ? nil : page.title
-        guard !ready else { return }
-        ready = true
-        error = nil
-        readinessTask?.cancel()
-        if let opening {
-            let ms = opening.start.duration(to: .now) / .milliseconds(1)
-            let name = "hostedRecords.open.\(opening.warm ? "warm" : "cold")"
-            Diagnostics.timing(name, ms: ms)
-            Task { await model.requestTrace.record(operationID: name, ms: ms, status: 200) }
-        }
-        opening = nil
-        onRetentionChange?(true)
     }
 }

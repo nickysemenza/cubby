@@ -16,7 +16,6 @@ import { UnitCoveragePanel } from "~/domains/units/ui/unit-coverage-panel";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { CollectionActionProps } from "~/entity/entity-detail/collection-actions";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { productConversionCoverage } from "~/lib/conversion-coverage";
 import { productEvidence } from "~/lib/label-nutrition";
@@ -236,43 +235,6 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
     </Stack>
   );
 };
-
-/** Every price behind the Unit price: purchases, kit shares and saved Prices. */
-export const ProductPrices: DetailSlotComponent<"product"> = ({
-  record: product,
-  place,
-}) => (
-  <EntityReportSlot
-    slot="product.prices"
-    id={product.id}
-    record={product}
-    limit={place.rows}
-  />
-);
-
-/**
- * Recipes the product's linked ingredient is used in, one row per usage, from the server's
- * report. The browser adds a badge to a line a fresh parse would change (the WASM parser runs
- * only here).
- */
-export const ProductRecipeAppearances: DetailSlotComponent<"product"> = ({
-  record: product,
-}) => (
-  <Stack gap="sm">
-    {product.ingredient && (
-      <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-        Recipes using{" "}
-        <EntityRefLink entity="ingredient" data={product.ingredient} />. The
-        exact product may vary.
-      </div>
-    )}
-    <EntityReportSlot
-      slot="product.recipe-appearances"
-      id={product.id}
-      record={product}
-    />
-  </Stack>
-);
 
 /**
  * Row action of the labels report: compares the detected nutrition for one package label against

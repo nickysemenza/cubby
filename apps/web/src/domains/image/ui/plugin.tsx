@@ -50,7 +50,7 @@ export const plugin = defineEntityWebPlugin("image")({
     }),
     suggestions: detailSlot<"image">(
       () => named(import("./slots"), "ImageSuggestionsSection"),
-      (image) => image.suggestionSnapshot != null,
+      undefined,
       () => named(import("./slots"), "ImageSuggestionsSummary"),
     ),
   },

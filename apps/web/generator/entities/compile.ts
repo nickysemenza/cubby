@@ -793,6 +793,25 @@ const validateStoredSuggestionFields = (
   }
 };
 
+function validateFieldDisplayCell(field: EntityField, context: string): void {
+  const cell = field.display.cell;
+  if (cell === undefined) return;
+  if (!field.display.list)
+    throw new EntityDeclarationError(
+      `${context}.${field.key}.display.cell requires display.list.`,
+    );
+  const path =
+    cell.kind === "money"
+      ? (["tooltipPath", cell.tooltipPath] as const)
+      : cell.kind === "count"
+        ? (["denominatorPath", cell.denominatorPath] as const)
+        : null;
+  if (path?.[1] !== undefined && !DISPLAY_READ_PATH.test(path[1]))
+    throw new EntityDeclarationError(
+      `${context}.${field.key}.display.cell.${path[0]} "${path[1]}" must be dotted keys with optional [n] or [] segments.`,
+    );
+}
+
 const validateModelFieldDisplays = (
   fields: readonly EntityField[],
   context: string,
@@ -811,6 +830,7 @@ const validateModelFieldDisplays = (
         `${context}.${field.key}.display.renderer.detail requires display.detail.`,
       );
     }
+    validateFieldDisplayCell(field, context);
     const readPath = field.display.readPath;
     if (readPath !== null) {
       if (!DISPLAY_READ_PATH.test(readPath))

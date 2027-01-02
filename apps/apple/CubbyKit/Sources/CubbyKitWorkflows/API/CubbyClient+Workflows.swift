@@ -6,7 +6,7 @@ import Foundation
 extension CubbyClient {
     public func runSnapshot(runID: RunShortcode) async throws -> RunSnapshot {
         let snapshot = try await runWorkSnapshot(.init(runId: runID))
-        return try RunSnapshot(JSONValue(encoding: snapshot))
+        return try RunSnapshot(snapshot)
     }
 
     /// An atomic view of one bin. The opaque token guards both row membership and ownership facts

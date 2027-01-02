@@ -62,6 +62,19 @@ package enum NativePresentationCoverage {
         }
     }
 
+    /// Top-level segmented view switcher options (`List` plus implemented slot views) for entities
+    /// that opt into `list.viewSwitcher`, mirroring web's `ListViewSwitcher`.
+    package static func viewSwitcherViews(for descriptor: EntityDescriptor) -> [ListView] {
+        guard descriptor.presentation.usesListViewSwitcher(for: descriptor.key) else { return [] }
+        let options = listViews(for: descriptor).filter { view in
+            switch view {
+            case .table, .slot: true
+            case .shelf, .timeline, .board: false
+            }
+        }
+        return options.count >= 2 ? options : []
+    }
+
     package static func controlHandoff(_ field: FieldDescriptor, entity: EntityKey) -> NativeWebHandoff? {
         if field.controlRenderer == .structuredField {
             return coverage.structuredField["\(entity.rawValue).\(field.key)"]?.handoff

@@ -12,6 +12,7 @@ import {
 } from "~/domains/email/server/repo/email-sql";
 import { reportRows } from "~/domains/observability/server/repo/query";
 import { readRecordHops } from "~/domains/observability/server/repo/record-trace-hops";
+import { buildRecordTracePresentation } from "~/domains/observability/server/repo/record-trace-presentation";
 import {
   buildPurchaseTraceEvidence,
   readPurchaseTraceCatalog,
@@ -244,11 +245,22 @@ export async function readRecordTrace(
   const purchaseEvidence = catalog
     ? buildPurchaseTraceEvidence(entries, origin?.hops ?? [], catalog, imported)
     : undefined;
+  const traceRoot = {
+    entity: root.entity,
+    shortcode: root.shortcode,
+    label: root.label,
+  };
+  const hops = origin?.hops ?? [];
   return {
-    root: { entity: root.entity, shortcode: root.shortcode, label: root.label },
+    root: traceRoot,
     steps,
-    hops: origin?.hops ?? [],
+    hops,
     fieldHops: origin?.fieldHops ?? [],
     ...(purchaseEvidence ? { purchaseEvidence } : {}),
+    presentation: buildRecordTracePresentation({
+      root: traceRoot,
+      hops,
+      purchaseEvidence,
+    }),
   };
 }

@@ -262,6 +262,6 @@ package struct DiaryNutrientTrendSpecimen: View {
             date: date, status: .logged, entries: 1 + plannedCount, eaten: 1, planned: plannedCount,
             skipped: 0, actual: eaten, projected: projected, review: nil, reviewNote: nil,
             target: .init(calories: 2_000, protein: 90, carbs: 230, fat: 65),
-            contributors: nil, certainNutrition: [nutrient.rawValue: certain])
+            certainNutrition: [nutrient.rawValue: certain])
     }
 }

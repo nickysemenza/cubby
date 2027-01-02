@@ -25,8 +25,17 @@ package enum CoachingRange: Int, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// Pure formatting and label helpers for adaptive coaching surfaces.
+/// Primitive number/date formatters and live-editor helpers for coaching forms and chart scrubbers.
+/// Server-composed copy (captions, update explanations, hold/safety/recommendation labels and tones)
+/// comes from `CoachingOverviewPresentation` and `CoachingCheckInPresentation`.
 enum CoachingFormat {
+    static func pillTone(_ rawValue: String) -> StatusPill.Tone {
+        switch rawValue {
+        case "positive": .positive
+        case "warning": .warning
+        default: .neutral
+        }
+    }
     static let minCalorieFloorKcal = SharedConstants.coachingMinCalorieFloorKcal
     static let maxCalorieCeilingKcal = SharedConstants.coachingMaxCalorieCeilingKcal
     static let maxLossRatePct = SharedConstants.coachingMaxLossRatePct
@@ -35,16 +44,13 @@ enum CoachingFormat {
 
     static func weight(_ kg: Double?) -> String {
         guard let kg else { return "—" }
-        let value = BodyWeight.pounds(fromKg: kg)
-        return "\(decimal(value, fractionDigits: 1)) \(BodyWeight.label)"
+        return "\(decimal(BodyWeight.pounds(fromKg: kg), fractionDigits: 1)) \(BodyWeight.label)"
     }
 
     static func signedWeightDelta(_ kg: Double?, suffix: String = "") -> String {
         guard let kg else { return "—" }
-        let value = BodyWeight.pounds(fromKg: kg)
-        let rounded = (value * 100).rounded() / 100
-        let sign = rounded > 0 ? "+" : ""
-        return "\(sign)\(decimal(rounded, fractionDigits: 2)) \(BodyWeight.label)\(suffix)"
+        let rounded = (BodyWeight.pounds(fromKg: kg) * 100).rounded() / 100
+        return "\(rounded > 0 ? "+" : "")\(decimal(rounded, fractionDigits: 2)) \(BodyWeight.label)\(suffix)"
     }
 
     static func velocity(_ kgPerWeek: Double?) -> String {
@@ -52,13 +58,11 @@ enum CoachingFormat {
     }
 
     static func kcal(_ value: Double?) -> String {
-        guard let value else { return "—" }
-        return ValueFormat.kcal(value.rounded())
+        value.map { ValueFormat.kcal($0.rounded()) } ?? "—"
     }
 
     static func kcal(_ value: Int?) -> String {
-        guard let value else { return "—" }
-        return ValueFormat.kcal(Double(value))
+        value.map { ValueFormat.kcal(Double($0)) } ?? "—"
     }
 
     static func kcalNumber(_ value: Int) -> String {
@@ -68,14 +72,11 @@ enum CoachingFormat {
     static func signedKcal(_ value: Int?) -> String {
         guard let value else { return "—" }
         if value == 0 { return "0 kcal" }
-        let sign = value > 0 ? "+" : "-"
-        return "\(sign)\(ValueFormat.kcal(Double(abs(value))))"
+        return "\(value > 0 ? "+" : "-")\(ValueFormat.kcal(Double(abs(value))))"
     }
 
     static func signedKcal(_ value: Double?) -> String {
-        guard let value else { return "—" }
-        let rounded = Int(value.rounded())
-        return signedKcal(rounded)
+        value.map { signedKcal(Int($0.rounded())) } ?? "—"
     }
 
     static func grams(_ value: Int) -> String {
@@ -83,8 +84,7 @@ enum CoachingFormat {
     }
 
     static func grams(_ value: Double?) -> String {
-        guard let value else { return "—" }
-        return "\(ValueFormat.count(value.rounded(), maxFractionDigits: 0)) g"
+        value.map { "\(ValueFormat.count($0.rounded(), maxFractionDigits: 0)) g" } ?? "—"
     }
 
     static func percent(_ value: Double, fractionDigits: Int = 1) -> String {
@@ -92,11 +92,7 @@ enum CoachingFormat {
     }
 
     static func decimal(_ value: Double, fractionDigits: Int) -> String {
-        value.formatted(
-            .number
-                .precision(.fractionLength(fractionDigits))
-                .grouping(.never)
-        )
+        value.formatted(.number.precision(.fractionLength(fractionDigits)).grouping(.never))
     }
 
     static func parseDecimal(_ text: String, locale: Locale = .current) -> Double? {
@@ -138,6 +134,12 @@ enum CoachingFormat {
         "\(shortDay(from)) – \(shortDay(to))"
     }
 
+    static func lastUpdated(_ date: PlainDate?) -> String? {
+        date.map { "Last updated \(fullDate($0))" }
+    }
+
+    static func modelMargin(_ kcalPerDay: Double) -> String { "model margin ±\(kcal(kcalPerDay))" }
+
     static func weekdayName(_ index: Int) -> String {
         let names = SharedConstants.coachingWeekdayNames
         return names.indices.contains(index) ? names[index] : "Day \(index)"
@@ -165,118 +167,16 @@ enum CoachingFormat {
 
     static func distributionSummary(_ distribution: DayCalorieDistribution) -> String {
         switch distribution.mode {
-        case .even:
-            return "Even every day"
+        case .even: "Even every day"
         case .weekdayWeekend:
-            let shift = distribution.weekendShiftPct ?? 0
-            let sign = shift > 0 ? "+" : ""
-            let days = (distribution.weekendDays ?? defaultWeekendDays).map(shortWeekday).joined(
-                separator: ", ")
-            return "\(sign)\(ValueFormat.count(shift.rounded(), maxFractionDigits: 0))% on \(days)"
-        case .custom:
-            return "Custom daily split"
-        case .unrecognized(let value):
-            return value.capitalized
+            "\((distribution.weekendShiftPct ?? 0) > 0 ? "+" : "")\(ValueFormat.count((distribution.weekendShiftPct ?? 0).rounded(), maxFractionDigits: 0))% on \((distribution.weekendDays ?? defaultWeekendDays).map(shortWeekday).joined(separator: ", "))"
+        case .custom: "Custom daily split"
+        case .unrecognized(let value): value.capitalized
         }
-    }
-
-    static func hasImportedHistoryContext(for overview: CoachingOverviewOut) -> Bool {
-        if overview.historySummary.hasHistoricalData { return true }
-        if overview.program?.cutoverDate != nil { return true }
-        return overview.series.contains { day in
-            guard let b = day.benchmarks else { return false }
-            return b.trendWeightKg != nil || b.expenditureKcal != nil || b.historicalTargetKcal != nil
-        }
-    }
-
-    static func lastUpdated(_ date: PlainDate?) -> String? {
-        date.map { "Last updated \(fullDate($0))" }
-    }
-
-    static func expenditureCaption(
-        status: CoachingExpenditureStatus, updatedOn: PlainDate?, state: CoachingDailyStateOut?
-    ) -> String {
-        switch status {
-        case .none, .initialBaseline:
-            return SharedConstants.coachingExpenditureStatusLabels[status.rawValue] ?? "Expenditure estimate"
-        case .held:
-            return ["Paused", lastUpdated(updatedOn)].compactMap { $0 }.joined(separator: " · ")
-        case .active:
-            let updated = updatedOn.map { "Updated \(fullDate($0))" } ?? "Active"
-            guard let state else { return updated }
-            let margin = state.expenditureUncertaintyKcal.map(modelMargin)
-            return [updated, confidenceLabel(state.confidence), margin].compactMap { $0 }
-                .joined(separator: " · ")
-        case .unrecognized:
-            return "Expenditure estimate"
-        }
-    }
-
-    /// The model's own rule-based margin. It is not a statistical interval, so it never reads as odds.
-    static func modelMargin(_ kcalPerDay: Double) -> String { "model margin ±\(kcal(kcalPerDay))" }
-
-    static let modelMarginNote =
-        "The model margin follows fixed rules about recent days, weigh-ins and estimated foods. It is not a probability."
-
-    static let pointIntakeNote =
-        "The estimate reads one calorie figure per day and leaves out partial and untracked days."
-
-    static func resumeCriterionCounts(_ criterion: CoachingResumeCriterion) -> String {
-        switch criterion.code {
-        case .partialDays, .intakeRecency, .weighInRecency:
-            "\(criterion.current) / \(criterion.required) maximum"
-        case .historyDays, .validIntakeDays, .weighInCount, .weighInDistribution, .manualMode:
-            "\(criterion.current) / \(criterion.required) minimum"
-        case .unrecognized:
-            "\(criterion.current) current · \(criterion.required) required"
-        }
-    }
-
-    static func updateExplanation(_ update: CoachingUpdateBreakdown) -> String {
-        let change = signedWeightDelta(update.trendWeightDeltaKg)
-        let dayCount = update.windowDays == 1 ? "1 day" : "\(update.windowDays) days"
-        let storage = update.impliedDailyStorageKcal
-        let storageDetail =
-            if storage > 0 {
-                "the body stored about \(kcal(storage))/day"
-            } else if storage < 0 {
-                "the body drew about \(kcal(-storage))/day from stored energy"
-            } else {
-                "there was no estimated change in stored energy"
-            }
-        return "Intake averaged \(kcal(update.meanValidIntakeKcal))/day on complete or fasting days. "
-            + "Trend weight changed by \(change) over \(dayCount), suggesting \(storageDetail). "
-            + "That put estimated energy use at \(kcal(update.observedTdeeKcal))/day. "
-            + "After smoothing, the expenditure estimate changed by \(signedKcal(update.appliedDeltaKcal))/day."
     }
 
     static func confidenceLabel(_ confidence: CoachingConfidence) -> String {
         SharedConstants.coachingConfidenceLabels[confidence.rawValue] ?? confidence.rawValue.capitalized
-    }
-
-    static func confidenceDetail(_ confidence: CoachingConfidence) -> String {
-        SharedConstants.coachingConfidenceDetails[confidence.rawValue] ?? ""
-    }
-
-    static func confidenceTone(_ confidence: CoachingConfidence) -> StatusPill.Tone {
-        switch confidence {
-        case .high: .positive
-        case .medium: .neutral
-        case .low, .none: .warning
-        case .unrecognized: .neutral
-        }
-    }
-
-    /// The server's own `hold_reason` step, which names the exact condition that releases the hold.
-    static func holdReasonLabel(_ reason: CoachingHoldReason?, serverDetail: String?) -> String {
-        serverDetail
-            ?? reason.flatMap { SharedConstants.coachingHoldReasonLabels[$0.rawValue] }
-            ?? "Keeping your current estimate steady."
-    }
-
-    static func holdBadgeLabel(_ reason: CoachingHoldReason?) -> String {
-        let label = reason.flatMap { SharedConstants.coachingHoldReasonLabels[$0.rawValue] }
-        return ["Paused", label].compactMap { $0 }.joined(separator: " · ")
     }
 
     static func completenessLabel(_ kind: DayCompletenessKind) -> String {
@@ -313,41 +213,6 @@ enum CoachingFormat {
             ?? reason.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
-    static func recommendationLabel(_ rec: CheckInProposalSnapshotRecommendation) -> String {
-        SharedConstants.coachingRecommendationLabels[rec.rawValue] ?? rec.rawValue.capitalized
-    }
-
-    static func recommendationTone(_ rec: CheckInProposalSnapshotRecommendation) -> StatusPill.Tone {
-        switch rec {
-        case .adjust, .maintain: .positive
-        case .hold: .warning
-        case .manual, .unrecognized: .neutral
-        }
-    }
-
-    static func checkInStatusLabel(_ status: CheckInDecisionStatus) -> String {
-        SharedConstants.coachingCheckInStatusLabels[status.rawValue] ?? status.rawValue.capitalized
-    }
-
-    static func checkInStatusTone(_ status: CheckInDecisionStatus) -> StatusPill.Tone {
-        switch status {
-        case .accepted: .positive
-        case .edited: .neutral
-        case .proposed, .held: .warning
-        case .skipped, .unrecognized: .neutral
-        }
-    }
-
-    static func safetyAdjustmentLabel(_ code: CheckInProposalSnapshotSafetyAdjustmentsItem) -> String {
-        SharedConstants.coachingSafetyAdjustmentLabels[code.rawValue]
-            ?? code.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
-    }
-
-    static func intakeSourceLabel(_ source: IntakeEvidenceSource?) -> String {
-        guard let source else { return "None" }
-        return SharedConstants.coachingIntakeSourceLabels[source.rawValue] ?? source.rawValue.capitalized
-    }
-
     static func weightSourceLabel(_ source: WeightEvidenceSource?) -> String {
         guard let source else { return "None" }
         return SharedConstants.coachingWeightSourceLabels[source.rawValue] ?? source.rawValue.capitalized
@@ -357,12 +222,8 @@ enum CoachingFormat {
         day: DayCalorieDistributionWeekendDaysItem, target: DailyMacroTarget
     )] {
         [
-            (.sun, weekly.byDay.sun),
-            (.mon, weekly.byDay.mon),
-            (.tue, weekly.byDay.tue),
-            (.wed, weekly.byDay.wed),
-            (.thu, weekly.byDay.thu),
-            (.fri, weekly.byDay.fri),
+            (.sun, weekly.byDay.sun), (.mon, weekly.byDay.mon), (.tue, weekly.byDay.tue),
+            (.wed, weekly.byDay.wed), (.thu, weekly.byDay.thu), (.fri, weekly.byDay.fri),
             (.sat, weekly.byDay.sat),
         ]
     }

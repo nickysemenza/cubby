@@ -19,6 +19,32 @@ const figureText = (figure: Stats["figures"][number]) =>
 
 type Line = { digest: string; figure?: string; context?: string };
 
+function tableLine(
+  block: Extract<ReportBlock, { kind: "table" }>,
+): Line | undefined {
+  if (!block.rows.length)
+    return block.empty
+      ? { digest: block.empty, figure: "0", context: block.empty }
+      : undefined;
+  const rows = `${block.rows.length}${block.truncated ? "+" : ""}`;
+  return {
+    digest: `${rows} ${block.rows.length === 1 ? "row" : "rows"}`,
+    figure: rows,
+    context: block.rows.length === 1 ? "row" : "rows",
+  };
+}
+
+function checklistLine(
+  block: Extract<ReportBlock, { kind: "checklist" }>,
+): Line | undefined {
+  if (block.summary) return { digest: block.summary };
+  if (!block.items.length)
+    return block.empty ? { digest: block.empty } : undefined;
+  const passed = block.items.filter((item) => item.state === "pass").length;
+  const figure = `${passed}/${block.items.length}`;
+  return { digest: `${figure} checked`, figure, context: "checked" };
+}
+
 /** One block in words, or undefined when it has no line worth reading. */
 function blockLine(block: ReportBlock): Line | undefined {
   switch (block.kind) {
@@ -71,18 +97,8 @@ function blockLine(block: ReportBlock): Line | undefined {
         : undefined;
     case "note":
       return block.text ? { digest: block.text } : undefined;
-    case "table": {
-      if (!block.rows.length)
-        return block.empty
-          ? { digest: block.empty, figure: "0", context: block.empty }
-          : undefined;
-      const rows = `${block.rows.length}${block.truncated ? "+" : ""}`;
-      return {
-        digest: `${rows} ${block.rows.length === 1 ? "row" : "rows"}`,
-        figure: rows,
-        context: block.rows.length === 1 ? "row" : "rows",
-      };
-    }
+    case "table":
+      return tableLine(block);
     case "chart":
       return block.caption ? { digest: block.caption } : undefined;
     case "schedule":
@@ -93,6 +109,8 @@ function blockLine(block: ReportBlock): Line | undefined {
             context: "scheduled",
           }
         : undefined;
+    case "checklist":
+      return checklistLine(block);
   }
 }
 

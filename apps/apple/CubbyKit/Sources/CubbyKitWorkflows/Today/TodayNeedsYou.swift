@@ -101,92 +101,80 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
     public let standing: Bool
 }
 
+/// Uniform common fields shared across every recognized `NeedsYouQuestionWire` case.
+public struct NeedsYouQuestionCommon: Hashable, Sendable {
+    public let id: String
+    public let prompt: String
+    public let reason: String?
+    public let clusterKey: String
+    public let clusterCount: Int
+    public let primaryRef: NeedsYouEntityRef
+    public let aiSuggestion: NeedsYouAiSuggestion?
+    public let urgency: NeedsYouUrgency
+    public let missingFact: NeedsYouMissingFact?
+    public let anomaly: NeedsYouAnomaly?
+    public let actions: [NeedsYouAction]
+}
+
+private protocol NeedsYouQuestionPayload {
+    associatedtype WireAction
+    var id: String { get }
+    var prompt: String { get }
+    var reason: String? { get }
+    var clusterKey: String { get }
+    var clusterCount: Int { get }
+    var primaryRef: NeedsYouEntityRef { get }
+    var aiSuggestion: NeedsYouAiSuggestion? { get }
+    var urgency: NeedsYouUrgency { get }
+    var missingFact: NeedsYouMissingFact? { get }
+    var anomaly: NeedsYouAnomaly? { get }
+    var actions: [WireAction] { get }
+}
+
+extension NeedsYouQuestionWireUnmappedAccount: NeedsYouQuestionPayload {}
+extension NeedsYouQuestionWireDuplicateOrConflict: NeedsYouQuestionPayload {}
+extension NeedsYouQuestionWireAmbiguousPurchaser: NeedsYouQuestionPayload {}
+extension NeedsYouQuestionWireTriageDecision: NeedsYouQuestionPayload {}
+extension NeedsYouQuestionWireWorldAnomaly: NeedsYouQuestionPayload {}
+extension NeedsYouQuestionWireVendorSender: NeedsYouQuestionPayload {}
+
 /// Uniform reads over the `NeedsYouQuestion` discriminated union (ADR 0036).
 extension NeedsYouQuestionWire {
-    private var common: Common? {
-        switch self {
-        case .unmappedAccount(let q):
-            Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
-                missingFact: q.missingFact, anomaly: q.anomaly,
-                actions: q.actions.map {
-                    NeedsYouAction(
-                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
-                        standing: $0.standing)
-                })
-        case .duplicateOrConflict(let q):
-            Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
-                missingFact: q.missingFact, anomaly: q.anomaly,
-                actions: q.actions.map {
-                    NeedsYouAction(
-                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
-                        standing: $0.standing)
-                })
-        case .ambiguousPurchaser(let q):
-            Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
-                missingFact: q.missingFact, anomaly: q.anomaly,
-                actions: q.actions.map {
-                    NeedsYouAction(
-                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
-                        standing: $0.standing)
-                })
-        case .triageDecision(let q):
-            Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
-                missingFact: q.missingFact, anomaly: q.anomaly,
-                actions: q.actions.map {
-                    NeedsYouAction(
-                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
-                        standing: $0.standing)
-                })
-        case .worldAnomaly(let q):
-            Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
-                missingFact: q.missingFact, anomaly: q.anomaly,
-                actions: q.actions.map {
-                    NeedsYouAction(
-                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
-                        standing: $0.standing)
-                })
-        case .vendorSender(let q):
-            Common(
-                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
-                clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
-                missingFact: q.missingFact, anomaly: q.anomaly,
-                actions: q.actions.map {
-                    NeedsYouAction(
-                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
-                        standing: $0.standing)
-                })
-        case .unrecognized: nil
-        }
+    private static func makeCommon<Q: NeedsYouQuestionPayload, KindRaw: RawRepresentable>(
+        _ q: Q,
+        id: KeyPath<Q.WireAction, String>,
+        kind: KeyPath<Q.WireAction, KindRaw>,
+        label: KeyPath<Q.WireAction, String>,
+        standing: KeyPath<Q.WireAction, Bool>
+    ) -> NeedsYouQuestionCommon where KindRaw.RawValue == String {
+        NeedsYouQuestionCommon(
+            id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
+            clusterCount: q.clusterCount, primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion,
+            urgency: q.urgency, missingFact: q.missingFact, anomaly: q.anomaly,
+            actions: q.actions.map {
+                NeedsYouAction(
+                    id: $0[keyPath: id], kind: .init(wire: $0[keyPath: kind].rawValue),
+                    label: $0[keyPath: label], standing: $0[keyPath: standing])
+            })
     }
 
-    private struct Common {
-        let id: String
-        let prompt: String
-        let reason: String?
-        let clusterKey: String
-        let clusterCount: Int
-        let primaryRef: NeedsYouEntityRef
-        let aiSuggestion: NeedsYouAiSuggestion?
-        let urgency: NeedsYouUrgency
-        let missingFact: NeedsYouMissingFact?
-        let anomaly: NeedsYouAnomaly?
-        let actions: [NeedsYouAction]
+    /// Uniform common payload shared by every recognized question case, or nil when unrecognized.
+    public var common: NeedsYouQuestionCommon? {
+        switch self {
+        case .unmappedAccount(let q):
+            Self.makeCommon(q, id: \.id, kind: \.kind, label: \.label, standing: \.standing)
+        case .duplicateOrConflict(let q):
+            Self.makeCommon(q, id: \.id, kind: \.kind, label: \.label, standing: \.standing)
+        case .ambiguousPurchaser(let q):
+            Self.makeCommon(q, id: \.id, kind: \.kind, label: \.label, standing: \.standing)
+        case .triageDecision(let q):
+            Self.makeCommon(q, id: \.id, kind: \.kind, label: \.label, standing: \.standing)
+        case .worldAnomaly(let q):
+            Self.makeCommon(q, id: \.id, kind: \.kind, label: \.label, standing: \.standing)
+        case .vendorSender(let q):
+            Self.makeCommon(q, id: \.id, kind: \.kind, label: \.label, standing: \.standing)
+        case .unrecognized: nil
+        }
     }
 
     /// The question id; nil only for a kind this build does not know.

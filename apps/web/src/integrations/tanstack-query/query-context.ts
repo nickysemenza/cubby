@@ -85,7 +85,7 @@ function loadReceiptReconciliation() {
 }
 
 /** The tags an operation declares when its mutation meta cannot name them. */
-export const registeredInvalidations: RootMutationSuccessRuntime["registeredInvalidations"] =
+const registeredInvalidations: RootMutationSuccessRuntime["registeredInvalidations"] =
   async (operation, variables) => {
     if (!operation) return EMPTY_INVALIDATION_TAG_SET;
     const { operationInvalidationTags } = await loadOperationCatalog();

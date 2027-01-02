@@ -494,7 +494,7 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
       <Link
         to="/work"
         search={{ record: record.id }}
-        className="w-fit rounded-sm text-xs text-muted-foreground outline-none hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring [[data-hosted-records]_&]:hidden"
+        className="w-fit rounded-sm text-xs text-muted-foreground outline-none hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring"
       >
         View work for this record
       </Link>

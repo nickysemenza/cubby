@@ -36,11 +36,7 @@ import type {
 } from "~/entity/actions/entity-actions";
 import { productRosterEntityActionDefinitions } from "~/entity/actions/product-roster-entity-actions";
 import { productDetailFields } from "~/entity/display/detail-field-renderers/product";
-import { productListRenderers } from "~/entity/display/list-renderers/product";
-import {
-  captureRequest,
-  expenseCaptureRequest,
-} from "~/entity/editing/editor-requests";
+import { expenseCaptureRequest } from "~/entity/editing/editor-requests";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
@@ -333,15 +329,6 @@ function useDiscardProductAction(): EntityActionHandles {
   };
 }
 
-function hasFoodDetails(product: z.infer<typeof productDetailOut>) {
-  return (
-    fieldValueOf(product.fields.categoryFeature) === "food" ||
-    !!product.ingredient ||
-    !!product.labelNutrition ||
-    !!fieldValueOf(product.fields.food)
-  );
-}
-
 export const plugin = defineEntityWebPlugin("product")({
   detailSlots: {
     "product-group": implemented({
@@ -350,21 +337,9 @@ export const plugin = defineEntityWebPlugin("product")({
       ),
       untitled: true,
     }),
-    prices: implemented({
-      component: lazy(() => named(import("./slots"), "ProductPrices")),
-      create: ({ id }) => captureRequest("price", { productId: id }),
-    }),
-    nutrition: detailSlot(
-      () => named(import("./slots"), "ProductNutrition"),
-      hasFoodDetails,
-    ),
-    "unit-mappings": detailSlot(
-      () => named(import("./slots"), "ProductUnitMappings"),
-      (product) => product.unitMappings.length > 0 || hasFoodDetails(product),
-    ),
-    "recipe-appearances": detailSlot(
-      () => named(import("./slots"), "ProductRecipeAppearances"),
-      (product) => product.ingredient !== null,
+    nutrition: detailSlot(() => named(import("./slots"), "ProductNutrition")),
+    "unit-mappings": detailSlot(() =>
+      named(import("./slots"), "ProductUnitMappings"),
     ),
   },
   listSlots: {
@@ -441,10 +416,6 @@ export const plugin = defineEntityWebPlugin("product")({
       productDetailFields["product-external-ids"],
     ),
     "product-tags": implemented(productDetailFields["product-tags"]),
-  },
-  listRenderers: {
-    "tag-links": implemented(productListRenderers["tag-links"]),
-    "usda-food-link": implemented(productListRenderers["usda-food-link"]),
   },
   controlRenderers: {
     "label-nutrition": implemented(ProductLabelNutritionField),

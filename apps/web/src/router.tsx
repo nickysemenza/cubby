@@ -16,7 +16,6 @@ import {
   recoverFromStaleAsset,
 } from "~/lib/deploy-recovery";
 import { isSupersededViewTransitionError } from "~/lib/error-utils";
-import { isHostedRecords } from "~/lib/native-workspace/records";
 import { installJsProfiler } from "~/lib/perf/js-self-profile";
 import { installNavigationTracker } from "~/lib/perf/navigation-tracker";
 import { SENTRY_DATA_COLLECTION } from "~/lib/sentry-data-collection";
@@ -37,8 +36,7 @@ export const getRouter = () => {
       ...rqContext,
     },
 
-    // A hosted page's links open in another web view, which shares no cache.
-    defaultPreload: isHostedRecords() ? false : "intent",
+    defaultPreload: "intent",
     defaultPreloadDelay: 120,
     // We use TanStack Query as the data cache (see setupRouterSsrQueryIntegration).
     // Setting the router's own preload stale time to 0 hands freshness back to

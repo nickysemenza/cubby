@@ -400,6 +400,27 @@ public final class GenericEntityEditModel {
         return stage(action.payload)
     }
 
+    /// Stages a server-composed `StagePatchAction` into the editor's draft without ever writing
+    /// to the server directly; Save owns persistence.
+    @discardableResult
+    public func stagePatch(_ action: StagePatchAction) -> Bool {
+        switch action.mode {
+        case .useInherited:
+            return stageResolution(.useInherited, for: action.field)
+        case .keepValue:
+            return stageResolution(.keepValue, for: action.field)
+        case .setNone:
+            return stageResolution(.setNone, for: action.field)
+        case .setValue:
+            guard case .value(let explicitValue) = action.value else { return false }
+            var payload = descriptor.field(action.field)?.resolution?.none ?? [:]
+            payload[action.field] = explicitValue
+            return stage(payload)
+        case .unrecognized:
+            return false
+        }
+    }
+
     @discardableResult
     public func stageResolutionNone(_ key: String) -> Bool {
         guard let payload = descriptor.field(key)?.resolution?.none else { return false }

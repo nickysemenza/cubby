@@ -94,6 +94,88 @@ export const healthProgress = connection.extend({
   run: healthRun.nullable().optional(),
 });
 export type HealthProgress = z.infer<typeof healthProgress>;
+const healthPresentationTone = z.enum(["neutral", "positive", "warning"]);
+
+const healthMeasurementPresentation = z
+  .object({
+    type,
+    title: z.string(),
+    icon: z.string(),
+    supportsSeriesChart: z.boolean(),
+    stateLabel: z.string(),
+    tone: healthPresentationTone,
+    isSyncing: z.boolean(),
+    dateSpan: z.string().nullable(),
+    checkedAt: instant.nullable(),
+    earliestAuthorized: instant.nullable(),
+    count: z.number().nonnegative(),
+    complete: z.boolean(),
+  })
+  .meta({ id: "HealthMeasurementPresentation" });
+export type HealthMeasurementPresentation = z.infer<
+  typeof healthMeasurementPresentation
+>;
+
+const healthArchiveSummaryPresentation = z
+  .object({
+    connected: z.boolean(),
+    isSyncing: z.boolean(),
+    isStale: z.boolean(),
+    hasIssues: z.boolean(),
+    hasUncheckedTypes: z.boolean(),
+    isAllChecked: z.boolean(),
+    totalTypes: count,
+    checkedTypes: count,
+    incompleteTypes: count,
+    failedTypes: count,
+    failedTitle: z.string().nullable(),
+    waitingForUnlockTypes: count,
+    needsAuthorizationTypes: count,
+    unavailableTypes: count,
+    limitedHistoryTypes: count,
+    totalSamples: count,
+    measurementsWithSamples: count,
+    oldestSample: instant.nullable(),
+    lastCheckedAt: instant.nullable(),
+    statusBadge: z.object({
+      text: z.string(),
+      tone: healthPresentationTone,
+      icon: z.string(),
+    }),
+    progressFraction: z.number().min(0).max(1).nullable(),
+    progressHeadline: z.string().nullable(),
+    attentionSummary: z.string().nullable(),
+  })
+  .meta({ id: "HealthArchiveSummaryPresentation" });
+
+const healthSyncNarrativePresentation = z
+  .object({
+    title: z.string(),
+    tone: healthPresentationTone,
+    syncing: z.boolean(),
+    historyDone: count,
+    historyTotal: count,
+    runLine: z.string().nullable(),
+    etaLine: z.string().nullable(),
+    nowLine: z.string().nullable(),
+    nextLine: z.string().nullable(),
+    keepOpenLine: z.string().nullable(),
+    freshnessLine: z.string().nullable(),
+    lastCheckedAt: instant.nullable(),
+    stalledSince: instant.nullable(),
+    retryAt: instant.nullable(),
+  })
+  .meta({ id: "HealthSyncNarrativePresentation" });
+
+const healthStatusPresentation = z
+  .object({
+    summary: healthArchiveSummaryPresentation,
+    narrative: healthSyncNarrativePresentation,
+    measurements: z.array(healthMeasurementPresentation),
+  })
+  .meta({ id: "HealthStatusPresentation" });
+export type HealthStatusPresentation = z.infer<typeof healthStatusPresentation>;
+
 export const healthStatus = z.object({
   member: ledgerPartyShortcode,
   owner: z.boolean(),
@@ -114,6 +196,8 @@ export const healthStatus = z.object({
       complete: z.boolean(),
     }),
   ),
+  /** Server-composed archive metadata presentation (summary, sync narrative, measurement labels). */
+  presentation: healthStatusPresentation.optional(),
 });
 export const healthBrowse = healthScope.extend({
   overlapLabels: z.array(z.string().min(1).max(64)).min(1).max(8).optional(),
@@ -143,9 +227,34 @@ export const healthDetail = healthScope.extend({
   ...identity.shape,
   index: z.number().int().min(0).max(8191),
 });
+const healthProvenancePresentation = z
+  .object({
+    sourceName: z.string().nullable(),
+    readableSource: z.string(),
+    bundleIdentifier: z.string().nullable(),
+    appVersion: z.string().nullable(),
+    productType: z.string().nullable(),
+    operatingSystemVersion: z.string().nullable(),
+    deviceSummary: z.string().nullable(),
+    timeZone: z.string().nullable(),
+    extraFacts: z.array(
+      z.object({
+        id: z.string(),
+        label: z.string(),
+        value: z.string(),
+      }),
+    ),
+  })
+  .meta({ id: "HealthProvenancePresentation" });
+export type HealthProvenancePresentation = z.infer<
+  typeof healthProvenancePresentation
+>;
+
 export const healthDetailOut = z.object({
   data: z.string(),
   parts: z.number().int(),
+  /** Server-parsed provenance metadata for the sample detail payload. */
+  presentation: healthProvenancePresentation.optional(),
 });
 export type HealthBatch = z.infer<typeof healthBatch>;
 export type HealthPart = z.infer<typeof healthPart>;

@@ -445,7 +445,7 @@ describe("resolveRecordPage refuses", () => {
         syntheticPage([
           facts("about", ["notes"], { whenEmpty: "create:product" }),
         ]),
-      /section "about" keeps create:product, but only a table or custom section can add/u,
+      /section "about" keeps create:product, but only a table, report with create, or custom section can add/u,
     ],
   ])("%s", (_name, resolve, message) => {
     expect(resolve).toThrow(message);
@@ -828,5 +828,143 @@ describe("a compiled declaration", () => {
         },
       ),
     ).toThrow(/run declares no presentation\.list\.embeddedColumns/u);
+  });
+
+  it("propagates when, report options, and relation.createSeed into the resolved page", () => {
+    const page = syntheticPage(
+      [
+        {
+          kind: "report",
+          id: "reconciliation",
+          title: "Reconciliation",
+          report: "purchase.reconciliation",
+          explains: "computedTotal",
+          raiseWarnings: true,
+          statedChecks: ["paperwork_mismatch"],
+          when: { path: "computedTotal", op: "gt", value: 0 },
+        },
+        {
+          kind: "report",
+          id: "prices",
+          title: "Prices",
+          report: "product.prices",
+          whenEmpty: "create:price",
+          create: {
+            entity: "price",
+            intent: "capture",
+            label: "Add price",
+            seed: { productId: { from: "id" } },
+          },
+        },
+        {
+          ...productTable,
+          createSeed: {
+            sellerId: { from: "sellerId" },
+            notes: { value: "seeded" },
+          },
+        },
+      ],
+      {
+        reports: ["purchase.reconciliation", "product.prices"],
+        checks: [
+          {
+            id: "paperwork_mismatch",
+            placement: { section: "reconciliation" },
+          },
+        ],
+      },
+    );
+
+    const reconciliation = page.sections.find(
+      ({ id }) => id === "reconciliation",
+    );
+    expect(reconciliation?.when).toEqual({
+      path: "computedTotal",
+      op: "gt",
+      value: 0,
+    });
+    expect(reconciliation?.body).toEqual({
+      kind: "report",
+      report: "purchase.reconciliation",
+      explains: "computedTotal",
+      raiseWarnings: true,
+      statedChecks: ["paperwork_mismatch"],
+    });
+
+    const prices = page.sections.find(({ id }) => id === "prices");
+    expect(prices?.empty).toEqual({
+      keep: "create:price",
+      offer: ["create:price"],
+    });
+    expect(prices?.body).toMatchObject({
+      kind: "report",
+      report: "product.prices",
+      create: {
+        entity: "price",
+        intent: "capture",
+        label: "Add price",
+        seed: { productId: { from: "id" } },
+      },
+    });
+
+    const products = page.sections.find(({ id }) => id === "products");
+    expect(products?.when).toBeUndefined();
+    expect(products?.body).toMatchObject({
+      kind: "relation",
+      createSeed: {
+        sellerId: { from: "sellerId" },
+        notes: { value: "seeded" },
+      },
+    });
+
+    // Rejects unknown statedChecks and mismatched report whenEmpty create target.
+    expect(() =>
+      syntheticPage(
+        [
+          {
+            kind: "report",
+            id: "reconciliation",
+            title: "Reconciliation",
+            report: "purchase.reconciliation",
+            statedChecks: ["nonexistent_check"],
+          },
+        ],
+        { reports: ["purchase.reconciliation"] },
+      ),
+    ).toThrow(/does not declare/u);
+
+    expect(() =>
+      syntheticPage(
+        [
+          {
+            kind: "report",
+            id: "prices",
+            title: "Prices",
+            report: "product.prices",
+            whenEmpty: "create:price",
+          },
+        ],
+        { reports: ["product.prices"] },
+      ),
+    ).toThrow(/declares no create action/u);
+
+    expect(() =>
+      syntheticPage(
+        [
+          {
+            kind: "report",
+            id: "prices",
+            title: "Prices",
+            report: "product.prices",
+            whenEmpty: "create:product",
+            create: {
+              entity: "price",
+              seed: { productId: { from: "id" } },
+            },
+          },
+        ],
+        { reports: ["product.prices"] },
+      ),
+    ).toThrow(/adds price/u);
   });
 });

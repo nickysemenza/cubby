@@ -303,9 +303,14 @@ export default defineEntity(
           },
         }),
         readField("product", cookbookProductSummary.nullable(), {
+          label: "Physical copy",
           kind: "json",
           reference: { entity: "product" },
-          display: { columnGroup: "Publication" },
+          display: {
+            columnGroup: "Publication",
+            width: "lg",
+            cell: { kind: "entityRef", entity: "product", thumbnail: true },
+          },
         }),
       ],
 

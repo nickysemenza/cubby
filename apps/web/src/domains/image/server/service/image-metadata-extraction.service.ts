@@ -15,8 +15,12 @@ import {
   extractImageMetadata,
   type ImageEmbeddedMetadata,
 } from "~/domains/image/server/service/image-metadata";
+import { backfillMissingPhotoHash } from "~/domains/image/server/service/photo-hash.service";
 import { getS3ObjectRange } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
+
+const log = createLogger("image-metadata-extraction");
 
 /** `null` on a 404 (object missing — recorded as `original_missing` rather
  * than masked as "no metadata"); throws on any other failed fetch, same as
@@ -51,6 +55,8 @@ export interface ExtractImageMetadataPorts {
   readonly getBytes: typeof fetchLeadingBytes;
   readonly extract: typeof extractImageMetadata;
   readonly apply: typeof applyImageMetadataExtraction;
+  readonly publish?: typeof publishExtractedImageMetadata;
+  readonly backfillPhotoHash?: typeof backfillMissingPhotoHash;
 }
 
 const productionExtractImageMetadataPorts: ExtractImageMetadataPorts = {
@@ -58,6 +64,7 @@ const productionExtractImageMetadataPorts: ExtractImageMetadataPorts = {
   getBytes: fetchLeadingBytes,
   extract: extractImageMetadata,
   apply: applyImageMetadataExtraction,
+  backfillPhotoHash: backfillMissingPhotoHash,
 };
 
 /**
@@ -75,8 +82,9 @@ export async function extractAndStoreImageMetadata(
   const row = await ports.getRow(db, imageId);
   if (!row) return "skipped";
   const result = await produceImageMetadata(row, ports);
+  const publishRow = ports.publish ?? publishExtractedImageMetadata;
   const publish = (write: (tx: Database) => Promise<void>) =>
-    publishExtractedImageMetadata(db, imageId, row, ports.getRow, write);
+    publishRow(db, imageId, row, ports.getRow, write);
   if (result.missing) {
     const missing = `R2 object not found: ${row.key} (404)`;
     await publish(async (tx) => {
@@ -85,6 +93,16 @@ export async function extractAndStoreImageMetadata(
     return { missing };
   }
   await publish((tx) => ports.apply(tx, imageId, result.metadata));
+  if (row.perceptualHash == null && ports.backfillPhotoHash) {
+    try {
+      await ports.backfillPhotoHash(db, row);
+    } catch (error) {
+      log.warn("best-effort post-upload photo hash failed", {
+        imageId,
+        error: error instanceof Error ? error : String(error),
+      });
+    }
+  }
   return "succeeded";
 }
 

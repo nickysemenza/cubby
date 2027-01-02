@@ -1,4 +1,6 @@
+import { IMPORT_REPORT_RUN_PURPOSES } from "../../activity-fields.js";
 import { VISIBLE_RUN_PURPOSES } from "../../run-fields.js";
+import { ACTIVE_RUN_STATUSES } from "../../values/client-constants.js";
 import { defineEntityPresentation } from "../definition.js";
 
 export const runPresentation = defineEntityPresentation({
@@ -86,6 +88,7 @@ export const runPresentation = defineEntityPresentation({
       draws: ["view:repair-evidence"],
       selfReporting: true,
       reads: ["view:run-detail", "view:agent-stream"],
+      when: { path: "purpose", op: "eq", value: "purchase_repair" },
     },
     {
       // A live page keeps the trace beside the current work instead.
@@ -96,6 +99,21 @@ export const runPresentation = defineEntityPresentation({
       draws: ["view:agent-transcript"],
       selfReporting: false,
       reads: ["view:run-detail", "view:agent-stream"],
+      when: {
+        all: [
+          { path: "status", op: "notIn", values: [...ACTIVE_RUN_STATUSES] },
+          {
+            path: "purpose",
+            op: "in",
+            values: [
+              ...IMPORT_REPORT_RUN_PURPOSES,
+              "purchase_repair",
+              "photo_inventory",
+              "agent_work",
+            ],
+          },
+        ],
+      },
     },
     {
       // Every kind of run records durable operations, with or without an

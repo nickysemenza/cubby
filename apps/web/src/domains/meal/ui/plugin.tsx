@@ -4,9 +4,7 @@ import {
   listSlotsFrom,
   named,
 } from "~/domains/plugin-helpers";
-import { mealListRenderers } from "~/entity/display/list-renderers/meal";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
-import { implemented } from "~/entity/presentation-coverage";
 
 const mealList = listSlotsFrom(() =>
   import("./list-slots").then((m) => m.mealListSlots),
@@ -28,7 +26,4 @@ export const plugin = defineEntityWebPlugin("meal")({
     nutrition: mealList("nutrition"),
   },
   headerAction: headerAction<"meal">(() => named(slots(), "MealActions")),
-  listRenderers: {
-    "recipe-links": implemented(mealListRenderers["recipe-links"]),
-  },
 });
