@@ -8,6 +8,8 @@ import type {
 
 import { toggleInSet } from "~/lib/toggle-in-set";
 
+import { sumSeriesAt } from "./plot-readout";
+
 export type PlotLedgerSortColumn = "label" | "total" | `bucket:${string}`;
 
 export interface PlotLedgerSort {
@@ -153,37 +155,16 @@ function deriveAdditiveParentMetrics(
     };
   }
 
-  const values = emptyValues(bucketCount);
-  for (let bi = 0; bi < bucketCount; bi++) {
-    let sum = 0;
-    let hasAny = false;
-    for (const child of children) {
-      const value = child.values[bi];
-      if (value !== null && value !== undefined && Number.isFinite(value)) {
-        sum += value;
-        hasAny = true;
-      }
-    }
-    values[bi] = hasAny ? sum : null;
-  }
+  const values = Array.from({ length: bucketCount }, (_, bi) =>
+    sumSeriesAt(children, (child) => child.values[bi]),
+  );
 
   const hasCompare = children.some((child) => child.compareValues !== null);
-  let compareValues: (number | null)[] | null = null;
-  if (hasCompare) {
-    compareValues = emptyValues(bucketCount);
-    for (let bi = 0; bi < bucketCount; bi++) {
-      let sum = 0;
-      let hasAny = false;
-      for (const child of children) {
-        const value = child.compareValues?.[bi];
-        if (value !== null && value !== undefined && Number.isFinite(value)) {
-          sum += value;
-          hasAny = true;
-        }
-      }
-      compareValues[bi] = hasAny ? sum : null;
-    }
-  }
+  const compareValues = hasCompare
+    ? Array.from({ length: bucketCount }, (_, bi) =>
+        sumSeriesAt(children, (child) => child.compareValues?.[bi]),
+      )
+    : null;
 
   let totalSum = 0;
   let hasTotal = false;

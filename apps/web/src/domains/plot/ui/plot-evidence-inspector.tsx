@@ -145,11 +145,6 @@ function clampBucket(
   return { start, end: end >= start ? end : start };
 }
 
-/**
- * Selection state for a `PlotEvidenceInspector` host. `inspect` takes a
- * PlotCanvas or PlotLedger target plus the plotted query output so whole-series,
- * cumulative, and reproducible `Other` drills retain full window and sibling context.
- */
 /** What one plotted mark or row covers, within the window its data was read for. */
 export function buildPlotEvidenceSelection(
   target: PlotInspectTarget,

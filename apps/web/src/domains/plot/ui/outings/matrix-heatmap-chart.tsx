@@ -6,6 +6,8 @@ import { formatCount } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 
+import { reportChartStyle } from "./report-kit";
+
 interface MatrixHeatmapCell {
   xKey: string;
   yKey: string;
@@ -61,44 +63,33 @@ export function MatrixHeatmapChart({
       data.push([xi, yi, cell.value]);
     }
 
+    const style = reportChartStyle(tokens);
+
     return {
       animation: false,
       grid: { top: 12, right: 16, bottom: 32, left: 132, containLabel: false },
       tooltip: {
+        ...style.tooltip("item"),
         position: "top",
-        backgroundColor: tokens.card,
-        borderColor: tokens.border,
-        textStyle: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
-        },
       },
-      xAxis: {
-        type: "category",
-        data: xLabels.map((x) => x.label),
-        splitArea: { show: false },
-        axisLine: { lineStyle: { color: tokens.border } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
+      xAxis: style.categoryAxis(
+        xLabels.map((x) => x.label),
+        { splitArea: { show: false } },
+      ),
+      yAxis: style.categoryAxis(
+        yLabels.map((y) => y.label),
+        {
+          splitArea: { show: false },
+          axisLine: { show: false },
+          axisTick: { show: false },
+          label: {
+            color: tokens.foreground,
+            fontFamily: tokens.fontSans,
+            width: 120,
+            overflow: "truncate",
+          },
         },
-      },
-      yAxis: {
-        type: "category",
-        data: yLabels.map((y) => y.label),
-        splitArea: { show: false },
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 11,
-          width: 120,
-          overflow: "truncate",
-        },
-      },
+      ),
       visualMap: {
         min: 0,
         max: maxValue,

@@ -57,10 +57,9 @@ describe("PlotRelationshipView UI", () => {
       />,
     );
 
-    // Finding #4: 100/200/300 cents vs 1/2/3 count -> +1 count per $ (not 0.01)
+    // 100/200/300 cents vs 1/2/3 count -> +1 count per $ (not 0.01)
     expect(screen.getByText("+1 count per $")).toBeTruthy();
 
-    // Finding #12: keyboard-accessible paired observations list
     const pairList = screen.getByRole("region", {
       name: "Paired observations list",
     });

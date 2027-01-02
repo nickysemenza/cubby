@@ -177,15 +177,16 @@ function resolveDelivery(
 
   // Notification-only delivery: belongs to the coverage cohort on its notification day,
   // but is excluded from duration calculations.
-  if (confirmed.length === 0) {
-    const noticeDays = [
+  const sortedNonEstimateDays = () =>
+    [
       ...new Set(
         nonEstimate
           .map((event) => observationCalendarDay(event.time))
           .filter((day): day is string => day !== null),
       ),
     ].sort();
-    const cohortDay = pickCohortDay(noticeDays);
+  if (confirmed.length === 0) {
+    const cohortDay = pickCohortDay(sortedNonEstimateDays());
     return {
       hasAnyNonEstimate: true,
       cohortDay,
@@ -217,16 +218,9 @@ function resolveDelivery(
   const sortedDays = [...confirmedDays].sort();
   if (sortedDays.length === 0) {
     // All confirmed deliveries are undated; check if a notification delivery gives a cohort day.
-    const fallbackDays = [
-      ...new Set(
-        nonEstimate
-          .map((event) => observationCalendarDay(event.time))
-          .filter((day): day is string => day !== null),
-      ),
-    ].sort();
     return {
       hasAnyNonEstimate: true,
-      cohortDay: pickCohortDay(fallbackDays),
+      cohortDay: pickCohortDay(sortedNonEstimateDays()),
       confirmedDay: null,
       confirmedLegacyTimeBasis: hasLegacy,
       dayExclusion: "undatable_delivery",

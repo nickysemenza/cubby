@@ -31,10 +31,7 @@ import {
 } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { formatCount } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import {
-  actualExpense,
-  plannedExpense,
-} from "~/server/db/computed/expense-aggregate-sql";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -841,7 +838,7 @@ export function expenseMetricSignCondition(
   metric: ExpensePlotMetricId,
 ): SQL | undefined {
   if (metric === "expense.spending_gross") {
-    return sql`(allocation."attributedCents"::bigint > 0 AND (${actualExpense()} OR ${plannedExpense()}))`;
+    return sql`(allocation."attributedCents"::bigint > 0)`;
   }
   if (metric === "expense.spending_credits") {
     return sql`(allocation."attributedCents"::bigint < 0)`;
@@ -1064,7 +1061,7 @@ function pivotSourceSubquery(
 function pivotAggFieldsFromSubquery() {
   return {
     grossCents:
-      sql<number>`coalesce(sum(pivot_src."attributedCents") filter (where pivot_src."attributedCents" > 0 and (pivot_src."expenseFuture" = false or pivot_src."expenseFuture" = true)), 0)::bigint`
+      sql<number>`coalesce(sum(pivot_src."attributedCents") filter (where pivot_src."attributedCents" > 0), 0)::bigint`
         .mapWith(Number)
         .as("grossCents"),
     creditsCents:
@@ -1086,7 +1083,7 @@ function pivotAggFieldsFromSubquery() {
       "suggestedCreditsCents",
     ),
     grossCount:
-      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."attributedCents" > 0 and (pivot_src."expenseFuture" = false or pivot_src."expenseFuture" = true))::int`
+      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."attributedCents" > 0)::int`
         .mapWith(Number)
         .as("grossCount"),
     creditsCount:
@@ -1441,7 +1438,7 @@ function groupedExpenseSparklineQuery(
       bucketDay: bucketExpr,
       groupKey: keyExpr,
       grossCents:
-        sql<number>`coalesce(sum(allocation."attributedCents"::bigint) filter (where allocation."attributedCents"::bigint > 0 and (${actualExpense()} or ${plannedExpense()})), 0)::bigint`.mapWith(
+        sql<number>`coalesce(sum(allocation."attributedCents"::bigint) filter (where allocation."attributedCents"::bigint > 0), 0)::bigint`.mapWith(
           Number,
         ),
       creditsCents:

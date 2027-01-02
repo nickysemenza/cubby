@@ -11,6 +11,8 @@ import { EChart } from "~/ui/data-ink/echarts";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 
+import { reportChartStyle } from "./report-kit";
+
 function formatCoords(lat: number, lng: number, precision = 3): string {
   const ns = lat >= 0 ? "N" : "S";
   const ew = lng >= 0 ? "E" : "W";
@@ -62,18 +64,13 @@ export function VenueMapChart({
     const lngPad = Math.max(1.2 / cosLat, lngSpan * 0.16);
     const maxVisits = Math.max(1, ...clusters.map((c) => c.visitCount));
 
+    const style = reportChartStyle(tokens);
+
     return {
       animation: false,
       grid: { top: 18, right: 20, bottom: 32, left: 48 },
       tooltip: {
-        trigger: "item",
-        backgroundColor: tokens.card,
-        borderColor: tokens.border,
-        textStyle: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
-        },
+        ...style.tooltip("item"),
         formatter: (params: {
           data?: {
             name?: string;
@@ -99,34 +96,20 @@ export function VenueMapChart({
           );
         },
       },
-      xAxis: {
-        type: "value",
+      xAxis: style.valueAxis({
         name: "Lng",
-        nameTextStyle: { color: tokens.mutedForeground, fontSize: 11 },
+        nameTextStyle: style.axisName,
         min: Math.max(-180, Math.floor((minLng - lngPad) * 10) / 10),
         max: Math.min(180, Math.ceil((maxLng + lngPad) * 10) / 10),
-        axisLine: { lineStyle: { color: tokens.border } },
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
-      yAxis: {
-        type: "value",
+        axisLine: style.axisLine,
+      }),
+      yAxis: style.valueAxis({
         name: "Lat",
-        nameTextStyle: { color: tokens.mutedForeground, fontSize: 11 },
+        nameTextStyle: style.axisName,
         min: Math.max(-90, Math.floor((minLat - latPad) * 10) / 10),
         max: Math.min(90, Math.ceil((maxLat + latPad) * 10) / 10),
-        axisLine: { lineStyle: { color: tokens.border } },
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
+        axisLine: style.axisLine,
+      }),
       series: [
         {
           name: "Venues",

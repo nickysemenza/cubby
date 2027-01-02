@@ -6,7 +6,7 @@ import type {
 
 import { formatCount } from "~/lib/number-format";
 
-import { sumTotals, summablePlotSeries } from "./plot-readout";
+import { sumSeriesAt, sumTotals, summablePlotSeries } from "./plot-readout";
 
 export type EffectivePlotLayout = Exclude<PlotLayoutMode, "auto">;
 
@@ -216,18 +216,9 @@ function sumCompareValues(
   plotted: readonly PlotSeriesOut[],
   bucketCount: number,
 ): (number | null)[] {
-  return Array.from({ length: bucketCount }, (_, bi) => {
-    let sum = 0;
-    let hasAny = false;
-    for (const s of plotted) {
-      const val = s.compareValues?.[bi];
-      if (val !== null && val !== undefined && Number.isFinite(val)) {
-        sum += val;
-        hasAny = true;
-      }
-    }
-    return hasAny ? sum : null;
-  });
+  return Array.from({ length: bucketCount }, (_, bi) =>
+    sumSeriesAt(plotted, (s) => s.compareValues?.[bi]),
+  );
 }
 
 /**

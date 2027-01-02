@@ -125,7 +125,6 @@ interface PlannedPivotEntry {
     compareSuggested?: boolean;
   };
   otherId?: string;
-  /** True when this Other node folds >= 2 groups and needs exact SQL count lookup. */
 }
 
 interface PlannedExpensePivot {
@@ -256,29 +255,10 @@ function hasMetricActivity(node: PivotNodeFacts): boolean {
   return node.total !== 0 || node.count > 0 || hasNonZeroSparse(node.buckets);
 }
 
-function denseValues(node: PivotNodeFacts, bucketCount: number): number[] {
-  const out = zeroArray(bucketCount);
-  for (const [idx, fact] of node.buckets) {
-    out[idx] = fact.value;
-  }
-  return out;
-}
-
-function denseSampleCounts(
-  node: PivotNodeFacts,
-  bucketCount: number,
-): number[] {
-  const out = zeroArray(bucketCount);
-  for (const [idx, fact] of node.buckets) {
-    out[idx] = fact.sampleCount;
-  }
-  return out;
-}
-
 function denseBucketField(
   node: PivotNodeFacts,
   bucketCount: number,
-  field: "unpricedCount" | "futureCount",
+  field: "value" | "sampleCount" | "unpricedCount" | "futureCount",
 ): number[] {
   const out = zeroArray(bucketCount);
   for (const [idx, fact] of node.buckets) {
@@ -643,33 +623,41 @@ export function planExpensePivotTree(input: {
   const rootCurrent = current.nodes.get("")!;
   const rootPrevious = previous?.nodes.get("") ?? null;
 
-  if (dimensions.length === 0) {
-    assertSeriesBudget(1);
-    const rootDenseValues = denseValues(rootCurrent, current.bucketCount);
-    const values =
+  const buildGrandTotalEntry = (
+    role: "named" | "rollup",
+  ): PlannedPivotEntry => {
+    const rawRootValues = denseBucketField(
+      rootCurrent,
+      current.bucketCount,
+      "value",
+    );
+    const rootValues =
       metric === "expense.spending_cumulative"
-        ? cumulativeValues(rootDenseValues)
-        : rootDenseValues;
-    const prevDenseValues =
+        ? cumulativeValues(rawRootValues)
+        : rawRootValues;
+    const rawRootPriorValues =
       rootPrevious && previous
-        ? denseValues(rootPrevious, previous.bucketCount)
+        ? denseBucketField(rootPrevious, previous.bucketCount, "value")
         : null;
-    const prevValues = prevDenseValues
-      ? metric === "expense.spending_cumulative"
-        ? cumulativeValues(prevDenseValues)
-        : prevDenseValues
-      : null;
-    entries.push({
+    const rootPriorValues =
+      rawRootPriorValues && metric === "expense.spending_cumulative"
+        ? cumulativeValues(rawRootPriorValues)
+        : rawRootPriorValues;
+    return {
       kind: "grand_total",
-      role: "named",
+      role,
       path: null,
-      values,
+      values: rootValues,
       total:
         metric === "expense.spending_count"
           ? rootCurrent.count
           : rootCurrent.total,
       count: rootCurrent.count,
-      sampleCounts: denseSampleCounts(rootCurrent, current.bucketCount),
+      sampleCounts: denseBucketField(
+        rootCurrent,
+        current.bucketCount,
+        "sampleCount",
+      ),
       bucketUnpricedCounts: denseBucketField(
         rootCurrent,
         current.bucketCount,
@@ -680,8 +668,8 @@ export function planExpensePivotTree(input: {
         current.bucketCount,
         "futureCount",
       ),
-      compareValues: prevValues
-        ? pairCompareValues(prevValues, current.bucketCount)
+      compareValues: rootPriorValues
+        ? pairCompareValues(rootPriorValues, current.bucketCount)
         : null,
       compareTotal: rootPrevious
         ? metric === "expense.spending_count"
@@ -694,7 +682,12 @@ export function planExpensePivotTree(input: {
         unpricedCount: rootCurrent.unpricedCount,
         ...suggestedMeta(rootCurrent, rootPrevious ? [rootPrevious] : []),
       },
-    });
+    };
+  };
+
+  if (dimensions.length === 0) {
+    assertSeriesBudget(1);
+    entries.push(buildGrandTotalEntry("named"));
     return {
       dimensions,
       metric,
@@ -812,7 +805,7 @@ export function planExpensePivotTree(input: {
         foldedCount === 0
           ? zeroArray(current.bucketCount)
           : singleFolded
-            ? denseSampleCounts(singleFolded, current.bucketCount)
+            ? denseBucketField(singleFolded, current.bucketCount, "sampleCount")
             : null,
       bucketUnpricedCounts: combinedBucketUnpriced,
       bucketFutureCounts: combinedBucketFuture,
@@ -979,7 +972,7 @@ export function planExpensePivotTree(input: {
       const priorNode = previousChildrenByKey.get(seg.key);
       const rawPriorValues = previous
         ? priorNode
-          ? denseValues(priorNode, previous.bucketCount)
+          ? denseBucketField(priorNode, previous.bucketCount, "value")
           : zeroArray(previous.bucketCount)
         : null;
       const priorValues =
@@ -987,12 +980,20 @@ export function planExpensePivotTree(input: {
           ? cumulativeValues(rawPriorValues)
           : rawPriorValues;
       const priorTotal = previous ? (priorNode?.total ?? 0) : null;
-      const rawNodeValues = denseValues(node, current.bucketCount);
+      const rawNodeValues = denseBucketField(
+        node,
+        current.bucketCount,
+        "value",
+      );
       const nodeValues =
         metric === "expense.spending_cumulative"
           ? cumulativeValues(rawNodeValues)
           : rawNodeValues;
-      const nodeSampleCounts = denseSampleCounts(node, current.bucketCount);
+      const nodeSampleCounts = denseBucketField(
+        node,
+        current.bucketCount,
+        "sampleCount",
+      );
       const nodeUnpricedCounts = denseBucketField(
         node,
         current.bucketCount,
@@ -1004,51 +1005,29 @@ export function planExpensePivotTree(input: {
         "futureCount",
       );
 
-      if (isLeafLevel) {
-        entries.push({
-          kind: "leaf",
-          role: isUnresolved ? "unresolved" : "named",
-          path: node.path,
-          values: nodeValues,
-          total: node.total,
-          count: node.count,
-          sampleCounts: nodeSampleCounts,
-          bucketUnpricedCounts: nodeUnpricedCounts,
-          bucketFutureCounts: nodeFutureCounts,
-          compareValues: priorValues
-            ? pairCompareValues(priorValues, current.bucketCount)
-            : null,
-          compareTotal: priorTotal,
-          meta: {
-            grossCents: node.grossCents,
-            creditsCents: node.creditsCents,
-            unpricedCount: node.unpricedCount,
-            ...suggestedMeta(node, priorNode ? [priorNode] : []),
-          },
-        });
-      } else {
-        // Emit prefix rollup with its own exact distinct count & totals, then its children.
-        entries.push({
-          kind: "prefix_rollup",
-          role: "rollup",
-          path: node.path,
-          values: nodeValues,
-          total: node.total,
-          count: node.count,
-          sampleCounts: nodeSampleCounts,
-          bucketUnpricedCounts: nodeUnpricedCounts,
-          bucketFutureCounts: nodeFutureCounts,
-          compareValues: priorValues
-            ? pairCompareValues(priorValues, current.bucketCount)
-            : null,
-          compareTotal: priorTotal,
-          meta: {
-            grossCents: node.grossCents,
-            creditsCents: node.creditsCents,
-            unpricedCount: node.unpricedCount,
-            ...suggestedMeta(node, priorNode ? [priorNode] : []),
-          },
-        });
+      entries.push({
+        kind: isLeafLevel ? "leaf" : "prefix_rollup",
+        role: isLeafLevel ? (isUnresolved ? "unresolved" : "named") : "rollup",
+        path: node.path,
+        values: nodeValues,
+        total: node.total,
+        count: node.count,
+        sampleCounts: nodeSampleCounts,
+        bucketUnpricedCounts: nodeUnpricedCounts,
+        bucketFutureCounts: nodeFutureCounts,
+        compareValues: priorValues
+          ? pairCompareValues(priorValues, current.bucketCount)
+          : null,
+        compareTotal: priorTotal,
+        meta: {
+          grossCents: node.grossCents,
+          creditsCents: node.creditsCents,
+          unpricedCount: node.unpricedCount,
+          ...suggestedMeta(node, priorNode ? [priorNode] : []),
+        },
+      });
+      if (!isLeafLevel) {
+        // Emit prefix rollup's children after its own exact distinct count & totals.
         planLevel(node.path, depth + 1);
       }
     };
@@ -1082,55 +1061,7 @@ export function planExpensePivotTree(input: {
   planLevel([], 0);
 
   // Grand total rollup at the end.
-  const rawRootValues = denseValues(rootCurrent, current.bucketCount);
-  const rootValues =
-    metric === "expense.spending_cumulative"
-      ? cumulativeValues(rawRootValues)
-      : rawRootValues;
-  const rawRootPriorValues =
-    rootPrevious && previous
-      ? denseValues(rootPrevious, previous.bucketCount)
-      : null;
-  const rootPriorValues =
-    rawRootPriorValues && metric === "expense.spending_cumulative"
-      ? cumulativeValues(rawRootPriorValues)
-      : rawRootPriorValues;
-  entries.push({
-    kind: "grand_total",
-    role: "rollup",
-    path: null,
-    values: rootValues,
-    total:
-      metric === "expense.spending_count"
-        ? rootCurrent.count
-        : rootCurrent.total,
-    count: rootCurrent.count,
-    sampleCounts: denseSampleCounts(rootCurrent, current.bucketCount),
-    bucketUnpricedCounts: denseBucketField(
-      rootCurrent,
-      current.bucketCount,
-      "unpricedCount",
-    ),
-    bucketFutureCounts: denseBucketField(
-      rootCurrent,
-      current.bucketCount,
-      "futureCount",
-    ),
-    compareValues: rootPriorValues
-      ? pairCompareValues(rootPriorValues, current.bucketCount)
-      : null,
-    compareTotal: rootPrevious
-      ? metric === "expense.spending_count"
-        ? rootPrevious.count
-        : rootPrevious.total
-      : null,
-    meta: {
-      grossCents: rootCurrent.grossCents,
-      creditsCents: rootCurrent.creditsCents,
-      unpricedCount: rootCurrent.unpricedCount,
-      ...suggestedMeta(rootCurrent, rootPrevious ? [rootPrevious] : []),
-    },
-  });
+  entries.push(buildGrandTotalEntry("rollup"));
 
   return {
     dimensions,

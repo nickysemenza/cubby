@@ -26,6 +26,7 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
 
+import { formatPlotValue } from "../plot-format";
 import { DumbbellChart } from "./dumbbell-chart";
 import { HowCalculatedDisclosure } from "./how-calculated-disclosure";
 import { MatrixHeatmapChart } from "./matrix-heatmap-chart";
@@ -41,8 +42,6 @@ import {
   stackedBar,
 } from "./report-kit";
 import { VenueMapChart } from "./venue-map-chart";
-
-// ─── 1. My year in music ────────────────────────────────────────────────────
 
 export function YearInMusicView({
   report,
@@ -291,8 +290,6 @@ export function YearInMusicView({
   );
 }
 
-// ─── 2. Festival recap ──────────────────────────────────────────────────────
-
 const ATTENDANCE_SCOPE = {
   shared: { label: "Shared", variant: "info" },
   individual: { label: "Individual", variant: "outline" },
@@ -505,8 +502,6 @@ export function FestivalRecapView({
   );
 }
 
-// ─── 3. Artist history ──────────────────────────────────────────────────────
-
 export function ArtistHistoryView({
   report,
   highlightedRowKeys,
@@ -670,8 +665,6 @@ export function ArtistHistoryView({
     </div>
   );
 }
-
-// ─── 4. Our taste (paired set ratings) ──────────────────────────────────────
 
 export function OurTasteView({
   report,
@@ -838,11 +831,6 @@ export function OurTasteView({
   );
 }
 
-// ─── 5. Was it worth it? ────────────────────────────────────────────────────
-
-const centsOrDash = (cents: number | null) =>
-  cents !== null ? formatCurrency(cents / 100) : "—";
-
 const worthItRowKey = (row: WorthItReport["rows"][number], index: number) =>
   `${row.outing.id}:${row.member?.id ?? index}`;
 
@@ -930,11 +918,17 @@ export function WorthItView({
           ),
           {
             label: "Median ticket",
-            value: centsOrDash(summary.medianTicketCostCents),
+            value: formatPlotValue(
+              summary.medianTicketCostCents,
+              "currency_cents",
+            ),
           },
           {
             label: "Median / set",
-            value: centsOrDash(summary.medianCostPerSetCents),
+            value: formatPlotValue(
+              summary.medianCostPerSetCents,
+              "currency_cents",
+            ),
           },
           { label: "Avg rating", value: decimalOrDash(summary.averageRating) },
           countStat(
@@ -1045,8 +1039,6 @@ export function WorthItView({
     </div>
   );
 }
-
-// ─── 6. Places we've been ───────────────────────────────────────────────────
 
 export function PlacesView({
   report,

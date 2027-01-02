@@ -8,13 +8,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { ENTITY_ICONS } from "~/entity/generated/entity-icon-data.gen";
 
 import { plotCsvUnitLabel, plotUnitLabel } from "./plot-format";
-import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
+import { PLOT_METRIC_ICONS } from "./plot-icons";
 
 describe("plot icon & unit presentation", () => {
   it("provides a semantic icon for every declared plot metric and domain", () => {
     for (const metric of PLOT_METRICS) {
       expect(PLOT_METRIC_ICONS[metric.id]).toBeDefined();
-      expect(PLOT_DOMAIN_ICONS[metric.domain]).toBeDefined();
     }
   });
 

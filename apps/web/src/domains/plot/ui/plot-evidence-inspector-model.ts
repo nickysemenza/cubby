@@ -40,6 +40,7 @@ import {
   resolveSleepByWakeDate,
   type SleepStageKey,
 } from "../sleep-stages";
+import { EXPLORE_GROUP_BY_LABELS } from "./explore-state";
 import type { PlotDrillRange } from "./plot-format";
 
 export const EVIDENCE_PAGE_SIZE = 20;
@@ -1022,9 +1023,6 @@ function describeUnavailableDrillReason(series: PlotSeriesOut): string {
     return "Other combines the remaining groups outside the top N. A generic list filter cannot express an exact complement — select a named group or the total series to open matching records.";
   }
   const descriptor = PLOT_METRIC_BY_ID.get(series.metric);
-  if (descriptor?.requiresHealthAccess) {
-    return "This measure is computed from synced health or coaching readings, so there is no browsable record list behind it.";
-  }
   if (descriptor?.source === "ai") {
     return "This measure aggregates model usage telemetry and does not map to a single entity list.";
   }
@@ -1234,16 +1232,6 @@ export function resolvePlotEvidencePlan(
   };
 }
 
-const DIMENSION_CHIP_LABELS: Record<string, string> = {
-  spendingCategory: "Category",
-  vendor: "Vendor",
-  project: "Project",
-  costType: "Cost type",
-  trade: "Trade",
-  carrier: "Carrier",
-  shipmentStatus: "Status",
-};
-
 /** Build human-readable active scope chips for expense and shipment evidence views. */
 export function describeActiveScopeChips(
   series: PlotSeriesOut,
@@ -1317,7 +1305,8 @@ export function describeActiveScopeChips(
 
     for (const seg of series.path ?? []) {
       const label =
-        DIMENSION_CHIP_LABELS[seg.dimension] ?? humanize(seg.dimension);
+        (EXPLORE_GROUP_BY_LABELS as Record<string, string>)[seg.dimension] ??
+        humanize(seg.dimension);
       if (seg.key === OTHER_BUCKET) {
         const planSeg = plan.input.path?.find(
           (p) => p.dimension === seg.dimension && p.key === OTHER_BUCKET,

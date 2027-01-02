@@ -663,7 +663,9 @@ describe("resolvePlotHighlight", () => {
       breakdownOpt.series as Array<Record<string, unknown>>
     )[0]!;
     expect(firstSeries.emphasis).toMatchObject({ focus: "self" });
-    expect(firstSeries.blur).toBeDefined();
+    expect(firstSeries.blur).toMatchObject({
+      itemStyle: { opacity: expect.any(Number) },
+    });
 
     const laneOpts = buildPlotLaneOptions({
       data: plotData,
@@ -676,7 +678,9 @@ describe("resolvePlotHighlight", () => {
       laneOpts[0]!.series as Array<Record<string, unknown>>
     )[0]!;
     expect(laneFirstSeries.emphasis).toMatchObject({ focus: "self" });
-    expect(laneFirstSeries.blur).toBeDefined();
+    expect(laneFirstSeries.blur).toMatchObject({
+      itemStyle: { opacity: expect.any(Number) },
+    });
   });
 
   it("matches only the source reference for ungrouped requests in the same panel", () => {

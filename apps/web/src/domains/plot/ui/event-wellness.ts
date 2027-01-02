@@ -171,8 +171,6 @@ function uniqueSortedDates(dates: readonly string[]): string[] {
   return [...new Set(dates)].sort((a, b) => a.localeCompare(b));
 }
 
-// ── Sleep after concerts ─────────────────────────────────────────────────────
-
 interface ConcertSleepNight {
   showDate: string;
   wakeDate: string;
@@ -454,8 +452,6 @@ export function analyzeSleepAfterConcerts(input: {
     byWeekday,
   };
 }
-
-// ── Festival activity ────────────────────────────────────────────────────────
 
 export interface FestivalPhaseMetrics {
   expectedDays: number;

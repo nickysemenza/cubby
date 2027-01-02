@@ -182,7 +182,7 @@ async function querySleepRange(
   }
 
   // Legacy un-rolled stream fallback: bounded GiST range read.
-  // Pad by 1 day on both sides so intervals crossing 18:00 boundaries clip accurately.
+  // Pad by 2 days on both sides so intervals crossing 18:00 boundaries clip accurately.
   const queryStart = householdDateTime(shiftPlainDate(dateFrom, -2));
   const queryEnd = householdDateTime(shiftPlainDate(dateTo, 2));
 
