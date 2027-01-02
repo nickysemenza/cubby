@@ -6,6 +6,7 @@ import {
   getTableColumns,
   gte,
   inArray,
+  isNull,
   like,
   ne,
   notInArray,
@@ -54,6 +55,11 @@ export type UpsertNeedsYouQuestionInput = {
   memberPartyId?: string | null;
   actions: readonly NeedsYouQuestionAction[];
   metadata?: Record<string, unknown> | null;
+  /**
+   * Also re-opens a question the system dismissed, for producers whose evidence
+   * can settle and later return.
+   */
+  reopenSystemDismissed?: boolean;
 };
 
 /**
@@ -89,8 +95,24 @@ export async function upsertNeedsYouQuestion(
     })
     .onConflictDoUpdate({
       target: needsYouQuestion.dedupeKey,
-      set: { ...question, updatedAt: new Date() },
-      setWhere: eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      set: {
+        ...question,
+        status: needsYouQuestionStatus.enum.open,
+        updatedAt: new Date(),
+      },
+      setWhere: or(
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        input.reopenSystemDismissed
+          ? and(
+              eq(
+                needsYouQuestion.status,
+                needsYouQuestionStatus.enum.dismissed,
+              ),
+              isNull(needsYouQuestion.answeredByUserId),
+              isNull(needsYouQuestion.answeredActionId),
+            )
+          : undefined,
+      ),
     })
     .returning();
   return rows[0] ?? null;

@@ -10,11 +10,17 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  VENDOR_SENDER_CLUSTER_KEY,
+  vendorSenderDedupeKey,
+} from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
 import {
@@ -551,5 +557,73 @@ describe("maintenance stale Run reaper", () => {
     // Past the deadline its lost message is recovered like any other.
     await reconcile(new Date(Date.now() + 4 * HOUR_MS));
     expect(woken).toContain(deferred);
+  });
+
+  it("prunes stale open vendor_sender questions when a new maintenance pass is admitted", async () => {
+    const [party] = await insertManyWithShortcode(ctx.db, "ledgerParty", [
+      {
+        name: "Synthetic Maintenance Member",
+        kind: "member" as const,
+        userId: ctx.actor.userId,
+      },
+    ]);
+    const [seller] = await insertManyWithShortcode(ctx.db, "vendor", [
+      { name: "Synthetic Maintenance Store" },
+    ]);
+    const [mail] = await insertManyWithShortcode(ctx.db, "email", [
+      {
+        ledgerPartyId: party!.id,
+        mailboxId: "maint-box",
+        provider: "gmail" as const,
+        messageId: "maint-msg-1",
+        threadId: "maint-thread-1",
+        sender: "Packagetrackr Track Service <track@packagetrackr.com>",
+        subject: 'RE: Your order of "Synthetic Maintenance Store" has shipped!',
+        classification: "related" as const,
+        status: "unsettled" as const,
+        checksum: "ab".repeat(32),
+      },
+    ]);
+    const stale = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: vendorSenderDedupeKey("track@packagetrackr.com", seller!.id),
+      kind: "vendor_sender",
+      urgency: "missing_fact",
+      clusterKey: VENDOR_SENDER_CLUSTER_KEY,
+      prompt:
+        "Confirm track@packagetrackr.com as a sender for Synthetic Maintenance Store?",
+      primaryEntity: "email",
+      primaryEntityId: mail!.id,
+      primaryShortcode: mail!.shortcode,
+      secondaryEntity: "vendor",
+      secondaryEntityId: seller!.id,
+      secondaryShortcode: seller!.shortcode,
+      memberPartyId: null,
+      actions: [
+        {
+          id: `confirm_vendor_sender:${seller!.id}`,
+          label: "Confirm",
+          kind: "confirm_vendor_sender",
+          payload: {
+            sender: "track@packagetrackr.com",
+            vendorId: seller!.shortcode,
+            vendorEntityId: seller!.id,
+          },
+        },
+      ],
+      metadata: {
+        senderAddress: "track@packagetrackr.com",
+        emailChecksum: mail!.checksum,
+      },
+    });
+    expect(stale?.status).toBe("open");
+
+    const admitted = await admitMaintenancePass(ctx.db, ctx.actor, "manual");
+    expect("active" in admitted).toBe(false);
+
+    const [after] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, stale!.id));
+    expect(after?.status).toBe("dismissed");
   });
 });

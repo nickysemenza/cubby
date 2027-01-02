@@ -11,7 +11,7 @@ import {
   vendorEmailSender,
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -22,6 +22,7 @@ import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sen
 import {
   broadcastSender,
   distinctSenderDomain,
+  isSharedDeliveryOrRelaySender,
   senderAddress,
   senderDomain,
   SHARED_PLATFORM_DOMAINS,
@@ -67,11 +68,13 @@ export async function lockSenderAttributionAddress(
 }
 
 /** On a domain that serves many senders, only a platform's tagged address
- * (`store+<id>@`) names one seller; a member adds any other. */
+ * (`store+<id>@`) names one seller; a member adds any other. Shared delivery
+ * and relay senders never auto-learn onto one Vendor. */
 const namesOneSeller = (address: string): boolean =>
-  distinctSenderDomain(address) !== null ||
-  (/\+[^@]+@/u.test(address) &&
-    SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? ""));
+  !isSharedDeliveryOrRelaySender(address) &&
+  (distinctSenderDomain(address) !== null ||
+    (/\+[^@]+@/u.test(address) &&
+      SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? "")));
 
 export function isLessSpecificSiblingSender(
   seller: { website: string | null; browserDomains: readonly string[] },
@@ -283,6 +286,21 @@ function matchesExactSenderDelta(input: {
   return hasInFrom && !hasInTo && input.policiesTo[input.sender] === "excluded";
 }
 
+const senderAttributionAuditWhere = (...clauses: SQL[]) =>
+  and(
+    eq(auditLog.entityKind, "vendor"),
+    eq(auditLog.action, "update"),
+    sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+    ...clauses,
+  );
+
+const auditRowSummaryColumns = {
+  id: auditLog.id,
+  createdAt: auditLog.createdAt,
+  entityId: auditLog.entityId,
+  changes: auditLog.changes,
+};
+
 /**
  * Rejects undo if any newer `sender_attribution` operation for the same
  * normalized sender has not been explicitly undone, preventing ABA reversals.
@@ -303,10 +321,7 @@ async function assertNoNewerActiveSenderAttributionOperations(
     })
     .from(auditLog)
     .where(
-      and(
-        eq(auditLog.entityKind, "vendor"),
-        eq(auditLog.action, "update"),
-        sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+      senderAttributionAuditWhere(
         sql`${auditLog.changes}->'senderAttribution'->'to'->>'senderAddress' = ${params.normalizedSender}`,
         sql`${auditLog.changes}->'senderAttribution'->'to'->>'operationId' <> ${params.operationId}`,
       ),
@@ -464,10 +479,7 @@ export async function setSenderAttribution(
     })
     .from(auditLog)
     .where(
-      and(
-        eq(auditLog.entityKind, "vendor"),
-        eq(auditLog.action, "update"),
-        sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+      senderAttributionAuditWhere(
         sql`${auditLog.changes}->'senderAttribution'->'to'->>'senderAddress' = ${input.sender}`,
       ),
     );
@@ -623,12 +635,7 @@ export async function undoSenderAttribution(
       }
     }
     auditRows = await client
-      .select({
-        id: auditLog.id,
-        createdAt: auditLog.createdAt,
-        entityId: auditLog.entityId,
-        changes: auditLog.changes,
-      })
+      .select(auditRowSummaryColumns)
       .from(auditLog)
       .where(
         and(
@@ -646,18 +653,10 @@ export async function undoSenderAttribution(
     auditRows = requestedKeys.map((key) => rowByKey.get(key)!);
   } else {
     auditRows = await client
-      .select({
-        id: auditLog.id,
-        createdAt: auditLog.createdAt,
-        entityId: auditLog.entityId,
-        changes: auditLog.changes,
-      })
+      .select(auditRowSummaryColumns)
       .from(auditLog)
       .where(
-        and(
-          eq(auditLog.entityKind, "vendor"),
-          eq(auditLog.action, "update"),
-          sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+        senderAttributionAuditWhere(
           sql`${auditLog.changes}->'senderAttribution'->'to'->>'operationId' = ${requestedOperationId}`,
         ),
       );
@@ -760,10 +759,7 @@ export async function undoSenderAttribution(
     .select({ id: auditLog.id })
     .from(auditLog)
     .where(
-      and(
-        eq(auditLog.entityKind, "vendor"),
-        eq(auditLog.action, "update"),
-        sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+      senderAttributionAuditWhere(
         sql`${auditLog.changes}->'senderAttribution'->'to'->>'operationId' = ${operationId}`,
       ),
     );

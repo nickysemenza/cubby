@@ -57,8 +57,72 @@ const SHARED_SENDER_DOMAINS: ReadonlySet<string> = new Set([
   ...SHARED_PLATFORM_DOMAINS,
 ]);
 
+/**
+ * Package-tracking, postage/shipping-label, and third-party delivery services
+ * whose mail notifies shoppers about orders from unrelated sellers. Kept out of
+ * `SHARED_PLATFORM_DOMAINS` so direct-to-consumer postage Vendors (e.g.
+ * Stamps.com, Pirate Ship, Shippo) keep website proof and browser matching, and
+ * so `order-mail.ts` never grants tracker mail store-name trust.
+ */
+const SHARED_DELIVERY_SERVICE_DOMAINS: ReadonlySet<string> = new Set([
+  "17track.net",
+  "aftership.com",
+  "easypost.com",
+  "easyship.com",
+  "endicia.com",
+  "goshippo.com",
+  "grasshopperlabs.co",
+  "packagetrackr.com",
+  "parcelapp.net",
+  "parcelsapp.com",
+  "pirateship.com",
+  "pitneybowes.com",
+  "route.com",
+  "routeapp.io",
+  "shipbob.com",
+  "shippo.com",
+  "shipstation.com",
+  "slice.com",
+  "stamps.com",
+]);
+
+/** Subdomain relays that forward messages for unrelated parties on a parent domain. */
+const SHARED_SENDER_HOST_SUFFIXES: readonly string[] = [
+  "members.ebay.com",
+  "txt.voice.google.com",
+];
+
+/** The normalized hostname part of a sender address (or bare domain). */
+export const senderHost = (address: string): string | null => {
+  const at = address.lastIndexOf("@");
+  const raw = (at >= 0 ? address.slice(at + 1) : address)
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/u, "");
+  return raw || null;
+};
+
+/**
+ * Whether `address` sends through a shared package-tracking/delivery service or
+ * multi-party relay host that must never be proposed or auto-learned as one
+ * Vendor's exclusive sender.
+ */
+export const isSharedDeliveryOrRelaySender = (address: string): boolean => {
+  const host = senderHost(address);
+  if (!host) return false;
+  if (
+    SHARED_SENDER_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`),
+    )
+  ) {
+    return true;
+  }
+  const domain = getDomain(host, { allowPrivateDomains: true });
+  return Boolean(domain && SHARED_DELIVERY_SERVICE_DOMAINS.has(domain));
+};
+
 export const senderDomain = (address: string): string | null =>
-  getDomain(address.slice(address.lastIndexOf("@") + 1), {
+  getDomain(senderHost(address) ?? "", {
     allowPrivateDomains: true,
   });
 
