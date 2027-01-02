@@ -1,15 +1,22 @@
 import type { ProductColorFact } from "@cubby/schemas/color";
 import type { ActorContext } from "@cubby/schemas/context";
+import { entityRefKey } from "@cubby/schemas/entity";
 import {
   parseShortcodeFor,
+  inventoryShortcode,
   type LedgerPartyShortcode,
   type ProductId,
 } from "@cubby/schemas/identifiers";
-import { familySwatch } from "@cubby/schemas/product-color";
+import { preferredImageUrl } from "@cubby/schemas/image-summary";
+import {
+  familySwatch,
+  type ProductColorFamily,
+} from "@cubby/schemas/product-color";
 import type * as wardrobe from "@cubby/schemas/wardrobe";
+import { wardrobeColorFilter } from "@cubby/schemas/wardrobe";
 import { and, asc, desc, eq, gte, gt, inArray, lte, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
-import type { z } from "zod";
+import { z } from "zod";
 
 import {
   mainColorName,
@@ -24,7 +31,7 @@ import {
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   entityLink,
@@ -39,8 +46,10 @@ import {
   productUse,
   vendor,
 } from "~/server/db/schema";
+import { resolvePublicEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
+import { jsonCursor } from "~/server/lib/json-cursor";
 
 import { loadEffectiveInventoryOwnership } from "./ownership";
 
@@ -120,6 +129,8 @@ export async function readOwnedWardrobeStock(
       ...garmentFields,
       productId: product.id,
       id: inventoryEntry.id,
+      inventoryCode: inventoryEntry.shortcode,
+      place: location.name,
       amount: inventoryEntry.amountValue,
       unit: inventoryEntry.amountUnit,
       ownershipMode: inventoryEntry.ownershipMode,
@@ -236,6 +247,170 @@ export async function readWardrobeColors(
         },
       ] as const;
     }),
+  );
+}
+
+// Neutral colors lead into the spectrum in the Wardrobe color wall.
+const wardrobeColorOrder = [
+  "White",
+  "Cream",
+  "Beige",
+  "Brown",
+  "Gray",
+  "Silver",
+  "Black",
+  "Red",
+  "Orange",
+  "Gold",
+  "Yellow",
+  "Green",
+  "Blue",
+  "Navy",
+  "Purple",
+  "Pink",
+  "none",
+] as const satisfies readonly (ProductColorFamily | "none")[];
+const garmentNames = new Intl.Collator("en", {
+  sensitivity: "base",
+  numeric: true,
+});
+const wardrobeCursor = jsonCursor(
+  z.object({
+    color: wardrobeColorFilter,
+    name: z.string(),
+    id: inventoryShortcode,
+  }),
+  { prefix: "wardrobe:", invalid: "Invalid Wardrobe cursor" },
+);
+const compareGarments = (
+  a: { name: string; inventoryCode: string },
+  b: { name: string; inventoryCode: string },
+) =>
+  garmentNames.compare(a.name, b.name) ||
+  a.inventoryCode.localeCompare(b.inventoryCode, "en");
+const searchWords = (value: string) =>
+  value
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/\p{M}/gu, "")
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
+
+async function readWardrobeSnapshot(
+  db: Database,
+  actor: ActorContext,
+  { q, color, cursor, pageSize = 96 }: wardrobe.WardrobeInput,
+): Promise<wardrobe.WardrobeOut> {
+  const member = await currentMemberLedgerParty(db, actor);
+  if (!member)
+    return {
+      items: [],
+      colors: [],
+      total: 0,
+      filteredTotal: 0,
+      nextCursor: null,
+    };
+  const stock = await readOwnedWardrobeStock(db, [member.shortcode]);
+  const resolved = await readWardrobeColors(db, stock);
+  const terms = searchWords(q ?? "");
+  const byColor = new Map<ProductColorFamily | "none", typeof stock>();
+  for (const entry of stock) {
+    const family = resolved.get(entry.productId)?.family ?? "none";
+    const group = byColor.get(family);
+    if (group) group.push(entry);
+    else byColor.set(family, [entry]);
+  }
+  const colors = [];
+  const rows = [];
+  for (const value of wardrobeColorOrder) {
+    const group = byColor.get(value);
+    if (!group) continue;
+    colors.push({ value, hex: familySwatch(value), count: group.length });
+    if (color && color !== value) continue;
+    const matching = group.filter((row) => {
+      if (!terms.length) return true;
+      const words = searchWords(
+        [
+          row.name,
+          row.brand,
+          row.garmentType,
+          row.size,
+          row.place,
+          value === "none" ? null : value,
+          resolved.get(row.productId)?.words,
+        ].join(" "),
+      );
+      return terms.every((term) => words.some((word) => word.includes(term)));
+    });
+    matching.sort(compareGarments);
+    rows.push(...matching.map((row) => ({ ...row, primary: value })));
+  }
+  const after = cursor ? wardrobeCursor.decode(cursor) : null;
+  const following = after
+    ? rows.filter((row) => {
+        const distance =
+          wardrobeColorOrder.indexOf(row.primary) -
+          wardrobeColorOrder.indexOf(after.color);
+        return (
+          distance > 0 ||
+          (distance === 0 &&
+            compareGarments(row, {
+              name: after.name,
+              inventoryCode: after.id,
+            }) > 0)
+        );
+      })
+    : rows;
+  const page = following.slice(0, pageSize);
+  const covers = await resolvePublicEntityDisplayCovers(
+    db,
+    page.map(({ inventoryCode }) => ({
+      entityKind: "inventory" as const,
+      entityId: parseShortcodeFor("inventory", inventoryCode),
+    })),
+  );
+  const items = page.map((row) => {
+    const id = parseShortcodeFor("inventory", row.inventoryCode);
+    const cover = covers.get(entityRefKey("inventory", id));
+    return {
+      id,
+      name: row.name,
+      size: row.size,
+      place: row.place,
+      quantity: row.amount,
+      unit: row.unit,
+      color: row.primary === "none" ? null : row.primary,
+      photoUrl:
+        cover && cover.sourceClass !== "brand-mark"
+          ? preferredImageUrl(cover)
+          : null,
+    };
+  });
+  const last = page.at(-1);
+  return {
+    items,
+    colors,
+    total: stock.length,
+    filteredTotal: rows.length,
+    nextCursor:
+      last && following.length > page.length
+        ? wardrobeCursor.encode({
+            name: last.name,
+            color: last.primary,
+            id: inventoryShortcode.parse(last.inventoryCode),
+          })
+        : null,
+  };
+}
+
+export function readWardrobe(
+  db: Database,
+  actor: ActorContext,
+  input: wardrobe.WardrobeInput,
+) {
+  return withTransactionDatabase(
+    db,
+    (snapshot) => readWardrobeSnapshot(snapshot, actor, input),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
   );
 }
 

@@ -163,7 +163,7 @@
             case .previewRequired: "Review what will be sent to AI and try again."
             case .invalidPhoto: "Cubby couldn’t prepare that photo. Choose a different photo and try again."
             case .undoUnavailable: "This change is no longer available to undo."
-            case .incompleteCloset: "Cubby couldn’t load the full closet. Try again."
+            case .incompleteCloset: "Cubby couldn’t load the full wardrobe. Try again."
             }
         }
     }

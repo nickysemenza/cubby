@@ -42,7 +42,7 @@
                 } else if looks != nil {
                     ContentUnavailableView(
                         "No saved looks", systemImage: CubbyIcon.apparel.systemName,
-                        description: Text("Start a look from a garment in Closet."))
+                        description: Text("Start a look from a garment in Wardrobe."))
                 } else {
                     ProgressView("Loading looks")
                 }
@@ -122,7 +122,7 @@
                                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                         Text(piece.name)
                                         if !piece.available {
-                                            Text("Unavailable in \(look.authorName)’s closet")
+                                            Text("Unavailable in \(look.authorName)’s wardrobe")
                                                 .font(.caption)
                                                 .foregroundStyle(CubbyTokens.warningInk)
                                         }
@@ -328,7 +328,7 @@
                             }
                         }
                         DisclosureGroup("Add or swap pieces", isExpanded: $findingPieces) {
-                            TextField("Search your closet", text: $search)
+                            TextField("Search Wardrobe", text: $search)
                             ForEach(matches, id: \.productId) { item in
                                 Button(item.title, systemImage: CubbyIcon.add.systemName) {
                                     selected.append(item.productId)

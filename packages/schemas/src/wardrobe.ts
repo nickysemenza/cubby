@@ -4,12 +4,14 @@ import { dateTime } from "./codec";
 import { garmentType } from "./garment";
 import {
   imageShortcode,
+  inventoryShortcode,
   ledgerPartyShortcode,
   productShortcode,
   vendorShortcode,
 } from "./identifier-fields";
-import { productSwatchHex } from "./product-color";
+import { productColorFamily, productSwatchHex } from "./product-color";
 import { shortcodeSchema } from "./values/shortcode";
+import { withNativeMeta } from "./values/native-schema-meta";
 
 const memberId = ledgerPartyShortcode;
 const lookId = shortcodeSchema("inventorySet");
@@ -17,6 +19,47 @@ const productIds = z.array(productShortcode).min(1).max(30);
 const filteredProducts = z.array(productShortcode).max(80);
 const undoToken = z.uuid();
 const label = z.string();
+
+export const wardrobeColorFilter = withNativeMeta(
+  z.enum([...productColorFamily.options, "none"]),
+  { swiftType: "String" },
+);
+
+export const wardrobeInput = z.object({
+  q: z.string().trim().max(240).optional(),
+  color: wardrobeColorFilter.optional(),
+  cursor: z.string().min(1).max(2048).optional(),
+  pageSize: z.int().min(1).max(100).optional(),
+});
+export type WardrobeInput = z.infer<typeof wardrobeInput>;
+
+const wardrobeTile = z
+  .object({
+    id: inventoryShortcode,
+    name: label,
+    size: label.nullable(),
+    place: label,
+    color: wardrobeColorFilter.nullable(),
+    photoUrl: z.url().nullable(),
+    quantity: z.number().positive(),
+    unit: label,
+  })
+  .meta({ id: "WardrobeTile" });
+
+export const wardrobeOut = z.object({
+  items: z.array(wardrobeTile),
+  colors: z.array(
+    z.object({
+      value: wardrobeColorFilter,
+      hex: productSwatchHex.nullable(),
+      count: z.int().positive(),
+    }),
+  ),
+  total: z.int().nonnegative(),
+  filteredTotal: z.int().nonnegative(),
+  nextCursor: z.string().nullable(),
+});
+export type WardrobeOut = z.infer<typeof wardrobeOut>;
 
 export const productFitVerdict = z
   .enum(["fits", "tooSmall", "tooLarge", "afterAlterations"])

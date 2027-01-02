@@ -252,7 +252,7 @@ struct CookRecipeIntent: AppIntent {
 #if os(iOS)
     struct OpenWardrobeIntent: AppIntent {
         static let title: LocalizedStringResource = "Open Wardrobe"
-        static let description = IntentDescription("Opens your closet in Cubby.")
+        static let description = IntentDescription("Opens your Wardrobe in Cubby.")
         static let supportedModes: IntentModes = .foreground(.immediate)
 
         func perform() async throws -> some IntentResult {

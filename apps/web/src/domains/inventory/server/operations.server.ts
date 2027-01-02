@@ -524,6 +524,7 @@ import {
   styleWardrobe,
 } from "./operations/wardrobe-style";
 import {
+  readWardrobe,
   readWardrobeFitComparison,
   readWardrobeFits,
   readWardrobeInsights,
@@ -538,6 +539,8 @@ import {
 } from "./repo/wardrobe-write";
 
 export const inventoryHandlers = implementOperationDomain(inventoryContract, {
+  wardrobe: (context, input) =>
+    readWardrobe(context.db, context.actorContext, input),
   wardrobeFits: (context, input) =>
     readWardrobeFits(context.db, context.actorContext, input),
   setProductFit: (context, input) =>

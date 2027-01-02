@@ -68,7 +68,7 @@
         }
 
         private var title: String {
-            isCloset ? "Closet" : savedView?.label ?? EntityCatalog[.inventory].plural
+            isCloset ? "Wardrobe" : savedView?.label ?? EntityCatalog[.inventory].plural
         }
         private var summary: InventoryShelfOut? { model.loadedQuery == query ? model.summary : nil }
         private var visibleItems: [InventoryShelfItem] { model.loadedQuery == query ? model.items : [] }
@@ -576,7 +576,7 @@
                         NavigationLink {
                             WardrobeInsightsView()
                         } label: {
-                            Label("Closet insights", icon: .insights)
+                            Label("Wardrobe insights", icon: .insights)
                         }
                     }
                     Picker("Layout", selection: $layout) {
