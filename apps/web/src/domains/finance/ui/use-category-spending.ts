@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 
-export interface CategoryAnalyzeCellLike {
+interface CategoryAnalyzeCellLike {
   rowKey: string;
   columnKey?: string | null;
   current: {
@@ -15,7 +15,7 @@ export interface CategoryAnalyzeCellLike {
   };
 }
 
-export const CATEGORY_FLAT_LIST_INPUT = {
+const CATEGORY_FLAT_LIST_INPUT = {
   filters: {},
   nesting: { scope: "flat" as const },
   pagination: { pageIndex: 0, pageSize: 500 },
