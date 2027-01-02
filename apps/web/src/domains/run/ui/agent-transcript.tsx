@@ -94,6 +94,39 @@ type ReasoningPart = Extract<AgentConversationPart, { type: "reasoning" }>;
 
 export type TraceFilter = "all" | "tools" | "thinking" | "errors" | "writes";
 
+export const TRACE_FILTER_OPTIONS: ReadonlyArray<{
+  value: TraceFilter;
+  label: string;
+}> = [
+  { value: "all", label: "All" },
+  { value: "thinking", label: "Thinking" },
+  { value: "tools", label: "Tools" },
+  { value: "writes", label: "Writes" },
+  { value: "errors", label: "Errors" },
+];
+
+export function isTraceFilter(value: string): value is TraceFilter {
+  return (
+    value === "all" ||
+    value === "thinking" ||
+    value === "tools" ||
+    value === "writes" ||
+    value === "errors"
+  );
+}
+
+/** True when a scoped hotkey target is rendered and the event is not a repeat. */
+export function isVisibleHotkeyTarget(
+  root: HTMLElement | null,
+  event: KeyboardEvent,
+): boolean {
+  if (!root || root.closest("[hidden], [aria-hidden='true'], [inert]") !== null)
+    return false;
+  const style = getComputedStyle(root);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  return !event.repeat;
+}
+
 export type AgentTranscriptInspection =
   | {
       kind: "tool";
@@ -291,14 +324,8 @@ function segmentMessageParts(
       !hasSettlement;
 
     if (canGroup) {
-      if (buffer.length === 0 || bufferCategory === presentation.category) {
-        buffer.push(part);
-        bufferCategory = presentation.category;
-        bufferVerb = presentation.category === "search" ? "Searched" : "Read";
-        bufferUnit = presentation.category === "search" ? "query" : "record";
-        return;
-      }
-      flush();
+      if (buffer.length > 0 && bufferCategory !== presentation.category)
+        flush();
       buffer.push(part);
       bufferCategory = presentation.category;
       bufferVerb = presentation.category === "search" ? "Searched" : "Read";
@@ -327,20 +354,21 @@ function messageMatchesFilter(
   if (message.role === "user") return true;
   if (filter === "thinking")
     return message.parts.some((p) => p.type === "reasoning" && p.text.trim());
-  if (filter === "tools") return message.parts.some((p) => p.type === "tool");
-  if (filter === "errors")
-    return message.parts.some(
-      (p) => p.type === "tool" && traceTool(p).needsAttention,
-    );
-  if (filter === "writes")
-    return message.parts.some((p) => {
-      if (p.type !== "tool") return false;
-      const cat = toolPresentation(
-        displayToolAction(p.toolName, p.input),
-      ).category;
-      return cat === "write" || cat === "photo";
-    });
-  return true;
+  return message.parts.some(
+    (p) => p.type === "tool" && toolPartMatchesFilter(p, filter, false),
+  );
+}
+
+function InspectButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+    >
+      Inspect
+    </button>
+  );
 }
 
 /**
@@ -1096,15 +1124,7 @@ function ReasoningBeat({
           <MarkdownText className="min-w-0 flex-1 font-sans text-xs/5 text-foreground-secondary">
             {trimmed}
           </MarkdownText>
-          {onInspect ? (
-            <button
-              type="button"
-              onClick={onInspect}
-              className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-            >
-              Inspect
-            </button>
-          ) : null}
+          {onInspect ? <InspectButton onClick={onInspect} /> : null}
         </div>
         <DurationCell duration={durationText} />
       </div>
@@ -1146,15 +1166,7 @@ function ReasoningBeat({
                 </span>
               </TraceLine>
             </TraceCollapsibleTrigger>
-            {onInspect ? (
-              <button
-                type="button"
-                onClick={onInspect}
-                className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-              >
-                Inspect
-              </button>
-            ) : null}
+            {onInspect ? <InspectButton onClick={onInspect} /> : null}
           </div>
           <TraceCollapsibleContent className="border-l border-border/80 pl-3">
             <MarkdownText className="font-sans text-xs/5 [overflow-wrap:anywhere] text-foreground-secondary">
@@ -1452,8 +1464,7 @@ function ToolStep({
                 </TraceLine>
               </TraceCollapsibleTrigger>
               {onInspectPart ? (
-                <button
-                  type="button"
+                <InspectButton
                   onClick={() =>
                     onInspectPart({
                       kind: "tool",
@@ -1462,10 +1473,7 @@ function ToolStep({
                       actionName: call.name,
                     })
                   }
-                  className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-                >
-                  Inspect
-                </button>
+                />
               ) : null}
             </div>
             <InlineEntityRefs refs={refs} />
@@ -1717,93 +1725,56 @@ function SignalLine({
   const titleText = signalLabel(signal?.type, message.purpose);
   const subline = message.display?.trim() || "";
 
-  if (!detailText) {
-    return (
-      <div
-        id={prefix + traceMessageEventId(message.id)}
-        tabIndex={-1}
-        data-trace-entry="signal"
-        className={cn(
-          TRACE_ROW_GRID,
-          "scroll-mt-40 border-b border-border/50 py-1.5",
+  const line = (
+    <TraceLine
+      className="w-full items-start px-0.5 py-0 text-xs"
+      aria-label={`${message.purpose} signal`}
+    >
+      <TraceIcon className="mt-0.5">
+        {compaction ? <CollapseIcon /> : <NotificationIcon />}
+      </TraceIcon>
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <TraceTitle className="overflow-visible font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
+          {titleText}
+        </TraceTitle>
+        {subline ? (
+          <span className="text-2xs [overflow-wrap:anywhere] text-muted-foreground">
+            {subline}
+          </span>
+        ) : null}
+      </span>
+    </TraceLine>
+  );
+  const row = (
+    <div
+      id={prefix + traceMessageEventId(message.id)}
+      tabIndex={-1}
+      data-trace-entry="signal"
+      className={cn(
+        TRACE_ROW_GRID,
+        "scroll-mt-40",
+        !detailText && "border-b border-border/50 py-1.5",
+      )}
+    >
+      <OffsetCell offset={offset} />
+      <div className="flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]">
+        {detailText ? (
+          <TraceCollapsibleTrigger className="min-w-0 flex-1 px-0.5 py-0">
+            {line}
+          </TraceCollapsibleTrigger>
+        ) : (
+          line
         )}
-      >
-        <OffsetCell offset={offset} />
-        <div className="flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]">
-          <TraceLine
-            className="w-full items-start px-0.5 py-0 text-xs"
-            aria-label={`${message.purpose} signal`}
-          >
-            <TraceIcon className="mt-0.5">
-              {compaction ? <CollapseIcon /> : <NotificationIcon />}
-            </TraceIcon>
-            <span className="grid min-w-0 flex-1 gap-0.5">
-              <TraceTitle className="overflow-visible font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
-                {titleText}
-              </TraceTitle>
-              {subline ? (
-                <span className="text-2xs [overflow-wrap:anywhere] text-muted-foreground">
-                  {subline}
-                </span>
-              ) : null}
-            </span>
-          </TraceLine>
-          {onInspect ? (
-            <button
-              type="button"
-              onClick={onInspect}
-              className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-            >
-              Inspect
-            </button>
-          ) : null}
-        </div>
-        <DurationCell duration={null} />
+        {onInspect ? <InspectButton onClick={onInspect} /> : null}
       </div>
-    );
-  }
+      <DurationCell duration={null} />
+    </div>
+  );
+
+  if (!detailText) return row;
   return (
     <TraceCollapsible className="border-b border-border/50 py-1.5">
-      <div
-        id={prefix + traceMessageEventId(message.id)}
-        tabIndex={-1}
-        data-trace-entry="signal"
-        className={cn(TRACE_ROW_GRID, "scroll-mt-40")}
-      >
-        <OffsetCell offset={offset} />
-        <div className="flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]">
-          <TraceCollapsibleTrigger className="min-w-0 flex-1 px-0.5 py-0">
-            <TraceLine
-              className="w-full items-start px-0 py-0 text-xs"
-              aria-label={`${message.purpose} signal`}
-            >
-              <TraceIcon className="mt-0.5">
-                {compaction ? <CollapseIcon /> : <NotificationIcon />}
-              </TraceIcon>
-              <span className="grid min-w-0 flex-1 gap-0.5">
-                <TraceTitle className="overflow-visible font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
-                  {titleText}
-                </TraceTitle>
-                {subline ? (
-                  <span className="text-2xs [overflow-wrap:anywhere] text-muted-foreground">
-                    {subline}
-                  </span>
-                ) : null}
-              </span>
-            </TraceLine>
-          </TraceCollapsibleTrigger>
-          {onInspect ? (
-            <button
-              type="button"
-              onClick={onInspect}
-              className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-            >
-              Inspect
-            </button>
-          ) : null}
-        </div>
-        <DurationCell duration={null} />
-      </div>
+      {row}
       <TraceCollapsibleContent className="ml-0 border-l-0 pl-0">
         <div className={TRACE_ROW_GRID}>
           <span aria-hidden="true" />

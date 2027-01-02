@@ -117,12 +117,7 @@ export async function repairContextPage(
   const complete = { ...context, ...continuation() };
   if (!cursor && bytes(complete) <= pageBytes) return complete;
   const encoded = JSON.stringify(context);
-  // Earlier account cursors counted evidence without saved destinations.
-  const revision = await sha256Hex(
-    context.vendorAccount?.savedOrderUrls.length
-      ? "account-urls:" + encoded
-      : encoded,
-  );
+  const revision = await sha256Hex(encoded);
   const start = cursor?.offset ?? 0;
   const { count, result: fixed } = sliceEvidence(context, 0, 0);
   // Leave room for evidence even when a single order's repeated fields

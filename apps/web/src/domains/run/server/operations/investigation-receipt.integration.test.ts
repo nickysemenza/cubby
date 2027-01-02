@@ -210,13 +210,11 @@ describe("one-off investigation receipts", () => {
     ["book Shop with later account transfer", "account transfer"],
     ["reuse Shop with later account transfer", "account transfer"],
   ]);
-  const printedPaymentScenarios = new Set([
-    "book charge",
-    "ambiguous charge",
-    ...[...laterShopCases]
+  const printedPaymentScenarios = new Set(
+    [...laterShopCases]
       .filter(([, test]) => test.printed)
       .map(([name]) => name),
-  ]);
+  );
 
   async function seedShop(
     home: Awaited<ReturnType<typeof household>>,
@@ -578,7 +576,6 @@ describe("one-off investigation receipts", () => {
     const shared = scenario.startsWith("shared ");
     const sharedShopScenarios = [
       "shared book Shop",
-      "shared email-derived Shop",
       "shared Shop financial conflict",
       "shared Shop financial conflict with purchaser decision",
     ];

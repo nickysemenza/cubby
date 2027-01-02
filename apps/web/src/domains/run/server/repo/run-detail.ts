@@ -595,9 +595,7 @@ export async function loadRunDetail(
     const tier = usageModelTier(usage.model);
     byTier[tier] = (byTier[tier] ?? 0) + Number(usage.micros);
   }
-  const fundingPaused =
-    header.failureCode === "execution_limit" &&
-    ["paused_auth", "needs_review"].includes(header.status);
+  const fundingPaused = runPauseHold(header)?.cause === "funding";
   const externalGate =
     (!header.endedAt || fundingPaused) && resolveExternalGate
       ? await resolveExternalGate({

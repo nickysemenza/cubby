@@ -2773,6 +2773,17 @@ function StagedMoveControls({
   );
 }
 
+function findEachStockEntryAt(
+  entries: readonly ExistingStockEntry[],
+  locationId: string,
+) {
+  return entries.find(
+    (entry) =>
+      entry.location.id === locationId &&
+      fieldValueOf(entry.fields.amount)?.unit === "each",
+  );
+}
+
 function ReceiveStockControls({
   proposal,
   existingStockEntries,
@@ -2858,10 +2869,9 @@ function ReceiveStockControls({
                     { inventory: undefined },
                   );
                 }
-                const entryHere = existingStockEntries.find(
-                  (entry) =>
-                    entry.location.id === item.id &&
-                    fieldValueOf(entry.fields.amount)?.unit === "each",
+                const entryHere = findEachStockEntryAt(
+                  existingStockEntries,
+                  item.id,
                 );
                 return withReview(
                   proposal,
@@ -3216,18 +3226,10 @@ function InventoryFields({
       const current = toGroupInput(proposal).inventory;
       const entryAtCurrentLocation =
         current && current.mode !== "move"
-          ? existingStockEntries.find(
-              (entry) =>
-                entry.location.id === current.locationId &&
-                fieldValueOf(entry.fields.amount)?.unit === "each",
-            )
+          ? findEachStockEntryAt(existingStockEntries, current.locationId)
           : undefined;
       const entryAtRunLocation = runLocation
-        ? existingStockEntries.find(
-            (entry) =>
-              entry.location.id === runLocation.id &&
-              fieldValueOf(entry.fields.amount)?.unit === "each",
-          )
+        ? findEachStockEntryAt(existingStockEntries, runLocation.id)
         : undefined;
       const baseInventory =
         current && current.mode !== "move"

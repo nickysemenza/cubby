@@ -1,5 +1,6 @@
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
 
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
@@ -33,7 +34,7 @@ export function RunDebugDrawer({
       <Disclosure
         trace
         summary="Debug"
-        meta={`${formatCount(passes.length)} ${passes.length === 1 ? "pass" : "passes"}`}
+        meta={countLabel(passes.length, "pass", { formatted: true })}
       >
         <div className="grid min-w-0 gap-3 pt-2">
           <FactsDensityProvider density="compact">

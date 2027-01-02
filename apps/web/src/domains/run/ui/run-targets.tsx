@@ -180,12 +180,15 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
                 filterType: "select",
                 placeholder: "Filter status",
                 options: [...new Set(rows.map((row) => row.state))].map(
-                  (state) => ({
-                    value: state,
-                    label: runTargetState.safeParse(state).success
-                      ? RUN_TARGET_STATE_LABEL[runTargetState.parse(state)]
-                      : state,
-                  }),
+                  (state) => {
+                    const parsed = runTargetState.safeParse(state);
+                    return {
+                      value: state,
+                      label: parsed.success
+                        ? RUN_TARGET_STATE_LABEL[parsed.data]
+                        : state,
+                    };
+                  },
                 ),
                 facetCount: true,
               },

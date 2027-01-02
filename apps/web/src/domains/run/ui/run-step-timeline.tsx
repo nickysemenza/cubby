@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
@@ -480,7 +481,7 @@ export function RunStepTimeline({
       {steps.length > 0 ? (
         <Panel tone="default" flush className="p-3.5">
           <TrackTimeline
-            subtitle={`${formatCount(doneCount)} of ${formatCount(steps.length)} ${steps.length === 1 ? "step" : "steps"} done`}
+            subtitle={`${formatCount(doneCount)} of ${countLabel(steps.length, "step", { formatted: true })} done`}
             title="Execution tracks"
             ariaLabel="Step execution tracks"
             lanes={trackLanes}

@@ -35,6 +35,7 @@ import {
   type RunWorkProgress,
 } from "@cubby/schemas/run-work-progress";
 import { STALE_RUN_GRACE_MINUTES } from "@cubby/schemas/values/client-constants";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   SYSTEM_UPKEEP_GOAL_ID,
   WORK_GOAL_LABEL,
@@ -105,11 +106,8 @@ export type RunPhraseContext = {
 
 const FAILED = new Set(["failed", "dispatch_failed"]);
 
-const plural = (count: number, one: string, many = `${one}s`) =>
-  `${formatCount(count)} ${count === 1 ? one : many}`;
-
 const needsYouPhrase = (count: number, noun?: string) =>
-  `${noun ? plural(count, noun) : formatCount(count)} ${count === 1 ? "needs" : "need"} you`;
+  `${noun ? countLabel(count, noun, { formatted: true }) : formatCount(count)} ${count === 1 ? "needs" : "need"} you`;
 
 const compatibleWorkPhases = (work: RunWorkProgress, requireTotals = false) => {
   const phases = [...work.completed, work.current];
@@ -432,10 +430,12 @@ function runTitle(row: WorkIdentityRow, context: WorkIdentityContext): string {
       const shown = subjects.slice(0, 2).join(", ");
       const more =
         (mailCount ?? subjects.length) - Math.min(subjects.length, 2);
-      return `${plural(mailCount ?? subjects.length, "email")}: ${shown}${more > 0 ? `, +${more}` : ""}`;
+      return `${countLabel(mailCount ?? subjects.length, "email", { formatted: true })}: ${shown}${more > 0 ? `, +${more}` : ""}`;
     }
     const emails =
-      mailCount === null ? "order email" : plural(mailCount, "order email");
+      mailCount === null
+        ? "order email"
+        : countLabel(mailCount, "order email", { formatted: true });
     return `Import ${emails}${context.vendorName ? ` from ${context.vendorName}` : ""}`;
   }
   if (purpose === "mail_discovery") {
@@ -453,23 +453,27 @@ function runTitle(row: WorkIdentityRow, context: WorkIdentityContext): string {
   if (purpose === "sweep") {
     const scope = sweepTargets(row.input);
     const counted =
-      total !== null && unit ? ` for ${plural(total, unit, unit)}` : "";
+      total !== null && unit
+        ? ` for ${countLabel(total, unit, { formatted: true })}`
+        : "";
     if (scope?.reconciliation && !scope.targets)
       return "Reconcile selected records";
     if (scope?.statement && !scope.targets)
       return total !== null
-        ? `Categorize ${plural(total, "statement line")}`
+        ? `Categorize ${countLabel(total, "statement line", { formatted: true })}`
         : "Categorize statement lines";
     const [target] = scope?.targets ?? [];
     if (scope?.targets?.length === 1 && target && target.fields.length === 1)
       return `Sweep ${fieldWords(target.entity)} ${fieldWords(target.fields[0]!)}${counted}`;
     return total !== null && unit
-      ? `Sweep ${plural(total, unit, unit)}`
+      ? `Sweep ${countLabel(total, unit, { formatted: true })}`
       : "Sweep suggestions";
   }
   if (purpose === "photo_inventory") {
     const photos = photoBatches(row.input)?.photos ?? null;
-    return photos ? `Review ${plural(photos, "photo")}` : "Review photos";
+    return photos
+      ? `Review ${countLabel(photos, "photo", { formatted: true })}`
+      : "Review photos";
   }
   return `${runWorkLabel(row)} · ${context.vendorName ?? context.partyName ?? row.actorName}`;
 }
@@ -667,7 +671,7 @@ export function runWhatLine(
   const purpose = purposeOf(row);
   const sources = mailSourceCount(row.input);
   if (sources !== null)
-    return `${plural(sources, "retained Email")} checked for purchases${context.vendorName ? ` from ${context.vendorName}` : ""}`;
+    return `${countLabel(sources, "retained Email", { formatted: true })} checked for purchases${context.vendorName ? ` from ${context.vendorName}` : ""}`;
   if (purpose === "mail_discovery") {
     const input = mailboxDiscoveryInput.safeParse(row.input);
     if (!input.success) return RUN_KINDS.mail_discovery.description;
@@ -681,7 +685,11 @@ export function runWhatLine(
     const scope = sweepTargets(row.input);
     const parts = [
       ...(scope?.reconciliation
-        ? [plural(scope.reconciliation, scope.reconciliationUnit)]
+        ? [
+            countLabel(scope.reconciliation, scope.reconciliationUnit, {
+              formatted: true,
+            }),
+          ]
         : []),
       ...(scope?.statement
         ? [
@@ -698,13 +706,13 @@ export function runWhatLine(
     const total = context.workProgress?.current.total ?? null;
     const unit = context.workProgress?.current.unit;
     return parts.length
-      ? `${parts.join("; ")}${total !== null && unit ? `: ${plural(total, unit, unit)}` : ""}`
+      ? `${parts.join("; ")}${total !== null && unit ? `: ${countLabel(total, unit, { formatted: true })}` : ""}`
       : "Every declared decision field";
   }
   if (purpose === "photo_inventory") {
     const info = photoBatches(row.input);
     return info && info.photos > 0
-      ? `${plural(info.photos, "photo")} in ${plural(info.batches, "batch", "batches")}`
+      ? `${countLabel(info.photos, "photo", { formatted: true })} in ${countLabel(info.batches, "batch", { formatted: true })}`
       : null;
   }
   if (
@@ -733,7 +741,8 @@ export function runOutcomeLine(
   let counts = "";
   if (outcomes) {
     counts = joined([
-      outcomes.imported > 0 && `${plural(outcomes.imported, "email")} imported`,
+      outcomes.imported > 0 &&
+        `${countLabel(outcomes.imported, "email", { formatted: true })} imported`,
       outcomes.linked > 0 && `${formatCount(outcomes.linked)} linked`,
       outcomes.unrelated > 0 && `${formatCount(outcomes.unrelated)} unrelated`,
       outcomes.needsMember > 0 && needsYouPhrase(outcomes.needsMember),
@@ -750,17 +759,18 @@ export function runOutcomeLine(
     if (progress.success)
       counts = joined([
         progress.data.saved > 0 &&
-          `${plural(progress.data.saved, "email")} saved`,
+          `${countLabel(progress.data.saved, "email", { formatted: true })} saved`,
         progress.data.unrelated > 0 &&
           `${formatCount(progress.data.unrelated)} skipped`,
       ]);
   } else if (purpose === "purchase_repair" && row.updated > 0) {
     // A repair counts each direct write: an itemization, an order page or a
     // Product link.
-    counts = `${plural(row.updated, "change")} made`;
+    counts = `${countLabel(row.updated, "change", { formatted: true })} made`;
   } else if (row.ordersSeen + row.imported + row.updated + row.skipped > 0) {
     counts = joined([
-      row.imported > 0 && `${plural(row.imported, "order")} imported`,
+      row.imported > 0 &&
+        `${countLabel(row.imported, "order", { formatted: true })} imported`,
       row.updated > 0 && `${formatCount(row.updated)} updated`,
       row.skipped > 0 && `${formatCount(row.skipped)} skipped`,
     ]);
@@ -770,7 +780,7 @@ export function runOutcomeLine(
     const failures = phases.reduce((sum, phase) => sum + phase.failures, 0);
     counts = joined([
       processed > 0 &&
-        `${plural(processed, work.current.unit, work.current.unit)} checked`,
+        `${countLabel(processed, work.current.unit, { formatted: true })} checked`,
       failures > 0 && `${formatCount(failures)} failed`,
     ]);
   }

@@ -1,5 +1,6 @@
 import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation";
 import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
@@ -360,7 +361,7 @@ function buildContextTile(context: ContextTelemetry): AnnunciatorTile {
     context.latestInputTokens > 0 && context.contextWindow
       ? `${formatCompactCount(context.latestInputTokens, 1)} / ${formatCompactCount(context.contextWindow, 0)}`
       : context.turnCount > 0
-        ? `${formatCount(context.turnCount)} ${context.turnCount === 1 ? "turn" : "turns"}`
+        ? countLabel(context.turnCount, "turn", { formatted: true })
         : undefined;
 
   return {

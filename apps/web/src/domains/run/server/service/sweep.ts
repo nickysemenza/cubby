@@ -310,8 +310,7 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
           continue;
         }
         const applied = seen.size - checkpoint.seen.length;
-        if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
-          break page;
+        if (applied > 0 && performance.now() >= deadline) break page;
         const queued = await enqueueBackgroundJob({
           version: BACKGROUND_JOB_MESSAGE_VERSION,
           kind: "field_fill",

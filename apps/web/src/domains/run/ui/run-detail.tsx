@@ -38,12 +38,18 @@ const facetByRun = new Map<string, string | null>();
 const facetListeners = new Set<() => void>();
 const familyByRun = new Map<string, SuggestionFamily>();
 
+function subscribeFacet(listener: () => void) {
+  facetListeners.add(listener);
+  return () => facetListeners.delete(listener);
+}
+
+function notifyFacetListeners() {
+  for (const listener of facetListeners) listener();
+}
+
 function useRunFamily(runId: string) {
   const family = useSyncExternalStore(
-    (listener) => {
-      facetListeners.add(listener);
-      return () => facetListeners.delete(listener);
-    },
+    subscribeFacet,
     () => familyByRun.get(runId) ?? null,
     () => null,
   );
@@ -51,7 +57,7 @@ function useRunFamily(runId: string) {
     (next: SuggestionFamily) => {
       familyByRun.set(runId, next);
       facetByRun.set(runId, null);
-      for (const listener of facetListeners) listener();
+      notifyFacetListeners();
     },
     [runId],
   );
@@ -60,17 +66,14 @@ function useRunFamily(runId: string) {
 
 function useRunFacet(runId: string) {
   const facet = useSyncExternalStore(
-    (listener) => {
-      facetListeners.add(listener);
-      return () => facetListeners.delete(listener);
-    },
+    subscribeFacet,
     () => facetByRun.get(runId) ?? null,
     () => null,
   );
   const setFacet = useCallback(
     (next: string | null) => {
       facetByRun.set(runId, next);
-      for (const listener of facetListeners) listener();
+      notifyFacetListeners();
     },
     [runId],
   );

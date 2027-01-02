@@ -364,7 +364,6 @@ const UNRESOLVED_COUNT = {
   keyof MailRunOutcomeCounts
 >;
 
-/** Per-outcome Email counts of Mail import Runs, from their target outcomes. */
 export async function readMailRunOutcomeCounts(
   db: Database | DrizzleClient | DrizzleTransaction,
   runIds: readonly string[],

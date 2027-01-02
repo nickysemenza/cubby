@@ -132,7 +132,7 @@ async function insertOperationRows(
         inputFingerprint: row.inputFingerprint,
         state: row.state ?? "started",
         result: row.result,
-        error: row.error === undefined ? undefined : row.error,
+        error: row.error,
         executor: row.executor,
         completedAt: row.state === "completed" ? now : undefined,
         updatedAt: now,
@@ -334,7 +334,6 @@ export async function failOperation(
   });
 }
 
-/** Fail every operation of a Run that is still in flight. */
 export async function failOperationsForRun(
   client: Client,
   runId: RunId,

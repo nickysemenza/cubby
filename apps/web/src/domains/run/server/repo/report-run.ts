@@ -1079,10 +1079,7 @@ export function runStepsBlocks(report: RunStepsReport): ReportBlock[] {
           : [],
     });
   });
-  return [
-    records(rows, { title: "Steps" }),
-    ...runPlanBlocks({ ...report, input: report.input }),
-  ];
+  return [records(rows, { title: "Steps" }), ...runPlanBlocks(report)];
 }
 
 function workProgressBlocks(
@@ -1453,7 +1450,6 @@ const changeText = (value: AuditJsonValue | undefined): string => {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text;
 };
 
-/** Every audit entry the run wrote. */
 export function changesBlocks(list: AuditLogListOut): ReportBlock[] {
   return [
     records(
@@ -1492,7 +1488,6 @@ export function changesBlocks(list: AuditLogListOut): ReportBlock[] {
   ];
 }
 
-/** The run report slots (`run.*` in `reportSlots`). */
 export const RUN_REPORT_SLOTS = [
   "run.import-stats",
   "run.import-progress-live",

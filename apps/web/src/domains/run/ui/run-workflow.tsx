@@ -48,7 +48,13 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { AgentTranscript, type TraceFilter } from "./agent-transcript";
+import {
+  AgentTranscript,
+  TRACE_FILTER_OPTIONS,
+  isTraceFilter,
+  isVisibleHotkeyTarget,
+  type TraceFilter,
+} from "./agent-transcript";
 import { RunAuthorizeAgentLink } from "./authorize-agent-link";
 import {
   RepairChangesSection,
@@ -67,17 +73,6 @@ import { RunEvaluations } from "./run-evaluations";
 import { formatCountdown, verdictReason } from "./run-health-model";
 import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { RunTargetsTable } from "./run-targets";
-
-const TRACE_FILTER_OPTIONS: ReadonlyArray<{
-  value: TraceFilter;
-  label: string;
-}> = [
-  { value: "all", label: "All" },
-  { value: "thinking", label: "Thinking" },
-  { value: "tools", label: "Tools" },
-  { value: "writes", label: "Writes" },
-  { value: "errors", label: "Errors" },
-];
 
 function LiveStatusStrip({
   run,
@@ -267,15 +262,7 @@ function LiveAgentWork({
             options={TRACE_FILTER_OPTIONS}
             value={traceFilter}
             onValueChange={(next) => {
-              if (
-                next === "all" ||
-                next === "thinking" ||
-                next === "tools" ||
-                next === "writes" ||
-                next === "errors"
-              ) {
-                onTraceFilterChange(next);
-              }
+              if (isTraceFilter(next)) onTraceFilterChange(next);
             }}
           />
         ) : null}
@@ -649,6 +636,11 @@ function RunOutcomeAndChanges({
             (write) => write.kind === "save_product_fact",
           ))));
 
+  const repairSummary =
+    run.ordersSeen > 0 || run.updated > 0
+      ? `${countLabel(run.ordersSeen, "order")} checked${run.updated > 0 ? ` · ${countLabel(run.updated, "repair write")}` : ""}`
+      : null;
+
   return (
     <Stack gap="md" className="empty:hidden">
       {isRepair ? (
@@ -677,16 +669,12 @@ function RunOutcomeAndChanges({
             </h3>
             <p className="text-sm text-foreground">
               {run.notes ??
-                (run.ordersSeen > 0 || run.updated > 0
-                  ? `${countLabel(run.ordersSeen, "order")} checked${run.updated > 0 ? ` · ${countLabel(run.updated, "repair write")}` : ""}`
-                  : "No repair findings were recorded for this run.")}
+                repairSummary ??
+                "No repair findings were recorded for this run."}
             </p>
-            {run.notes && (run.ordersSeen > 0 || run.updated > 0) ? (
+            {run.notes && repairSummary ? (
               <p className="text-xs text-muted-foreground tabular-nums">
-                {countLabel(run.ordersSeen, "order")} checked
-                {run.updated > 0
-                  ? ` · ${countLabel(run.updated, "repair write")}`
-                  : ""}
+                {repairSummary}
               </p>
             ) : null}
           </section>
@@ -813,18 +801,8 @@ function RunWorkflowBody({
 
   useScopedHotkeys(
     (event) => {
-      const root = rootRef.current;
-      if (
-        !root ||
-        root.closest("[hidden], [aria-hidden='true'], [inert]") !== null
-      )
-        return false;
-      const style = getComputedStyle(root);
-      if (style.display === "none" || style.visibility === "hidden")
-        return false;
+      if (!isVisibleHotkeyTarget(rootRef.current, event)) return false;
       if (!canToggleTimeline || (event.key !== "t" && event.key !== "T"))
-        return false;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat)
         return false;
       setTimelineOpen((open) => !open);
       return true;

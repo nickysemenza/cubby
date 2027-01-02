@@ -4,6 +4,9 @@ import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
 import {
   PURCHASE_AGENT_DELEGATION_ISSUER,
   isPurchaseAgentDelegationToken,
+  issuePurchaseAgentDelegation,
+  verifyPurchaseAgentDelegation,
+  type PurchaseAgentDelegationClaims,
 } from "~/server/lib/agent-delegation-token";
 import { createPkcePair } from "~/server/lib/external-oauth-session";
 
@@ -11,13 +14,10 @@ import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
   clearPurchaseAgentOAuthCookie,
   createPurchaseAgentOAuthState,
-  issuePurchaseAgentDelegation,
   purchaseAgentAuthorizeURL,
   purchaseAgentConnectionRedirect,
   purchaseAgentOAuthCookie,
-  verifyPurchaseAgentDelegation,
   verifyPurchaseAgentOAuthState,
-  type PurchaseAgentDelegationClaims,
 } from "./agent-auth";
 
 const secret = "test-secret-with-more-than-enough-entropy";
@@ -97,7 +97,11 @@ describe("purchase agent auth tokens", () => {
   it("generates an S256-compatible verifier and challenge", async () => {
     const pair = await createPkcePair();
     expect(pair.verifier.length).toBeGreaterThanOrEqual(43);
-    expect(pair.challenge).toMatch(/^[A-Za-z0-9_-]+$/);
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(pair.verifier),
+    );
+    expect(pair.challenge).toBe(Buffer.from(digest).toString("base64url"));
   });
 
   it("redirects to settings with a closed status vocabulary", () => {

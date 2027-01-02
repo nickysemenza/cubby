@@ -474,10 +474,6 @@ export async function updateFileImportRunWorkProgress(
   });
 }
 
-/**
- * Report browser-driven cookbook extraction or photo progress onto its owned
- * `file_import` Run.
- */
 export async function reportCookbookExtractionProgressRecord(
   db: Database,
   actor: ActorContext,
@@ -499,9 +495,6 @@ export async function reportCookbookExtractionProgressRecord(
   return { ok: true as const };
 }
 
-/**
- * Mark a cookbook extraction `file_import` Run completed or failed.
- */
 export async function finishCookbookExtractionRunRecord(
   db: Database,
   actor: ActorContext,

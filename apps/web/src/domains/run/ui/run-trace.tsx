@@ -8,22 +8,16 @@ import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { AgentTranscript, type TraceFilter } from "./agent-transcript";
+import {
+  AgentTranscript,
+  TRACE_FILTER_OPTIONS,
+  isTraceFilter,
+  type TraceFilter,
+} from "./agent-transcript";
 import { RunAnchorPrefix } from "./run-anchor";
 import { useRunConsoleData } from "./run-console-shared";
 import { useRun } from "./run-lineage";
 import { summarizeAgentTrace } from "./run-workflow";
-
-const TRACE_FILTER_OPTIONS: ReadonlyArray<{
-  value: TraceFilter;
-  label: string;
-}> = [
-  { value: "all", label: "All" },
-  { value: "thinking", label: "Thinking" },
-  { value: "tools", label: "Tools" },
-  { value: "writes", label: "Writes" },
-  { value: "errors", label: "Errors" },
-];
 
 /**
  * One-line summary in the folded Agent trace section heading. Never triggers a
@@ -94,15 +88,7 @@ export const RunTraceSection: DetailSlotComponent<"run"> = ({
                 options={TRACE_FILTER_OPTIONS}
                 value={filter}
                 onValueChange={(next) => {
-                  if (
-                    next === "all" ||
-                    next === "thinking" ||
-                    next === "tools" ||
-                    next === "writes" ||
-                    next === "errors"
-                  ) {
-                    setFilter(next);
-                  }
+                  if (isTraceFilter(next)) setFilter(next);
                 }}
               />
             </div>
