@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
+  WORK_PRIORITY_BOOST_REASON,
   workOutcomeKey,
   type WorkOutcome,
   type WorkPriorityInput,
@@ -255,6 +256,34 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
         },
       },
     });
+    if (!boosted.ok || !boosted.data.priority)
+      throw new Error("Expected a Work priority revision");
+    const { revision } = boosted.data.priority;
+    const unauthorizedUndo = await callPriorityOp(userBId, {
+      id: order.shortcode,
+      check: "purchase_itemization",
+      intent: "undo",
+      revision,
+    });
+    expect(unauthorizedUndo).toMatchObject({
+      ok: false,
+      error: { reason: "CONSTRAINT_VIOLATION" },
+    });
+    const undone = await callPriorityOp(
+      ctx.actor.userId,
+      {
+        id: order.shortcode,
+        check: "purchase_itemization",
+        intent: "undo",
+        revision,
+      },
+      {
+        channel: "mcp",
+        oauthClientId: "synthetic-mcp",
+        agentId: memberSessionAgent("synthetic-mcp"),
+      },
+    );
+    expect(undone).toMatchObject({ ok: true, data: { priority: null } });
 
     // 5. Member B's read does NOT see Member A's priority, even on a shared Product.
     const sharedProduct = await insertWithShortcode(ctx.db, "product", {
@@ -305,8 +334,8 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
     const outcome: WorkOutcome = { id: item.shortcode, check: "product_image" };
     const mutate = (
       intent: WorkPriorityInput["intent"],
-      reason: string,
       revision: string | null,
+      reason?: string,
     ) =>
       mutateWorkPriority(ctx.db, actorA, memberA.id, {
         ...outcome,
@@ -315,28 +344,25 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
         revision,
       });
 
-    const first = await mutate("boost", "First move up", null);
+    const first = await mutate("boost", null, "First move up");
     const firstRevision = first.priority!.revision;
     expect(first.priority?.mode).toBe("boost");
-    await expect(mutate("boost", "Stale client", null)).rejects.toMatchObject({
+    await expect(mutate("boost", null)).rejects.toMatchObject({
       reason: "RECORD_WORK_STALE",
     });
 
-    const second = await mutate("boost", "Updated reason", firstRevision);
+    const second = await mutate("boost", firstRevision);
     const secondRevision = second.priority!.revision;
     expect(secondRevision).not.toBe(firstRevision);
+    expect(second.priority?.reason).toBe(WORK_PRIORITY_BOOST_REASON);
     expect(await ledgerModes(memberA.id)).toEqual([
       { shortcode: item.shortcode, check: "product_image", mode: "boost" },
     ]);
-    await expect(
-      mutate("undo", "Stale undo", firstRevision),
-    ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+    await expect(mutate("undo", firstRevision)).rejects.toMatchObject({
+      reason: "RECORD_WORK_STALE",
+    });
 
-    const restored = await mutate(
-      "undo",
-      "Undo the latest move up",
-      secondRevision,
-    );
+    const restored = await mutate("undo", secondRevision);
     expect(restored.priority).toMatchObject({
       mode: "boost",
       reason: "First move up",
@@ -349,18 +375,30 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
       ),
     ).toEqual(restored.priority);
 
-    const cleared = await mutate(
-      "undo",
-      "Undo the first move up",
-      restoredRevision,
-    );
+    const cleared = await mutate("undo", restoredRevision);
     expect(cleared.priority).toBeNull();
     expect((await readWorkPriorities(ctx.db, memberA.id, [outcome])).size).toBe(
       0,
     );
-    await expect(
-      mutate("undo", "Double undo", restoredRevision),
-    ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+    await expect(mutate("undo", restoredRevision)).rejects.toMatchObject({
+      reason: "RECORD_WORK_STALE",
+    });
+    expect(
+      (await priorityDecisions(memberA.id)).map(({ value }) => value),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: "boost", reason: "First move up" }),
+        expect.objectContaining({
+          action: "boost",
+          reason: WORK_PRIORITY_BOOST_REASON,
+        }),
+        expect.objectContaining({ action: "undo", reason: "First move up" }),
+        expect.objectContaining({
+          action: "undo",
+          reason: "Undo priority change",
+        }),
+      ]),
+    );
   });
 
   it("keeps reads write-free and clears boosts durably on verification or dismissal", async () => {

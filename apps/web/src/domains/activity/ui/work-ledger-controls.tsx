@@ -3,6 +3,13 @@ import type {
   MailSourceChange,
 } from "@cubby/schemas/mail-import-settings";
 import type { WorkLedgerRow } from "@cubby/schemas/work-ledger";
+import {
+  WORK_PRIORITY_BOOST_REASON,
+  workOutcomeKey,
+  type WorkOutcome,
+  type WorkPriorityInput,
+  type WorkPriorityOutput,
+} from "@cubby/schemas/work-priority";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
@@ -19,53 +26,47 @@ export function WorkPriorityControls({
   row,
   onRetain,
   allowNew,
+  onPriorityChange,
 }: {
   row: WorkLedgerRow;
   onRetain: () => void;
   allowNew: boolean;
+  onPriorityChange?: (outcome: WorkOutcome, result: WorkPriorityOutput) => void;
 }) {
-  const queryClient = useQueryClient();
-  const [draft, setDraft] = useState(false);
-  const [reason, setReason] = useState("");
-  const [settled, setSettled] = useState<{
-    priority: WorkLedgerRow["priority"];
-    against: string | null;
-  }>();
-  const reasonId = useId();
   const revision = row.priority?.revision ?? null;
-  const priority =
-    settled?.against === revision ? settled.priority : row.priority;
+  const [settled, setSettled] = useState<{
+    key: string;
+    against: string | null;
+    priority: WorkLedgerRow["priority"];
+  }>();
+  const hasSettled = settled?.key === row.key && settled.against === revision;
+  if (settled && !hasSettled) setSettled(undefined);
+  const priority = hasSettled ? settled.priority : row.priority;
   const inherited = priority?.revision.startsWith("inherited:") ?? false;
-  const change = useMutation(
-    workQueue.priority.mutationOptions({
-      onSuccess: async (result) => {
-        setSettled({ ...result, against: revision });
-        setDraft(false);
-        setReason("");
-        await rereadQueries(
-          queryClient,
-          (query) => query.meta?.operation === workQueue.ledger.id,
-        );
-      },
-    }),
-  );
+  const change = useMutation({
+    ...workQueue.priority.mutationOptions(),
+    onMutate: () => revision,
+    onSuccess: (result, { id, check }, against) => {
+      const outcome = { id, check };
+      setSettled({
+        key: workOutcomeKey(outcome),
+        against: against ?? null,
+        priority: result.priority,
+      });
+      onPriorityChange?.(outcome, result);
+    },
+  });
+
   const id = row.id;
   if (!id || (!priority && !allowNew)) return null;
 
-  function write(action: "boost" | "undo" | "dismiss") {
+  function write(intent: WorkPriorityInput["intent"]) {
     if (!id || change.isPending) return;
-    if (action === "boost" && !allowNew) return;
     onRetain();
     change.mutate({
       id,
       check: row.check,
-      intent: action,
-      reason:
-        action === "undo"
-          ? "Undo priority change"
-          : action === "dismiss"
-            ? "Dismiss priority change"
-            : reason.trim(),
+      intent,
       revision: priority?.revision ?? null,
     });
   }
@@ -75,11 +76,13 @@ export function WorkPriorityControls({
       {priority && (
         <output className="grid gap-1 text-sm">
           <span className="font-medium">
-            {inherited ? "Inherited boost" : "Moved up"}
+            {inherited ? "Inherited boost" : WORK_PRIORITY_BOOST_REASON}
           </span>
-          <span className="break-words text-muted-foreground">
-            {priority.reason}
-          </span>
+          {(inherited || priority.reason !== WORK_PRIORITY_BOOST_REASON) && (
+            <span className="break-words text-muted-foreground">
+              {priority.reason}
+            </span>
+          )}
           {inherited && (
             <span className="text-muted-foreground">
               Applies while the originating purchase check remains open.
@@ -88,92 +91,29 @@ export function WorkPriorityControls({
         </output>
       )}
       <div className="flex flex-wrap gap-2">
-        {priority ? (
-          <>
-            {!inherited && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={change.isPending}
-                onClick={() => write("undo")}
-              >
-                Undo move up
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={change.isPending}
-              onClick={() => write("dismiss")}
-            >
-              Dismiss boost
-            </Button>
-          </>
-        ) : (
+        {!inherited && (
           <Button
+            type="button"
             size="sm"
             variant="outline"
-            disabled={change.isPending}
-            aria-expanded={draft}
-            onClick={() => {
-              onRetain();
-              change.reset();
-              setDraft((open) => !open);
-            }}
+            aria-disabled={change.isPending}
+            onClick={() => write(priority ? "undo" : "boost")}
           >
-            Move up
+            {priority ? "Undo move up" : "Move up"}
+          </Button>
+        )}
+        {priority && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={change.isPending}
+            onClick={() => write("dismiss")}
+          >
+            Dismiss boost
           </Button>
         )}
       </div>
-      {draft && allowNew && !priority && (
-        <form
-          className="grid gap-2 rounded-well border border-hairline-soft bg-fill-1 p-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (reason.trim()) write("boost");
-          }}
-        >
-          <p
-            className="text-sm text-muted-foreground"
-            id={`${reasonId}-impact`}
-          >
-            Raises this outcome within its resource until verified or dismissed.
-            Deadlines, source limits and evidence still apply.
-          </p>
-          <label htmlFor={reasonId} className="text-sm font-medium">
-            Reason
-          </label>
-          <Input
-            id={reasonId}
-            aria-describedby={`${reasonId}-impact`}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            maxLength={280}
-            required
-          />
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="submit"
-              size="sm"
-              disabled={change.isPending || !reason.trim()}
-            >
-              Save priority
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={change.isPending}
-              onClick={() => {
-                change.reset();
-                setDraft(false);
-              }}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
-      )}
       {change.error && (
         <ActionFailureNotice
           error={change.error}

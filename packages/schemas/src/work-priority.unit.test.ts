@@ -64,6 +64,15 @@ describe("work-priority schemas", () => {
     expect(parsedBoost.reason).toBe("Review before the return deadline");
     expect(parsedBoost.intent).toBe("boost");
 
+    expect(
+      workPriorityInput.parse({
+        id: "PUR-2ABC",
+        check: "purchase_itemization",
+        intent: "boost",
+        revision: null,
+      }).reason,
+    ).toBeUndefined();
+
     const out = workPriorityOutput.parse({
       priority: workPriority.parse({
         mode: "boost",
