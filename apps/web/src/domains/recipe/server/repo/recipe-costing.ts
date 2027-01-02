@@ -207,22 +207,22 @@ export class RecipeCostingService {
     return result;
   }
 
-  /** Fingerprint authoritative inputs before provider/WASM work can fail. */
-  async prepareRefresh(recipeId: RecipeId) {
-    const recipes = await getRecipesForCosting(this.db, [recipeId]);
-    const recipeMap = await getSubRecipeClosure(this.db, recipes);
-    const closure = [...recipes, ...Object.values(recipeMap)];
-    const initialIngredients = await getCostingIngredientsByIDsLean(
-      this.db,
-      await resolveAllPresent(
-        this.db,
-        "ingredient",
-        collectCostingIngredientIds(closure),
-      ),
+  /** Load ingredients plus one hop of their `derivedFromIngredientId` sources. */
+  private async loadIngredientsWithDerivedSources<
+    T extends {
+      id: IngredientShortcode;
+      derivedFromIngredientId: IngredientShortcode | null;
+    },
+  >(
+    initialCodes: readonly IngredientShortcode[],
+    loadByIds: (ids: IngredientId[]) => Promise<T[]>,
+  ): Promise<T[]> {
+    const initial = await loadByIds(
+      await resolveAllPresent(this.db, "ingredient", initialCodes),
     );
-    const loadedCodes = new Set(initialIngredients.map((i) => i.id));
+    const loadedCodes = new Set(initial.map((i) => i.id));
     const derivedSourceCodes = uniq(
-      initialIngredients.flatMap((i) =>
+      initial.flatMap((i) =>
         i.derivedFromIngredientId && !loadedCodes.has(i.derivedFromIngredientId)
           ? [i.derivedFromIngredientId]
           : [],
@@ -230,12 +230,22 @@ export class RecipeCostingService {
     );
     const derivedSources =
       derivedSourceCodes.length > 0
-        ? await getCostingIngredientsByIDsLean(
-            this.db,
+        ? await loadByIds(
             await resolveAllPresent(this.db, "ingredient", derivedSourceCodes),
           )
         : [];
-    const ingredients = [...initialIngredients, ...derivedSources];
+    return [...initial, ...derivedSources];
+  }
+
+  /** Fingerprint authoritative inputs before provider/WASM work can fail. */
+  async prepareRefresh(recipeId: RecipeId) {
+    const recipes = await getRecipesForCosting(this.db, [recipeId]);
+    const recipeMap = await getSubRecipeClosure(this.db, recipes);
+    const closure = [...recipes, ...Object.values(recipeMap)];
+    const ingredients = await this.loadIngredientsWithDerivedSources(
+      collectCostingIngredientIds(closure),
+      (ids) => getCostingIngredientsByIDsLean(this.db, ids),
+    );
     const fingerprint = await sha256Hex(
       JSON.stringify([
         "recipe-costing-input-v13",
@@ -307,36 +317,11 @@ export class RecipeCostingService {
           Object.keys(recipeMap).length,
         );
         span.setAttribute("ingredient.count", ingredientIds.length);
-        const initialIngredients = await getCostingIngredientsByIDs(
-          this.db,
-          this.usdaClient,
-          await resolveAllPresent(this.db, "ingredient", ingredientIds),
+        const ingredients = await this.loadIngredientsWithDerivedSources(
+          ingredientIds,
+          (ids) => getCostingIngredientsByIDs(this.db, this.usdaClient, ids),
         );
-        const loadedCodes = new Set(initialIngredients.map((i) => i.id));
-        const derivedSourceCodes = uniq(
-          initialIngredients.flatMap((i) =>
-            i.derivedFromIngredientId &&
-            !loadedCodes.has(i.derivedFromIngredientId)
-              ? [i.derivedFromIngredientId]
-              : [],
-          ),
-        );
-        const derivedSources =
-          derivedSourceCodes.length > 0
-            ? await getCostingIngredientsByIDs(
-                this.db,
-                this.usdaClient,
-                await resolveAllPresent(
-                  this.db,
-                  "ingredient",
-                  derivedSourceCodes,
-                ),
-              )
-            : [];
-        const ingMap = keyBy(
-          [...initialIngredients, ...derivedSources],
-          (i) => i.id,
-        );
+        const ingMap = keyBy(ingredients, (i) => i.id);
         return { ingMap, recipeMap };
       },
     );

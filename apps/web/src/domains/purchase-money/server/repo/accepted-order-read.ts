@@ -15,6 +15,19 @@ const REIMPORT_DECISION_FILTER_SQL = sql`reimport.channel = ${DECISION_CHANNEL_A
   AND reimport.kind = ${DECISION_KIND_SET_SQL}
   AND reimport.value->>'observationId' IS NOT NULL`;
 
+const reimportOrderBranchSql = (scope?: SQL) => sql`
+  SELECT observation.*, (reimport.value->>'purchaseId')::uuid AS "acceptedPurchaseId",
+    live_owner.id AS "boundPurchaseId"
+  FROM "Decision" reimport
+  JOIN "SourceOrderObservation" observation
+    ON observation.id = (reimport.value->>'observationId')::uuid
+  LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+  LEFT JOIN "Purchase" live_owner
+    ON live_owner.id = coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid)
+    AND ${notDeleted("live_owner")}
+  WHERE ${REIMPORT_DECISION_FILTER_SQL}
+  ${scope ? sql`AND ${scope}` : sql``}`;
+
 // The observation keeps its original Purchase; a merge records the survivor
 // on that Purchase's `Entity` row, and explicit deleted-Purchase reimports
 // record replacement owners in `Decision` (`reimport-purchase`, full history
@@ -32,17 +45,7 @@ const acceptedOrderProjection = (
     AND ${notDeleted("live_owner")}
   ${scope.original ? sql`WHERE ${scope.original}` : sql``}
   UNION ALL
-  SELECT observation.*, (reimport.value->>'purchaseId')::uuid AS "acceptedPurchaseId",
-    live_owner.id AS "boundPurchaseId"
-  FROM "Decision" reimport
-  JOIN "SourceOrderObservation" observation
-    ON observation.id = (reimport.value->>'observationId')::uuid
-  LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
-  LEFT JOIN "Purchase" live_owner
-    ON live_owner.id = coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid)
-    AND ${notDeleted("live_owner")}
-  WHERE ${REIMPORT_DECISION_FILTER_SQL}
-  ${scope.reimport ? sql`AND ${scope.reimport}` : sql``}
+  ${reimportOrderBranchSql(scope.reimport)}
 )`;
 
 /**
@@ -128,17 +131,7 @@ export const acceptedOrdersBoundToSetSql = (purchaseIds: SQL): SQL => sql`(
     AND ${notDeleted("live_owner")}
   WHERE owner."mergedIntoId" IN (${purchaseIds})
   UNION ALL
-  SELECT observation.*, (reimport.value->>'purchaseId')::uuid AS "acceptedPurchaseId",
-    live_owner.id AS "boundPurchaseId"
-  FROM "Decision" reimport
-  JOIN "SourceOrderObservation" observation
-    ON observation.id = (reimport.value->>'observationId')::uuid
-  LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
-  LEFT JOIN "Purchase" live_owner
-    ON live_owner.id = coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid)
-    AND ${notDeleted("live_owner")}
-  WHERE ${REIMPORT_DECISION_FILTER_SQL}
-    AND live_owner.id IN (${purchaseIds})
+  ${reimportOrderBranchSql(sql`live_owner.id IN (${purchaseIds})`)}
 )`;
 
 const lineExpenseColumns = sql`(binding->>'lineIndex')::int AS "lineIndex", (binding->>'productId')::uuid AS "productId",

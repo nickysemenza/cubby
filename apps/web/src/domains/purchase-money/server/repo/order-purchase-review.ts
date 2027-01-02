@@ -1906,71 +1906,89 @@ export async function readKeyedOrderTargets(
   const sameVendorFilter = input.vendorId
     ? eq(purchase.vendorId, input.vendorId)
     : undefined;
-  const sameVendorMatch = and(
-    sameVendorFilter,
-    // The printed order id, a Shop identity retained on the Purchase or its
-    // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
-    // Shipment's orderId so mail citing it converges on the same Purchase.
-    or(
-      vendorOrderIdsSql(purchase.orderId, orderKeys),
-      sql`EXISTS (SELECT 1 FROM "EntityExternalId" x
-        WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
-          AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
-          AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}))`,
-      sql`EXISTS (SELECT 1 FROM "ShopOrder" so
-        WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
-          AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}))`,
-      and(
-        isNull(purchase.orderId),
-        sql`EXISTS (SELECT 1 FROM "Shipment" s
-          WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
-            AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)})`,
-      ),
-    ),
-  );
+  const directOrderMatchSql = vendorOrderIdsSql(purchase.orderId, orderKeys);
   // Sibling lookup matches strictly by exact printed orderId (never alias/Shop/Shipment).
   const siblingMatch = siblingIds.length
-    ? and(
-        inArray(purchase.vendorId, siblingIds),
-        vendorOrderIdsSql(purchase.orderId, orderKeys),
-      )
+    ? and(inArray(purchase.vendorId, siblingIds), directOrderMatchSql)
     : undefined;
+  // The printed order id, a Shop identity retained on the Purchase or its
+  // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
+  // Shipment's orderId so mail citing it converges on the same Purchase.
+  const candidatePurchases = getDb(db)
+    .$with("candidate_purchases")
+    .as(
+      getDb(db)
+        .select({
+          id: purchase.id,
+          shortcode: purchase.shortcode,
+          vendorId: purchase.vendorId,
+          vendorShortcode: sql<string>`${vendor.shortcode}`.as(
+            "vendor_shortcode",
+          ),
+          orderId: purchase.orderId,
+          date: purchase.date,
+          override: purchase.purchaserOverrideId,
+          accountPartyId: vendorAccount.ledgerPartyId,
+          accountVendorId: sql<VendorId | null>`${vendorAccount.vendorId}`.as(
+            "account_vendor_id",
+          ),
+          directOrderMatch: sql<boolean>`(${directOrderMatchSql})`.as(
+            "direct_order_match",
+          ),
+          aliasKey: sql<string | null>`CASE
+            WHEN ${directOrderMatchSql} THEN NULL
+            ELSE coalesce(
+              (SELECT upper(x."externalId") FROM "EntityExternalId" x
+                WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
+                  AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
+                  AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
+              (SELECT upper(so."shopifyOrderId") FROM "ShopOrder" so
+                WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
+                  AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
+              CASE WHEN ${purchase.orderId} IS NULL THEN
+                (SELECT s."orderId" FROM "Shipment" s
+                  WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+                    AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)} LIMIT 1)
+              END)
+          END`.as("alias_key"),
+        })
+        .from(purchase)
+        .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
+        .leftJoin(
+          vendorAccount,
+          and(
+            eq(vendorAccount.id, purchase.vendorAccountId),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .where(
+          and(
+            siblingMatch
+              ? or(sameVendorFilter, siblingMatch)
+              : sameVendorFilter,
+            notDeleted(purchase),
+          ),
+        ),
+    );
   const rows = await getDb(db)
+    .with(candidatePurchases)
     .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      vendorId: purchase.vendorId,
-      vendorShortcode: vendor.shortcode,
-      orderId: purchase.orderId,
-      date: purchase.date,
-      override: purchase.purchaserOverrideId,
-      accountPartyId: vendorAccount.ledgerPartyId,
-      accountVendorId: vendorAccount.vendorId,
-      aliasKey: sql<string | null>`coalesce(
-        (SELECT upper(x."externalId") FROM "EntityExternalId" x
-          WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
-            AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
-            AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
-        (SELECT upper(so."shopifyOrderId") FROM "ShopOrder" so
-          WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
-            AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
-        (SELECT s."orderId" FROM "Shipment" s
-          WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
-            AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)} LIMIT 1))`,
+      id: candidatePurchases.id,
+      shortcode: candidatePurchases.shortcode,
+      vendorId: candidatePurchases.vendorId,
+      vendorShortcode: candidatePurchases.vendorShortcode,
+      orderId: candidatePurchases.orderId,
+      date: candidatePurchases.date,
+      override: candidatePurchases.override,
+      accountPartyId: candidatePurchases.accountPartyId,
+      accountVendorId: candidatePurchases.accountVendorId,
+      aliasKey: candidatePurchases.aliasKey,
     })
-    .from(purchase)
-    .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
+    .from(candidatePurchases)
     .where(
-      and(
-        siblingMatch ? or(sameVendorMatch, siblingMatch) : sameVendorMatch,
-        notDeleted(purchase),
+      or(
+        eq(candidatePurchases.directOrderMatch, true),
+        isNotNull(candidatePurchases.aliasKey),
       ),
     );
   const siblingIdSet = new Set(siblingIds);

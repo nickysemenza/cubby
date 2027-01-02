@@ -61,6 +61,60 @@ function isCurrentSourceOccurrence(
   return true;
 }
 
+type NormalizedCurrentSourceOccurrence =
+  | {
+      kind: "provider";
+      id?: string;
+      source: string;
+      identityScope: string;
+      providerIdentity: string;
+      providerTransactionId: string | null;
+    }
+  | {
+      kind: "positioned";
+      id?: string;
+      source: string;
+      identityScope: string | null;
+      physicalImportId: string;
+      physicalPosition: number;
+    };
+
+function normalizeCurrentSourceOccurrence(
+  record: SourceTransactionIdentityRecord,
+): NormalizedCurrentSourceOccurrence | null {
+  if (!isCurrentSourceOccurrence(record)) return null;
+  const source = record.source.trim();
+  if (record.identityKind === "provider") {
+    const identityScope = record.identityScope?.trim();
+    const providerIdentity = record.providerIdentity?.trim();
+    if (!identityScope || !providerIdentity) return null;
+    return {
+      kind: "provider",
+      id: record.id,
+      source,
+      identityScope,
+      providerIdentity,
+      providerTransactionId: record.providerTransactionId?.trim() || null,
+    };
+  }
+  if (
+    record.identityKind === "positioned" &&
+    record.physicalImportId?.trim() &&
+    record.physicalPosition != null &&
+    record.physicalPosition > 0
+  ) {
+    return {
+      kind: "positioned",
+      id: record.id,
+      source,
+      identityScope: record.identityScope?.trim() ?? null,
+      physicalImportId: record.physicalImportId.trim(),
+      physicalPosition: record.physicalPosition,
+    };
+  }
+  return null;
+}
+
 /**
  * Extracts independently verified identity keys from current, live, non-pending
  * `SourceTransactionRecord` rows. Never trusts raw `providerTransactionId` on
@@ -73,37 +127,24 @@ export function extractVerifiedProviderIdentityKeys(
 ): string[] {
   const keys = new Set<string>();
   for (const record of records) {
-    if (!isCurrentSourceOccurrence(record)) continue;
-    const source = record.source.trim();
-    if (!source) continue;
+    const normalized = normalizeCurrentSourceOccurrence(record);
+    if (!normalized || !normalized.source) continue;
 
-    if (record.identityKind === "provider") {
-      const identityScope = record.identityScope?.trim();
-      const providerIdentity = record.providerIdentity?.trim();
-      if (identityScope && providerIdentity) {
+    if (normalized.kind === "provider") {
+      keys.add(
+        `${PROVIDER_PREFIX}${normalized.source}${KEY_SEP}${normalized.identityScope}${KEY_SEP}${normalized.providerIdentity}`,
+      );
+      if (normalized.providerTransactionId) {
         keys.add(
-          `${PROVIDER_PREFIX}${source}${KEY_SEP}${identityScope}${KEY_SEP}${providerIdentity}`,
+          `${PROVIDER_TX_PREFIX}${normalized.source}${KEY_SEP}${normalized.identityScope}${KEY_SEP}${normalized.providerTransactionId}`,
         );
-        const providerTxId = record.providerTransactionId?.trim();
-        if (providerTxId) {
-          keys.add(
-            `${PROVIDER_TX_PREFIX}${source}${KEY_SEP}${identityScope}${KEY_SEP}${providerTxId}`,
-          );
-        }
       }
       continue;
     }
 
-    if (
-      record.identityKind === "positioned" &&
-      record.physicalImportId?.trim() &&
-      record.physicalPosition != null &&
-      record.physicalPosition > 0
-    ) {
-      keys.add(
-        `${POSITIONED_PREFIX}${source}${KEY_SEP}${record.physicalImportId.trim()}${KEY_SEP}${record.physicalPosition}`,
-      );
-    }
+    keys.add(
+      `${POSITIONED_PREFIX}${normalized.source}${KEY_SEP}${normalized.physicalImportId}${KEY_SEP}${normalized.physicalPosition}`,
+    );
   }
   return [...keys];
 }
@@ -163,37 +204,32 @@ function currentOccurrencesForCharge(charge: {
   if (charge.sourceOccurrences !== undefined) {
     const out: OccurrenceIdentity[] = [];
     for (let i = 0; i < charge.sourceOccurrences.length; i++) {
-      const rec = charge.sourceOccurrences[i]!;
-      if (!isCurrentSourceOccurrence(rec)) continue;
-      if (
-        rec.identityKind === "provider" &&
-        rec.identityScope?.trim() &&
-        rec.providerIdentity?.trim()
-      ) {
+      const normalized = normalizeCurrentSourceOccurrence(
+        charge.sourceOccurrences[i]!,
+      );
+      if (!normalized) continue;
+      const id = (normalized.id ??
+        `${charge.id}:${i}`) as OccurrenceIdentity["id"];
+      if (normalized.kind === "provider") {
         out.push({
-          id: (rec.id ?? `${charge.id}:${i}`) as OccurrenceIdentity["id"],
-          source: rec.source.trim(),
+          id,
+          source: normalized.source,
           identityKind: "provider",
-          identityScope: rec.identityScope.trim(),
-          providerIdentity: rec.providerIdentity.trim(),
+          identityScope: normalized.identityScope,
+          providerIdentity: normalized.providerIdentity,
           physicalImportId: null,
           physicalPosition: null,
         });
-      } else if (
-        rec.identityKind === "positioned" &&
-        rec.physicalImportId?.trim() &&
-        rec.physicalPosition != null &&
-        rec.physicalPosition > 0
-      ) {
+      } else {
         out.push({
-          id: (rec.id ?? `${charge.id}:${i}`) as OccurrenceIdentity["id"],
-          source: rec.source.trim(),
+          id,
+          source: normalized.source,
           identityKind: "positioned",
-          identityScope: rec.identityScope?.trim() ?? null,
+          identityScope: normalized.identityScope,
           providerIdentity: null,
           physicalImportId:
-            rec.physicalImportId.trim() as OccurrenceIdentity["physicalImportId"],
-          physicalPosition: rec.physicalPosition,
+            normalized.physicalImportId as OccurrenceIdentity["physicalImportId"],
+          physicalPosition: normalized.physicalPosition,
         });
       }
     }

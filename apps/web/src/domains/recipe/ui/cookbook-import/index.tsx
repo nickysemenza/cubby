@@ -266,26 +266,22 @@ export function CookbookImport({
   // Terminate every worker and revoke every object URL when the page goes away.
   useEffect(
     () => () => {
-      currentOpensRef.current.clear();
-      activeExtractions.current.clear();
-      for (const abort of bundleUploadsRef.current.values()) abort.abort();
-      for (const worker of bundleWorkersRef.current.values()) worker.close();
-      bundleWorkersRef.current.clear();
-      for (const worker of extractionWorkersRef.current.values()) {
-        worker.close();
-      }
-      extractionWorkersRef.current.clear();
-      for (const worker of pendingExtractionWorkers.current.values())
-        worker.close();
-      pendingExtractionWorkers.current.clear();
-      sourceFilesRef.current.clear();
+      const sources = new Set<string>([
+        ...currentOpensRef.current.keys(),
+        ...activeExtractions.current.keys(),
+        ...bundleUploadsRef.current.keys(),
+        ...bundleWorkersRef.current.keys(),
+        ...pendingExtractionWorkers.current.keys(),
+        ...extractionWorkersRef.current.keys(),
+        ...sourceFilesRef.current.keys(),
+        ...coverUrlsRef.current.keys(),
+        ...archiveImageBytesRef.current.keys(),
+        ...previewUrlsRef.current.keys(),
+      ]);
+      for (const source of sources) discardBookResources(source);
       preparingPhotosRef.current.clear();
-      for (const previews of previewUrlsRef.current.values()) {
-        previews.forEach((url) => URL.revokeObjectURL(url));
-      }
-      for (const url of coverUrlsRef.current.values()) URL.revokeObjectURL(url);
     },
-    [],
+    [discardBookResources],
   );
 
   // Upload raw image bytes through the presigned-R2 flow (mirrors PendingImageUpload):

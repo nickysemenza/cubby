@@ -172,6 +172,31 @@ describe("extractVerifiedProviderIdentityKeys", () => {
       `positioned${KEY_SEP}csv${KEY_SEP}imp-1${KEY_SEP}4`,
     ]);
   });
+
+  it("ignores records whose trimmed source is blank", () => {
+    expect(
+      extractVerifiedProviderIdentityKeys([
+        {
+          source: "   ",
+          identityKind: "provider",
+          identityScope: "provider:monarch",
+          providerIdentity: "ext-blank",
+          providerTransactionId: "tx-blank",
+          physicalImportId: null,
+          physicalPosition: null,
+        },
+        {
+          source: "",
+          identityKind: "positioned",
+          identityScope: "collection:imp-1",
+          providerIdentity: null,
+          providerTransactionId: null,
+          physicalImportId: "imp-1",
+          physicalPosition: 2,
+        },
+      ]),
+    ).toEqual([]);
+  });
 });
 
 describe("planOrderSettlementSet", () => {

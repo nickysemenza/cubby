@@ -149,4 +149,56 @@ describe("cookbook worker open lifecycle", () => {
     expect(openPdf).toHaveBeenCalledTimes(1);
     expect(openEpub).not.toHaveBeenCalled();
   });
+
+  it("revokes cover object URL on unmount when a book finishes opening", async () => {
+    const createObjectURL = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:synthetic-cover");
+    const revokeObjectURL = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    try {
+      openPdf.mockResolvedValue({
+        outline: {
+          source: {
+            label: "cover.pdf",
+            sha256: "b".repeat(64),
+            title: "Synthetic Cover Cookbook",
+            authors: [],
+            identifiers: [],
+            subjects: [],
+            spine_docs: 1,
+            lines: 10,
+            layout: "reflowable",
+          },
+          chapters: ["Mains"],
+          nav_recipe_titles: 1,
+          chunks: 1,
+          lines: 10,
+        },
+        cover: {
+          mime: "image/jpeg",
+          bytes: new Uint8Array([1, 2, 3]),
+        },
+        sha256: "b".repeat(64),
+      });
+      const { container, unmount } = render(
+        <CookbookImport createExtractionWorker={createExtractionWorker} />,
+        { wrapper: harness.wrapper },
+      );
+      dropCookbook(container, "cover.pdf");
+      await screen.findByRole("button", { name: "Remove book" });
+      await act(async () => {
+        release();
+        await Promise.resolve();
+      });
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:synthetic-cover");
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
+    }
+  });
 });

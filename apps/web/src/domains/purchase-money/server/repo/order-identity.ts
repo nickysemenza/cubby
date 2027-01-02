@@ -6,6 +6,7 @@ import {
   eq,
   inArray,
   sql,
+  type SQL,
   type SQLWrapper,
 } from "drizzle-orm";
 
@@ -335,58 +336,73 @@ export async function rekeyMergedVendorOrders(
     WHERE o."factKeys" && ARRAY(SELECT old_key FROM key_move)
   `);
 
+  const jsonbKeyRewriteCtesSql = (input: {
+    sourceCte: SQL;
+    sourceTable: SQL;
+    idColumn: SQL;
+    docColumn: SQL;
+    walkWhere?: SQL;
+  }) => sql`
+    WITH RECURSIVE key_move AS MATERIALIZED (
+      SELECT old_key, new_key
+      FROM jsonb_to_recordset(${keyMovesJson}::jsonb)
+        AS m(old_key text, new_key text)
+    ), ${input.sourceCte}, walked(row_id, path, val) AS (
+      SELECT src.${input.idColumn}, ARRAY[]::text[], src.${input.docColumn}
+      FROM ${input.sourceTable} src
+      ${input.walkWhere ?? sql``}
+      UNION ALL
+      SELECT w.row_id, w.path || child.segment, child.val
+      FROM walked w
+      CROSS JOIN LATERAL (
+        SELECT e.k AS segment, e.v AS val
+        FROM jsonb_each(
+          CASE WHEN jsonb_typeof(w.val) = 'object' THEN w.val ELSE '{}'::jsonb END
+        ) AS e(k, v)
+        UNION ALL
+        SELECT (a.ord - 1)::text AS segment, a.v AS val
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(w.val) = 'array' THEN w.val ELSE '[]'::jsonb END
+        ) WITH ORDINALITY AS a(v, ord)
+      ) child
+    ), replacements AS MATERIALIZED (
+      SELECT w.row_id, w.path, m.new_key,
+        row_number() OVER (PARTITION BY w.row_id ORDER BY w.path) AS step,
+        count(*) OVER (PARTITION BY w.row_id) AS total
+      FROM walked w
+      JOIN key_move m
+        ON jsonb_typeof(w.val) = 'string' AND (w.val #>> '{}') = m.old_key
+    ), applied(row_id, step, total, doc) AS (
+      SELECT r.row_id, 0::bigint, r.total, src.${input.docColumn}
+      FROM (SELECT DISTINCT row_id, total FROM replacements) r
+      JOIN ${input.sourceTable} src ON src.${input.idColumn} = r.row_id
+      UNION ALL
+      SELECT app.row_id, r.step, app.total,
+        CASE WHEN cardinality(r.path) = 0 THEN to_jsonb(r.new_key)
+          ELSE jsonb_set(app.doc, r.path, to_jsonb(r.new_key), false) END
+      FROM applied app
+      JOIN replacements r ON r.row_id = app.row_id AND r.step = app.step + 1
+    ), final_docs AS (
+      SELECT row_id, doc FROM applied WHERE step = total
+    )`;
+
   // Rewrite affected Decision rows directly inside PostgreSQL so untouched
   // JSONB payloads (JSON null vs SQL NULL, large integers, __proto__ keys)
   // never pass through JavaScript serialization.
   await withDecisionScopeRekey(async () => {
     await tx.execute(sql`
-      WITH RECURSIVE key_move AS MATERIALIZED (
-        SELECT old_key, new_key
-        FROM jsonb_to_recordset(${keyMovesJson}::jsonb)
-          AS m(old_key text, new_key text)
-      ), affected AS MATERIALIZED (
-        SELECT d.id, d.subject, d.other, d.slot, d.field, d."proposalHash", d.value
-        FROM "Decision" d
-        WHERE d.subject = ANY(${textArrayParam(oldKeys)})
-           OR d.other = ANY(${textArrayParam(oldKeys)})
-      ), walked(row_id, path, val) AS (
-        SELECT a.id, ARRAY[]::text[], a.value
-        FROM affected a
-        WHERE a.value IS NOT NULL
-        UNION ALL
-        SELECT w.row_id, w.path || child.segment, child.val
-        FROM walked w
-        CROSS JOIN LATERAL (
-          SELECT e.k AS segment, e.v AS val
-          FROM jsonb_each(
-            CASE WHEN jsonb_typeof(w.val) = 'object' THEN w.val ELSE '{}'::jsonb END
-          ) AS e(k, v)
-          UNION ALL
-          SELECT (a.ord - 1)::text AS segment, a.v AS val
-          FROM jsonb_array_elements(
-            CASE WHEN jsonb_typeof(w.val) = 'array' THEN w.val ELSE '[]'::jsonb END
-          ) WITH ORDINALITY AS a(v, ord)
-        ) child
-      ), replacements AS MATERIALIZED (
-        SELECT w.row_id, w.path, m.new_key,
-          row_number() OVER (PARTITION BY w.row_id ORDER BY w.path) AS step,
-          count(*) OVER (PARTITION BY w.row_id) AS total
-        FROM walked w
-        JOIN key_move m
-          ON jsonb_typeof(w.val) = 'string' AND (w.val #>> '{}') = m.old_key
-      ), applied(row_id, step, total, doc) AS (
-        SELECT r.row_id, 0::bigint, r.total, a.value
-        FROM (SELECT DISTINCT row_id, total FROM replacements) r
-        JOIN affected a ON a.id = r.row_id
-        UNION ALL
-        SELECT app.row_id, r.step, app.total,
-          CASE WHEN cardinality(r.path) = 0 THEN to_jsonb(r.new_key)
-            ELSE jsonb_set(app.doc, r.path, to_jsonb(r.new_key), false) END
-        FROM applied app
-        JOIN replacements r ON r.row_id = app.row_id AND r.step = app.step + 1
-      ), final_docs AS (
-        SELECT row_id, doc FROM applied WHERE step = total
-      ), rekeyed AS (
+      ${jsonbKeyRewriteCtesSql({
+        sourceCte: sql`affected AS MATERIALIZED (
+          SELECT d.id, d.subject, d.other, d.slot, d.field, d."proposalHash", d.value
+          FROM "Decision" d
+          WHERE d.subject = ANY(${textArrayParam(oldKeys)})
+             OR d.other = ANY(${textArrayParam(oldKeys)})
+        )`,
+        sourceTable: sql`affected`,
+        idColumn: sql`id`,
+        docColumn: sql`value`,
+        walkWhere: sql`WHERE src.value IS NOT NULL`,
+      })}, rekeyed AS (
         SELECT a.id,
           coalesce(ms.new_key, a.subject) AS next_subject,
           CASE WHEN a.other IS NOT NULL THEN coalesce(mo.new_key, a.other) END AS next_other,
@@ -429,104 +445,34 @@ export async function rekeyMergedVendorOrders(
   if (activeSweepRuns.length > 0) {
     const runIds = activeSweepRuns.map((row) => row.id);
     await tx.execute(sql`
-      WITH RECURSIVE key_move AS MATERIALIZED (
-        SELECT old_key, new_key
-        FROM jsonb_to_recordset(${keyMovesJson}::jsonb)
-          AS m(old_key text, new_key text)
-      ), targets AS MATERIALIZED (
-        SELECT id AS row_id, input AS doc
-        FROM "Run"
-        WHERE id = ANY(${uuidArrayParam(runIds)}) AND input IS NOT NULL
-      ), walked(row_id, path, val) AS (
-        SELECT t.row_id, ARRAY[]::text[], t.doc
-        FROM targets t
-        UNION ALL
-        SELECT w.row_id, w.path || child.segment, child.val
-        FROM walked w
-        CROSS JOIN LATERAL (
-          SELECT e.k AS segment, e.v AS val
-          FROM jsonb_each(
-            CASE WHEN jsonb_typeof(w.val) = 'object' THEN w.val ELSE '{}'::jsonb END
-          ) AS e(k, v)
-          UNION ALL
-          SELECT (a.ord - 1)::text AS segment, a.v AS val
-          FROM jsonb_array_elements(
-            CASE WHEN jsonb_typeof(w.val) = 'array' THEN w.val ELSE '[]'::jsonb END
-          ) WITH ORDINALITY AS a(v, ord)
-        ) child
-      ), replacements AS MATERIALIZED (
-        SELECT w.row_id, w.path, m.new_key,
-          row_number() OVER (PARTITION BY w.row_id ORDER BY w.path) AS step,
-          count(*) OVER (PARTITION BY w.row_id) AS total
-        FROM walked w
-        JOIN key_move m
-          ON jsonb_typeof(w.val) = 'string' AND (w.val #>> '{}') = m.old_key
-      ), applied(row_id, step, total, doc) AS (
-        SELECT r.row_id, 0::bigint, r.total, t.doc
-        FROM (SELECT DISTINCT row_id, total FROM replacements) r
-        JOIN targets t ON t.row_id = r.row_id
-        UNION ALL
-        SELECT app.row_id, r.step, app.total,
-          CASE WHEN cardinality(r.path) = 0 THEN to_jsonb(r.new_key)
-            ELSE jsonb_set(app.doc, r.path, to_jsonb(r.new_key), false) END
-        FROM applied app
-        JOIN replacements r ON r.row_id = app.row_id AND r.step = app.step + 1
-      ), final_docs AS (
-        SELECT row_id, doc FROM applied WHERE step = total
-      )
+      ${jsonbKeyRewriteCtesSql({
+        sourceCte: sql`targets AS MATERIALIZED (
+          SELECT id AS row_id, input AS doc
+          FROM "Run"
+          WHERE id = ANY(${uuidArrayParam(runIds)}) AND input IS NOT NULL
+        )`,
+        sourceTable: sql`targets`,
+        idColumn: sql`row_id`,
+        docColumn: sql`doc`,
+      })}
       UPDATE "Run" r SET input = fd.doc
       FROM final_docs fd
       WHERE r.id = fd.row_id AND r.input IS DISTINCT FROM fd.doc
     `);
 
     await tx.execute(sql`
-      WITH RECURSIVE key_move AS MATERIALIZED (
-        SELECT old_key, new_key
-        FROM jsonb_to_recordset(${keyMovesJson}::jsonb)
-          AS m(old_key text, new_key text)
-      ), targets AS MATERIALIZED (
-        SELECT id AS row_id, cursor AS doc
-        FROM "RunStep"
-        WHERE "runId" = ANY(${uuidArrayParam(runIds)})
-          AND key = 'reconcile_records'
-          AND jsonb_typeof(cursor) = 'object'
-      ), walked(row_id, path, val) AS (
-        SELECT t.row_id, ARRAY[]::text[], t.doc
-        FROM targets t
-        UNION ALL
-        SELECT w.row_id, w.path || child.segment, child.val
-        FROM walked w
-        CROSS JOIN LATERAL (
-          SELECT e.k AS segment, e.v AS val
-          FROM jsonb_each(
-            CASE WHEN jsonb_typeof(w.val) = 'object' THEN w.val ELSE '{}'::jsonb END
-          ) AS e(k, v)
-          UNION ALL
-          SELECT (a.ord - 1)::text AS segment, a.v AS val
-          FROM jsonb_array_elements(
-            CASE WHEN jsonb_typeof(w.val) = 'array' THEN w.val ELSE '[]'::jsonb END
-          ) WITH ORDINALITY AS a(v, ord)
-        ) child
-      ), replacements AS MATERIALIZED (
-        SELECT w.row_id, w.path, m.new_key,
-          row_number() OVER (PARTITION BY w.row_id ORDER BY w.path) AS step,
-          count(*) OVER (PARTITION BY w.row_id) AS total
-        FROM walked w
-        JOIN key_move m
-          ON jsonb_typeof(w.val) = 'string' AND (w.val #>> '{}') = m.old_key
-      ), applied(row_id, step, total, doc) AS (
-        SELECT r.row_id, 0::bigint, r.total, t.doc
-        FROM (SELECT DISTINCT row_id, total FROM replacements) r
-        JOIN targets t ON t.row_id = r.row_id
-        UNION ALL
-        SELECT app.row_id, r.step, app.total,
-          CASE WHEN cardinality(r.path) = 0 THEN to_jsonb(r.new_key)
-            ELSE jsonb_set(app.doc, r.path, to_jsonb(r.new_key), false) END
-        FROM applied app
-        JOIN replacements r ON r.row_id = app.row_id AND r.step = app.step + 1
-      ), final_docs AS (
-        SELECT row_id, doc FROM applied WHERE step = total
-      )
+      ${jsonbKeyRewriteCtesSql({
+        sourceCte: sql`targets AS MATERIALIZED (
+          SELECT id AS row_id, cursor AS doc
+          FROM "RunStep"
+          WHERE "runId" = ANY(${uuidArrayParam(runIds)})
+            AND key = 'reconcile_records'
+            AND jsonb_typeof(cursor) = 'object'
+        )`,
+        sourceTable: sql`targets`,
+        idColumn: sql`row_id`,
+        docColumn: sql`doc`,
+      })}
       UPDATE "RunStep" s SET cursor = fd.doc
       FROM final_docs fd
       WHERE s.id = fd.row_id AND s.cursor IS DISTINCT FROM fd.doc
