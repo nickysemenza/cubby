@@ -850,18 +850,12 @@ function buildChargedEvidence({
         : {}),
     };
   }
-  if (free) {
-    return {
-      source: "estimate",
-      pricingSource: "caller",
-    };
-  }
   if (billing.charged) return billing.charged;
   return {
     source: "estimate",
     pricingSource:
       billing.chargedCost != null ? "caller" : standardEvidence?.pricingSource,
-    ...(standardEvidence?.pricingSnapshot
+    ...(!free && standardEvidence?.pricingSnapshot
       ? { pricingSnapshot: standardEvidence.pricingSnapshot }
       : {}),
   };

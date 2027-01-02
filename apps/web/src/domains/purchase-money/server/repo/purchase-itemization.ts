@@ -377,6 +377,8 @@ const receiptSchema = z.object({
   purchaseBefore,
   /** The sibling store the Purchase was at, when this moved it. */
   movedFromVendorId: z.string().optional(),
+  /** Allocations whose `confirmsMerchant` was downgraded when moving to a sibling store. */
+  downgradedAllocationIds: z.array(z.string()).optional(),
   retiredExpenseIds: z.array(z.string()),
   retiredAttributionIds: z.array(z.string()),
   createdExpenseIds: z.array(z.string()),
@@ -667,6 +669,35 @@ export const itemizationWrite = (
 
 const same = (left: unknown, right: unknown) =>
   digestValue({ value: left }) === digestValue({ value: right });
+
+/**
+ * When a Purchase moves to a sibling store, re-verifying attached bank
+ * allocations may downgrade `confirmsMerchant` from `true` to `false`.
+ * Returns those allocation IDs, or `null` if anything else changed.
+ */
+function downgradedConfirmations(
+  before: ItemizationGraph["allocations"],
+  after: ItemizationGraph["allocations"],
+  movedFromVendorId: string | undefined,
+): string[] | null {
+  if (same(before, after)) return [];
+  if (!movedFromVendorId || before.length !== after.length) return null;
+  const downgraded: string[] = [];
+  for (const [index, priorRow] of before.entries()) {
+    const nextRow = after[index]!;
+    if (same(priorRow, nextRow)) continue;
+    if (
+      priorRow.confirmsMerchant === true &&
+      nextRow.confirmsMerchant === false &&
+      same({ ...priorRow, confirmsMerchant: false }, nextRow)
+    ) {
+      downgraded.push(priorRow.id);
+      continue;
+    }
+    return null;
+  }
+  return downgraded;
+}
 const without = <T extends { id: string }>(
   rows: readonly T[],
   ids: ReadonlySet<string>,
@@ -1098,18 +1129,23 @@ export async function recordItemization(
     observationId: input.observationId,
     store: matchedStore,
   });
+  const downgradedAllocationIds = downgradedConfirmations(
+    before.allocations,
+    after.allocations,
+    movedFromVendorId,
+  );
   const fixed = (graph: ItemizationGraph) =>
     Object.entries(graph.purchase).filter(
       ([key]) =>
         !ENRICHED_FIELDS.has(key) && !(movedFromVendorId && key === "vendorId"),
     );
   if (
+    !downgradedAllocationIds ||
     !same(fixed(before), fixed(after)) ||
     !same(
       without(before.expenses, retired),
       without(after.expenses, created),
     ) ||
-    !same(before.allocations, after.allocations) ||
     !same(before.transactions, after.transactions) ||
     !same(before.shipments, after.shipments) ||
     !same(before.attachments, after.attachments) ||
@@ -1143,6 +1179,7 @@ export async function recordItemization(
     ),
     purchaseBefore: purchaseBefore.parse(before.purchase),
     movedFromVendorId,
+    ...(downgradedAllocationIds.length ? { downgradedAllocationIds } : {}),
     retiredExpenseIds: [...retired],
     retiredAttributionIds: before.attributions.flatMap((entry) =>
       retired.has(entry.expenseId) ? [entry.id] : [],
@@ -1539,6 +1576,7 @@ async function restoreItemizationExpensesAndAllocations(
 
 async function restoreItemizationPurchaseRow(
   tx: Database,
+  actor: ActorContext,
   purchaseId: PurchaseId,
   receipt: ItemizationReceipt,
   now: Date,
@@ -1565,6 +1603,18 @@ async function restoreItemizationPurchaseRow(
     spendingCategoryOrigin: was.spendingCategoryOrigin,
     updatedAt: now,
   });
+  if (receipt.downgradedAllocationIds?.length) {
+    await restoreSettlementAllocations(
+      tx,
+      {
+        updates: receipt.downgradedAllocationIds.map((allocationId) => ({
+          allocationId,
+          confirmsMerchant: true,
+        })),
+      },
+      actor,
+    );
+  }
   return formerVendorId;
 }
 
@@ -1788,6 +1838,7 @@ export async function undoPurchaseItemization(
     );
     const formerVendorId = await restoreItemizationPurchaseRow(
       tx,
+      actor,
       purchaseId,
       receipt,
       now,
