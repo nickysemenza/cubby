@@ -1178,7 +1178,7 @@ struct RecordPageTests {
         #expect(withDecision.scale == 2.0)
         #expect(withDecision.decisions?["line-dough"]?.subRecipeMode == .onHand)
 
-        // MealCompositionPolicy limits Shopping strictly to cooked meals with recipes.
+        // MealCompositionPolicy limits Stock strictly to cooked meals with recipes.
         let cookedWithRecipe: JSONValue = [
             "id": "ML-1001",
             "date": "2026-12-30",
@@ -1203,13 +1203,13 @@ struct RecordPageTests {
             "mealKind": "cooked",
             "recipes": [],
         ]
-        #expect(MealCompositionPolicy.showsShopping(in: cookedWithRecipe) == true)
-        #expect(MealCompositionPolicy.showsShopping(in: leftoversWithRecipe) == false)
-        #expect(MealCompositionPolicy.showsShopping(in: takeoutWithRecipe) == false)
-        #expect(MealCompositionPolicy.showsShopping(in: cookedEmpty) == false)
+        #expect(MealCompositionPolicy.showsStock(in: cookedWithRecipe) == true)
+        #expect(MealCompositionPolicy.showsStock(in: leftoversWithRecipe) == false)
+        #expect(MealCompositionPolicy.showsStock(in: takeoutWithRecipe) == false)
+        #expect(MealCompositionPolicy.showsStock(in: cookedEmpty) == false)
         #expect(
             MealCompositionPolicy.defaultMode(
-                in: cookedWithRecipe, hasOwnPhotos: false, today: "2026-12-28") == .shopping)
+                in: cookedWithRecipe, hasOwnPhotos: false, today: "2026-12-28") == .stock)
         #expect(
             MealCompositionPolicy.defaultMode(
                 in: cookedWithRecipe, hasOwnPhotos: true, today: "2026-12-28") == .dishes)

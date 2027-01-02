@@ -337,7 +337,7 @@ const mealReader = createEntityReader({
 export const readMealById = mealReader.getByIDOrNull;
 
 /** Throws MEAL_NOT_FOUND if the meal is missing — for callers that need a value. */
-const requireMeal = mealReader.getByID;
+export const requireMeal = mealReader.getByID;
 
 /** Meals whose date falls within [from, to] (inclusive) — the calendar query. */
 // Bounds are "YYYY-MM-DD" strings compared against the date column (ISO date

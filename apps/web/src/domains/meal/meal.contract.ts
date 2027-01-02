@@ -284,6 +284,22 @@ export const mealContract = defineContract(
       output: schemas.getMealPreparationsOut,
       cache: { tags: [["meal", "getPreparations"], ["recipe"]] },
     }),
+    getStock: query({
+      native: { method: "mealStock" },
+      description:
+        "Read what a single meal needs to buy after earlier meals take their share of recorded stock. Returns confirmed purchase count, ordered ingredient stock, the earlier meals that drew it down, and any recipe gaps.",
+      input: schemas.mealStockInput,
+      output: schemas.mealStockOut,
+      cache: {
+        tags: [
+          ["meal", "getStock"],
+          ["recipe"],
+          ["product"],
+          ["ingredient"],
+          ["inventory"],
+        ],
+      },
+    }),
     getShoppingList: query({
       native: { method: "mealShoppingList" },
       description:
