@@ -14,7 +14,6 @@ const loadPlantingQualityRecords = qualityRecords("planting", planting, {
   outcome: planting.outcome,
 });
 
-/** Bump when the rules or their declared scoring metadata change. */
 const PLANTING_QUALITY_RULES_VERSION = 1;
 
 type PlantingQualityRecord = Awaited<

@@ -7,7 +7,6 @@ const loadPlantQualityRecords = qualityRecords("plant", plant, {
   gardenGuideKey: plant.gardenGuideKey,
 });
 
-/** Bump when the rules or their declared scoring metadata change. */
 const PLANT_QUALITY_RULES_VERSION = 1;
 
 export const plantChecks = defineStoredEntityChecks({

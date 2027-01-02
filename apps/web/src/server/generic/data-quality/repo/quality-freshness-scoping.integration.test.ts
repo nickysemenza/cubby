@@ -423,7 +423,6 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
         actorId: ctx.actor.userId,
       })
       .returning({ id: decision.id });
-    expect(notesDec).toBeDefined();
     expect(await isDirty("purchase")).toBe(false);
 
     // 2. Inserting an email-link Decision (`value ? 'purchaseId'`) immediately marks STALE.

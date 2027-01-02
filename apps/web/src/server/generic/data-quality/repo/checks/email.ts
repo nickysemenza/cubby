@@ -15,7 +15,6 @@ import { loadEmailQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-/** Bump when the rules or their declared scoring metadata change. */
 const EMAIL_QUALITY_RULES_VERSION = 6;
 
 /** Automated decisions are final; an import outcome resolves relevance, so

@@ -12,7 +12,6 @@ import {
 } from "~/server/db/retained-tables";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-/** Bump when the rules or their declared scoring metadata change. */
 const LEDGER_TRANSFER_QUALITY_RULES_VERSION = 3;
 
 export const ledgerTransferChecks = defineStoredEntityChecks({

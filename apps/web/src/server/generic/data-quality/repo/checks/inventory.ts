@@ -17,7 +17,6 @@ import {
   hasPurchaseProductLink,
 } from "./product-acquisition";
 
-/** Bump when the rules or their declared scoring metadata change. */
 const INVENTORY_QUALITY_RULES_VERSION = 3;
 
 export const inventoryChecks = defineStoredEntityChecks({

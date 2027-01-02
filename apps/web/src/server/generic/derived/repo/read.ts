@@ -146,6 +146,25 @@ export function storedFieldAvailableSql(
 
 const storedProjectionObjectSchema = z.record(z.string(), z.unknown());
 
+function projectStoredDecision(
+  decision: StoredDerivedRead["decision"],
+  value: StoredDerivedRead["value"],
+) {
+  return decision
+    ? {
+        provenance: decision.provenance,
+        outcome:
+          value == null
+            ? { kind: "empty" as const, reason: "unset" as const }
+            : { kind: "value" as const, value },
+      }
+    : undefined;
+}
+
+const SWEEP_MARKER_PREFIX = sweepMarker("");
+const toDirtyCompute = (table: string) =>
+  table.startsWith(SWEEP_MARKER_PREFIX) ? table : tableDirtyCompute(table);
+
 /** A projection keeps the exact result revision, provenance and work of its owner. */
 export function projectStoredResult(
   read: StoredDerivedRead,
@@ -162,15 +181,7 @@ export function projectStoredResult(
     ...read,
     value,
     ...(read.decision
-      ? {
-          decision: {
-            provenance: read.decision.provenance,
-            outcome:
-              value == null
-                ? { kind: "empty", reason: "unset" }
-                : { kind: "value", value },
-          },
-        }
+      ? { decision: projectStoredDecision(read.decision, value) }
       : {}),
   };
 }
@@ -186,15 +197,7 @@ export function projectStoredValue(
   return {
     ...read,
     value,
-    decision: read.decision
-      ? {
-          provenance: read.decision.provenance,
-          outcome:
-            value == null
-              ? { kind: "empty", reason: "unset" }
-              : { kind: "value", value },
-        }
-      : undefined,
+    decision: projectStoredDecision(read.decision, value),
   };
 }
 
@@ -218,27 +221,28 @@ export async function readPendingDerived(
     }))
     .filter((entry) => entry.tables.length);
   if (!reads.length) return [];
-  const marker = sweepMarker("");
-  const toCompute = (table: string) =>
-    table.startsWith(marker) ? table : tableDirtyCompute(table);
   const { rows } = await unwrapDb(db).execute<{
     compute: string;
     oldestAgeMs: string;
   }>(sql`
     SELECT compute, floor(extract(epoch FROM now() - min("dirtyAt")) * 1000)::text AS "oldestAgeMs"
     FROM "DerivedDirtyTarget"
-    WHERE compute = ANY(${textArrayParam([...new Set(reads.flatMap((entry) => entry.tables.map(toCompute)))])})
+    WHERE compute = ANY(${textArrayParam([...new Set(reads.flatMap((entry) => entry.tables.map(toDirtyCompute)))])})
     GROUP BY 1`);
   const age = new Map(
     rows.map((row) => [row.compute, Number(row.oldestAgeMs)]),
   );
   return reads.flatMap(({ key, tables }) => {
-    const waiting = tables.map(toCompute).filter((compute) => age.has(compute));
+    const waiting = tables
+      .map(toDirtyCompute)
+      .filter((compute) => age.has(compute));
     if (!waiting.length) return [];
     // A sweep recomputes every record of the kind; captured writes may reach
     // only some, and drain within seconds. The age is the sweep's when one is
     // pending, so the label and the wait describe the same request.
-    const sweeps = waiting.filter((compute) => compute.startsWith(marker));
+    const sweeps = waiting.filter((compute) =>
+      compute.startsWith(SWEEP_MARKER_PREFIX),
+    );
     const shown = sweeps.length ? sweeps : waiting;
     return [
       {
@@ -277,9 +281,6 @@ export async function loadStoredDerived(
   // A value is stale while a captured write to a table it reads waits for the
   // drain. `computedAt` is when the value last changed, not when it was last
   // checked: publication skips writes that leave it unchanged.
-  const marker = sweepMarker("");
-  const toCompute = (table: string) =>
-    table.startsWith(marker) ? table : tableDirtyCompute(table);
   const result = await unwrapDb(db).execute(
     // oxlint-disable-next-line cubby/sql-parameter-shape -- the VALUES list holds declared derived-field keys, not requested records.
     sql`
@@ -290,7 +291,7 @@ export async function loadStoredDerived(
       FROM (VALUES ${sql.join(
         declarations.map(
           (declaration) =>
-            sql`(${declaration.key}::text, ${textArrayParam(collectContributingCaptureTables(declaration, { includeSweepMarkers: true }).map(toCompute))})`,
+            sql`(${declaration.key}::text, ${textArrayParam(collectContributingCaptureTables(declaration, { includeSweepMarkers: true }).map(toDirtyCompute))})`,
         ),
         sql`, `,
       )}) AS declared(key, computes))

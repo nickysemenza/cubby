@@ -252,9 +252,11 @@ export async function loadCurrentAssignmentFacts(
       for (const valueId of Array.isArray(value) ? value : [value]) {
         const id = physical ? referenceIdSchema.parse(valueId) : valueId;
         if (typeof id !== "string" || parseShortcode(id)) continue;
-        const parsed = referenceUuidSchema.safeParse(id);
         if (physical) referenceIds.add(referenceUuidSchema.parse(id));
-        else if (parsed.success) referenceIds.add(parsed.data);
+        else {
+          const parsed = referenceUuidSchema.safeParse(id);
+          if (parsed.success) referenceIds.add(parsed.data);
+        }
       }
     }
   }

@@ -288,9 +288,6 @@ const auditSubjectShortcode = () =>
       >`(select ${entityIdentity.shortcode} from ${entityIdentity} where ${entityIdentity.id} = ${auditLog}.${sql.identifier(auditLog.entityId.name)})`
     : sql<null>`null`;
 
-/**
- * Insert an audit log entry.
- */
 function auditRowValues(actor: ActorContext, entry: AuditEntryInput) {
   return {
     entityKind: entry.entityKind,

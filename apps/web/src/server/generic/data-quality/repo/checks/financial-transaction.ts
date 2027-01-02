@@ -48,7 +48,6 @@ const loadFinancialTransactionQualityRecords = qualityRecords(
   },
 );
 
-/** Bump when the rules or their declared scoring metadata change. */
 const FINANCIAL_TRANSACTION_QUALITY_RULES_VERSION = 4;
 export const financialTransactionChecks = defineStoredEntityChecks({
   entity: "financialTransaction",

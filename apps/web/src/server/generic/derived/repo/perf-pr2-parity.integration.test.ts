@@ -61,6 +61,19 @@ import { drainStoredDerived } from "~/server/testing/background-queue";
 
 describe("PR 2 relational projections parity", () => {
   const ctx = withTestDb();
+  const rowSortKey = (row: Record<string, unknown>) =>
+    [
+      row.expenseId,
+      row.principalExpenseId,
+      row.projectId,
+      row.spendingCategoryId,
+      row.productCategoryId,
+      row.basis,
+    ]
+      .map((v) => (v == null ? "" : String(v)))
+      .join(":");
+  const normalizeShareRows = (rows: Record<string, unknown>[]) =>
+    [...rows].sort((a, b) => rowSortKey(a).localeCompare(rowSortKey(b)));
 
   it("matches live ExpenseShare and ExpenseContribution penny-for-penny (stored + dirty fallback)", async () => {
     const db = ctx.db;
@@ -173,20 +186,6 @@ describe("PR 2 relational projections parity", () => {
     await refreshExpenseContributions(db, expenseIds);
 
     // 1. Clean materialized read must match live SQL row-for-row and penny-for-penny.
-    const rowSortKey = (row: Record<string, unknown>) =>
-      [
-        row.expenseId,
-        row.principalExpenseId,
-        row.projectId,
-        row.spendingCategoryId,
-        row.productCategoryId,
-        row.basis,
-      ]
-        .map((v) => (v == null ? "" : String(v)))
-        .join(":");
-    const normalizeShareRows = (rows: Record<string, unknown>[]) =>
-      [...rows].sort((a, b) => rowSortKey(a).localeCompare(rowSortKey(b)));
-
     const readSharesCompare = async () => {
       const [stored, live] = await Promise.all([
         q.execute<Record<string, unknown>>(
@@ -358,20 +357,6 @@ describe("PR 2 relational projections parity", () => {
       expTargetTax.id,
       expOther.id,
     ] as ExpenseId[];
-
-    const rowSortKey = (row: Record<string, unknown>) =>
-      [
-        row.expenseId,
-        row.principalExpenseId,
-        row.projectId,
-        row.spendingCategoryId,
-        row.productCategoryId,
-        row.basis,
-      ]
-        .map((v) => (v == null ? "" : String(v)))
-        .join(":");
-    const normalizeShareRows = (rows: Record<string, unknown>[]) =>
-      [...rows].sort((a, b) => rowSortKey(a).localeCompare(rowSortKey(b)));
 
     const readShares = async () => {
       const res = await q.execute<Record<string, unknown>>(

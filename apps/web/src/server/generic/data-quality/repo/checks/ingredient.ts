@@ -22,9 +22,6 @@ import {
 
 const INGREDIENT_QUALITY_RULES_VERSION = 5;
 
-const ingredientColumn = (column: string) =>
-  sql`"Ingredient".${sql.identifier(column)}`;
-
 export const ingredientChecks = defineStoredEntityChecks({
   entity: "ingredient",
   table: ingredient,
@@ -174,18 +171,15 @@ async function loadIngredientRows(
           ON dq_ingredient_recipe."id" = dq_ingredient_section."recipeId"
           AND ${notDeleted("dq_ingredient_recipe")}
           AND dq_ingredient_recipe."cookbookId" IS NULL
-        WHERE dq_ingredient_line."ingredientId" = ${ingredientColumn("id")}
+        WHERE dq_ingredient_line."ingredientId" = ${ingredient.id}
           AND ${notDeleted("dq_ingredient_line")}
       )`,
       hasProduct: sql<boolean>`EXISTS (
         SELECT 1 FROM "Product" dq_ingredient_product
-        WHERE dq_ingredient_product."ingredientId" = ${ingredientColumn("id")}
+        WHERE dq_ingredient_product."ingredientId" = ${ingredient.id}
           AND ${notDeleted("dq_ingredient_product")}
       )`,
-      hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(
-        "ingredient",
-        ingredientColumn("id"),
-      ),
+      hasOpenNeedsYou: hasOpenNeedsYouQuestionSql("ingredient", ingredient.id),
     })
     .from(ingredient)
     .where(

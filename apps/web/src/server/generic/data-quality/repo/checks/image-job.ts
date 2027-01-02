@@ -25,7 +25,6 @@ const FINISHED_IMAGE_JOB_STATES = [
   imageProcessingJobState.enum.failed,
 ] as const;
 
-/** Bump when the rules or their declared scoring metadata change. */
 const IMAGE_JOB_QUALITY_RULES_VERSION = 4;
 
 export const imageJobChecks = defineStoredEntityChecks({

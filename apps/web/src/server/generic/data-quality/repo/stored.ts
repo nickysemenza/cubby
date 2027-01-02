@@ -421,15 +421,6 @@ function selectExceptions(
     );
 }
 
-async function loadExceptions(
-  db: ReaderDb,
-  kind: ScoredEntity,
-  ids: readonly string[],
-  researchOnly = false,
-) {
-  return ids.length ? selectExceptions(db, kind, ids, researchOnly) : [];
-}
-
 /** Overlay live `DataException` waiver states onto raw or clean-snapshot checks. */
 export function applyLiveExceptions(
   kind: ScoredEntity,
@@ -756,7 +747,7 @@ export async function publishQualitySnapshots(
     (view) => view.entity === kind && view.family === "research",
   );
   const current = researches
-    ? await loadExceptions(db, kind, covered, true)
+    ? await selectExceptions(db, kind, covered, true)
     : [];
   // The switch can change after the checks were prepared.
   const held =

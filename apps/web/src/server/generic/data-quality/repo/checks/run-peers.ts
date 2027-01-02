@@ -133,21 +133,39 @@ export async function runQualityPeers(
     "ledgerPartyId",
   );
 
+  const expandMergedCte = (
+    name: string,
+    seedFrom: ReturnType<typeof sql>,
+    matches: (col: ReturnType<typeof sql>) => ReturnType<typeof sql>,
+  ) => sql`
+    ${sql.identifier(name)} AS MATERIALIZED (
+      SELECT id FROM ${seedFrom}
+      UNION
+      SELECT e."mergedIntoId" FROM "Entity" e
+      WHERE ${matches(sql`e.id`)} AND e."mergedIntoId" IS NOT NULL
+      UNION
+      SELECT e.id FROM "Entity" e
+      WHERE ${matches(sql`e."mergedIntoId"`)}
+    )`;
+
+  const expandSeedCte = (name: string, seedCte: string) =>
+    expandMergedCte(
+      name,
+      sql.identifier(seedCte),
+      (col) => sql`${col} IN (SELECT id FROM ${sql.identifier(seedCte)})`,
+    );
+
   const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
     WITH written_locators AS MATERIALIZED (
       SELECT l.id, l."ledgerPartyId", l."vendorId", l."orderKey", l."purchaseId"
       FROM "BrowserOrderLocator" l
       WHERE l.id = ANY(${uuidArrayParam(locatorIds)})
     ),
-    prev_locator_vendors AS MATERIALIZED (
-      SELECT id FROM unnest(${uuidArrayParam(prevLocatorVendorIds)}) AS id
-      UNION
-      SELECT e."mergedIntoId" FROM "Entity" e
-      WHERE e.id = ANY(${uuidArrayParam(prevLocatorVendorIds)}) AND e."mergedIntoId" IS NOT NULL
-      UNION
-      SELECT e.id FROM "Entity" e
-      WHERE e."mergedIntoId" = ANY(${uuidArrayParam(prevLocatorVendorIds)})
-    ),
+    ${expandMergedCte(
+      "prev_locator_vendors",
+      sql`unnest(${uuidArrayParam(prevLocatorVendorIds)}) AS id`,
+      (col) => sql`${col} = ANY(${uuidArrayParam(prevLocatorVendorIds)})`,
+    )},
     written_decisions AS MATERIALIZED (
       SELECT d.subject, d.slot, d.field, d.value
       FROM "Decision" d
@@ -179,15 +197,7 @@ export async function runQualityPeers(
       WHERE oc.id = ANY(${uuidArrayParam(shipObsCapIds)})
          OR oc."captureId" IN (SELECT id FROM seed_captures)
     ),
-    all_shipments AS MATERIALIZED (
-      SELECT id FROM seed_shipments
-      UNION
-      SELECT e."mergedIntoId" FROM "Entity" e
-      WHERE e.id IN (SELECT id FROM seed_shipments) AND e."mergedIntoId" IS NOT NULL
-      UNION
-      SELECT e.id FROM "Entity" e
-      WHERE e."mergedIntoId" IN (SELECT id FROM seed_shipments)
-    ),
+    ${expandSeedCte("all_shipments", "seed_shipments")},
     shipment_captures AS MATERIALIZED (
       SELECT id FROM seed_captures
       UNION
@@ -224,15 +234,7 @@ export async function runQualityPeers(
       WHERE wd.subject LIKE 'purchaseItemization:%'
         AND pg_input_is_valid(substring(wd.subject FROM 21), 'uuid')
     ),
-    all_purchases AS MATERIALIZED (
-      SELECT id FROM seed_purchases
-      UNION
-      SELECT e."mergedIntoId" FROM "Entity" e
-      WHERE e.id IN (SELECT id FROM seed_purchases) AND e."mergedIntoId" IS NOT NULL
-      UNION
-      SELECT e.id FROM "Entity" e
-      WHERE e."mergedIntoId" IN (SELECT id FROM seed_purchases)
-    ),
+    ${expandSeedCte("all_purchases", "seed_purchases")},
     all_emails AS MATERIALIZED (
       SELECT unnest(${uuidArrayParam(emailIds)}) AS id
       UNION
@@ -269,15 +271,7 @@ export async function runQualityPeers(
       SELECT i."productId" FROM "InventoryEntry" i
       WHERE i.id = ANY(${uuidArrayParam(invIds)}) AND i."productId" IS NOT NULL
     ),
-    all_products AS MATERIALIZED (
-      SELECT id FROM seed_products
-      UNION
-      SELECT e."mergedIntoId" FROM "Entity" e
-      WHERE e.id IN (SELECT id FROM seed_products) AND e."mergedIntoId" IS NOT NULL
-      UNION
-      SELECT e.id FROM "Entity" e
-      WHERE e."mergedIntoId" IN (SELECT id FROM seed_products)
-    ),
+    ${expandSeedCte("all_products", "seed_products")},
     all_images AS MATERIALIZED (
       SELECT unnest(${uuidArrayParam(imageIds)}) AS id
       UNION

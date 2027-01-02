@@ -13,9 +13,6 @@ import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/sto
 
 const LOCATION_QUALITY_RULES_VERSION = 2;
 
-const locationColumn = (column: string) =>
-  sql`"Location".${sql.identifier(column)}`;
-
 export const locationChecks = defineStoredEntityChecks({
   entity: "location",
   table: location,
@@ -50,24 +47,24 @@ async function loadLocationQualityRecords(
       id: location.id,
       shortcode: location.shortcode,
       type: location.type,
-      aiDescription: locationAiDescriptionSql(locationColumn("id")),
+      aiDescription: locationAiDescriptionSql(location.id),
       hasAttachedDisplayableImage: sql<boolean>`EXISTS (
         SELECT 1 FROM "EntityAttachment" dq_location_attachment
         JOIN "Image" dq_location_image
           ON dq_location_image."id" = dq_location_attachment."imageId"
           AND ${notDeleted("dq_location_image")}
-        WHERE dq_location_attachment."entityId" = ${locationColumn("id")}
+        WHERE dq_location_attachment."entityId" = ${location.id}
           AND ${notDeleted("dq_location_attachment")}
           AND ${displayableImageSql("dq_location_image")}
       )`,
       hasInventoryForProduct: sql<boolean>`EXISTS (
         SELECT 1 FROM "InventoryEntry" dq_location_inventory
-        WHERE dq_location_inventory."productId" = ${locationColumn("productId")}
+        WHERE dq_location_inventory."productId" = ${location.productId}
           AND ${notDeleted("dq_location_inventory")}
       )`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "location",
-        locationColumn("id"),
+        location.id,
       )}`,
     })
     .from(location)

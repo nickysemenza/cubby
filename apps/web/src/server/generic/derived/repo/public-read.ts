@@ -24,7 +24,10 @@ import {
   presentPublishedQuality,
   unassessedPublishedQuality,
 } from "~/server/generic/data-quality/repo/presentation";
-import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";
+import {
+  buildFieldEnvelopeRow,
+  hasLiteralKind,
+} from "~/server/generic/derived/repo/envelope";
 import {
   projectStoredResult,
   projectStoredValue,
@@ -73,13 +76,6 @@ function readKeyMapFor(entity: Entity): ReadonlyMap<string, string> {
     readKeysByEntity.set(entity, map);
   }
   return map;
-}
-
-function hasLiteralKind(option: unknown, expected: string): boolean {
-  if (!(option instanceof z.ZodObject)) return false;
-  const kind = option.shape.kind;
-  if (kind instanceof z.ZodLiteral) return kind.values.has(expected);
-  return kind instanceof z.ZodType && kind.safeParse(expected).success;
 }
 
 type EmbeddedBinding =

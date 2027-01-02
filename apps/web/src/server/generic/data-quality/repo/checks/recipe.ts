@@ -12,9 +12,6 @@ import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/sto
 
 const RECIPE_QUALITY_RULES_VERSION = 5;
 
-const recipeColumn = (column: string) =>
-  sql`"Recipe".${sql.identifier(column)}`;
-
 export const recipeChecks = defineStoredEntityChecks({
   entity: "recipe",
   table: recipe,
@@ -98,7 +95,7 @@ async function loadRecipeQualityRecords(
         LEFT JOIN "Recipe" dq_recipe_sub_recipe
           ON dq_recipe_sub_recipe."id" = dq_recipe_line."subRecipeId"
           AND ${notDeleted("dq_recipe_sub_recipe")}
-        WHERE dq_recipe_section."recipeId" = ${recipeColumn("id")}
+        WHERE dq_recipe_section."recipeId" = ${recipe.id}
           AND ${notDeleted("dq_recipe_section")}
           AND (dq_recipe_ingredient."id" IS NOT NULL OR dq_recipe_sub_recipe."id" IS NOT NULL)
       )`,
@@ -108,7 +105,7 @@ async function loadRecipeQualityRecords(
           CASE WHEN jsonb_typeof(dq_recipe_instructions."instructions") = 'array'
             THEN dq_recipe_instructions."instructions" ELSE '[]'::jsonb END
         ) dq_recipe_step(step)
-        WHERE dq_recipe_instructions."recipeId" = ${recipeColumn("id")}
+        WHERE dq_recipe_instructions."recipeId" = ${recipe.id}
           AND ${notDeleted("dq_recipe_instructions")}
           AND ${hasTextSql(sql`COALESCE(
             CASE WHEN jsonb_typeof(dq_recipe_step.step) = 'string'

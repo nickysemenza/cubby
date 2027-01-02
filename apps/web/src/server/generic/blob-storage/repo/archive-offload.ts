@@ -92,6 +92,47 @@ type ReadArchiveJsonResult<T> =
  * the R2 fetch and body read by default so network latency never holds Neon
  * connections.
  */
+type DecodeVerifyResult =
+  | { ok: true; plain: Uint8Array }
+  | { ok: false; reason: "decompress" | "checksum"; error: unknown };
+
+async function decodeAndVerifyArchiveBytes(
+  storedBytes: Uint8Array,
+  key: string,
+  expectedBytes: number | undefined,
+  expectedSha256: string | undefined,
+  errorPrefix: string,
+): Promise<DecodeVerifyResult> {
+  let plain: Uint8Array;
+  try {
+    plain = await decodeGzipBytes(storedBytes);
+  } catch (error) {
+    return { ok: false, reason: "decompress", error };
+  }
+  if (expectedBytes !== undefined && plain.byteLength !== expectedBytes) {
+    return {
+      ok: false,
+      reason: "checksum",
+      error: new Error(
+        `${errorPrefix} byte length mismatch for ${key} (expected ${expectedBytes}, got ${plain.byteLength})`,
+      ),
+    };
+  }
+  if (expectedSha256 !== undefined) {
+    const actualSha256 = await sha256Hex(plain);
+    if (actualSha256 !== expectedSha256) {
+      return {
+        ok: false,
+        reason: "checksum",
+        error: new Error(
+          `${errorPrefix} SHA-256 mismatch for ${key} (expected ${expectedSha256}, got ${actualSha256})`,
+        ),
+      };
+    }
+  }
+  return { ok: true, plain };
+}
+
 export async function readArchiveJsonBlob<T>(
   bucket: R2Bucket,
   options: {
@@ -124,40 +165,22 @@ export async function readArchiveJsonBlob<T>(
   }
   if (!fetched) return { status: "miss" };
 
-  let plain: Uint8Array;
-  try {
-    plain = await decodeGzipBytes(fetched.bytes);
-  } catch (error) {
+  const verified = await decodeAndVerifyArchiveBytes(
+    fetched.bytes,
+    key,
+    expectedBytes,
+    expectedSha256,
+    "Archive object",
+  );
+  if (!verified.ok) {
     return {
       status: "corrupt",
       etag: fetched.etag,
-      reason: "decompress",
-      error,
+      reason: verified.reason,
+      error: verified.error,
     };
   }
-
-  if (expectedBytes !== undefined && plain.byteLength !== expectedBytes) {
-    return {
-      status: "corrupt",
-      etag: fetched.etag,
-      reason: "checksum",
-      error: new Error(
-        `Byte length mismatch for archive object ${key} (expected ${expectedBytes}, got ${plain.byteLength})`,
-      ),
-    };
-  }
-
-  if (expectedSha256 !== undefined) {
-    const actualSha256 = await sha256Hex(plain);
-    if (actualSha256 !== expectedSha256) {
-      return {
-        status: "corrupt",
-        etag: fetched.etag,
-        reason: "checksum",
-        error: new Error(`Checksum mismatch for archive object ${key}`),
-      };
-    }
-  }
+  const { plain } = verified;
 
   let decodedJson: unknown;
   try {
@@ -482,17 +505,15 @@ export async function putAndVerifyArchiveJsonBlob(
         );
       }
       const storedBytes = new Uint8Array(await verified.arrayBuffer());
-      const plain = await decodeGzipBytes(storedBytes);
-      if (plain.byteLength !== bytes) {
-        throw new Error(
-          `Archive R2 verification byte length mismatch for ${key} (expected ${bytes}, got ${plain.byteLength})`,
-        );
-      }
-      const actualSha256 = await sha256Hex(plain);
-      if (actualSha256 !== sha256) {
-        throw new Error(
-          `Archive R2 verification SHA-256 mismatch for ${key} (expected ${sha256}, got ${actualSha256})`,
-        );
+      const check = await decodeAndVerifyArchiveBytes(
+        storedBytes,
+        key,
+        bytes,
+        sha256,
+        "Archive R2 verification",
+      );
+      if (!check.ok) {
+        throw check.error;
       }
 
       return {
@@ -501,14 +522,12 @@ export async function putAndVerifyArchiveJsonBlob(
       };
     } catch (error) {
       if (cleanupOnFailure && !existedBefore) {
-        // SILENT: Verification failed AFTER our put committed a fresh object;
-        // best-effort delete drops the orphan before rethrowing the original
-        // error. Suppresses delete errors so the verification error is preserved.
         try {
           await bucket.delete(key);
         } catch {
-          // SILENT: Leave the orphan rather than losing the underlying
-          // verification error (which is about to be rethrown).
+          // SILENT: Verification failed after our put committed a fresh object;
+          // best-effort delete drops the orphan before rethrowing the original
+          // error. Suppresses delete errors so the verification error is preserved.
         }
       }
       throw error;
