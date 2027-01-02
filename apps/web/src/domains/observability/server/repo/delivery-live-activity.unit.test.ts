@@ -255,4 +255,42 @@ describe("delivery live activity projection", () => {
     );
     expect(ending.kind).toBe("endDelivered");
   });
+
+  it("preserves AM/PM on ETA windows across noon/midnight and keeps end meridiem when shared", () => {
+    const now = new Date("2026-12-30T17:00:00Z");
+    const plan = buildDeliveryLiveActivityPlan(
+      [
+        baseArrival({
+          shipmentShortcode: "SHIP-NOON",
+          etaWindow: "10:45 AM – 12:45 PM",
+          etaWindowStart: null,
+          etaWindowEnd: null,
+        }),
+        baseArrival({
+          shipmentShortcode: "SHIP-SAME",
+          etaWindow: "1:00 PM – 3:00 PM",
+          etaWindowStart: null,
+          etaWindowEnd: null,
+        }),
+        baseArrival({
+          shipmentShortcode: "SHIP-MID",
+          etaWindow: "11:00 PM – 1:00 AM",
+          etaWindowStart: null,
+          etaWindowEnd: null,
+        }),
+      ],
+      [],
+      true,
+      now,
+    );
+
+    expect(plan.kind).toBe("active");
+    if (plan.kind !== "active") return;
+    const pillByCode = new Map(
+      plan.state.items.map((item) => [item.shipmentShortcode, item.statusPill]),
+    );
+    expect(pillByCode.get("SHIP-NOON")).toBe("10:45 AM–12:45 PM");
+    expect(pillByCode.get("SHIP-SAME")).toBe("1:00–3:00 PM");
+    expect(pillByCode.get("SHIP-MID")).toBe("11:00 PM–1:00 AM");
+  });
 });

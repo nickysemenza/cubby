@@ -2137,16 +2137,19 @@ export async function runMachineryRetentionPage(
     performance.now() + (options.budgetMs ?? RETENTION_PAGE_BUDGET_MS);
   const counts: RetentionCounts = { ...EMPTY_RETENTION_COUNTS };
   const failures: Array<{ phase: MachineryRetentionPhase; error: string }> = [];
-  let index = Math.max(
+  const startIndex = Math.max(
     0,
     RETENTION_PHASES.findIndex(
       (entry) => entry.phase === options.cursor?.phase,
     ),
   );
-  let imageEventsAfter: ImageEventPruneCursor | null =
+  let index = startIndex;
+  const startImageEventsAfter: ImageEventPruneCursor | null =
     options.cursor?.phase === "imageProcessingEvents"
       ? (options.cursor.imageEventsAfter ?? null)
       : null;
+  let imageEventsAfter: ImageEventPruneCursor | null = startImageEventsAfter;
+  let totalAffected = 0;
   const batchOptions: RetentionBatchOptions = {
     archiveBucket: options.archiveBucket,
   };
@@ -2158,8 +2161,27 @@ export async function runMachineryRetentionPage(
     try {
       outcome = await entry.batch(db, now, imageEventsAfter, batchOptions);
     } catch (error) {
-      if (isHouseholdGateRefusal(error) || !options.continueOnError)
+      if (isHouseholdGateRefusal(error)) {
+        const madeProgress =
+          index > startIndex ||
+          totalAffected > 0 ||
+          imageEventsAfter !== startImageEventsAfter;
+        if (madeProgress) {
+          return {
+            ...counts,
+            cursor: {
+              phase: entry.phase,
+              ...(entry.phase === "imageProcessingEvents" && imageEventsAfter
+                ? { imageEventsAfter }
+                : {}),
+            },
+            more: true,
+            failures,
+          };
+        }
         throw error;
+      }
+      if (!options.continueOnError) throw error;
       failures.push({
         phase: entry.phase,
         error: error instanceof Error ? error.message : String(error),
@@ -2171,6 +2193,7 @@ export async function runMachineryRetentionPage(
       continue;
     }
     counts[entry.count] += outcome.affected;
+    totalAffected += outcome.affected;
     if (entry.phase === "imageProcessingEvents") {
       imageEventsAfter = outcome.nextAfter ?? null;
     }

@@ -358,6 +358,12 @@ async function checkLaterReceiptsAndAudits(
           SELECT 1 FROM jsonb_object_keys(a.changes) k
           WHERE k = ANY(${textArrayParam(loaded.changedFields)})
         )`;
+  const auditCutoffSql = loaded.auditLogId
+    ? sql`COALESCE(
+        (SELECT own."createdAt" FROM "AuditLog" own WHERE own.id = ${loaded.auditLogId}::uuid),
+        (${loaded.createdAt.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      )`
+    : sql`(${loaded.createdAt.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
   const { rows: laterAudits } = await unwrapDb(db).execute<{
     id: string;
     createdAt: Date | string;
@@ -368,7 +374,8 @@ async function checkLaterReceiptsAndAudits(
     WHERE a."entityKind" = ${loaded.entityKind}
       AND a."entityId" = ${loaded.entityId}::uuid
       AND a.action = ${auditActionSchema.enum.update}
-      AND a."createdAt" > ${loaded.createdAt.toISOString()}::timestamp
+      AND a."createdAt" > ${auditCutoffSql}
+      ${loaded.auditLogId ? sql`AND a.id <> ${loaded.auditLogId}::uuid` : sql``}
       AND (a.changes IS NULL OR NOT (a.changes ? ${FOOD_EDIT_UNDO_AUDIT_FIELD}))
       AND ${overlapAuditSql}
       AND NOT EXISTS (
@@ -769,6 +776,20 @@ export async function inspectLatestFoodEditUndo(
   if (!latest) {
     return { status: "none", subject };
   }
+  if (!latest.undoneAt) {
+    const conflicts = await collectUndoConflicts(db, latest, resolved);
+    if (conflicts.length > 0) {
+      return {
+        status: "blocked",
+        subject,
+        receiptId: latest.receiptId,
+        createdAt: latest.createdAt.toISOString(),
+        summary: latest.summary,
+        reason: summarizeConflictReason(conflicts),
+        conflicts,
+      };
+    }
+  }
   const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
     db,
     resolved.entityKind,
@@ -796,18 +817,6 @@ export async function inspectLatestFoodEditUndo(
         pendingMealRecipeCount: recalc.staleMealRecipeIds.length,
         afterUndo: true,
       }),
-    };
-  }
-  const conflicts = await collectUndoConflicts(db, latest, resolved);
-  if (conflicts.length > 0) {
-    return {
-      status: "blocked",
-      subject,
-      receiptId: latest.receiptId,
-      createdAt: latest.createdAt.toISOString(),
-      summary: latest.summary,
-      reason: summarizeConflictReason(conflicts),
-      conflicts,
     };
   }
   return {
@@ -1181,7 +1190,7 @@ export async function undoFoodEditReceipt(
         alreadyUndone: true,
         summary: txOutcome.summary,
         recalculation: buildRecalculationStatus({
-          pendingRecipeCount: 1,
+          pendingRecipeCount: 0,
           pendingMealRecipeCount: 0,
           afterUndo: true,
           error: error instanceof Error ? error.message : String(error),

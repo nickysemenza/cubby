@@ -2149,4 +2149,100 @@ describe("photo run lifecycle", () => {
     ).rejects.toThrow("synthetic seal rollback");
     expect(cloudImageJobWakes()).toEqual([]);
   });
+
+  it("ignores soft-deleted running Runs in advancePhotoRunsForImageWithRepair", async () => {
+    const seeded = await seedRun({
+      processor: "cubby",
+      open: false,
+      images: 1,
+      describe: "ready",
+    });
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(runTable.id, seeded.run.id));
+
+    const [runImg] = await getDb(ctx.db)
+      .select({ imageId: photoRunImage.imageId })
+      .from(photoRunImage)
+      .where(eq(photoRunImage.runId, seeded.run.id))
+      .limit(1);
+
+    let repaired = 0;
+    await advancePhotoRunsForImageWithRepair(
+      ctx.db,
+      runImg!.imageId,
+      async () => {
+        repaired += 1;
+      },
+    );
+    expect(repaired).toBe(0);
+    const [after] = await getDb(ctx.db)
+      .select({ dispatchEventId: runTable.dispatchEventId })
+      .from(runTable)
+      .where(eq(runTable.id, seeded.run.id));
+    expect(after?.dispatchEventId).toBeNull();
+  });
+
+  it("checks hosted photo grouping on the active transaction client instead of outer db", async () => {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Tx Guard Member",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    await ensurePurchaseAgentOAuthClient(ctx.db);
+    await getDb(ctx.db)
+      .insert(oauthRefreshToken)
+      .values({
+        id: crypto.randomUUID(),
+        token: "synthetic-token-hash",
+        clientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+        userId: ctx.actor.userId,
+        scopes: ["mcp"],
+        expiresAt: new Date(Date.now() + 3600_000),
+      });
+
+    // Guard the outer db handle while its transaction is active: any query
+    // issued on the outer db instead of databaseForTransaction(tx) fails.
+    const rawDb = getDb(ctx.db);
+    const origTransaction = rawDb.transaction.bind(rawDb);
+    const origExecute = rawDb.execute.bind(rawDb);
+    const origSelect = rawDb.select.bind(rawDb);
+    let inTx = false;
+    rawDb.transaction = (async (
+      ...args: Parameters<typeof rawDb.transaction>
+    ) => {
+      inTx = true;
+      try {
+        return await origTransaction(...args);
+      } finally {
+        inTx = false;
+      }
+    }) as typeof rawDb.transaction;
+    rawDb.execute = ((...args: Parameters<typeof rawDb.execute>) => {
+      if (inTx) throw new Error("outer db.execute called inside transaction");
+      return origExecute(...args);
+    }) as typeof rawDb.execute;
+    rawDb.select = ((...args: Parameters<typeof rawDb.select>) => {
+      if (inTx) throw new Error("outer db.select called inside transaction");
+      return origSelect(...args);
+    }) as typeof rawDb.select;
+
+    try {
+      const started = await startPhotoInventoryRun(ctx.db, {
+        actorUserId: ctx.actor.userId,
+        memberUpload: true,
+        grouping: {
+          clientBatchId: crypto.randomUUID(),
+          processor: "cubby",
+          imageCount: 1,
+        },
+      });
+      expect(started.publicId).toMatch(/^RUN-/);
+    } finally {
+      rawDb.transaction = origTransaction;
+      rawDb.execute = origExecute;
+      rawDb.select = origSelect;
+    }
+  });
 });

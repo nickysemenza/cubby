@@ -2397,6 +2397,13 @@ function PhotoEstimatePanel({
         ? drafts
         : drafts.map((draft) => ({
             ...draft,
+            amount: draft.amount
+              ? {
+                  ...draft.amount,
+                  value:
+                    Math.round(draft.amount.value * portionScale * 100) / 100,
+                }
+              : null,
             kcal: scaleNumericText(draft.kcal, portionScale),
             protein: scaleNumericText(draft.protein, portionScale),
             carbs: scaleNumericText(draft.carbs, portionScale),

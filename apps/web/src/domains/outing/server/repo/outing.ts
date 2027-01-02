@@ -33,6 +33,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
+import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
 import {
   loadPlaceSubtreeIds,
   resolvePlaceInheritanceFromGraph,
@@ -700,7 +701,8 @@ export async function upsertOutingSet(
       .select({ id: outing.id, placeId: outing.placeId })
       .from(outing)
       .where(and(eq(outing.id, resolvedOutingId), notDeleted(outing)))
-      .limit(1);
+      .limit(1)
+      .for("update");
     if (!parentOuting) {
       throw createAppError(
         "OUTING_NOT_FOUND",
@@ -1537,7 +1539,12 @@ export async function getOutingExpenses(
       product,
       and(eq(product.id, expense.productId), notDeleted(product)),
     )
-    .where(and(eq(expense.outingId, oid), notDeleted(expense)))
+    .where(
+      and(
+        sql`${effectiveExpenseOutingSql('"Expense"')} = ${oid}::uuid`,
+        notDeleted(expense),
+      ),
+    )
     .orderBy(desc(expense.date), asc(expense.name));
 
   const merchByProduct = new Map<

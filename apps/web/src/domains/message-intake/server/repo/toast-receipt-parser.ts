@@ -100,9 +100,23 @@ function plainLines(markdown: string): string[] {
 const STREET =
   /^\d{1,6}\s+[\w .'-]+\b(?:st|street|ave|avenue|blvd|boulevard|rd|road|way|dr|drive|ln|lane|pl|place|ct|court|hwy|highway|pkwy|parkway|sq|square)\b\.?/iu;
 const DATE_TIME =
-  /\b(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\b(?:[ ,]+(\d{1,2}):(\d{2})\s*([AP])M)?/iu;
+  /\b(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\b(?:[ ,]+(\d{1,2}):(\d{2})\s*([AP])M)?/giu;
 
 const pad = (value: number) => String(value).padStart(2, "0");
+
+function isValidCalendarDate(
+  year: number,
+  month: number,
+  day: number,
+): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
 
 type MoneyRowKind =
   | "skip"
@@ -240,19 +254,27 @@ export function parseToastReceiptMarkdown(
   let orderDate: string | null = null;
   let orderTime: string | null = null;
   for (const line of lines) {
-    const match = DATE_TIME.exec(line);
-    if (!match) continue;
-    const year =
-      match[3]!.length === 2 ? 2000 + Number(match[3]) : Number(match[3]);
-    orderDate = `${year}-${pad(Number(match[1]))}-${pad(Number(match[2]))}`;
-    if (match[4]) {
-      let hour = Number(match[4]);
-      const pm = match[6]!.toUpperCase() === "P";
-      if (pm && hour !== 12) hour += 12;
-      if (!pm && hour === 12) hour = 0;
-      orderTime = `${pad(hour)}:${match[5]}`;
+    for (const match of line.matchAll(DATE_TIME)) {
+      const month = Number(match[1]);
+      const day = Number(match[2]);
+      const year =
+        match[3]!.length === 2 ? 2000 + Number(match[3]) : Number(match[3]);
+      if (!isValidCalendarDate(year, month, day)) continue;
+      let parsedTime: string | null = null;
+      if (match[4]) {
+        let hour = Number(match[4]);
+        const minute = Number(match[5]);
+        if (hour < 1 || hour > 12 || minute < 0 || minute > 59) continue;
+        const pm = match[6]!.toUpperCase() === "P";
+        if (pm && hour !== 12) hour += 12;
+        if (!pm && hour === 12) hour = 0;
+        parsedTime = `${pad(hour)}:${pad(minute)}`;
+      }
+      orderDate = `${year}-${pad(month)}-${pad(day)}`;
+      orderTime = parsedTime;
+      break;
     }
-    break;
+    if (orderDate) break;
   }
   const checkNumber =
     /\bcheck\s*#?\s*:?\s*(\d{1,8})\b/iu.exec(lines.join("\n"))?.[1] ?? null;

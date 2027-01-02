@@ -41,6 +41,7 @@ import {
 } from "@cubby/schemas/photo-import-run";
 import { combineLegacySize } from "@cubby/schemas/size";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import {
   photoBrandCreateInputFingerprint,
@@ -865,6 +866,78 @@ const suggestionKey = (review: PhotoGroupReview | null | undefined) =>
       .sort((a, b) => a.field.localeCompare(b.field)),
   );
 
+function eligibleChangeFields(
+  changes: PhotoGroupReview["productChanges"],
+): Array<[string, z.JSONType]> {
+  const result: Array<[string, z.JSONType]> = [];
+  for (const [field, raw] of Object.entries(changes ?? {})) {
+    if (
+      raw === undefined ||
+      field === "brandCreate" ||
+      field === "externalIds" ||
+      (field === "brandId" && changes?.brandCreate)
+    )
+      continue;
+    result.push([field, z.json().parse(raw)]);
+  }
+  return result;
+}
+
+function bindingReviewPreview(
+  row: ProposalRow,
+  plan: Extract<Plan, { kind: "bind" }>,
+): { changed: boolean; hasEligibleChanges: boolean } {
+  const { binding } = plan;
+  const previous = plan.review;
+  const productChanges = Object.keys(binding.productChanges).length
+    ? binding.productChanges
+    : undefined;
+  const next: PhotoGroupReview = {
+    ...(previous ?? {
+      observedName: binding.observedIdentity.name ?? row.groupKey,
+      unresolvedReason: null,
+      stockIntent: row.inventory ? "receive" : "evidence",
+    }),
+    observedIdentity: binding.observedIdentity,
+    provenMatch: binding.provenMatch,
+    productChanges,
+    confirmation: null,
+  };
+  const sameTarget =
+    row.productKind === "existing" &&
+    row.productId === binding.winner.productId;
+  const eligible = eligibleChangeFields(productChanges);
+  if (!sameTarget) {
+    return { changed: true, hasEligibleChanges: eligible.length > 0 };
+  }
+  const stored = storedPhotoGroupReview(next);
+  const retainedSuggestions = previous?.fieldSuggestions ?? [];
+  const suggestionsCoverEligible =
+    retainedSuggestions.length === eligible.length &&
+    eligible.every(([field, value]) =>
+      retainedSuggestions.some(
+        (candidate) =>
+          candidate.field === field &&
+          canonicalJson(candidate.value) === canonicalJson(value),
+      ),
+    );
+  const brandCreateChanged = Boolean(
+    productChanges?.brandCreate &&
+    (!previous?.brandCreateInputFingerprint ||
+      canonicalJson(previous.productChanges?.brandCreate ?? null) !==
+        canonicalJson(productChanges.brandCreate)),
+  );
+  const unchanged =
+    canonicalJson(stored.productChanges ?? null) ===
+      canonicalJson(previous?.productChanges ?? null) &&
+    (row.productCreateBrandId ?? null) === binding.changeBrandId &&
+    canonicalJson(previous?.provenMatch ?? null) ===
+      canonicalJson(binding.provenMatch) &&
+    suggestionsCoverEligible &&
+    !brandCreateChanged;
+  return { changed: !unchanged, hasEligibleChanges: eligible.length > 0 };
+}
+
 async function prepareBindingReview(
   db: Database,
   ctx: RunContext,
@@ -1027,26 +1100,31 @@ async function convergeRow(
     // The Run lock fences proposal replacements and member vetoes. Recheck
     // the live attachments as well, while preserving historical veto lineage.
     if (!row.images.length) return "skipped";
-    const live = await getDb(txDb)
-      .select({ id: image.id, shortcode: image.shortcode })
+    const runImages = await getDb(txDb)
+      .select({
+        id: image.id,
+        shortcode: image.shortcode,
+        deletedAt: image.deletedAt,
+      })
       .from(photoRunImage)
-      .innerJoin(
-        image,
-        and(eq(image.id, photoRunImage.imageId), notDeleted(image)),
-      )
-      .where(
-        and(
-          eq(photoRunImage.runId, ctx.runId),
-          inArray(
-            photoRunImage.imageId,
-            row.images.map(({ imageId }) => imageId),
-          ),
-        ),
-      );
-    if (!live.length) return "skipped";
+      .innerJoin(image, eq(image.id, photoRunImage.imageId))
+      .where(eq(photoRunImage.runId, ctx.runId));
+    const rowImageIds = new Set(row.images.map(({ imageId }) => imageId));
+    const imageCodeById = new Map<ImageId, string>();
+    const imageIdByCode = new Map<string, ImageId>();
+    let hasLiveRowImage = false;
+    for (const entry of runImages) {
+      imageIdByCode.set(entry.shortcode, entry.id);
+      if (entry.deletedAt === null) {
+        imageCodeById.set(entry.id, entry.shortcode);
+        if (rowImageIds.has(entry.id)) hasLiveRowImage = true;
+      }
+    }
+    if (!hasLiveRowImage) return "skipped";
     const freshCtx: RunContext = {
       ...ctx,
-      imageCodeById: new Map(live.map(({ id, shortcode }) => [id, shortcode])),
+      imageCodeById,
+      imageIdByCode,
       vetoes: await loadPhotoProductVetoes(txDb, ctx.runId),
     };
     const plan = await planRow(txDb, row, freshCtx);
@@ -1241,8 +1319,11 @@ export async function convergeOpenPhotoProposalsForProducts(
         continue;
       }
       if (plan.kind === "bind") {
-        const preview = await prepareBindingReview(db, ctx, row, plan);
-        if (!preview.changed) {
+        const preview = bindingReviewPreview(row, plan);
+        if (
+          !preview.changed &&
+          (options.dryRun || !preview.hasEligibleChanges)
+        ) {
           result.skipped += 1;
           continue;
         }

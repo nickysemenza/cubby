@@ -1543,4 +1543,160 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("dry-run convergence never invokes SELECT ... FOR UPDATE and convergeRow refreshes imageIdByCode under the Run lock", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Member Lock Check",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Alpine Lab",
+    });
+    const { runShortcode, imageShortcode } = await seedPhotoRunWithImage(
+      ctx,
+      member,
+      "lock-check",
+    );
+    const [runRow] = await getDb(ctx.db)
+      .select({ id: runTable.id })
+      .from(runTable)
+      .where(eq(runTable.shortcode, runShortcode));
+    const runId = runRow!.id;
+
+    await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: runShortcode,
+        groups: [
+          {
+            groupKey: "shell-dryrun",
+            images: [{ id: imageShortcode, purpose: "item" }],
+            product: {
+              kind: "create",
+              create: {
+                name: "Synthetic Alpine Lab Shell",
+                brandId: parseShortcodeFor("vendor", brand.shortcode),
+                model: "AL-900",
+                color: "Cobalt",
+                size: "L",
+                sizeSystem: "Alpha",
+                fit: "Regular",
+              },
+            },
+            review: {
+              observedName: "Synthetic Alpine Lab Shell",
+              unresolvedReason: null,
+              stockIntent: "evidence",
+            },
+          },
+        ],
+      },
+      "external_agent",
+    );
+
+    const productMatch = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Alpine Lab Shell",
+      brandId: brand.id,
+      model: "AL-900",
+      color: "Cobalt",
+      size: "L",
+    });
+
+    // 1. Dry run must not issue FOR UPDATE outside a transaction.
+    const rawDb = getDb(ctx.db);
+    const origExecute = rawDb.execute.bind(rawDb);
+    const forUpdateQueries: string[] = [];
+    rawDb.execute = ((query: Parameters<typeof rawDb.execute>[0]) => {
+      const rendered = String(
+        (query as { queryChunks?: unknown[] })?.queryChunks
+          ?.map((chunk) =>
+            typeof chunk === "object" && chunk !== null && "value" in chunk
+              ? String(chunk.value)
+              : "",
+          )
+          .join("") ?? "",
+      );
+      if (/\bFOR\s+UPDATE\b/iu.test(rendered)) {
+        forUpdateQueries.push(rendered);
+      }
+      return origExecute(query);
+    }) as typeof rawDb.execute;
+
+    try {
+      const dry = await convergeOpenPhotoProposalsForProducts(ctx.db, {
+        productIds: [productMatch.id],
+        dryRun: true,
+      });
+      expect(dry).toMatchObject({ preBound: 1, restaged: 0, skipped: 0 });
+      expect(forUpdateQueries).toEqual([]);
+    } finally {
+      rawDb.execute = origExecute;
+    }
+
+    // 2. If a new photo is added to the Run and referenced in candidateScopeImageIds
+    //    with a veto between loadRunContexts and convergeRow, convergeRow refreshes
+    //    imageIdByCode under the Run lock and honors that veto.
+    const lateImage = await createImageFixture(
+      ctx.db,
+      `synthetic-late-veto-${crypto.randomUUID()}`,
+    );
+    const lateImageId = parseEntityId("image", lateImage.id);
+    const lateImageCode = parseShortcodeFor("image", lateImage.shortcode);
+
+    // Inject the late image + candidateScopeImageIds + veto right as convergeRow
+    // starts its transaction (after loadRunContexts already finished).
+    const origTransaction = rawDb.transaction.bind(rawDb);
+    let injected = false;
+    rawDb.transaction = (async (
+      ...args: Parameters<typeof rawDb.transaction>
+    ) => {
+      if (!injected) {
+        injected = true;
+        await rawDb.insert(photoRunImage).values({
+          runId,
+          workKey: lateImage.id,
+          imageId: lateImageId,
+          position: 1,
+          state: "pending",
+          targetFingerprint: `synthetic-late-fp-${crypto.randomUUID()}`,
+        });
+        const [existingProposal] = await rawDb
+          .select()
+          .from(photoGroupProposal)
+          .where(eq(photoGroupProposal.runId, runId));
+        const review = {
+          ...existingProposal!.review!,
+          candidateScopeImageIds: [imageShortcode, lateImageCode],
+        };
+        await rawDb
+          .update(photoGroupProposal)
+          .set({ review })
+          .where(eq(photoGroupProposal.id, existingProposal!.id));
+        await appendDecisions(ctx.db, ctx.actor, [
+          {
+            channel: "veto",
+            kind: "veto",
+            subject: `photo-candidate/${runId}/${lateImageId}`,
+            field: "product",
+            value: productMatch.id,
+          },
+        ]);
+      }
+      return origTransaction(...args);
+    }) as typeof rawDb.transaction;
+
+    try {
+      const outcome = await convergeOpenPhotoProposalsForProducts(ctx.db, {
+        productIds: [productMatch.id],
+      });
+      expect(outcome).toMatchObject({ preBound: 0, restaged: 0, skipped: 1 });
+    } finally {
+      rawDb.transaction = origTransaction;
+    }
+
+    const after = await listPhotoGroupProposals(ctx.db, runShortcode);
+    expect(after.proposals[0]!.product.kind).toBe("create");
+  });
 });

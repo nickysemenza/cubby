@@ -21,6 +21,7 @@ import {
   unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
+import { mealRecipeAffectingDecisionsSql } from "~/server/db/helpers/meal-recipe-totals";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -175,14 +176,16 @@ async function findAffectedStaleMealRecipeIds(
   const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
     SELECT mr.id::text AS id
     FROM "MealRecipe" mr
+    JOIN "Recipe" r ON r.id = mr."recipeId"
     WHERE mr.decisions IS NOT NULL
       AND ${notDeleted("mr")}
+      AND ${notDeleted("r")}
       AND (
         mr."decisionTotalsComputedAt" IS NULL
-        OR (
-          mr."decisionTotals" IS NOT NULL
-          AND mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
-        )
+        OR CASE
+          WHEN mr."decisionTotals" IS NULL THEN ${mealRecipeAffectingDecisionsSql(sql`mr.decisions`)}
+          ELSE mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
+        END
       )
       AND (${sql.join(conditions, sql` OR `)})
     ORDER BY mr.id
@@ -342,10 +345,7 @@ export async function runRecalculationForSubject(
     return {
       recomputedRecipes: 0,
       recomputedMealRecipes: 0,
-      pendingRecipeCount:
-        fallbackRecipes === 0 && fallbackMealRecipes === 0
-          ? 1
-          : fallbackRecipes,
+      pendingRecipeCount: fallbackRecipes,
       pendingMealRecipeCount: fallbackMealRecipes,
       error: error instanceof Error ? error.message : String(error),
     };

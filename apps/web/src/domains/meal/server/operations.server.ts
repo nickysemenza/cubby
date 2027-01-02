@@ -93,6 +93,7 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
+import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
@@ -188,7 +189,9 @@ export function updateMealRecipeWorkflow(
   context: MealMutationContext,
   { id, ...data }: typeof mealUpdateRecipeInput._output,
 ) {
-  return updateMealRecipe(context.db, id, data, context.actorContext);
+  return recordMealMutation(context.db, (db) =>
+    updateMealRecipe(db, id, data, context.actorContext),
+  );
 }
 
 export function removeMealRecipeWorkflow(
@@ -223,9 +226,14 @@ const selectShoppingRequirements = (
   const ordered = inStockOrder(
     meals.filter((m) => contributesToShoppingList(m.mealKind)),
   );
-  const cookedMeals = throughMealId
-    ? ordered.slice(0, ordered.findIndex(({ id }) => id === throughMealId) + 1)
-    : ordered;
+  let cookedMeals = ordered;
+  if (throughMealId) {
+    const throughIndex = ordered.findIndex(({ id }) => id === throughMealId);
+    if (throughIndex < 0) {
+      throw createAppError("MEAL_NOT_FOUND", `Meal ${throughMealId} not found`);
+    }
+    cookedMeals = ordered.slice(0, throughIndex + 1);
+  }
   const omittedMeals = meals
     .filter((m) => !contributesToShoppingList(m.mealKind))
     .map((m) => ({

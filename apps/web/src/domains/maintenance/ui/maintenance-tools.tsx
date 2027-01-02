@@ -398,6 +398,10 @@ function PruneAliasesAction() {
     ...problems.dryRunPruneAliases.queryOptions(),
     enabled: false,
   });
+  const runPreview = () => {
+    setPreviewed(false);
+    void dryRun.refetch().then((result) => setPreviewed(result.isSuccess));
+  };
   return (
     <Stack gap="sm">
       <MaintenanceDryRunRow
@@ -406,12 +410,7 @@ function PruneAliasesAction() {
             ? `${countLabel(dryRun.data.wouldPrune, "alias")} across ${countLabel(dryRun.data.ingredients, "ingredient")}`
             : null
         }
-        onDryRun={() => {
-          setPreviewed(false);
-          void dryRun
-            .refetch()
-            .then((result) => setPreviewed(result.isSuccess));
-        }}
+        onDryRun={runPreview}
         dryRunPending={dryRun.isFetching}
         backfill={
           <BackfillButton<{ pruned: number }>
@@ -443,6 +442,7 @@ function PruneAliasesAction() {
           title="Alias pruning preview"
           error={dryRun.error}
           live="alert"
+          onRetry={runPreview}
         />
       ) : null}
       {previewed && dryRun.data ? (

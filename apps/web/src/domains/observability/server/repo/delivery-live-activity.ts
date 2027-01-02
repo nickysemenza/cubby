@@ -120,11 +120,20 @@ function compactEtaWindow(raw: string | null | undefined): string | null {
   if (!trimmed) return null;
   const parts = trimmed.split(" – ");
   if (parts.length !== 2) return trimmed;
-  const strip = (token: string) =>
-    token.replace(" AM", "").replace(" PM", "").trim();
-  const start = strip(parts[0]!);
-  const end = strip(parts[1]!);
-  return start && end ? `${start}–${end}` : trimmed;
+  const startRaw = parts[0]!.trim();
+  const endRaw = parts[1]!.trim();
+  if (!startRaw || !endRaw) return trimmed;
+  const meridiemOf = (token: string) => {
+    const match = /\s+(AM|PM)$/iu.exec(token);
+    return match ? match[1]!.toUpperCase() : null;
+  };
+  const startMeridiem = meridiemOf(startRaw);
+  const endMeridiem = meridiemOf(endRaw);
+  const start =
+    startMeridiem && startMeridiem === endMeridiem
+      ? startRaw.replace(/\s+(?:AM|PM)$/iu, "").trim()
+      : startRaw;
+  return `${start}–${endRaw}`;
 }
 
 function trackingSuffix(tracking: string | null | undefined): string | null {

@@ -90,7 +90,8 @@ export function readCoverageCalendar(db: Database) {
  ), members AS (
   SELECT lp.id, lp.shortcode
   FROM "LedgerParty" lp
-  WHERE lp.id IN (
+  WHERE ${notDeleted("lp")}
+    AND lp.id IN (
     SELECT "ledgerPartyId" FROM email_month_member
     UNION
     SELECT "ledgerPartyId" FROM shop_month_member

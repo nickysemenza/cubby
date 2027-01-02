@@ -304,4 +304,28 @@ describe("Recipe logging", () => {
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Log for both" })).toBeEnabled();
   });
+
+  it("numbers same-day batches per day rather than by global cook index", async () => {
+    const olderSecondBatch: DiaryRecentPreparation = {
+      ...olderBatch,
+      mealRecipeId: mealRecipeId.parse("00000000-0000-4000-8000-000000000003"),
+      mealId: testShortcode("meal", "MEL-2CCC"),
+      remainingGrams: 180,
+      remainingGramsUpper: undefined,
+      remainingServings: 1,
+      remainingServingsUpper: undefined,
+    };
+    await setup({ cooks: [batch, olderBatch, olderSecondBatch] });
+
+    expect(
+      screen.getByRole("button", { name: /^Cooked Dec 13/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^Batch 1 · Cooked Dec 11/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^Batch 2 · Cooked Dec 11/ }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Batch 3 · / })).toBeNull();
+  });
 });

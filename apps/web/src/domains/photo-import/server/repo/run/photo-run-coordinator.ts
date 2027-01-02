@@ -107,6 +107,7 @@ async function armPhotoCoordinator(
           eq(runTable.actorUserId, actorUserId),
           eq(runTable.purpose, "photo_inventory"),
           eq(runTable.status, "running"),
+          notDeleted(runTable),
           isNull(runTable.dispatchEventId),
           sql`EXISTS (SELECT 1 FROM ${photoRunImage} WHERE ${photoRunImage.runId} = ${runTable.id} AND ${photoRunImage.state} = ${runTargetState.enum.pending})`,
           ...guards,

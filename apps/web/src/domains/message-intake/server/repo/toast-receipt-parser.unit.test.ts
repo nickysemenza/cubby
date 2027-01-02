@@ -337,6 +337,21 @@ Check #12
     ).toBeNull();
   });
 
+  it("skips invalid slash-separated dates and times to find the real receipt timestamp", () => {
+    const parsed = parseToastReceiptMarkdown(`
+# Synthetic Bistro
+Promo 12/34/56 and hours 24/7/99 and bogus 02/30/26
+Bad time 03/15/2026 13:75 PM
+07/18/2026 6:45 PM
+| Synthetic Salad | $12.00 |
+| Total | $12.00 |
+`);
+    expect(parsed).toMatchObject({
+      orderDate: "2026-07-18",
+      orderTime: "18:45",
+    });
+  });
+
   it("maps time and dining option to the meal", () => {
     expect(mealTypeFor("2026-07-18", "12:15")).toBe("brunch");
     expect(mealTypeFor("2026-07-15", "12:15")).toBe("lunch");

@@ -1853,4 +1853,61 @@ describe("recordTrace hops and fieldHops", () => {
     expect(planText).toContain("Decision_slot_idx");
     expect(planText).toContain("Entity_mergedIntoId_idx");
   });
+
+  it("does not crash when a Run has a non-UUID admission.confirmationEmailId", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Trace Vendor",
+    });
+    const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-05-02",
+    });
+    const malformedRun = await insertRun({
+      purpose: "purchase_repair",
+      trigger: "scheduled",
+      cause: "scheduled",
+      actorName: "Pi",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "trace-member@example.invalid",
+      party,
+      input: {
+        admission: {
+          confirmationEmailId: "EML-2AAA",
+        },
+      },
+    });
+    const obs = await insertObservation({
+      purchaseId: purchase.id,
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+      runId: malformedRun.id,
+      externalKey: "synthetic-non-uuid-admission-1",
+      createdAt: new Date("2026-05-02T10:00:00.000Z"),
+    });
+    await repositoryQueries(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        subject: `purchaseItemization:${purchase.id}`,
+        slot: "itemization",
+        field: "itemization",
+        kind: "set",
+        value: jsonSnapshot.parse(
+          makeItemizationReceipt({
+            receiptRef: "item_non_uuid_admission",
+            runId: malformedRun.id,
+            observationId: obs.id,
+            commandId: null,
+            claimModel: "synthetic-model",
+            vendorId: vendor.id,
+          }),
+        ),
+        actorKind: "system",
+        at: new Date("2026-05-02T10:00:05.000Z"),
+      });
+
+    const trace = await readRecordTrace(ctx.db, purchase.shortcode, party.id);
+    expect(trace.hops.length).toBeGreaterThan(0);
+  });
 });

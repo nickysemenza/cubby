@@ -157,7 +157,7 @@ export async function readEmailFunnels(db: Database, now = new Date()) {
         (le.id IS NOT NULL) AS linked,
         e."funnelFailed" AS failed
       FROM "Email" e
-      JOIN "LedgerParty" lp ON lp.id = e."ledgerPartyId"
+      JOIN "LedgerParty" lp ON lp.id = e."ledgerPartyId" AND ${notDeleted("lp")}
       LEFT JOIN linked_emails le ON le.id = e.id
       WHERE ${notDeleted("e")}
     )

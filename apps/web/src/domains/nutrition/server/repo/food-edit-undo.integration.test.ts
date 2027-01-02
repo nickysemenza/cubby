@@ -1171,4 +1171,93 @@ describe("food and recipe edit Undo vertical slice", () => {
       recalculation: { status: "fresh", pendingRecipeCount: 0 },
     });
   });
+
+  it("ignores stale MealRecipe rows whose parent Recipe is soft-deleted", async () => {
+    const grain = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic Deleted-Parent Grain",
+    });
+    const pack = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Deleted-Parent Pack",
+      ingredientId: grain.id,
+      labelNutrition: {
+        servingGrams: 100,
+        nutrients: { kcal: 300 },
+        source: null,
+      },
+    });
+    const packCode = parseShortcodeFor("product", pack.shortcode);
+    const subject = { kind: "product", productId: packCode } as const;
+
+    const createdRecipe = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic Soon-Deleted Recipe",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              {
+                type: "ingredient",
+                ingredientId: grain.shortcode,
+                recipeId: null,
+                amounts: [{ value: 100, unit: "g" }],
+                rawLine: "100 g synthetic grain",
+                optional: false,
+              },
+            ],
+            instructions: [{ instruction: "Cook." }],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [recipeRow] = await getDb(ctx.db)
+      .select({ id: recipe.id })
+      .from(recipe)
+      .where(eq(recipe.shortcode, createdRecipe.id));
+    const snapshot = await readRecipeUndoSnapshot(ctx.db, recipeRow!.id);
+    const lineId = snapshot!.sections[0]!.ingredients[0]!.id;
+
+    const mealRow = await insertFieldsFixture(ctx.db, "meal", {
+      date: "2027-01-10",
+      mealType: "dinner",
+    });
+    await insertAndReturn(ctx.db, mealRecipe, {
+      mealId: mealRow.id,
+      recipeId: recipeRow!.id,
+      scale: 1,
+      decisions: { [lineId]: { productId: packCode } },
+      decisionTotals: null,
+      decisionTotalsComputedAt: null,
+    });
+
+    // Soft-delete the parent Recipe while leaving the stale MealRecipe row behind.
+    await getDb(ctx.db)
+      .update(recipe)
+      .set({ deletedAt: new Date() })
+      .where(eq(recipe.id, recipeRow!.id));
+
+    await updateProduct(
+      ctx.db,
+      pack.id,
+      {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 320 },
+          source: null,
+        },
+      },
+      ctx.actor,
+    );
+
+    const status = await inspectLatestFoodEditUndo(ctx.db, subject);
+    expect(status).toMatchObject({
+      status: "undoable",
+      recalculation: {
+        status: "fresh",
+        pendingRecipeCount: 0,
+        pendingMealRecipeCount: 0,
+      },
+    });
+  });
 });

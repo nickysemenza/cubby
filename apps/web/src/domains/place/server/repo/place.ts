@@ -20,7 +20,7 @@ import {
   MEAL_RESTAURANT_MATCH_RADIUS_METERS,
   type restaurantPlaceInput,
 } from "@cubby/schemas/values/meal-restaurant";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -662,11 +662,23 @@ export const placeMergeEdgeHandlers = (context: PlaceMergeEdgeContext) => {
   return {
     repointChildPlaces: async () => {
       if (loserIds.length === 0) return;
-      // Reparent children of absorbed places to keepId (never making keepId its own parent).
+      // Reparent live non-loser children of absorbed places to keepId (never
+      // making keepId its own parent), detaching soon-to-be-deleted losers
+      // first so depth validation does not count them in any descendant chain.
       const children = await tx
         .select({ id: place.id })
         .from(place)
-        .where(and(inArray(place.parentPlaceId, loserIds), notDeleted(place)));
+        .where(
+          and(
+            inArray(place.parentPlaceId, loserIds),
+            notInArray(place.id, loserIds),
+            notDeleted(place),
+          ),
+        );
+      await tx
+        .update(place)
+        .set({ parentPlaceId: null, updatedAt: now })
+        .where(and(inArray(place.id, loserIds), notDeleted(place)));
       for (const child of children) {
         if (child.id === keepId) {
           await tx
@@ -788,10 +800,17 @@ export async function mergePlaces(
       );
     }
     const loserRows = rows.filter((r) => r.id !== keepId);
-    const mergedAliases = uniq([
+    const seenAliases = new Set<string>([keepRow.name.toLowerCase()]);
+    const mergedAliases: string[] = [];
+    for (const candidate of [
       ...keepRow.aliases,
       ...loserRows.flatMap((r) => [r.name, ...r.aliases]),
-    ]).filter((a) => a.toLowerCase() !== keepRow.name.toLowerCase());
+    ]) {
+      const key = candidate.toLowerCase();
+      if (seenAliases.has(key)) continue;
+      seenAliases.add(key);
+      mergedAliases.push(candidate);
+    }
 
     await tx
       .update(place)

@@ -72,7 +72,9 @@ const yieldText = (basis: Preparation["yieldBasis"]) => {
     case "estimated":
       return `${basis.lowerGrams} g estimated`;
     case "recipe":
-      return `${basis.lowerGrams} g recipe yield`;
+      return basis.upperGrams !== null && basis.upperGrams !== basis.lowerGrams
+        ? `${basis.lowerGrams}–${basis.upperGrams} g recipe yield`
+        : `${basis.lowerGrams} g recipe yield`;
     case "missing":
       return "Yield needed";
   }

@@ -505,10 +505,14 @@ function RecipePortions({
                   <legend className="mb-1 text-xs font-medium text-muted-foreground">
                     Cooked batches
                   </legend>
-                  {cooks.map(({ summary }, index) => {
+                  {cooks.map(({ summary }) => {
                     const selected = summary.mealRecipeId === selectedCookId;
                     const sameDay = cooks.filter(
                       (cook) => cook.summary.cookedOn === summary.cookedOn,
+                    );
+                    const sameDayIndex = sameDay.findIndex(
+                      (cook) =>
+                        cook.summary.mealRecipeId === summary.mealRecipeId,
                     );
                     return (
                       <Button
@@ -519,7 +523,7 @@ function RecipePortions({
                         className="h-auto min-h-8 justify-start py-1.5 text-left whitespace-normal"
                         onClick={() => setSelectedCookId(summary.mealRecipeId)}
                       >
-                        {sameDay.length > 1 && `Batch ${index + 1} · `}
+                        {sameDay.length > 1 && `Batch ${sameDayIndex + 1} · `}
                         {recentPreparationText(summary)}
                       </Button>
                     );

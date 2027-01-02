@@ -1,6 +1,10 @@
 import type { ListSlotId } from "@cubby/schemas/entity-manifest";
 import type { GardenCropKey } from "@cubby/schemas/garden-guide";
-import { locationShortcode, plantShortcode } from "@cubby/schemas/identifiers";
+import {
+  locationShortcode,
+  plantShortcode,
+  type PlantShortcode,
+} from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo } from "react";
@@ -69,24 +73,16 @@ export function gardenPlanHandoffSearch(
   };
 }
 
-/**
- * Plantings no longer renders a second ScheduleGrid. Selecting Schedule hands
- * off to Garden → Plan while preserving the selected year and active bed/crop.
- */
-export function PlantingsScheduleHandoff({ search }: ListSlotProps) {
+function PlantingsScheduleHandoffView({
+  search,
+  crop,
+  ready,
+}: {
+  search: ListSlotProps["search"];
+  crop: GardenCropKey | undefined;
+  ready: boolean;
+}) {
   const navigate = useNavigate();
-  const singlePlantId = useMemo(
-    () => plantShortcode.safeParse(singleSearchToken(search.plantId)).data,
-    [search.plantId],
-  );
-  const plantQuery = useQuery({
-    ...entityDetailFor("plant").queryOptions(singlePlantId ?? "PNT-0000"),
-    enabled: Boolean(singlePlantId),
-  });
-  const crop = singlePlantId
-    ? (plantQuery.data?.gardenGuideKey ?? undefined)
-    : undefined;
-  const ready = !singlePlantId || !plantQuery.isPending;
   const target = useMemo(
     () => gardenPlanHandoffSearch(search, { crop }),
     [crop, search],
@@ -116,6 +112,45 @@ export function PlantingsScheduleHandoff({ search }: ListSlotProps) {
         </Button>
       </div>
     </Stack>
+  );
+}
+
+function PlantingsScheduleHandoffWithPlant({
+  search,
+  plantId,
+}: {
+  search: ListSlotProps["search"];
+  plantId: PlantShortcode;
+}) {
+  const plantQuery = useQuery(entityDetailFor("plant").queryOptions(plantId));
+  return (
+    <PlantingsScheduleHandoffView
+      search={search}
+      crop={plantQuery.data?.gardenGuideKey ?? undefined}
+      ready={!plantQuery.isPending}
+    />
+  );
+}
+
+/**
+ * Plantings no longer renders a second ScheduleGrid. Selecting Schedule hands
+ * off to Garden → Plan while preserving the selected year and active bed/crop.
+ */
+export function PlantingsScheduleHandoff({ search }: ListSlotProps) {
+  const singlePlantId = useMemo(
+    () => plantShortcode.safeParse(singleSearchToken(search.plantId)).data,
+    [search.plantId],
+  );
+  if (singlePlantId) {
+    return (
+      <PlantingsScheduleHandoffWithPlant
+        search={search}
+        plantId={singlePlantId}
+      />
+    );
+  }
+  return (
+    <PlantingsScheduleHandoffView search={search} crop={undefined} ready />
   );
 }
 

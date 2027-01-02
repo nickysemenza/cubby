@@ -201,7 +201,7 @@ export async function startPhotoInventoryRun(
 
     if (input.memberUpload && input.grouping)
       await requireHostedPhotoGrouping(
-        db,
+        databaseForTransaction(tx),
         actor.actorUserId,
         input.grouping.processor,
       );

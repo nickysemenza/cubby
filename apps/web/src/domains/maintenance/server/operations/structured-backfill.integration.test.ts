@@ -8,14 +8,16 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray } from "drizzle-orm";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import * as productCrud from "~/domains/product/server/repo/crud";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { enqueueFieldFillAfterCommit } from "~/server/ai/fields/repo/field-decisions";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { auditLog, product } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { createAppError } from "~/server/errors/app-error";
 
 import { writeBackfillPage } from "./converge-product-identity";
 import {
@@ -442,5 +444,75 @@ describe("structured identity backfill page", () => {
     );
     expect(after.get(heldShoe.id)).toBeNull();
     expect(after.get(releasedShoe.id)).toBe("IT 39");
+  });
+
+  it("does not inflate skippedMemberCleared or double-count skippedCollisions when per-product replay rolls back on brand-name collision", async () => {
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Rollback Brand",
+    });
+    // Seed a peer matching (brandId, name) so findProductIdentityPeer increments
+    // the local collision counter and drops brandId (leaving model in patch),
+    // then simulate a concurrent brand-name collision thrown by updateProduct so
+    // the transaction rolls back.
+    await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Colliding Coat",
+      brandId: brand.id,
+    });
+    const target = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Colliding Coat",
+    });
+    // Hold color so plan.held.length === 1 inside the transaction.
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "none",
+        subject: `product:${target.id}`,
+        slot: "color",
+        field: "color",
+        value: null,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+
+    const updateSpy = vi
+      .spyOn(productCrud, "updateProduct")
+      .mockRejectedValueOnce(
+        createAppError("PRODUCT_ALREADY_EXISTS", "Synthetic brand collision"),
+      );
+    let outcome: Awaited<ReturnType<typeof writeBackfillPage>>;
+    try {
+      outcome = await writeBackfillPage(
+        ctx.db,
+        ctx.actor,
+        [pageRow(target)],
+        new Map([
+          [
+            target.id,
+            agreed({
+              brandId: brand.id,
+              model: "RC-99",
+              color: "Forest",
+            }),
+          ],
+        ]),
+        50,
+        async () => {
+          throw Object.assign(new Error("duplicate key value"), {
+            code: "23505",
+            constraint: "Product_name_brandId_key",
+          });
+        },
+      );
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    expect(outcome).toMatchObject({
+      scanned: 1,
+      updated: 0,
+      skippedMemberCleared: 0,
+      skippedCollisions: 1,
+    });
   });
 });
