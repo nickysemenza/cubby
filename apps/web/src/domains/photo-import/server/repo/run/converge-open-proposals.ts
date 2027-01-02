@@ -43,10 +43,10 @@ import { combineLegacySize } from "@cubby/schemas/size";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { verifiedGtinsOf } from "~/domains/photo-import/server/repo/photo-product-candidates";
 import {
   photoBrandCreateInputFingerprint,
   photoProductSuggestions,
+  verifiedGtinsOf,
 } from "~/domains/photo-import/server/repo/run/photo-review-evidence";
 import {
   evaluateProvenIdentityMatch,

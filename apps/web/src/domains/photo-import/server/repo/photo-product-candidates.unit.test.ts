@@ -7,8 +7,8 @@ import { forgeWearEvidence } from "#web/tests/fixtures/product-identity-evidence
 import {
   photoLookupIdentifiers,
   rankPhotoProductCandidates,
-  verifiedGtinsOf,
 } from "./photo-product-candidates";
+import { verifiedGtinsOf } from "./run/photo-review-evidence";
 
 const brandId = parseEntityId("vendor", "00000000-0000-4000-8000-000000000041");
 

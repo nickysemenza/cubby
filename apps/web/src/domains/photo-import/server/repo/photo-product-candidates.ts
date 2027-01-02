@@ -1,7 +1,6 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  GTIN_KIND,
   normalizeGtin,
   type ProductIdentityProofTier,
   type ProductIdentityProvenBasis,
@@ -46,6 +45,7 @@ import { z } from "zod";
 
 import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
 import { photoFieldCrossCheck } from "~/domains/photo-import/server/repo/photo-correctness";
+import { verifiedGtinsOf } from "~/domains/photo-import/server/repo/run/photo-review-evidence";
 import { loadCategorySummaries } from "~/domains/product-category/server/repo/product-category";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
@@ -629,21 +629,6 @@ export function photoLookupIdentifiers(
       ),
       ...verifiedGtins,
     ]),
-  ];
-}
-
-/** Canonical GTIN-14s from verified `gtin_14` identifiers. */
-export function verifiedGtinsOf(
-  externalIds: readonly { kind: string; externalId: string }[] | undefined,
-): string[] {
-  return [
-    ...new Set(
-      (externalIds ?? []).flatMap((id) =>
-        id.kind === GTIN_KIND
-          ? (normalizeGtin(id.externalId.trim()) ?? [])
-          : [],
-      ),
-    ),
   ];
 }
 
