@@ -5,6 +5,8 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
+private typealias StockCopy = SharedCopy.MealStock
+
 struct MealStockBreakdown: View {
     let mealID: String
     @Environment(AppModel.self) private var appModel
@@ -16,7 +18,7 @@ struct MealStockBreakdown: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack {
-                CubbySectionHeader("Stock for this meal", style: .editorial)
+                CubbySectionHeader(StockCopy.title, style: .editorial)
                 Spacer()
                 Button(failure == nil ? "Refresh" : "Retry") { refresh += 1 }
                     .disabled(loading)
@@ -55,31 +57,31 @@ struct MealStockBreakdown: View {
 
     @ViewBuilder
     private func stockList(_ stock: MealStockOut) -> some View {
-        Text("\(stock.toBuy) to buy")
+        Text(StockCopy.toBuy(count: stock.toBuy.formatted()))
             .font(.subheadline).monospacedDigit()
         if !stock.unexpanded.isEmpty {
             Text("Some sub-recipes couldn't be broken down. Their ingredients are outside this count.")
                 .font(.callout).foregroundStyle(.secondary)
         }
         if stock.items.isEmpty {
-            Text("No ingredient stock for this meal.")
+            Text(StockCopy.empty)
                 .foregroundStyle(.secondary)
         } else {
             if stock.toBuy == 0 {
-                Text("No confirmed shortages.")
+                Text(StockCopy.noShortages)
                     .font(.callout).foregroundStyle(.secondary)
             }
             stockSection(
-                "Missing for this meal", items: stock.items.filter { $0.status == .missing }, on: stock.date)
+                StockCopy.missingGroup, items: stock.items.filter { $0.status == .missing }, on: stock.date)
             stockSection(
-                "Check stock",
+                StockCopy.checkStock,
                 items: stock.items.filter { $0.status == .unknown || isUnrecognized($0.status) },
                 on: stock.date)
             stockSection(
-                "Assumed on hand", items: stock.items.filter { $0.status == .staple }, on: stock.date)
+                StockCopy.assumedOnHand, items: stock.items.filter { $0.status == .staple }, on: stock.date)
             let covered = stock.items.filter { $0.status == .covered }
             if !covered.isEmpty {
-                DisclosureGroup("Covered · \(covered.count)") {
+                DisclosureGroup("\(StockCopy.covered) · \(covered.count)") {
                     stockRows(covered, on: stock.date)
                 }
             }
@@ -142,8 +144,9 @@ private struct StockIngredient: View {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     RecordReferenceLink(
                         ref: RecordReference(entity: .meal, id: earlier.mealId, title: earlier.mealName))
-                    let day = earlier.date == date ? "" : earlier.date.rawValue + " · "
-                    Text("\(day)Takes \(amount(earlier.used)) first")
+                    let day = DatePresentation.format(day: earlier.date.rawValue, as: .monthDay)
+                    let prefix = earlier.date == date ? "" : (day ?? earlier.date.rawValue) + " · "
+                    Text(prefix + StockCopy.takesFirst(amount: amount(earlier.used)))
                         .foregroundStyle(.secondary)
                 }
                 .font(.caption)
@@ -153,9 +156,9 @@ private struct StockIngredient: View {
 
     @ViewBuilder
     private var figures: some View {
-        figure("Need", amount(item.need))
-        figure("Have for this meal", item.status == .staple ? "Assumed" : amount(item.available))
-        figure("Missing", amount(item.missing))
+        figure(StockCopy.need, amount(item.need))
+        figure(StockCopy.have, item.status == .staple ? StockCopy.assumed : amount(item.available))
+        figure(StockCopy.missing, amount(item.missing))
     }
 
     private func figure(_ label: String, _ value: String) -> some View {
@@ -170,18 +173,19 @@ private struct StockIngredient: View {
         switch item.status {
         case .missing:
             if let missing = item.missing, missing.least == 0 {
-                "Up to \(ValueFormat.amount(unit: item.basisUnit, value: missing.most)) missing"
+                StockCopy.possibleShortage(
+                    amount: ValueFormat.amount(unit: item.basisUnit, value: missing.most))
             } else {
-                "\(amount(item.missing)) missing"
+                StockCopy.shortage(amount: amount(item.missing))
             }
-        case .unknown, .unrecognized: "Stock unknown"
-        case .staple: "Assumed staple"
-        case .covered: "Covered"
+        case .unknown, .unrecognized: StockCopy.unknownStock
+        case .staple: StockCopy.assumedStaple
+        case .covered: StockCopy.covered
         }
     }
 
     private func amount(_ range: StockRangeOut?) -> String {
-        guard let range else { return "Unknown" }
+        guard let range else { return StockCopy.unknown }
         return ValueFormat.amount(
             unit: item.basisUnit, value: range.least, upperValue: range.most == range.least ? nil : range.most
         )

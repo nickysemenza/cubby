@@ -5,6 +5,7 @@ import {
   MEAL_KIND_LABELS,
 } from "@cubby/schemas/meal-classification";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -48,7 +49,7 @@ type MealDetail = EntityDetailByEntity["meal"];
 const VIEWS = [
   { value: "dishes", label: "Batches" },
   { value: "ingredients", label: "Ingredients" },
-  { value: "stock", label: "Stock" },
+  { value: "stock", label: SHARED_COPY.mealStock.tab },
 ] as const;
 type CompositionView = (typeof VIEWS)[number]["value"];
 const WITHOUT_STOCK = [
@@ -236,9 +237,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
         />
       </>
     ),
-    stock: () => (
-      <MealStockPanel mealId={meal.id} mealName={meal.displayName} />
-    ),
+    stock: () => <MealStockPanel mealId={meal.id} />,
   };
 
   return (

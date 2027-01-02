@@ -52,7 +52,7 @@ package struct MealCompositionSlot: View {
         var title: String {
             switch self {
             case .dishes: "Dishes"
-            case .stock: "Stock"
+            case .stock: SharedCopy.MealStock.tab
             }
         }
     }

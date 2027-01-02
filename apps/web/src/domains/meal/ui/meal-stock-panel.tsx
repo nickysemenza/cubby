@@ -1,6 +1,7 @@
 import type { StockRange } from "@cubby/schemas/availability";
 import type { MealShortcode } from "@cubby/schemas/identifiers";
 import type { MealStockItem, MealStockOut } from "@cubby/schemas/meal";
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQuery } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -22,10 +23,11 @@ import { Stack } from "~/ui/surfaces/stack";
 import { stockRangeText } from "./meal-format";
 import { ShoppingOmissionNote } from "./shopping-omission-note";
 
+const copy = SHARED_COPY.mealStock;
 const openSections = [
-  { status: "missing", title: "Missing for this meal" },
-  { status: "unknown", title: "Check stock" },
-  { status: "staple", title: "Assumed on hand" },
+  { status: "missing", title: copy.missingGroup },
+  { status: "unknown", title: copy.checkStock },
+  { status: "staple", title: copy.assumedOnHand },
 ] as const;
 
 function StockRows({
@@ -41,16 +43,18 @@ function StockRows({
     <ul className="m-0 list-none divide-y divide-border p-0">
       {items.map((item) => {
         const amount = (range: StockRange | null) =>
-          range ? stockRangeText(range, item, preference) : "Unknown";
+          range ? stockRangeText(range, item, preference) : copy.unknown;
         const missing = item.missing;
         const status = {
           missing:
             missing?.least === 0
-              ? `Up to ${amount({ least: missing.most, most: missing.most })} missing`
-              : `${amount(missing)} missing`,
-          unknown: "Stock unknown",
-          staple: "Assumed staple",
-          covered: "Covered",
+              ? fillCopy(copy.possibleShortage, {
+                  amount: amount({ least: missing.most, most: missing.most }),
+                })
+              : fillCopy(copy.shortage, { amount: amount(missing) }),
+          unknown: copy.unknownStock,
+          staple: copy.assumedStaple,
+          covered: copy.covered,
         }[item.status];
         return (
           <li key={item.key} className="space-y-2 py-2.5">
@@ -68,15 +72,15 @@ function StockRows({
             </Row>
             <dl className="m-0 grid grid-cols-3 gap-2 text-xs">
               {[
-                { label: "Need", value: amount(item.need) },
+                { label: copy.need, value: amount(item.need) },
                 {
-                  label: "Have for this meal",
+                  label: copy.have,
                   value:
                     item.status === "staple"
-                      ? "Assumed"
+                      ? copy.assumed
                       : amount(item.available),
                 },
-                { label: "Missing", value: amount(missing) },
+                { label: copy.missing, value: amount(missing) },
               ].map(({ label, value }) => (
                 <div key={label}>
                   <dt className="text-muted-foreground">{label}</dt>
@@ -104,7 +108,9 @@ function StockRows({
                       {earlier.date === date
                         ? ""
                         : `${formatCalendarDay(earlier.date, "monthDay")} · `}
-                      Takes {amount(earlier.used)} first
+                      {fillCopy(copy.takesFirst, {
+                        amount: amount(earlier.used),
+                      })}
                     </span>
                   </li>
                 ))}
@@ -129,14 +135,12 @@ function MealStockList({
     <Stack gap="md">
       <ShoppingOmissionNote unexpanded={stock.unexpanded} omittedMeals={[]} />
       {stock.items.length === 0 ? (
-        <EmptyState size="inline">
-          No ingredient stock for this meal.
-        </EmptyState>
+        <EmptyState size="inline">{copy.empty}</EmptyState>
       ) : (
         <>
           {stock.toBuy === 0 && (
             <p className="m-0 text-sm text-muted-foreground">
-              No confirmed shortages.
+              {copy.noShortages}
             </p>
           )}
           {openSections.map(({ status, title }) => {
@@ -161,7 +165,7 @@ function MealStockList({
           })}
           {covered.length > 0 && (
             <Disclosure
-              summary="Covered"
+              summary={copy.covered}
               meta={formatCount(covered.length)}
               keepFolded
             >
@@ -178,23 +182,17 @@ function MealStockList({
   );
 }
 
-export function MealStockPanel({
-  mealId,
-  mealName,
-}: {
-  mealId: MealShortcode;
-  mealName: string;
-}) {
+export function MealStockPanel({ mealId }: { mealId: MealShortcode }) {
   const [preference, setPreference] = useUnitSystemPreference();
   const query = useQuery(meal.getStock.queryOptions({ mealId }));
   return (
     <Stack gap="sm">
       <Row align="center" justify="between" gap="sm" wrap>
         <div>
-          <h3 className="m-0 text-base font-medium">Stock for {mealName}</h3>
+          <h3 className="m-0 text-base font-medium">{copy.title}</h3>
           {query.data && (
             <p className="m-0 text-sm text-muted-foreground tabular-nums">
-              {formatCount(query.data.toBuy)} to buy
+              {fillCopy(copy.toBuy, { count: formatCount(query.data.toBuy) })}
             </p>
           )}
         </div>
