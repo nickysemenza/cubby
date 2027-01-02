@@ -145,14 +145,21 @@ function ArrivalFade({
   useLayoutEffect(() => {
     const last = end.current;
     if (last && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      const styles = getComputedStyle(document.documentElement);
+      const duration =
+        Number.parseFloat(styles.getPropertyValue("--brand-motion-fast")) ||
+        120;
+      const easing =
+        styles.getPropertyValue("--brand-ease-cozy").trim() ||
+        "cubic-bezier(0.22, 1, 0.36, 1)";
       for (
         let node = start.current?.nextElementSibling;
         node && node !== last;
         node = node.nextElementSibling
       ) {
         node.animate?.([{ opacity: 0 }, { opacity: 1 }], {
-          duration: 120,
-          easing: "cubic-bezier(0.2, 0, 0, 1)",
+          duration,
+          easing,
         });
       }
     }

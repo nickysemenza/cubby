@@ -40,14 +40,14 @@ type ErrorCategory =
   | "generic";
 
 const FRIENDLY_MESSAGES = {
-  auth: "You need to sign in to view this page",
-  notFound: "The item you're looking for doesn't exist or has been deleted",
-  validation: "The request contained invalid data",
-  network: "Unable to connect to the server. Please check your connection.",
+  auth: "You need to sign in to view this page.",
+  notFound: "The item you're looking for doesn't exist or has been deleted.",
+  validation: "The request contained invalid data.",
+  network: "Unable to connect to the server. Check your connection and try again.",
   staleBuild:
     "Cubby couldn't load this version of the page. Reload to update the app.",
   navigation: "Navigation was interrupted. Reload the app to continue.",
-  generic: "Something went wrong",
+  generic: "Something went wrong.",
 } satisfies Record<ErrorCategory, string>;
 
 const categorizeError = (
@@ -138,10 +138,10 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
   const stack = error instanceof Error ? error.stack : undefined;
 
   return (
-    <div className="flex min-h-[400px] flex-col items-center justify-center space-y-4 p-6">
+    <div className="flex min-h-64 flex-col items-center justify-center space-y-4 p-6">
       {getIcon(category)}
 
-      <h2 className="text-xl font-semibold">
+      <h1 className="text-xl font-semibold">
         {category === "notFound"
           ? "Not found"
           : updating
@@ -149,7 +149,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
             : category === "staleBuild"
               ? "App update required"
               : "Something went wrong"}
-      </h2>
+      </h1>
 
       <p className="max-w-md text-center text-muted-foreground">
         {updating
@@ -167,7 +167,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
           }
           nativeButton={false}
         >
-          <SignInIcon className="mr-2 size-4" />
+          <SignInIcon className="size-4" />
           Sign in
         </Button>
       )}
@@ -185,7 +185,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
               }
             }}
           >
-            <RefreshIcon className="mr-2 size-4" />
+            <RefreshIcon className="size-4" />
             {category === "staleBuild" || category === "navigation"
               ? "Reload app"
               : "Try again"}
@@ -202,7 +202,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
         <Disclosure trace summary="Technical details">
           <Stack
             gap="sm"
-            className="w-[min(60rem,calc(100vw-2rem))] border border-[var(--border)] bg-muted/50 p-4 text-left font-mono text-sm leading-6 break-words"
+            className="w-full max-w-2xl rounded-well border border-border bg-well p-4 text-left font-mono text-sm leading-6 break-words"
           >
             {code && (
               <div>

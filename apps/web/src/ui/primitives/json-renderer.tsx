@@ -61,7 +61,9 @@ const JsonRenderer = ({
       <JsonNode name="JSON" value={parsed.data} expanded />
     </div>
   ) : (
-    <pre className="overflow-auto">{plain}</pre>
+    <pre className="overflow-auto rounded-well border border-border bg-well p-2 font-mono text-2xs">
+      {plain}
+    </pre>
   );
 };
 

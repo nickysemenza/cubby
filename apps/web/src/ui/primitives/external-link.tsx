@@ -54,13 +54,22 @@ export function ExternalLinkText({
   href,
   children,
   truncate = false,
+  title,
   className,
-}: ExternalLinkBaseProps & { children?: ReactNode; truncate?: boolean }) {
+}: ExternalLinkBaseProps & {
+  children?: ReactNode;
+  truncate?: boolean;
+  title?: string;
+}) {
+  const resolvedTitle =
+    title ??
+    (truncate ? (typeof children === "string" ? children : href) : undefined);
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
+      title={resolvedTitle}
       onClick={(e) => e.stopPropagation()}
       className={cn(
         "inline-flex items-center gap-1",

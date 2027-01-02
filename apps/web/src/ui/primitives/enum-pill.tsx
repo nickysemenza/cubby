@@ -43,6 +43,22 @@ const STATUS_TONES: Record<string, string> = {
   "var(--signal)": "bg-signal text-signal-ink",
   "var(--urgency)": "bg-urgency-surface text-urgency",
   "var(--neutral-status)": STAGE_PRESENTATION.waiting.tone,
+  "var(--plum)": "bg-domain-plan-surface text-domain-plan",
+  "var(--domain-plan)": "bg-domain-plan-surface text-domain-plan",
+  "var(--brand-domain-plan)": "bg-domain-plan-surface text-domain-plan",
+  "var(--domain-cook)": "bg-domain-cook-surface text-domain-cook",
+  "var(--brand-domain-cook)": "bg-domain-cook-surface text-domain-cook",
+  "var(--domain-pantry)": "bg-domain-pantry-surface text-domain-pantry",
+  "var(--brand-domain-pantry)": "bg-domain-pantry-surface text-domain-pantry",
+  "var(--domain-garden)": "bg-domain-garden-surface text-domain-garden",
+  "var(--brand-domain-garden)": "bg-domain-garden-surface text-domain-garden",
+  "var(--domain-house)": "bg-domain-house-surface text-domain-house",
+  "var(--brand-domain-house)": "bg-domain-house-surface text-domain-house",
+  "var(--domain-purchases)": "bg-domain-purchases-surface text-domain-purchases",
+  "var(--brand-domain-purchases)":
+    "bg-domain-purchases-surface text-domain-purchases",
+  "var(--domain-finance)": "bg-domain-finance-surface text-domain-finance",
+  "var(--brand-domain-finance)": "bg-domain-finance-surface text-domain-finance",
 };
 
 function statusTone(stage: RecordStage | undefined, color: string | undefined) {
@@ -50,7 +66,7 @@ function statusTone(stage: RecordStage | undefined, color: string | undefined) {
   if (color === undefined) return { className: stageTone("waiting") };
   const known = STATUS_TONES[color];
   if (known) return { className: known };
-  return { className: "", color, backgroundColor: optionTint(color) };
+  return { className: "text-foreground", backgroundColor: optionTint(color) };
 }
 
 function optionTint(color: string) {
@@ -130,14 +146,11 @@ export function EnumPill({
             status && (stage || explicitColor === undefined)
               ? "currentColor"
               : color,
-          ...(tone
-            ? {
-                ...(tone.color ? { color: tone.color } : {}),
-                ...(tone.backgroundColor
-                  ? { backgroundColor: tone.backgroundColor }
-                  : {}),
-              }
-            : { backgroundColor: optionTint(color) }),
+          ...(tone?.backgroundColor
+            ? { backgroundColor: tone.backgroundColor }
+            : !tone
+              ? { backgroundColor: optionTint(color) }
+              : {}),
         } as CSSProperties
       }
     >

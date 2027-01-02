@@ -91,7 +91,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
         // must drive something other than the row's own background — currently
         // VendorMark's desaturate-at-rest logo. Named so it can't be captured by
         // an unrelated `group` nested inside a cell.
-        "group/row hover:bg-muted/60 data-[state=selected]:bg-[var(--row-selected)] border-b border-hairline-soft transition-colors duration-100",
+        "group/row hover:bg-muted/60 data-[state=selected]:bg-[var(--row-selected)] border-b border-hairline-soft transition-colors duration-(--brand-motion-exit) ease-cozy",
         className,
       )}
       {...props}

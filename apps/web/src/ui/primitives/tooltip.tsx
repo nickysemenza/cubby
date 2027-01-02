@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { cn } from "cn";
+import { POPUP_DIRECTIONAL_MOTION } from "~/ui/primitives/popover";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
 type TooltipLazyContextValue = {
@@ -242,14 +243,8 @@ function TooltipContent({
           className={cn(
             popoverElevationClassName,
             "origin-(--transform-origin) bg-foreground text-background z-50 w-fit max-w-xs rounded-control px-2 py-1 text-xs **:data-[slot=kbd]:rounded-chip",
-            "transition-[opacity,transform,scale,translate] duration-(--brand-motion-fast) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-instant:transition-none",
-            "data-starting-style:opacity-0 data-starting-style:scale-[0.96] data-ending-style:opacity-0 data-ending-style:scale-[0.96]",
-            "data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=bottom]:data-ending-style:-translate-y-1",
-            "data-[side=top]:data-starting-style:translate-y-1 data-[side=top]:data-ending-style:translate-y-1",
-            "data-[side=left]:data-starting-style:translate-x-1 data-[side=left]:data-ending-style:translate-x-1",
-            "data-[side=right]:data-starting-style:-translate-x-1 data-[side=right]:data-ending-style:-translate-x-1",
-            "data-[side=inline-start]:data-starting-style:translate-x-1 data-[side=inline-start]:data-ending-style:translate-x-1",
-            "data-[side=inline-end]:data-starting-style:-translate-x-1 data-[side=inline-end]:data-ending-style:-translate-x-1",
+            POPUP_DIRECTIONAL_MOTION,
+            "duration-(--brand-motion-fast) data-instant:transition-none",
             className,
           )}
           {...props}

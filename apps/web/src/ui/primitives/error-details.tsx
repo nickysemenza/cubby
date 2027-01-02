@@ -98,7 +98,7 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
       <div className="flex flex-wrap items-center gap-2">
         {diagnostics?.sentryUrl && (
           <a
-            className="inline-flex min-h-9 items-center gap-1 text-link underline"
+            className="relative inline-flex min-h-9 items-center gap-1 text-link underline [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
             href={diagnostics.sentryUrl}
             target="_blank"
             rel="noreferrer"
@@ -108,7 +108,7 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
         )}
         {diagnostics?.cloudflareUrl && (
           <a
-            className="inline-flex min-h-9 items-center gap-1 text-link underline"
+            className="relative inline-flex min-h-9 items-center gap-1 text-link underline [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
             href={diagnostics.cloudflareUrl}
             target="_blank"
             rel="noreferrer"
@@ -236,7 +236,7 @@ export function ErrorDetails({
         />
         {diagnostics?.sentryUrl ? (
           <a
-            className="inline-flex items-center gap-1 text-xs font-medium text-link underline-offset-4 hover:underline"
+            className="relative inline-flex items-center gap-1 text-xs font-medium text-link underline-offset-4 hover:underline [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
             href={diagnostics.sentryUrl}
             target="_blank"
             rel="noreferrer"

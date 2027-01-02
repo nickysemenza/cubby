@@ -60,9 +60,7 @@ function ToggleGroup({
   const [indicator, setIndicator] = React.useState<{
     left: number;
     right: number;
-    animate: boolean;
   } | null>(null);
-  const hasMeasuredRef = React.useRef(false);
 
   const valueKey = Array.isArray(props.value)
     ? props.value.join("\0")
@@ -73,7 +71,6 @@ function ToggleGroup({
   React.useLayoutEffect(() => {
     if (!pillHorizontal) {
       setIndicator(null);
-      hasMeasuredRef.current = false;
       return;
     }
     const root = rootRef.current;
@@ -96,12 +93,10 @@ function ToggleGroup({
         0,
         root.clientWidth - (active.offsetLeft + active.offsetWidth),
       );
-      const animate = hasMeasuredRef.current;
-      hasMeasuredRef.current = true;
       setIndicator((prev) =>
         prev && prev.left === left && prev.right === right
           ? prev
-          : { left, right, animate },
+          : { left, right },
       );
     };
     measure();
@@ -164,11 +159,7 @@ function ToggleGroup({
         <span
           aria-hidden="true"
           data-slot="toggle-group-indicator"
-          className={cn(
-            "pointer-events-none absolute inset-y-0.5 inset-x-0 z-0 rounded-full bg-sheet shadow-sheet",
-            indicator.animate &&
-              "transition-[clip-path] duration-(--brand-motion-standard) ease-move motion-reduce:transition-none",
-          )}
+          className="pointer-events-none absolute inset-y-0.5 inset-x-0 z-0 rounded-full bg-sheet shadow-sheet"
           style={{
             clipPath: `inset(0 ${indicator.right}px 0 ${indicator.left}px round 9999px)`,
           }}
@@ -201,7 +192,7 @@ function ToggleGroupItem({
           variant: context.variant || variant,
           size: context.size || size,
         }),
-        "relative z-10 shrink-0 focus:z-20 focus-visible:z-20 group-data-[variant=pill]/toggle-group:h-[calc(var(--control-height-sm)-4px)] group-data-[variant=pill]/toggle-group:rounded-full group-data-[variant=pill]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:not-group-data-[variant=pill]/toggle-group:rounded-none group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-l-control group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-r-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-t-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-b-control group-data-[spacing=0]/toggle-group:data-[variant=outline]:border-0 group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l-0 group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:border-t group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-t-0",
+        "relative z-10 shrink-0 focus:z-20 focus-visible:z-20 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2 group-data-[variant=pill]/toggle-group:h-[calc(var(--control-height-sm)-4px)] group-data-[variant=pill]/toggle-group:rounded-full group-data-[variant=pill]/toggle-group:px-2 group-data-[spacing=0]/toggle-group:not-group-data-[variant=pill]/toggle-group:rounded-none group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-l-control group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-r-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-t-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-b-control group-data-[spacing=0]/toggle-group:data-[variant=outline]:border-0 group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l-0 group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:border-t group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-t-0",
         context.hasIndicator &&
           "aria-pressed:bg-transparent aria-pressed:shadow-none data-[state=on]:bg-transparent data-[state=on]:shadow-none",
         className,

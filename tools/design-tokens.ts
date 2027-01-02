@@ -704,6 +704,8 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
     ["info", "surface", 4.5],
     ["link", "link-surface", 4.5],
     ["link", "surface", 4.5],
+    ["link", "inset", 4.5],
+    ["link", "tray", 4.5],
     ["action-change", "action-change-surface", 4.5],
     // Domain inks on tinted domain surfaces.
     ["domain-plan", "domain-plan-surface", 4.5],

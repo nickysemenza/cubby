@@ -29,7 +29,7 @@ const badgeVariants = cva(
         secondary: "bg-fill-2 text-foreground-secondary [a]:hover:bg-fill-3",
         info: "bg-info-surface text-info [a]:hover:underline",
         warning: "bg-warning-surface text-warning-ink [a]:hover:underline",
-        destructive: "bg-destructive-surface text-destructive [a]:hover:underline focus-visible:ring-destructive/25",
+        destructive: "bg-destructive-surface text-destructive [a]:hover:underline focus-visible:ring-destructive",
         positive: "bg-positive-surface text-positive [a]:hover:underline",
         plum: "bg-domain-plan-surface text-plum [a]:hover:underline",
         slate: "bg-fill-2 text-slate [a]:hover:bg-fill-3",
@@ -40,8 +40,8 @@ const badgeVariants = cva(
       },
       size: {
         xs: "px-1 py-0.5 text-2xs leading-none h-4 min-w-4 gap-1 [&_svg:not([class*=size-])]:size-3",
-        sm: "px-1 py-0.5 text-2xs leading-none h-5 min-w-5 gap-1 [&_svg:not([class*=size-])]:size-3",
-        default: "",
+        sm: "px-1 py-0.5 text-2xs leading-none h-4.5 min-w-4.5 gap-1 [&_svg:not([class*=size-])]:size-3",
+        default: "h-5.5",
       },
       /** `default`: active style radius. `full`: pill radius. */
       radius: {

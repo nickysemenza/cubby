@@ -31,6 +31,11 @@ export function iconSvgProps(
           ...style,
         }
       : style;
+  const hasAccessibleName =
+    props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
+  const a11yProps = hasAccessibleName
+    ? { role: props.role ?? "img" }
+    : { "aria-hidden": props["aria-hidden"] ?? true };
   return {
     xmlns: "http://www.w3.org/2000/svg",
     viewBox,
@@ -39,5 +44,6 @@ export function iconSvgProps(
     fill: color ?? "currentColor",
     ...(mergedStyle !== undefined ? { style: mergedStyle } : undefined),
     ...props,
+    ...a11yProps,
   };
 }

@@ -3,16 +3,12 @@ import * as React from "react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { cn } from "cn";
 import { CheckIcon } from "~/ui/icons/check.gen";
+import { POPUP_DIRECTIONAL_MOTION } from "~/ui/primitives/popover";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
 const menuPopupClass = cn(
   "origin-(--transform-origin) border-border bg-sheet text-foreground z-50 max-h-(--available-height) min-w-[max(8rem,var(--anchor-width))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-sheet border p-1 outline-none data-closed:overflow-hidden",
-  "transition-[opacity,transform,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit)",
-  "data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98]",
-  "data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=bottom]:data-ending-style:-translate-y-1",
-  "data-[side=top]:data-starting-style:translate-y-1 data-[side=top]:data-ending-style:translate-y-1",
-  "data-[side=left]:data-starting-style:translate-x-1 data-[side=left]:data-ending-style:translate-x-1",
-  "data-[side=right]:data-starting-style:-translate-x-1 data-[side=right]:data-ending-style:-translate-x-1",
+  POPUP_DIRECTIONAL_MOTION,
   popoverElevationClassName,
 );
 const menuItemClass =

@@ -11,7 +11,7 @@ interface NoneValueProps {
 }
 
 /** The one muted tone of the empty mark, shared by named-state siblings. */
-export const NONE_VALUE_TONE = "text-muted-foreground/60";
+export const NONE_VALUE_TONE = "text-muted-foreground";
 
 /**
  * The one empty mark. A desktop table cell reads as a faint dash, named "Not

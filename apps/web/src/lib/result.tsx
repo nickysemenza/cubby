@@ -9,5 +9,9 @@ export const renderValueOrError = <T, E = string>(
   if (result.isOk()) {
     return renderValue(result.value);
   }
-  return <div className="text-destructive">{String(result.error)}</div>;
+  return (
+    <div role="alert" className="text-sm text-destructive">
+      {String(result.error)}
+    </div>
+  );
 };
