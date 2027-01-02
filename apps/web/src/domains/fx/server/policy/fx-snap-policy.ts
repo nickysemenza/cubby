@@ -363,6 +363,7 @@ export function planForeignPurchaseFxSnap(
     };
   else if (
     pendingPrincipalMinor > 0n &&
+    ecbReference &&
     ecbEstimatedMinor !== null &&
     isWithinSanityBand(pendingPrincipalMinor, ecbEstimatedMinor)
   )
@@ -370,7 +371,7 @@ export function planForeignPurchaseFxSnap(
       statedTotalMinor: pendingPrincipalMinor,
       fxStatus: "estimated",
       fxRate: Number(pendingPrincipalMinor) / 100 / sourceMajor,
-      fxRateDate: ecbReference?.rateDate ?? purchase.fxRateDate,
+      fxRateDate: ecbReference.rateDate,
     };
   else if (ecbReference && ecbEstimatedMinor !== null && ecbEstimatedMinor > 0n)
     next = {

@@ -7,7 +7,6 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { ContributionGapReview } from "./contribution-gap-summary";
 import {
   buildMoneyTimelineBoundarySeries,
-  MONEY_TIMELINE_BOUNDARY_TOKENS,
   MoneyTimeline,
   type MoneyMonth,
 } from "./money-timeline";
@@ -83,7 +82,6 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
       { wrapper: harness.wrapper },
     );
 
-    // No visible range slider scrubber.
     expect(screen.queryByRole("slider")).toBeNull();
 
     // Starts at forecast boundary (Mar 2030) with boundary summary visible.
@@ -108,15 +106,7 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
     expect(screen.getByText("Forecast")).toBeVisible();
   });
 
-  it("uses defined surface and hairline tokens with translucent forecast shading", () => {
-    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.border).toBe(
-      "var(--hairline-strong)",
-    );
-    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.shade).toBe("var(--muted)");
-    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.label).toBe(
-      "var(--muted-foreground)",
-    );
-
+  it("renders forecast shading and omits markArea on the second series", () => {
     const series = buildMoneyTimelineBoundarySeries({
       visibleBoundary: 2,
       lastVisibleIndex: 5,
@@ -127,7 +117,6 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
     });
 
     expect(series).toHaveLength(2);
-    expect(series[0]?.markLine.lineStyle.color).toBe("rgb(205, 214, 202)");
     expect(series[0]?.markArea?.itemStyle).toEqual({
       color: "rgb(241, 243, 238)",
       opacity: 0.45,

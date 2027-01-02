@@ -1526,7 +1526,7 @@ export function SpendingWorkbench({
 
             <TabsContent value="vendors" className="mt-4">
               <Stack gap="md">
-                <SpendingVendorsTab
+                <EntityDriversPanel
                   error={vendorsQuery.error}
                   onRetry={() => void vendorsQuery.refetch()}
                   isLoading={vendorsQuery.isLoading}
@@ -1545,6 +1545,20 @@ export function SpendingWorkbench({
                   onInspectSeries={(s) =>
                     inspectSeries(s, vendorsQuery.data, scopeFilters)
                   }
+                  errorLabel="vendor spending"
+                  eyebrow="Top vendors"
+                  meta="Ranked by net spend · click a vendor to inspect"
+                  rowsLabel="Top vendors"
+                  listLabel="Top vendors by net spend"
+                  partyTitle="Vendor spend over time by person & household"
+                  seriesTitle={(count) => `Top ${count} vendors over time`}
+                  plotSubtitle="Click any bar to inspect matching expenses"
+                  otherCountLabel={(other, count) =>
+                    count > 0
+                      ? `${formatCount(count)} other vendors`
+                      : other.label
+                  }
+                  showOmittedFootnote
                 />
                 <AttributionMatrixWithSlice
                   scopeKey={`vendor:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
@@ -1568,7 +1582,7 @@ export function SpendingWorkbench({
 
             <TabsContent value="projects" className="mt-4">
               <Stack gap="md">
-                <SpendingProjectsTab
+                <EntityDriversPanel
                   error={projectsQuery.error}
                   onRetry={() => void projectsQuery.refetch()}
                   isLoading={projectsQuery.isLoading}
@@ -1587,6 +1601,14 @@ export function SpendingWorkbench({
                   onInspectSeries={(s) =>
                     inspectSeries(s, projectsQuery.data, scopeFilters)
                   }
+                  errorLabel="project spending"
+                  eyebrow="Project spend drivers"
+                  meta="Allocated net spend by project · non-project spend stays separate"
+                  rowsLabel="Projects by net spend"
+                  listLabel="Projects by net spend"
+                  partyTitle="Project spend over time by person & household"
+                  seriesTitle={(count) => `Top ${count} projects over time`}
+                  plotSubtitle="Click any bar to inspect allocated project expenses"
                 />
                 <AttributionMatrixWithSlice
                   scopeKey={`project:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
@@ -2058,8 +2080,6 @@ function ShareBreakdownCard({
   onInspect: (target: PlotInspectTarget) => void;
 }) {
   const tokens = useChartTokens();
-  const formatCentsFixed = (cents: number) =>
-    formatCurrency(cents / 100, 2, { fixedCents: true });
   const { plotted } = splitRollupSeries(data.series);
   const positive = plotted
     .filter((s) => (s.total ?? 0) > 0)
@@ -2458,64 +2478,6 @@ function EntityDriversPanel({
   );
 }
 
-/** Two-column Vendors tab: ranked Top-12 bars on the left + Top-7 over time on the right. */
-function SpendingVendorsTab(props: {
-  error: unknown;
-  onRetry: () => void;
-  isLoading: boolean;
-  data: PlotQueryOutput | undefined;
-  partyData?: PlotQueryOutput;
-  headerControls?: ReactNode;
-  csvFilename: string;
-  onInspect: (target: PlotInspectTarget) => void;
-  onInspectSeries: (series: PlotSeriesOut) => void;
-}) {
-  return (
-    <EntityDriversPanel
-      {...props}
-      errorLabel="vendor spending"
-      eyebrow="Top vendors"
-      meta="Ranked by net spend · click a vendor to inspect"
-      rowsLabel="Top vendors"
-      listLabel="Top vendors by net spend"
-      partyTitle="Vendor spend over time by person & household"
-      seriesTitle={(count) => `Top ${count} vendors over time`}
-      plotSubtitle="Click any bar to inspect matching expenses"
-      otherCountLabel={(other, count) =>
-        count > 0 ? `${formatCount(count)} other vendors` : other.label
-      }
-      showOmittedFootnote
-    />
-  );
-}
-
-/** Two-column Projects tab: ranked project spend drivers + over-time trend. */
-function SpendingProjectsTab(props: {
-  error: unknown;
-  onRetry: () => void;
-  isLoading: boolean;
-  data: PlotQueryOutput | undefined;
-  partyData?: PlotQueryOutput;
-  headerControls?: ReactNode;
-  csvFilename: string;
-  onInspect: (target: PlotInspectTarget) => void;
-  onInspectSeries: (series: PlotSeriesOut) => void;
-}) {
-  return (
-    <EntityDriversPanel
-      {...props}
-      errorLabel="project spending"
-      eyebrow="Project spend drivers"
-      meta="Allocated net spend by project · non-project spend stays separate"
-      rowsLabel="Projects by net spend"
-      listLabel="Projects by net spend"
-      partyTitle="Project spend over time by person & household"
-      seriesTitle={(count) => `Top ${count} projects over time`}
-      plotSubtitle="Click any bar to inspect allocated project expenses"
-    />
-  );
-}
-
 /** Daily net spend as a calendar heatmap with accessible extreme-day chips. */
 function DailySpendCalendar({
   data,
@@ -2709,8 +2671,6 @@ function SpendingCategoryTable({
       : direction === "down"
         ? "text-positive"
         : "text-muted-foreground";
-  const formatAlignedCents = (cents: number | null) =>
-    cents === null ? "—" : formatCurrency(cents / 100, 2, { fixedCents: true });
   const totals = useMemo(() => {
     let windowCents = 0;
     let hasWindow = false;
@@ -2838,7 +2798,7 @@ function SpendingCategoryTable({
                     </Row>
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatAlignedCents(s.total)}
+                    {formatCentsFixed(s.total)}
                     <SuggestedSpendNote
                       amount={
                         s.meta?.suggestedCents === undefined
@@ -2848,7 +2808,7 @@ function SpendingCategoryTable({
                     />
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatAlignedCents(value)}
+                    {formatCentsFixed(value)}
                   </TableCell>
                   {compare !== "none" ? (
                     <TableCell className="text-right font-mono text-xs tabular-nums">
@@ -2937,10 +2897,10 @@ function SpendingCategoryTable({
                   Total
                 </TableCell>
                 <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-                  {formatAlignedCents(totals.window)}
+                  {formatCentsFixed(totals.window)}
                 </TableCell>
                 <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-                  {formatAlignedCents(totals.period)}
+                  {formatCentsFixed(totals.period)}
                 </TableCell>
                 {compare !== "none" ? (
                   <TableCell className="text-right font-mono text-xs font-semibold tabular-nums">

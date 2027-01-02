@@ -456,15 +456,17 @@ export function CategoryLinkedRecords({
         </QuerySlice>
       ),
     },
-    {
+  ];
+  if (productCategoryIds !== null) {
+    tabs.push({
       value: "products",
       label: "Products",
       count:
-        productCategoryIds?.length === 0
+        productCategoryIds.length === 0
           ? 0
           : productsQuery.data?.meta.totalCount,
       body:
-        productCategoryIds?.length === 0 ? (
+        productCategoryIds.length === 0 ? (
           <Description>
             No Item categories map into this Spending category yet.
           </Description>
@@ -496,11 +498,7 @@ export function CategoryLinkedRecords({
             ]}
           />
         ),
-    },
-  ];
-  if (productCategoryIds === null) {
-    const productsIndex = tabs.findIndex(({ value }) => value === "products");
-    tabs.splice(productsIndex, 1);
+    });
   }
   if (hasSpendingScope)
     tabs.push(

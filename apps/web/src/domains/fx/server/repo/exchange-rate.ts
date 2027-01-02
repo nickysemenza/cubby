@@ -67,28 +67,39 @@ async function cachedRate(
  * `withMoneyLock`). Reads the exact date (or prior business day on weekends)
  * and falls back to the nearest prior cached rate within `HISTORICAL_FALLBACK_DAYS`.
  */
-export async function getCachedExchangeRate(
-  db: Database,
+function normalizeRateRequest(
   params: {
     baseCurrency: string;
     quoteCurrency?: string;
     date?: string | null;
   },
-  today = householdLocalDate(new Date()),
-): Promise<CachedExchangeRate | null> {
+  today: string,
+  requireFrankfurterSupport: boolean,
+) {
   const baseCurrency = params.baseCurrency.trim().toUpperCase();
   const quoteCurrency = (params.quoteCurrency ?? "USD").trim().toUpperCase();
   if (
     baseCurrency === quoteCurrency ||
     !ISO_CURRENCY.test(baseCurrency) ||
-    !ISO_CURRENCY.test(quoteCurrency)
+    !ISO_CURRENCY.test(quoteCurrency) ||
+    (requireFrankfurterSupport &&
+      (!FRANKFURTER_ECB_CURRENCIES.has(baseCurrency) ||
+        !FRANKFURTER_ECB_CURRENCIES.has(quoteCurrency)))
   )
     return null;
-  const pair = { baseCurrency, quoteCurrency };
   const historical =
     params.date && ISO_DATE.test(params.date) && params.date <= today
       ? params.date
       : null;
+  return { pair: { baseCurrency, quoteCurrency }, historical };
+}
+
+function cachedRateWithFallback(
+  db: Database,
+  pair: { baseCurrency: string; quoteCurrency: string },
+  historical: string | null,
+  today: string,
+) {
   const anchor = historical ?? today;
   return cachedRate(
     db,
@@ -99,6 +110,20 @@ export async function getCachedExchangeRate(
     ),
     anchor,
   );
+}
+
+export async function getCachedExchangeRate(
+  db: Database,
+  params: {
+    baseCurrency: string;
+    quoteCurrency?: string;
+    date?: string | null;
+  },
+  today = householdLocalDate(new Date()),
+): Promise<CachedExchangeRate | null> {
+  const request = normalizeRateRequest(params, today, false);
+  if (!request) return null;
+  return cachedRateWithFallback(db, request.pair, request.historical, today);
 }
 
 /**
@@ -117,22 +142,10 @@ export async function getOrFetchExchangeRate(
   },
   options: FetchFrankfurterOptions = {},
 ): Promise<CachedExchangeRate | null> {
-  const baseCurrency = params.baseCurrency.trim().toUpperCase();
-  const quoteCurrency = (params.quoteCurrency ?? "USD").trim().toUpperCase();
-  if (
-    baseCurrency === quoteCurrency ||
-    !ISO_CURRENCY.test(baseCurrency) ||
-    !ISO_CURRENCY.test(quoteCurrency) ||
-    !FRANKFURTER_ECB_CURRENCIES.has(baseCurrency) ||
-    !FRANKFURTER_ECB_CURRENCIES.has(quoteCurrency)
-  )
-    return null;
-  const pair = { baseCurrency, quoteCurrency };
   const today = options.today ?? householdLocalDate(new Date());
-  const historical =
-    params.date && ISO_DATE.test(params.date) && params.date <= today
-      ? params.date
-      : null;
+  const request = normalizeRateRequest(params, today, true);
+  if (!request) return null;
+  const { pair, historical } = request;
 
   const cached = historical
     ? await cachedRate(
@@ -178,14 +191,5 @@ export async function getOrFetchExchangeRate(
     };
   }
 
-  const anchor = historical ?? today;
-  return cachedRate(
-    db,
-    pair,
-    shiftPlainDate(
-      anchor,
-      -(historical ? HISTORICAL_FALLBACK_DAYS : LATEST_FALLBACK_DAYS),
-    ),
-    anchor,
-  );
+  return cachedRateWithFallback(db, pair, historical, today);
 }

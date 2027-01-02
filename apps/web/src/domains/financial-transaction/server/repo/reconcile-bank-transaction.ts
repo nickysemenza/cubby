@@ -23,6 +23,7 @@ import {
   type SourceTransactionRecordDispositionReason,
 } from "@cubby/schemas/source-transaction-record-fields";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import {
   and,
   desc,
@@ -120,6 +121,7 @@ import {
 } from "~/domains/transaction-import/server/policy/statement-effective-movement";
 import { independentBankEvents } from "~/domains/transaction-import/server/repo/statement-evidence";
 import { shiftPlainDate } from "~/lib/household-date";
+import { formatCurrency } from "~/lib/number-format";
 import {
   duplicateJudgeSubject,
   p2pCounterpartySubject,
@@ -685,8 +687,7 @@ type BankReconcilePageRows = {
   merchantHistory: Map<string, MerchantHistoryEntry[]>;
 };
 
-const absMinor = (amount: bigint): string =>
-  (amount < 0n ? -amount : amount).toString();
+const absMinor = (amount: bigint): string => absBig(amount).toString();
 
 const withinDates = (date: string | null, min: string, max: string) =>
   date !== null && date >= min && date <= max;
@@ -2447,7 +2448,7 @@ const absBig = (value: bigint) => (value < 0n ? -value : value);
 
 /** Formats a nonnegative amount in minor units. */
 const formatDollars = (cents: bigint) =>
-  `$${(cents / 100n).toString()}.${(cents % 100n).toString().padStart(2, "0")}`;
+  formatCurrency(minorToMoney(cents), 2, { fixedCents: true });
 
 /**
  * Descriptor shown in an assumed-booking card: prefers `rawDescription` when

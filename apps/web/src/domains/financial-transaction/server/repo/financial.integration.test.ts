@@ -187,23 +187,6 @@ describe("financial repositories — critical invariants", () => {
     });
   });
 
-  // Regression: these enum filters were built as sql`col = ANY(${array})`.
-  // Drizzle expands a JS array in a template into a row constructor, so the
-  // query went out as `= ANY(($1))` and postgres rejected it — every filtered
-  // list 500'd, in both the single-value and the multi-value form.
-
-  // Regression: `accountId`/`purchaseId` are `oneOrMany`, so a mixed batch of
-  // real and bogus codes is reachable from the list API and MCP. This must
-  // narrow to what resolves (matching every other list filter's
-  // `resolveAllPresent` convention — locationList, productScaffold) rather than
-  // silently drop the bogus code AND rather than widen to an unfiltered
-  // query. An all-bogus batch still yields nothing, same as before.
-
-  // `oneOrMany`'s array branch has no `.min(1)`, so `[]` is valid filter input
-  // and reaches the repo. It must mean "no constraint on that field" — never
-  // "no constraint at all", which is what an empty cross-product silently
-  // produced when it collapsed `or()` to undefined.
-
   /**
    * `SourceTransactionRecord.accountId` is declared `block` in
    * DECLARED_EDGE_DELETE_POLICIES.financialAccount, and it is the one edge in the

@@ -479,6 +479,26 @@ export function SpendingAttributionMatrix({
     },
   ];
 
+  const partyLegend = (
+    <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
+      <Row gap="sm" align="center" className="flex-wrap">
+        {model.columns.map((col) => (
+          <span
+            key={col.key}
+            className="inline-flex items-center gap-1.5 text-foreground"
+          >
+            <span
+              aria-hidden="true"
+              className="size-2 rounded-full"
+              style={{ backgroundColor: col.colorVar }}
+            />
+            <span>{col.label}</span>
+          </span>
+        ))}
+      </Row>
+    </div>
+  );
+
   return (
     <Panel tone="default" flush className="overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-hairline px-4 py-3">
@@ -555,23 +575,7 @@ export function SpendingAttributionMatrix({
             </p>
           ) : (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
-                <Row gap="sm" align="center" className="flex-wrap">
-                  {model.columns.map((col) => (
-                    <span
-                      key={col.key}
-                      className="inline-flex items-center gap-1.5 text-foreground"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="size-2 rounded-full"
-                        style={{ backgroundColor: col.colorVar }}
-                      />
-                      <span>{col.label}</span>
-                    </span>
-                  ))}
-                </Row>
-              </div>
+              {partyLegend}
 
               <div className="overflow-x-auto pb-1">
                 <div className="flex h-[240px] min-w-[520px] items-stretch gap-1">
@@ -656,23 +660,7 @@ export function SpendingAttributionMatrix({
         </div>
       ) : viewMode === "clustered" ? (
         <div className="space-y-3 p-4">
-          <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
-            <Row gap="sm" align="center" className="flex-wrap">
-              {model.columns.map((col) => (
-                <span
-                  key={col.key}
-                  className="inline-flex items-center gap-1.5 text-foreground"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="size-2 rounded-full"
-                    style={{ backgroundColor: col.colorVar }}
-                  />
-                  <span>{col.label}</span>
-                </span>
-              ))}
-            </Row>
-          </div>
+          {partyLegend}
 
           <div className="space-y-3">
             {model.rows.slice(0, 10).map((row) => {
@@ -845,32 +833,32 @@ export function SpendingAttributionMatrix({
               );
             }}
             interactiveColumnHeaders={Boolean(onSoloParty)}
-            renderColumnHeader={(col) =>
-              onSoloParty ? (
+            renderColumnHeader={(col) => {
+              const headerContent = (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: col.data.colorVar }}
+                  />
+                  <span>{col.data.label}</span>
+                </>
+              );
+              return onSoloParty ? (
                 <button
                   type="button"
                   onClick={() => onSoloParty(col.data.key)}
                   title={`Solo ${col.data.label}`}
                   className="inline-flex items-center justify-end gap-1.5 hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
-                  <span
-                    aria-hidden="true"
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: col.data.colorVar }}
-                  />
-                  <span>{col.data.label}</span>
+                  {headerContent}
                 </button>
               ) : (
                 <span className="inline-flex items-center justify-end gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: col.data.colorVar }}
-                  />
-                  <span>{col.data.label}</span>
+                  {headerContent}
                 </span>
-              )
-            }
+              );
+            }}
             getCollapsedRowContent={(row) =>
               row.data.series.role === "other" && row.data.cells.size === 0 ? (
                 <button

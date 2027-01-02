@@ -171,10 +171,7 @@ export async function lockFinancialSourceOccurrences(
       .filter((ref) => !occurrenceCode(ref).success)
       .map(refKey),
   );
-  const codes = refs.flatMap((ref) => {
-    const code = occurrenceCode(ref);
-    return code.success ? [code.data] : [];
-  });
+  const codes = occurrenceCodes(refs);
   const where = or(
     codes.length
       ? inArray(sourceTransactionRecord.shortcode, codes)
@@ -365,13 +362,7 @@ export async function replaceFinancialSourceRefsFor(
     return refuseFinancialSource("The accepted transaction is no longer live.");
   const currentById = await financialSourceRefsFor(tx, ids);
   const codesByEntry = entries.map(
-    (entry) =>
-      new Set<string>(
-        entry.refs.flatMap((ref) => {
-          const code = occurrenceCode(ref);
-          return code.success ? [code.data] : [];
-        }),
-      ),
+    (entry) => new Set<string>(occurrenceCodes(entry.refs)),
   );
   const ownerOf = new Map<string, (typeof ids)[number]>();
   for (const [index, codes] of codesByEntry.entries())

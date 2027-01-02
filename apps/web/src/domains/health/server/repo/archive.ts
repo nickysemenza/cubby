@@ -43,7 +43,7 @@ import {
 import { getArchiveBucket } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
-import { arrayElement, textArrayParam } from "~/server/db/helpers/array-param";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   boundTransaction,
   getDb,
@@ -85,7 +85,10 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 
 import { joinDetail, originHash, splitDetail } from "./detail-codec";
 import {
+  ACTIVITY_SUMMARY,
+  ACTIVITY_SUMMARY_MIN_DATE,
   UUID_QUERY_CHUNK_SIZE,
+  compareSamplesDesc,
   computeDateExtrema,
   drainPendingHealthArchiveDeletions,
   ensureHealthOrigins,
@@ -93,6 +96,8 @@ import {
   isColdSampleMasked,
   loadColdSampleMasks,
   monthKeyBounds,
+  orderedArrayLiteral,
+  parsePgUtcTimestamp,
   readArchiveSegmentRecords,
   recomputeCoverageBounds,
   streamArchiveSegmentRecords,
@@ -476,22 +481,28 @@ export async function disconnectHealth(
     await client.delete(coverage).where(eq(coverage.memberId, id));
   });
 }
-const orderedArrayLiteral = (
-  values: readonly (string | number | Date | null | undefined)[],
-) =>
-  `{${values
-    .map((v) =>
-      v === null || v === undefined
-        ? "NULL"
-        : arrayElement(
-            v instanceof Date ? v.toISOString().replace("Z", "") : String(v),
-          ),
-    )
-    .join(",")}}`;
-
 const SLEEP_ANALYSIS = "HKCategoryTypeIdentifierSleepAnalysis";
 const HEART_RATE = "HKQuantityTypeIdentifierHeartRate";
-const ACTIVITY_SUMMARY_MIN_DATE = new Date("2014-01-01T00:00:00.000Z");
+
+async function lockHealthType(
+  client: Parameters<typeof advisoryXactLock>[0],
+  memberId: LedgerPartyId,
+  type: string,
+): Promise<void> {
+  if (type === SLEEP_ANALYSIS || type === HEART_RATE) {
+    // Canonical lock order across sleep and heart-rate uploads prevents
+    // deadlocks AND guarantees concurrent first-time uploads never miss
+    // each other when computing sleepingHrBpm.
+    await advisoryXactLock(
+      client,
+      "health-type",
+      `${memberId}/${SLEEP_ANALYSIS}`,
+    );
+    await advisoryXactLock(client, "health-type", `${memberId}/${HEART_RATE}`);
+    return;
+  }
+  await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
+}
 
 const isRollupStreamType = (type: string) =>
   type.startsWith(QUANTITY_PREFIX) ||
@@ -909,8 +920,6 @@ async function upsertHealthDays(
     },
     bucket,
   );
-  const validCold = coldSamples;
-
   const day = sql`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`;
   const requestedDays = dates
     ? sql`${day} = ANY(${textArrayParam(dates)})`
@@ -919,7 +928,7 @@ async function upsertHealthDays(
     ...householdDayRangeConditions(reading.start, from, to),
   )} AND ${requestedDays}`;
   const coldUnion =
-    validCold.length > 0
+    coldSamples.length > 0
       ? sql`
       UNION ALL
       SELECT
@@ -930,11 +939,11 @@ async function upsertHealthDays(
         c.unit AS unit,
         c.source AS source
       FROM unnest(
-        ${orderedArrayLiteral(validCold.map((s) => new Date(s.start)))}::timestamp[],
-        ${orderedArrayLiteral(validCold.map((s) => s.uuid))}::uuid[],
-        ${orderedArrayLiteral(validCold.map((s) => s.value))}::double precision[],
-        ${orderedArrayLiteral(validCold.map((s) => s.unit))}::text[],
-        ${orderedArrayLiteral(validCold.map((s) => s.source))}::text[]
+        ${orderedArrayLiteral(coldSamples.map((s) => new Date(s.start)))}::timestamp[],
+        ${orderedArrayLiteral(coldSamples.map((s) => s.uuid))}::uuid[],
+        ${orderedArrayLiteral(coldSamples.map((s) => s.value))}::double precision[],
+        ${orderedArrayLiteral(coldSamples.map((s) => s.unit))}::text[],
+        ${orderedArrayLiteral(coldSamples.map((s) => s.source))}::text[]
       ) AS c(start, uuid, value, unit, source)`
       : sql``;
 
@@ -1226,24 +1235,7 @@ export async function backfillPendingHealthDays(
         target.memberId,
         "shared",
       );
-      if (target.type === SLEEP_ANALYSIS || target.type === HEART_RATE) {
-        await advisoryXactLock(
-          txClient,
-          "health-type",
-          `${target.memberId}/${SLEEP_ANALYSIS}`,
-        );
-        await advisoryXactLock(
-          txClient,
-          "health-type",
-          `${target.memberId}/${HEART_RATE}`,
-        );
-      } else {
-        await advisoryXactLock(
-          txClient,
-          "health-type",
-          `${target.memberId}/${target.type}`,
-        );
-      }
+      await lockHealthType(txClient, target.memberId, target.type);
       const recheckedBounds = await readStreamRangeBounds(txClient);
       if (recheckedBounds.minStart) return { processedStreams: 0, more: true };
       const completed = await txClient
@@ -1289,24 +1281,7 @@ export async function backfillPendingHealthDays(
         target.memberId,
         "shared",
       );
-      if (target.type === SLEEP_ANALYSIS || target.type === HEART_RATE) {
-        await advisoryXactLock(
-          txClient,
-          "health-type",
-          `${target.memberId}/${SLEEP_ANALYSIS}`,
-        );
-        await advisoryXactLock(
-          txClient,
-          "health-type",
-          `${target.memberId}/${HEART_RATE}`,
-        );
-      } else {
-        await advisoryXactLock(
-          txClient,
-          "health-type",
-          `${target.memberId}/${target.type}`,
-        );
-      }
+      await lockHealthType(txClient, target.memberId, target.type);
       const [rechecked] = await txClient
         .select({
           daysRolledUp: stream.daysRolledUp,
@@ -1708,24 +1683,7 @@ export async function reconcilePendingHealthTombstones(
               ? "exclusive"
               : "shared",
           );
-          if (target.type === SLEEP_ANALYSIS || target.type === HEART_RATE) {
-            await advisoryXactLock(
-              txClient,
-              "health-type",
-              `${target.memberId}/${SLEEP_ANALYSIS}`,
-            );
-            await advisoryXactLock(
-              txClient,
-              "health-type",
-              `${target.memberId}/${HEART_RATE}`,
-            );
-          } else {
-            await advisoryXactLock(
-              txClient,
-              "health-type",
-              `${target.memberId}/${target.type}`,
-            );
-          }
+          await lockHealthType(txClient, target.memberId, target.type);
 
           const [stillExists] = await txClient
             .select({ id: stream.id })
@@ -2333,24 +2291,7 @@ export function uploadHealth(
       }
       const { type } = input;
       if (!active.types.includes(type)) denied();
-      if (type === SLEEP_ANALYSIS || type === HEART_RATE) {
-        // Canonical lock order across sleep and heart-rate uploads prevents
-        // deadlocks AND guarantees concurrent first-time uploads never miss
-        // each other when computing sleepingHrBpm.
-        await advisoryXactLock(
-          client,
-          "health-type",
-          `${memberId}/${SLEEP_ANALYSIS}`,
-        );
-        await advisoryXactLock(
-          client,
-          "health-type",
-          `${memberId}/${HEART_RATE}`,
-        );
-      } else {
-        // Coverage counts are read-modify-write per type.
-        await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
-      }
+      await lockHealthType(client, memberId, type);
       const streamId = await ensureStream(db, memberId, type);
       const parts = eq(part.streamId, streamId);
       if ("data" in input) {
@@ -2726,12 +2667,6 @@ interface BrowseSampleRow {
   parts: number;
 }
 
-function compareBrowseRowsDesc(a: BrowseSampleRow, b: BrowseSampleRow): number {
-  if (a.start !== b.start) return a.start > b.start ? -1 : 1;
-  if (a.uuid !== b.uuid) return a.uuid > b.uuid ? -1 : 1;
-  return 0;
-}
-
 function matchesArchivedFilter(
   sample: ArchivedHealthSample,
   options: {
@@ -3022,7 +2957,7 @@ async function readHealthPage(
     if (countAtOrAfterMonth >= input.limit + 1) break;
   }
 
-  const merged = [...byUuid.values()].sort(compareBrowseRowsDesc);
+  const merged = [...byUuid.values()].sort(compareSamplesDesc);
   const page = merged.slice(0, input.limit);
   const last = page[input.limit - 1];
   return {
@@ -3265,7 +3200,6 @@ const cumulative =
 const prefersInBody =
   /^(?:BodyMass|BodyMassIndex|BodyFatPercentage|LeanBodyMass)$/;
 const QUANTITY_PREFIX = "HKQuantityTypeIdentifier";
-const ACTIVITY_SUMMARY = "HKActivitySummaryTypeIdentifier";
 
 function quantityNormalizer(name: string) {
   switch (name) {
@@ -3607,10 +3541,7 @@ export async function readSleepingHeartRate(
       matchingSegments,
       hotSamples: hotSamplesRes.rows.map((row) => ({
         day: row.day,
-        startMs:
-          row.start instanceof Date
-            ? row.start.getTime()
-            : Date.parse(`${String(row.start).replace(" ", "T")}Z`),
+        startMs: parsePgUtcTimestamp(row.start).getTime(),
         value: Number(row.value),
         source: row.source,
       })),

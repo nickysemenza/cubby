@@ -85,13 +85,14 @@ const FRAME = "mx-auto w-full max-w-6xl px-4 py-4 md:px-6";
 const FIELD = "flex flex-col gap-1 text-xs";
 const FIELD_LABEL = "text-muted-foreground";
 
-function chartSummary(data: CashFlowProjectionOut, showNet: boolean): string {
+function chartSummary(
+  data: CashFlowProjectionOut,
+  showNet: boolean,
+  peak: CashFlowProjectionOut["months"][number] | undefined,
+): string {
   const first = data.months[0];
   const last = data.months.at(-1);
-  if (!first || !last) return "No months projected.";
-  const peak = data.months.reduce((max, month) =>
-    month.outflow > max.outflow ? month : max,
-  );
+  if (!first || !last || !peak) return "No months projected.";
   return `Projected outflow ${formatCurrency(data.totals.horizonOutflow)} from ${monthLabel(first.month)} to ${monthLabel(last.month)}, with a flat baseline of ${formatCurrency(data.totals.baselineMonthly)} a month. Highest month ${monthLabel(peak.month)} at ${formatCurrency(peak.outflow)}.${showNet ? ` Modeled net ${formatCurrency(data.totals.netAfterScenarios)}.` : ""}`;
 }
 
@@ -606,7 +607,7 @@ function CashFlowProjection({
   );
   const scenarioDelta =
     data.totals.horizonOutflow - data.totals.currentPlanOutflow;
-  const summary = chartSummary(data, scenarioCount > 0);
+  const summary = chartSummary(data, scenarioCount > 0, peakMonth);
 
   return (
     <Stack gap="sm">

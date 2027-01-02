@@ -423,12 +423,13 @@ function ClassificationReview({
                 clearable
                 placeholder="Root category"
                 setValue={(item) => {
-                  const parentId = item
-                    ? productCategoryShortcode.parse(item.id)
-                    : null;
-                  setParent(
-                    item && parentId ? { ...item, id: parentId } : null,
-                  );
+                  if (!item) {
+                    setParent(null);
+                    setDraft({ ...request, parentId: null });
+                    return;
+                  }
+                  const parentId = productCategoryShortcode.parse(item.id);
+                  setParent({ ...item, id: parentId });
                   setDraft({ ...request, parentId });
                 }}
               />

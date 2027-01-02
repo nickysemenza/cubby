@@ -506,8 +506,7 @@ export function SpendingAttributionRibbon({
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         {visible.map((party) => {
           const active = isAll || selectedSet.has(party.key);
-          const share =
-            active && denominator > 0 ? party.totalCents / denominator : null;
+          const share = active ? party.totalCents / denominator : null;
           return (
             <button
               key={party.key}

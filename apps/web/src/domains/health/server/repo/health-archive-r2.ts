@@ -96,8 +96,8 @@ const ARCHIVE_FAILURE_BACKOFF_MS = [
   24 * 60 * 60_000,
 ] as const;
 
-const ACTIVITY_SUMMARY = "HKActivitySummaryTypeIdentifier";
-const ACTIVITY_SUMMARY_MIN_DATE = new Date("2014-01-01T00:00:00.000Z");
+export const ACTIVITY_SUMMARY = "HKActivitySummaryTypeIdentifier";
+export const ACTIVITY_SUMMARY_MIN_DATE = new Date("2014-01-01T00:00:00.000Z");
 
 function archiveFailureBackoffMs(attempts: number): number {
   const index = Math.max(
@@ -199,21 +199,6 @@ export function utcMonthKey(date: Date): string {
   const year = date.getUTCFullYear();
   const month = String(date.getUTCMonth() + 1).padStart(2, "0");
   return `${year}-${month}`;
-}
-
-/**
- * Compute the UTC month-start cutoff for closed months strictly older than
- * `hotRetentionDays`. Matches SQL
- * `date_trunc('month', now() AT TIME ZONE 'UTC' - make_interval(days => hotRetentionDays))`.
- */
-function healthHotRetentionCutoff(
-  hotRetentionDays: number = HEALTH_HOT_RETENTION_DAYS,
-  now: Date = new Date(),
-): Date {
-  const shifted = new Date(now.getTime() - hotRetentionDays * 86_400_000);
-  return new Date(
-    Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), 1, 0, 0, 0, 0),
-  );
 }
 
 export function monthKeyBounds(monthKey: string): {
@@ -433,14 +418,8 @@ export async function findCandidateLiveSegmentsForUuids(
         monthKey: row.monthKey,
         objectKey: row.objectKey,
         byteSize: Number(row.byteSize),
-        minStart:
-          row.minStart instanceof Date
-            ? row.minStart
-            : new Date(`${String(row.minStart).replace(" ", "T")}Z`),
-        maxStart:
-          row.maxStart instanceof Date
-            ? row.maxStart
-            : new Date(`${String(row.maxStart).replace(" ", "T")}Z`),
+        minStart: parsePgUtcTimestamp(row.minStart),
+        maxStart: parsePgUtcTimestamp(row.maxStart),
       });
     }
   }
@@ -457,7 +436,13 @@ async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   ).join("");
 }
 
-function compareSamplesDesc(
+export function parsePgUtcTimestamp(value: Date | string): Date {
+  return value instanceof Date
+    ? value
+    : new Date(`${String(value).replace(" ", "T")}Z`);
+}
+
+export function compareSamplesDesc(
   a: Pick<ArchivedHealthSample, "start" | "uuid">,
   b: Pick<ArchivedHealthSample, "start" | "uuid">,
 ): number {
@@ -1141,7 +1126,7 @@ export async function ensureHealthOrigins(
   return ids;
 }
 
-const orderedArrayLiteral = (
+export const orderedArrayLiteral = (
   values: readonly (string | number | Date | null | undefined)[],
 ) =>
   `{${values
@@ -2605,12 +2590,10 @@ export async function archivePendingHealthReadings(
       SELECT date_trunc(${unit}, now() AT TIME ZONE 'UTC' - make_interval(days => ${hotRetentionDays})) AS cutoff
     `);
     const raw = cutoffRes.rows[0]?.cutoff;
-    cutoff =
-      raw instanceof Date
-        ? raw
-        : raw
-          ? new Date(`${String(raw).replace(" ", "T")}Z`)
-          : healthHotRetentionCutoff(hotRetentionDays);
+    if (!raw) {
+      throw new Error("Expected date_trunc cutoff row from Postgres");
+    }
+    cutoff = parsePgUtcTimestamp(raw);
   }
 
   const now = new Date();

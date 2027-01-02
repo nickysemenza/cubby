@@ -1447,9 +1447,11 @@ export function needsPriorMerchantPurchaseForFallback(input: {
 }): boolean {
   return (
     input.effectiveAmount < 0n &&
-    input.accountKind === "credit_card" &&
-    input.movementClass === "standard" &&
-    !input.p2pApp
+    assumedFallbackKind({
+      ...input,
+      loanMovement: input.movementClass !== "standard",
+      hasPriorMerchantPurchase: true,
+    }) === "refund"
   );
 }
 

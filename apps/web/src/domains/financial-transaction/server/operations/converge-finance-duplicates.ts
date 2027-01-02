@@ -73,12 +73,13 @@ const DEFAULT_MAX_FINANCE_MERGES = 6;
 const DEFAULT_MAX_P2P_BOOKINGS = 8;
 const DEFAULT_MAX_REFUND_BOOKINGS = 8;
 
-type PurchaseAutoMerge = PurchaseConvergenceAction;
+const purchaseMergeDedupeKey = (action: PurchaseConvergenceAction) =>
+  `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
 
 /** Re-run both directions of uniqueness before folding a provable duplicate pair. */
 async function autoMergeDuplicatePurchasePair(
   db: Database,
-  action: PurchaseAutoMerge,
+  action: PurchaseConvergenceAction,
   actor: ActorContext,
 ): Promise<boolean> {
   const settledDate = action.settled.date!;
@@ -98,7 +99,7 @@ async function autoMergeDuplicatePurchasePair(
       purchases,
       distinctPairs,
     }).find(
-      (match): match is PurchaseAutoMerge =>
+      (match): match is PurchaseConvergenceAction =>
         match.kind === "auto_merge" &&
         match.settled.id === action.settled.id &&
         match.unallocated.id === action.unallocated.id &&
@@ -511,8 +512,6 @@ export async function convergeFinanceDuplicatesPage(
           distinctPairs,
         });
 
-  const purchaseMergeDedupeKey = (action: PurchaseAutoMerge) =>
-    `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
   const previouslyBlockedPurchases = await existingNeedsYouDedupeKeys(
     db,
     purchaseMerges.map(purchaseMergeDedupeKey),
@@ -1239,7 +1238,7 @@ async function convergeTargetedDuplicatePurchases(
       AND p.date IS NOT NULL
   `);
   const seenWindows = new Set<string>();
-  const purchaseMerges: PurchaseAutoMerge[] = [];
+  const purchaseMerges: PurchaseConvergenceAction[] = [];
   const seenMergeKeys = new Set<string>();
   for (const win of pWindows) {
     if (!win.date || !win.total_minor) continue;
@@ -1260,7 +1259,7 @@ async function convergeTargetedDuplicatePurchases(
       distinctPairs,
     })) {
       if (action.kind !== "auto_merge") continue;
-      const key = `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
+      const key = purchaseMergeDedupeKey(action);
       if (!seenMergeKeys.has(key)) {
         seenMergeKeys.add(key);
         purchaseMerges.push(action);
@@ -1269,13 +1268,10 @@ async function convergeTargetedDuplicatePurchases(
   }
   const previouslyBlocked = await existingNeedsYouDedupeKeys(
     db,
-    purchaseMerges.map(
-      (action) =>
-        `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`,
-    ),
+    purchaseMerges.map(purchaseMergeDedupeKey),
   );
   for (const action of purchaseMerges) {
-    const dedupeKey = `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
+    const dedupeKey = purchaseMergeDedupeKey(action);
     if (previouslyBlocked.has(dedupeKey)) continue;
     await page.attempt("purchase", PURCHASE_STAGE + dedupeKey, () =>
       autoMergeDuplicatePurchasePair(db, action, actor),

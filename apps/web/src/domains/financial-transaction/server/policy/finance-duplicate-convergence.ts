@@ -140,7 +140,7 @@ function compareKeeper(
  * Two charges allocated to one Purchase whose stated total still covers
  * every allocation are its installments or tickets, never twins.
  */
-function shareCoveredPurchase(
+export function shareCoveredPurchase(
   left: TwinTransactionCandidate,
   right: TwinTransactionCandidate,
 ): boolean {

@@ -365,9 +365,9 @@ function ArchiveForMember({
                                   : stale
                                     ? "Possibly stale"
                                     : "Checked"}{" "}
-                            {stale &&
-                              " · " +
-                                formatRelative(checkedAt ?? record.checkedAt)}
+                            {stale && checkedAt
+                              ? ` · ${formatRelative(checkedAt)}`
+                              : null}
                           </Description>
                         </div>
                       )}

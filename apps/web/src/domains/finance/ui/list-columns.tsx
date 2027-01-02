@@ -11,10 +11,6 @@ import { useFilterOptions } from "~/entity/hooks/use-filter-options";
 import { defineListOverride } from "~/entity/list-columns/types";
 import { financialTransaction } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
 
-/* ---------------------------------------------------------------------- */
-/* Financial accounts                                                      */
-/* ---------------------------------------------------------------------- */
-
 export const financialAccountListOverride = defineListOverride<
   FinancialAccountOut,
   FinancialAccountFilters
@@ -24,10 +20,6 @@ export const financialAccountListOverride = defineListOverride<
     return { list };
   },
 });
-
-/* ---------------------------------------------------------------------- */
-/* Financial transactions                                                  */
-/* ---------------------------------------------------------------------- */
 
 const NO_SOURCES: FinancialTransactionSourceOptionsOut = [];
 

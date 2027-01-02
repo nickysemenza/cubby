@@ -105,39 +105,24 @@ async function insertDirectBankTransaction(
     ),
   );
 
+  const after = {
+    accountId: created.accountId,
+    kind: created.kind,
+    status: created.status,
+    amount: created.amount.toString(),
+    transactionDate: created.transactionDate,
+    postedDate: created.postedDate,
+    merchant: created.merchant,
+    rawDescription: created.rawDescription,
+    sourceCategory: created.sourceCategory,
+    notes: created.notes,
+    itemizationExpectation: created.itemizationExpectation,
+  };
   await logAuditEntry(tx, actor, {
     entityKind: "financialTransaction",
     entityId: created.id,
     action: "create",
-    changes: computeChanges(
-      {},
-      {
-        accountId: created.accountId,
-        kind: created.kind,
-        status: created.status,
-        amount: created.amount.toString(),
-        transactionDate: created.transactionDate,
-        postedDate: created.postedDate,
-        merchant: created.merchant,
-        rawDescription: created.rawDescription,
-        sourceCategory: created.sourceCategory,
-        notes: created.notes,
-        itemizationExpectation: created.itemizationExpectation,
-      },
-      [
-        "accountId",
-        "kind",
-        "status",
-        "amount",
-        "transactionDate",
-        "postedDate",
-        "merchant",
-        "rawDescription",
-        "sourceCategory",
-        "notes",
-        "itemizationExpectation",
-      ],
-    ),
+    changes: computeChanges({}, after, Object.keys(after)),
   });
 
   return created;
@@ -212,19 +197,21 @@ export async function createBankTransactions(
           sourceCategory: data.sourceCategory ?? null,
           notes: data.notes ?? null,
         };
-        for (const [field, value] of Object.entries(assignmentValues)) {
-          await q.insert(decision).values({
+        const actorKind =
+          actor.channel === "system" || actor.runId ? "system" : "member";
+        await insertMoneyAssignments(
+          q,
+          Object.entries(assignmentValues).map(([field, value]) => ({
             channel: "assignment",
             subject: `bank:${occurrence.eventId}`,
             slot: field,
             field,
             kind: value === null ? "none" : "set",
             value: jsonSnapshot.parse(value),
-            actorKind:
-              actor.channel === "system" || actor.runId ? "system" : "member",
+            actorKind,
             actorId: actor.userId,
-          });
-        }
+          })),
+        );
 
         const outcome = await reconcileBankTransaction(
           tx,
