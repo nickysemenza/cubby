@@ -160,22 +160,6 @@ export const recordUpcLookups = async (
     });
 };
 
-/** The only persistence operations used by `readCachedUpcLookups`. */
-type UpcLookupCacheStore = {
-  getRows: (upcs: readonly string[]) => Promise<CachedUpcLookup[]>;
-  record: (
-    requestedUpcs: readonly string[],
-    hits: ReadonlyMap<string, UPCLookupResponse>,
-    fetchedAt: Date,
-  ) => Promise<void>;
-};
-
-const upcLookupCacheStore = (db: Database): UpcLookupCacheStore => ({
-  getRows: (upcs) => getCachedUpcRows(db, upcs),
-  record: (requestedUpcs, hits, fetchedAt) =>
-    recordUpcLookups(db, requestedUpcs, hits, fetchedAt),
-});
-
 /** Case-insensitive substring search over cached product identity. */
 export const searchCachedUpcs = async (
   db: Database,
@@ -220,7 +204,7 @@ const applyReadyCacheRows = (
 };
 
 const refreshUpcCache = async (
-  store: UpcLookupCacheStore,
+  db: Database,
   refresh: string[],
   cached: Map<string, CachedUpcLookup>,
   checkedAt: Date,
@@ -229,11 +213,11 @@ const refreshUpcCache = async (
   if (refresh.length === 0) return;
   try {
     const hits = await lookupBatch(refresh);
-    await store.record(refresh, hits, checkedAt);
+    await recordUpcLookups(db, refresh, hits, checkedAt);
     applyReadyCacheRows(cached, refresh, hits, checkedAt);
   } catch (error) {
     if (error instanceof UpcBatchDeferredError) {
-      await store.record(error.completedUpcs, error.results, checkedAt);
+      await recordUpcLookups(db, error.completedUpcs, error.results, checkedAt);
       applyReadyCacheRows(
         cached,
         error.completedUpcs,
@@ -256,20 +240,19 @@ export const readCachedUpcLookups = async (
   db: Database,
   upcs: readonly string[],
   lookupBatch: (upcs: string[]) => Promise<Map<string, UPCLookupResponse>>,
-  store: UpcLookupCacheStore = upcLookupCacheStore(db),
 ): Promise<Map<string, UPCLookupResponse>> => {
   const requested = [...new Set(upcs)];
   const lookups = new Map<string, UPCLookupResponse>();
   if (requested.length === 0) return lookups;
 
   const checkedAt = new Date();
-  const rows = await store.getRows(requested);
+  const rows = await getCachedUpcRows(db, requested);
   const cached = new Map(rows.map((row) => [row.upc, row]));
   const refresh = requested.filter((upc) => {
     const row = cached.get(upc);
     return !row || !isFreshUpcRow(row, checkedAt);
   });
-  await refreshUpcCache(store, refresh, cached, checkedAt, lookupBatch);
+  await refreshUpcCache(db, refresh, cached, checkedAt, lookupBatch);
 
   for (const upc of requested) {
     const row = cached.get(upc);

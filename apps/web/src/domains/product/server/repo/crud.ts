@@ -2444,8 +2444,6 @@ export async function updateProduct<TOutput>(
       if (updated.categoryId !== beforeProduct.categoryId)
         await validateLiveInheritedPolicies(tx, { kind: "product", ids: [id] });
 
-      // Conversion coverage and inventory valuation are invalidated only after
-      // mappings land; both are projections of the resulting conversion graph.
       const beforeUnitMappings =
         unitMappings !== undefined
           ? await readProductUnitMappingSnapshot(tx, id)
@@ -2947,17 +2945,13 @@ const liveLinksByEndpoint =
 const liveColumnDependents = <TTable extends PgTable>(
   table: TTable,
   column: Parameters<typeof inArray>[0],
-  liveOnly = true,
 ): ProductDependentFetcher => {
-  const predicate = liveOnly
-    ? (ids: ProductId[]) => and(inArray(column, ids), notDeleted(table))
-    : (ids: ProductId[]) => inArray(column, ids);
   return async (tx, ids) =>
     (
       await tx
         .select({ productId: sql<ProductId | null>`${column}` })
         .from(table)
-        .where(predicate(ids))
+        .where(and(inArray(column, ids), notDeleted(table)))
     ).flatMap((row) =>
       row.productId
         ? [{ productId: parseEntityId("product", row.productId) }]

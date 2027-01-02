@@ -2,7 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { series as makeSeries } from "./plot-readout.fixtures";
 import {
-  countSeriesDisplayOverrides,
   resetSeriesDisplayEntry,
   resolveSeriesDisplay,
   seriesDisplaySchema,
@@ -53,7 +52,6 @@ describe("seriesDisplaySchema and state helpers", () => {
       r0: { trendline: "rolling", gapMode: "bridge_single" },
       r1: { scaleMode: "log" },
     });
-    expect(countSeriesDisplayOverrides(updated.r0)).toBe(2);
 
     const revertedField = updateSeriesDisplayEntry(updated, "r0", {
       trendline: undefined,

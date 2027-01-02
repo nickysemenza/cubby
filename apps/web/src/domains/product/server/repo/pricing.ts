@@ -536,7 +536,7 @@ export const loadMeasuredPrices = async (
 
   for (const [id, total] of paidTotals) {
     const rate = total.costMinor / 100 / total.massLb;
-    if (total.costMinor > 0 && total.massLb > 0 && Number.isFinite(rate)) {
+    if (Number.isFinite(rate)) {
       result.get(id)?.push({
         price: rate,
         amount: { value: 1, unit: "lb" },
@@ -1200,17 +1200,28 @@ export function storedEffectivePrice(
   });
 }
 
+function storedDerivedPriceRead(
+  stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
+  row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
+): StoredDerivedRead | null {
+  if (row.service) return null;
+  const read = stored.get(row.id)?.get("price");
+  if (
+    !read?.resultExists ||
+    !read.decision?.provenance ||
+    read.decision.provenance.kind === "own"
+  ) {
+    return null;
+  }
+  return read;
+}
+
 export function storedProductPrice(
   stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
   row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
 ): number | null {
-  if (row.service) return null;
-  const read = stored.get(row.id)?.get("price");
-  return read?.resultExists &&
-    read.decision?.provenance &&
-    read.decision.provenance.kind !== "own"
-    ? z.number().nullable().parse(read.value)
-    : null;
+  const read = storedDerivedPriceRead(stored, row);
+  return read ? z.number().nullable().parse(read.value) : null;
 }
 
 const storedPriceEvidenceMeasured = z.object({
@@ -1226,15 +1237,8 @@ export function storedProductMeasuredPrices(
   stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
   row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
 ): ProductMeasuredPrice[] {
-  if (row.service) return [];
-  const read = stored.get(row.id)?.get("price");
-  if (
-    !read?.resultExists ||
-    !read.decision?.provenance ||
-    read.decision.provenance.kind === "own"
-  ) {
-    return [];
-  }
+  const read = storedDerivedPriceRead(stored, row);
+  if (!read) return [];
   const parsed = storedPriceEvidenceMeasured.safeParse(read.evidence);
   return parsed.success ? (parsed.data.measuredPrices ?? []) : [];
 }
@@ -1253,14 +1257,8 @@ export function storedProductAveragePrices(
   row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
 ): ProductAveragePrice[] | undefined {
   if (row.service) return [];
-  const read = stored.get(row.id)?.get("price");
-  if (
-    !read?.resultExists ||
-    !read.decision?.provenance ||
-    read.decision.provenance.kind === "own"
-  ) {
-    return undefined;
-  }
+  const read = storedDerivedPriceRead(stored, row);
+  if (!read) return undefined;
   const parsed = storedPriceEvidenceAverage.safeParse(read.evidence);
   if (!parsed.success || parsed.data.averagePrices == null) return undefined;
   return parsed.data.averagePrices;

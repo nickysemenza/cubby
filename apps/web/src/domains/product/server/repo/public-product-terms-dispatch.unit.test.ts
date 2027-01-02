@@ -30,6 +30,35 @@ describe("public catalog search terms", () => {
     },
   );
 
+  const serviceFor = (
+    target: {
+      name: string;
+      model: string | null;
+      size?: string;
+      color?: string;
+    },
+    insert = vi.fn(),
+  ) =>
+    publicProductResearchService({
+      withTarget: (_generation, operation) =>
+        operation({
+          target: {
+            id: "synthetic-product",
+            ...target,
+            brand: null,
+            gtins: [],
+            unattended: true,
+          },
+          ownerRunId: "synthetic-run",
+          grantId: "synthetic-grant",
+          findCall: async () => undefined,
+          list: async () => [],
+          insert,
+          recordReuse: vi.fn(),
+          complete: vi.fn(),
+        }),
+    });
+
   it.each([
     ["Mug - Rose", "Mug"],
     ["Mug - Gray Rose", "Mug"],
@@ -41,27 +70,11 @@ describe("public catalog search terms", () => {
     const ask = vi.fn(async () => ({
       text: '{"answer":"not found","sources":[]}',
     }));
-    const service = publicProductResearchService({
-      withTarget: (_generation, operation) =>
-        operation({
-          target: {
-            id: "synthetic-product",
-            name: title,
-            brand: null,
-            model: "ORD-1234",
-            size: "1234",
-            color: "Rose",
-            gtins: [],
-            unattended: true,
-          },
-          ownerRunId: "synthetic-run",
-          grantId: "synthetic-grant",
-          findCall: async () => undefined,
-          list: async () => [],
-          insert: vi.fn(),
-          recordReuse: vi.fn(),
-          complete: vi.fn(),
-        }),
+    const service = serviceFor({
+      name: title,
+      model: "ORD-1234",
+      size: "1234",
+      color: "Rose",
     });
     await researchPublicProduct(service, call, ask);
     expect(ask).toHaveBeenCalledExactlyOnceWith(
@@ -84,26 +97,7 @@ describe("public catalog search terms", () => {
   ])("holds synthetic title %s before reserving or sending", async (name) => {
     const insert = vi.fn();
     const ask = vi.fn();
-    const service = publicProductResearchService({
-      withTarget: (_generation, operation) =>
-        operation({
-          target: {
-            id: "synthetic-product",
-            name,
-            brand: null,
-            model: null,
-            gtins: [],
-            unattended: true,
-          },
-          ownerRunId: "synthetic-run",
-          grantId: "synthetic-grant",
-          findCall: async () => undefined,
-          list: async () => [],
-          insert,
-          recordReuse: vi.fn(),
-          complete: vi.fn(),
-        }),
-    });
+    const service = serviceFor({ name, model: null }, insert);
     expect(await researchPublicProduct(service, call, ask)).toEqual({
       status: "unverified",
       reason: "no_safe_search_terms",

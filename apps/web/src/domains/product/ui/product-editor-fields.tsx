@@ -29,7 +29,6 @@ import { useProductCategories } from "~/entity/hooks/use-product-categories";
 import { UsdaFoodSearchField } from "~/entity/picker/with-usda-food-search";
 import { basisValueOf } from "~/entity/suggestions/field-suggestion";
 import { redundantTokens } from "~/lib/redundant-tokens";
-import { Image } from "~/ui/domain/image";
 import { ChipsInput } from "~/ui/forms/chips-input";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { NullableNumericField, UnifiedTextField } from "~/ui/forms/form-utils";
@@ -46,7 +45,10 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { PrefillFromUrl } from "./prefill-from-url";
 import { applyBarcodeLookup } from "./product-barcode-lookup";
-import { ProductIdentifierEditor } from "./product-identifier-editor";
+import {
+  ProductIdentifierEditor,
+  UpcLookupPreviewImage,
+} from "./product-identifier-editor";
 import { useProductBrandIngress } from "./use-product-brand-ingress";
 
 /** The label of the Brand currently selected in the form's `brandId`, so
@@ -257,14 +259,7 @@ function ScalarBarcodeField({ form, field }: SpecializedIntentRendererProps) {
       </Row>
       {visibleImageUrl && (
         <Row align="center" gap="sm" className="text-sm text-muted-foreground">
-          <Image
-            src={visibleImageUrl}
-            alt="Product from UPC lookup"
-            width={64}
-            height={64}
-            displayWidth={64}
-            className="rounded border object-contain"
-          />
+          <UpcLookupPreviewImage src={visibleImageUrl} />
           <span>Preview from UPC lookup</span>
         </Row>
       )}
@@ -584,7 +579,6 @@ export function ProductManualsField({
   existingDocuments: PendingImage[];
   onPendingChange?: (pending: boolean) => void;
 }) {
-  // `EntityEditRecord.id` is always a string; no narrowing needed.
   const documentFolder = record?.id;
   const ownPendingDocumentIds = useRef<readonly string[]>([]);
   const ownRemovedDocumentIds = useRef<readonly string[]>([]);

@@ -7,7 +7,6 @@ import {
   type ComponentProps,
   type KeyboardEvent,
   type MouseEvent,
-  type ReactNode,
   useMemo,
   useState,
 } from "react";
@@ -675,83 +674,78 @@ function CatalogTableBlock({
         </Stack>
       ) : null}
 
-      <CatalogSurface flat={flat}>
-        {processed.totalRowCount === 0 ? (
-          <EmptyState size="inline" className="m-3">
-            No products in this table.
-          </EmptyState>
-        ) : processed.matchingRowCount === 0 ? (
-          <EmptyState
-            size="inline"
-            className="m-3"
-            action={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleClearFilters}
+      {(() => {
+        const tableBody = (
+          <>
+            {processed.totalRowCount === 0 ? (
+              <EmptyState size="inline" className="m-3">
+                No products in this table.
+              </EmptyState>
+            ) : processed.matchingRowCount === 0 ? (
+              <EmptyState
+                size="inline"
+                className="m-3"
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleClearFilters}
+                  >
+                    Clear filters
+                  </Button>
+                }
               >
-                Clear filters
-              </Button>
-            }
-          >
-            No products match the active filters.
-          </EmptyState>
-        ) : mobile && !asTable ? (
-          <PhoneRows
-            label={hideHeading ? "Catalog" : table.title}
-            rows={entries.map((entry) => catalogPhoneRow(entry, table))}
-            onShowTable={() => setAsTable(true)}
-          />
+                No products match the active filters.
+              </EmptyState>
+            ) : mobile && !asTable ? (
+              <PhoneRows
+                label={hideHeading ? "Catalog" : table.title}
+                rows={entries.map((entry) => catalogPhoneRow(entry, table))}
+                onShowTable={() => setAsTable(true)}
+              />
+            ) : (
+              <StaticTable
+                aria-label={hideHeading ? "Catalog" : table.title}
+                rows={entries}
+                columns={columns}
+                rowKey={(entry) =>
+                  entry.kind === "group"
+                    ? `group:${entry.id}`
+                    : `row:${entry.row.id}`
+                }
+                containerClassName="max-w-full overflow-x-auto"
+                rowClassName={(entry) => {
+                  if (entry.kind === "group") {
+                    return "border-t border-t-hairline-strong/80 border-b border-b-hairline-soft bg-well hover:bg-well";
+                  }
+                  const selected = selectedRowId === entry.row.id;
+                  return cn(
+                    "hover:bg-row-hover",
+                    interactive && "cursor-pointer",
+                    entry.inGroup && !selected && GROUP_MEMBER_SURFACE_CLASS,
+                    entry.groupEndsBeforeUngrouped &&
+                      "border-b-2 border-b-hairline-strong",
+                    selected &&
+                      "bg-[var(--row-selected)] hover:bg-[var(--row-selected)]",
+                  );
+                }}
+              />
+            )}
+          </>
+        );
+        return flat ? (
+          <div className="max-w-full min-w-0">{tableBody}</div>
         ) : (
-          <StaticTable
-            aria-label={hideHeading ? "Catalog" : table.title}
-            rows={entries}
-            columns={columns}
-            rowKey={(entry) =>
-              entry.kind === "group"
-                ? `group:${entry.id}`
-                : `row:${entry.row.id}`
-            }
-            containerClassName="max-w-full overflow-x-auto"
-            rowClassName={(entry) => {
-              if (entry.kind === "group") {
-                return "border-t border-t-hairline-strong/80 border-b border-b-hairline-soft bg-well hover:bg-well";
-              }
-              const selected = selectedRowId === entry.row.id;
-              return cn(
-                "hover:bg-row-hover",
-                interactive && "cursor-pointer",
-                entry.inGroup && !selected && GROUP_MEMBER_SURFACE_CLASS,
-                entry.groupEndsBeforeUngrouped &&
-                  "border-b-2 border-b-hairline-strong",
-                selected &&
-                  "bg-[var(--row-selected)] hover:bg-[var(--row-selected)]",
-              );
-            }}
-          />
-        )}
-      </CatalogSurface>
+          <Panel tone="default" flush className="max-w-full min-w-0">
+            {tableBody}
+          </Panel>
+        );
+      })()}
       {limit !== undefined && processed.matchingRowCount > limit ? (
         <HeldRows drawn={limit} total={processed.matchingRowCount} />
       ) : null}
     </Section>
-  );
-}
-
-function CatalogSurface({
-  flat,
-  children,
-}: {
-  readonly flat: boolean;
-  readonly children: ReactNode;
-}) {
-  return flat ? (
-    <div className="max-w-full min-w-0">{children}</div>
-  ) : (
-    <Panel tone="default" flush className="max-w-full min-w-0">
-      {children}
-    </Panel>
   );
 }
 

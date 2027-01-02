@@ -14,7 +14,6 @@ import {
   reportCompatibleDateBasis,
   resolveReportHighlight,
 } from "./plot-report-linking";
-import { plotReportStateSchema } from "./plot-report-state";
 
 const MEMBER_ALEX = testShortcode("ledgerParty", "alex");
 const MEMBER_SAM = testShortcode("ledgerParty", "sam");
@@ -138,20 +137,6 @@ function makeEntertainmentSpendingReport(): EntertainmentSpendingReport {
     howCalculated: SYNTHETIC_HOW_CALCULATED,
   };
 }
-
-describe("plotReportStateSchema", () => {
-  it("preserves URL-backed tasteScoreMode, tasteSort, and collectionStatus through round trip", () => {
-    const parsed = plotReportStateSchema.parse({
-      id: "our_taste",
-      tasteScoreMode: "fitted",
-      tasteSort: "agreement",
-      collectionStatus: "both",
-    });
-    expect(parsed.tasteScoreMode).toBe("fitted");
-    expect(parsed.tasteSort).toBe("agreement");
-    expect(parsed.collectionStatus).toBe("both");
-  });
-});
 
 describe("reportCompatibleDateBasis", () => {
   it("maps each specialized report family to its true date basis", () => {

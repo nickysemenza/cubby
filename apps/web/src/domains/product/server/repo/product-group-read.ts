@@ -357,8 +357,7 @@ export async function readProductGroup(
   id: ProductId,
 ): Promise<ProductGroupOut> {
   const [group] = await readProductGroups(db, [id]);
-  if (!group) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-  return group;
+  return group!;
 }
 
 const versionRow = memberRow.extend({

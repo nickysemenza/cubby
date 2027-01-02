@@ -260,15 +260,15 @@ export const dbProductToPickerItemAPI = (
   });
 };
 
-export const mapDbProductToInventoryEmbed = (
-  productData: typeof product.$inferSelect & {
-    brandName: string | null;
-    category: RawProductCategorySummary | null;
-    effectivePrice: number | null;
-    primaryGtin: string | null;
-    colorFact?: ProductColorFact | null;
-  },
-): RawProductInventoryEmbed => ({
+type InventoryProductRow = typeof product.$inferSelect & {
+  brandName: string | null;
+  category: RawProductCategorySummary | null;
+  effectivePrice: number | null;
+  primaryGtin: string | null;
+  colorFact?: ProductColorFact | null;
+};
+
+const mapDbProductToInventoryBase = (productData: InventoryProductRow) => ({
   id: parseShortcodeFor("product", productData.shortcode),
   name: productData.name,
   primaryGtin: productData.primaryGtin,
@@ -285,47 +285,25 @@ export const mapDbProductToInventoryEmbed = (
     productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
   colorFact: productData.colorFact ?? null,
   garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
-  notes: productData.notes,
   expectedQuantity: productData.expectedQuantity,
   category: productData.category,
   categoryFeature: productData.category?.feature ?? null,
   price: productData.effectivePrice,
   usdaUnavailable: productData.usdaUnavailable,
+});
+
+export const mapDbProductToInventoryEmbed = (
+  productData: InventoryProductRow,
+): RawProductInventoryEmbed => ({
+  ...mapDbProductToInventoryBase(productData),
+  notes: productData.notes,
   createdAt: productData.createdAt,
   updatedAt: productData.updatedAt,
 });
 
 export const mapDbProductToInventoryList = (
-  productData: typeof product.$inferSelect & {
-    brandName: string | null;
-    category: RawProductCategorySummary | null;
-    effectivePrice: number | null;
-    primaryGtin: string | null;
-    colorFact?: ProductColorFact | null;
-  },
-): RawInventoryListProduct => ({
-  id: parseShortcodeFor("product", productData.shortcode),
-  name: productData.name,
-  brandName: productData.brandName,
-  primaryGtin: productData.primaryGtin,
-  fdc_id: productData.fdc_id,
-  category: productData.category,
-  categoryFeature: productData.category?.feature ?? null,
-  expectedQuantity: productData.expectedQuantity,
-  model: productData.model,
-  size: productData.size,
-  color: productData.color,
-  colorFamily:
-    productColorFamily.safeParse(productData.colorFamily).data ?? null,
-  secondaryColorFamily:
-    productColorFamily.safeParse(productData.secondaryColorFamily).data ?? null,
-  colorSwatchHex:
-    productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
-  colorFact: productData.colorFact ?? null,
-  garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
-  price: productData.effectivePrice,
-  usdaUnavailable: productData.usdaUnavailable,
-});
+  productData: InventoryProductRow,
+): RawInventoryListProduct => mapDbProductToInventoryBase(productData);
 
 export const mapDbProductIngredient = (
   ingredientData: typeof ingredient.$inferSelect,

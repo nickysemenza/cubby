@@ -676,10 +676,6 @@ export async function undoCatalogLayoutRun(
   });
 }
 
-// ---------------------------------------------------------------------------
-// Reads: product.catalog & product.catalogHome
-// ---------------------------------------------------------------------------
-
 const catalogProductSchema = productShade.extend({
   id: productId,
   shortcode: productShortcode,

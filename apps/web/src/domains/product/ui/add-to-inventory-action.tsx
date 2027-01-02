@@ -25,9 +25,7 @@ import {
  *
  * Registered once and resolved by entity, so the same verb reaches the product
  * table's selection bar, all three product row menus, the product detail
- * header and the command palette without any of them wiring it. Before this it
- * was a row-only affordance repeated on three tables, and stocking an order
- * meant opening the dialog once per line and re-picking the same shelf.
+ * header and the command palette without any of them wiring it.
  *
  * Rows are read structurally rather than through a row type: the four surfaces
  * that offer this verb hand over four different shapes (a product list row, a

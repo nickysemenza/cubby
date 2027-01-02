@@ -491,15 +491,17 @@ export function buildCatalogHomeSections(
       continue;
     }
 
+    const directTile = (node: CatalogHomeNode): CatalogHomeNode => ({
+      ...node,
+      productCount: node.directProductCount,
+      children: [],
+    });
+
     const tiles: CatalogHomeNode[] = [];
     const subgroups: CatalogHomeSubgroup[] = [];
 
     if (root.directProductCount > 0) {
-      tiles.push({
-        ...root,
-        productCount: root.directProductCount,
-        children: [],
-      });
+      tiles.push(directTile(root));
     }
 
     for (const child of children) {
@@ -509,11 +511,7 @@ export function buildCatalogHomeSections(
       } else {
         const subTiles: CatalogHomeNode[] = [];
         if (child.directProductCount > 0) {
-          subTiles.push({
-            ...child,
-            productCount: child.directProductCount,
-            children: [],
-          });
+          subTiles.push(directTile(child));
         }
         subTiles.push(...grandchildren);
         subgroups.push({ category: child, tiles: subTiles });

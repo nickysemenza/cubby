@@ -20,6 +20,7 @@ import {
   parseSizeSortKey,
 } from "@cubby/schemas/size";
 import type { FoodSummary } from "@cubby/schemas/usda-food";
+import { escapeRegExp } from "es-toolkit";
 
 import {
   CONTAINER_NOUN_PATTERN,
@@ -63,7 +64,7 @@ const MIXED_WHOLE = String.raw`(?<!(?<![\p{L}\d#-])\d{1,2}[ -])`;
 function statesWords(text: string | null, words: string): boolean {
   const needle = plain(words);
   if (!text || !needle) return false;
-  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
+  const escaped = escapeRegExp(needle);
   const whole = /^\d+\/\d/u.test(needle) ? MIXED_WHOLE : "";
   return new RegExp(
     String.raw`(?<![\p{L}\p{N}]|\d[.,/])${whole}${escaped}(?![\p{L}\p{N}]|[.,/]\d)`,

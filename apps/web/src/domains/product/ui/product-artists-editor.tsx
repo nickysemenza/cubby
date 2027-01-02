@@ -37,6 +37,22 @@ interface ProductArtistRef {
   name: string;
 }
 
+function addArtistToDraft(
+  prev: readonly ProductArtistRef[],
+  item: ComboboxItem<ArtistShortcode>,
+): ProductArtistRef[] {
+  return prev.some((existing) => existing.id === item.id)
+    ? [...prev]
+    : [...prev, { id: item.id, name: item.name }];
+}
+
+function removeArtistFromDraft(
+  prev: readonly ProductArtistRef[],
+  id: ArtistShortcode,
+): ProductArtistRef[] {
+  return prev.filter((item) => item.id !== id);
+}
+
 function sameArtistSet(
   left: readonly ProductArtistRef[],
   right: readonly ProductArtistRef[],
@@ -229,15 +245,11 @@ export function ProductArtistsField({
   const dirty = !sameArtistSet(draft, linkedArtists);
 
   const handleAdd = (item: ComboboxItem<ArtistShortcode>) => {
-    setDraft((prev) =>
-      prev.some((existing) => existing.id === item.id)
-        ? prev
-        : [...prev, { id: item.id, name: item.name }],
-    );
+    setDraft((prev) => addArtistToDraft(prev, item));
   };
 
   const handleRemove = (id: ArtistShortcode) => {
-    setDraft((prev) => prev.filter((item) => item.id !== id));
+    setDraft((prev) => removeArtistFromDraft(prev, id));
   };
 
   const handleSave = () => {
@@ -476,16 +488,8 @@ export function ProductArtistsDialog({
       ) : (
         <ArtistDraftEditorBody
           draft={draft}
-          onAdd={(item) =>
-            setDraft((prev) =>
-              prev.some((existing) => existing.id === item.id)
-                ? prev
-                : [...prev, { id: item.id, name: item.name }],
-            )
-          }
-          onRemove={(id) =>
-            setDraft((prev) => prev.filter((item) => item.id !== id))
-          }
+          onAdd={(item) => setDraft((prev) => addArtistToDraft(prev, item))}
+          onRemove={(id) => setDraft((prev) => removeArtistFromDraft(prev, id))}
           disabled={isPending}
           error={error}
         />

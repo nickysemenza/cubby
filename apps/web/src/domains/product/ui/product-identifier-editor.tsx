@@ -296,6 +296,19 @@ function rowLookupBarcode(row: IdentifierRow) {
  * which a provider can look up, and the store and maker codes. Each source and
  * kind has its own primary.
  */
+export function UpcLookupPreviewImage({ src }: { src: string }) {
+  return (
+    <Image
+      src={src}
+      alt="Product from UPC lookup"
+      width={64}
+      height={64}
+      displayWidth={64}
+      className="rounded border object-contain"
+    />
+  );
+}
+
 export function ProductIdentifierEditor({
   form,
   name,
@@ -550,14 +563,7 @@ export function ProductIdentifierEditor({
           </span>
           {found.image ? (
             <span className="mt-1 flex items-center gap-2 text-muted-foreground">
-              <Image
-                src={found.image.url}
-                alt="Product from UPC lookup"
-                width={64}
-                height={64}
-                displayWidth={64}
-                className="rounded border object-contain"
-              />
+              <UpcLookupPreviewImage src={found.image.url} />
               <span>
                 {creating && primaryBarcode(rows) === found.image.barcode.trim()
                   ? "Image will be imported on save"

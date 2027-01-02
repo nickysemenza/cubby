@@ -157,10 +157,14 @@ export const PRODUCT_NON_IDENTITY_QUALIFIERS = new Set([
 ]);
 
 /** Splits compact vendor titles like `ForgeWearMenPocketShirtBlackSmall`. */
-export function productIdentityWords(value: string): Set<string> {
-  const spaced = value
+export function splitCamelCase(value: string): string {
+  return value
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+}
+
+export function productIdentityWords(value: string): Set<string> {
+  const spaced = splitCamelCase(value);
   return new Set(
     spaced
       .toLowerCase()

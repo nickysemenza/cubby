@@ -10,6 +10,7 @@ import {
   type PlotGapMode,
   type PlotScaleMode,
 } from "./plot-scale";
+import { isFiniteNumber } from "./plot-statistics";
 import {
   plotTrendlineModeSchema,
   type PlotTrendlineMode,
@@ -89,18 +90,6 @@ function hasSeriesDisplayOverrides(
   );
 }
 
-export function countSeriesDisplayOverrides(
-  entry: SeriesDisplayEntry | undefined,
-): number {
-  if (!entry) return 0;
-  let count = 0;
-  if (entry.trendline !== undefined) count += 1;
-  if (entry.gapMode !== undefined) count += 1;
-  if (entry.scaleMode !== undefined) count += 1;
-  if (entry.showCompare !== undefined) count += 1;
-  return count;
-}
-
 /**
  * Merge a partial override patch for `requestId` into `display`.
  * Fields set to `undefined` revert to inheriting the panel setting, and empty
@@ -141,11 +130,7 @@ export function resetSeriesDisplayEntry(
 export function seriesHasCompareBaseline(
   series: Pick<PlotSeriesOut, "compareValues">,
 ): boolean {
-  return Boolean(
-    series.compareValues?.some(
-      (v) => v !== null && v !== undefined && Number.isFinite(v),
-    ),
-  );
+  return Boolean(series.compareValues?.some(isFiniteNumber));
 }
 
 interface SeriesDisplayNotes {

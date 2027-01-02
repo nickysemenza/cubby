@@ -17,10 +17,7 @@ import type {
   ProductSummariesInput,
   ProductSummariesOut,
 } from "@cubby/schemas/product";
-import type {
-  RawProductDetail,
-  RawProductOutput,
-} from "@cubby/schemas/product-raw-read";
+import type { RawProductDetail } from "@cubby/schemas/product-raw-read";
 import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { eq, and } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -261,12 +258,12 @@ const resolveProductReferences = async (
       : await resolveOrThrow(db, "plant", data.growsPlantId),
 });
 
-const createProductWithOutput = async <TOutput>(
+const createProductWithFood = async (
   db: Database,
+  usdaClient: UsdaFoodLookupPort,
   data: ProductCreateInput,
   actor: ActorContext,
-  readOutput: (product: RawProductOutput, id: ProductId) => Promise<TOutput>,
-): Promise<ProductWriteResult<TOutput>> => {
+): Promise<ProductWriteResult> => {
   const refs = await resolveProductReferences(db, data);
   const { output: product, entityId: productId } = await createProductRecord(
     db,
@@ -280,7 +277,7 @@ const createProductWithOutput = async <TOutput>(
   );
   try {
     return {
-      output: await readOutput(product, productId),
+      output: await getProductWithFood(db, usdaClient, productId),
       entityId: productId,
     };
   } catch (error) {
@@ -294,14 +291,14 @@ const createProductWithOutput = async <TOutput>(
   }
 };
 
-const updateProductWithOutput = async <TOutput>(
+const updateProductWithFood = async (
   db: Database,
+  usdaClient: UsdaFoodLookupPort,
   id: ProductId,
   data: ProductUpdateInput["data"],
   actor: ActorContext,
-  readOutput: (product: RawProductOutput, id: ProductId) => Promise<TOutput>,
-): Promise<ProductWriteResult<TOutput>> => {
-  const { product, detachedImageKeys } = await updateProductRepo(
+): Promise<ProductWriteResult> => {
+  const { detachedImageKeys } = await updateProductRepo(
     db,
     id,
     { ...data, ...(await resolveProductReferences(db, data)) },
@@ -314,31 +311,10 @@ const updateProductWithOutput = async <TOutput>(
   // the router layer (covers UI + MCP callers) — see the product router's
   // update proc.
   return {
-    output: await readOutput(product, id),
+    output: await getProductWithFood(db, usdaClient, id),
     entityId: id,
   };
 };
-
-const createProductWithFood = (
-  db: Database,
-  usdaClient: UsdaFoodLookupPort,
-  data: ProductCreateInput,
-  actor: ActorContext,
-): Promise<ProductWriteResult> =>
-  createProductWithOutput(db, data, actor, (_, id) =>
-    getProductWithFood(db, usdaClient, id),
-  );
-
-const updateProductWithFood = (
-  db: Database,
-  usdaClient: UsdaFoodLookupPort,
-  id: ProductId,
-  data: ProductUpdateInput["data"],
-  actor: ActorContext,
-): Promise<ProductWriteResult> =>
-  updateProductWithOutput(db, id, data, actor, (_, id) =>
-    getProductWithFood(db, usdaClient, id),
-  );
 
 export const createProductWriteActions = (
   db: Database,

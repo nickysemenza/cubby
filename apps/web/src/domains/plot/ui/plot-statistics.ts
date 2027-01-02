@@ -132,7 +132,7 @@ export function isSeriesObservationPartial(
   return series.meta?.quality?.[bucketIndex] === "partial";
 }
 
-function isFiniteNumber(v: number | null | undefined): v is number {
+export function isFiniteNumber(v: number | null | undefined): v is number {
   return v !== null && v !== undefined && Number.isFinite(v);
 }
 
@@ -518,8 +518,8 @@ export function analyzeRelationship(
     const yVal = ySource[yIdx];
     const rawX = xSeries.values[xIdx];
     const rawY = ySeries.values[yIdx];
-    const hasX = isFiniteNumber(xVal) && isFiniteNumber(rawX);
-    const hasY = isFiniteNumber(yVal) && isFiniteNumber(rawY);
+    const hasX = isFiniteNumber(xVal);
+    const hasY = isFiniteNumber(yVal);
 
     if (!hasX && !hasY) {
       missingBoth += 1;
@@ -541,8 +541,8 @@ export function analyzeRelationship(
       yBucket,
       x: xVal,
       y: yVal,
-      rawX,
-      rawY,
+      rawX: rawX!,
+      rawY: rawY!,
     });
   }
 

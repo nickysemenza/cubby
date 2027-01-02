@@ -360,6 +360,27 @@ export async function convergePhotoPurchaseDuplicatesPage(
     }
     return { keep, lose, answer };
   };
+  const recordMergeBlockers = async (
+    keepId: ProductId,
+    loseId: ProductId,
+  ): Promise<boolean> => {
+    let blockers: string[];
+    try {
+      const preview = await previewMergeProducts(db, {
+        keepId,
+        mergeIds: [loseId],
+      });
+      blockers = preview.blockers.map((item) => item.label);
+    } catch (error) {
+      blockers = [mergeRefusalMessage(error)];
+    }
+    if (blockers.length > 0) {
+      result.skippedBlocked += 1;
+      blockers.forEach(noteReason);
+      return true;
+    }
+    return false;
+  };
   const keyOf = (pair: DuplicatePair) =>
     productPairDedupeKey(pair.photoProduct.id, pair.purchaseProduct.id);
   const scanPairs = (
@@ -401,21 +422,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
       continue;
     }
     previews += 1;
-    let blockers: string[];
-    try {
-      const preview = await previewMergeProducts(db, {
-        keepId: keep.id,
-        mergeIds: [lose.id],
-      });
-      blockers = preview.blockers.map((item) => item.label);
-    } catch (error) {
-      blockers = [mergeRefusalMessage(error)];
-    }
-    if (blockers.length > 0) {
-      result.skippedBlocked += 1;
-      blockers.forEach(noteReason);
-      continue;
-    }
+    if (await recordMergeBlockers(keep.id, lose.id)) continue;
     if (!dryRun) {
       try {
         await mergeProducts(
@@ -536,21 +543,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
     if (answer?.kind === "same") continue;
     // A card whose "Same" answer could never merge only adds noise.
     previews += 1;
-    let blockers: string[];
-    try {
-      const preview = await previewMergeProducts(db, {
-        keepId: keep.id,
-        mergeIds: [lose.id],
-      });
-      blockers = preview.blockers.map((item) => item.label);
-    } catch (error) {
-      blockers = [mergeRefusalMessage(error)];
-    }
-    if (blockers.length > 0) {
-      result.skippedBlocked += 1;
-      blockers.forEach(noteReason);
-      continue;
-    }
+    if (await recordMergeBlockers(keep.id, lose.id)) continue;
     opened.add(dedupeKey);
     if (!dryRun)
       await upsertNeedsYouQuestion(db, {

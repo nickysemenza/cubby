@@ -62,12 +62,7 @@ describe("saved Price derived refresh across products, recipes, and ingredients"
       }),
     ).item.id;
 
-  const publishedProductPrice = async (item: {
-    id: string;
-    entityId: Parameters<typeof loadProductPriceSum>[1] extends never
-      ? never
-      : string;
-  }) => {
+  const publishedProductPrice = async (item: { id: string }) => {
     const detail = await readProduct(ctx.db, item.id);
     const list = await listProductsFixture(ctx.db, { ids: [item.id] }, [], {
       pageIndex: 0,

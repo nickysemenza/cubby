@@ -6,7 +6,6 @@ import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 
 import { serviceProductSqlText } from "./service-category";
 
-/** Same service-charge projection as the predecessor adapter, now evaluated by PostgreSQL. */
 export const productCostViewSql = sql`SELECT p.id AS "entityId", ${entitySchema.enum.product}::text AS kind,
   v.value, (v.value->>'amount')::double precision AS "sortNumber", NULL::text AS "sortText", NULL::timestamp AS "sortDate",
   CASE WHEN v.value IS NULL THEN '{"outcome":{"kind":"empty","reason":"unset"},"provenance":{"kind":"computed"}}'::jsonb

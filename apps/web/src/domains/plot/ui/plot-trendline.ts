@@ -1,6 +1,8 @@
 import type { PlotGranularity } from "@cubby/schemas/plot";
 import { z } from "zod";
 
+import { computeOrdinaryLeastSquares, isFiniteNumber } from "./plot-statistics";
+
 export const plotTrendlineModeSchema = z.enum(["none", "rolling", "linear"]);
 export type PlotTrendlineMode = z.infer<typeof plotTrendlineModeSchema>;
 
@@ -77,10 +79,7 @@ export function computeRollingAverageDetailed(
 
   for (let i = 0; i < values.length; i++) {
     const current = values[i];
-    if (
-      requireCurrent &&
-      (current === null || current === undefined || !Number.isFinite(current))
-    ) {
+    if (requireCurrent && !isFiniteNumber(current)) {
       out.push(null);
       sampleCounts.push(0);
       continue;
@@ -92,7 +91,7 @@ export function computeRollingAverageDetailed(
     let gapRun = 0;
     for (let j = i; j >= start; j--) {
       const v = values[j];
-      if (v !== null && v !== undefined && Number.isFinite(v)) {
+      if (isFiniteNumber(v)) {
         gapRun = 0;
         sum += v;
         count += 1;
@@ -129,58 +128,31 @@ export function computeRollingAverageDetailed(
 export function computeLinearTrendDetailed(
   values: readonly (number | null)[],
 ): LinearTrendDetail | null {
-  const points: Array<[number, number]> = [];
+  const xs: number[] = [];
+  const ys: number[] = [];
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
-    if (v !== null && v !== undefined && Number.isFinite(v)) {
-      points.push([i, v]);
+    if (isFiniteNumber(v)) {
+      xs.push(i);
+      ys.push(v);
     }
   }
-  if (points.length < 3) {
+  const ols = computeOrdinaryLeastSquares(xs, ys);
+  if (!ols) {
     return null;
   }
-  const n = points.length;
-  let sumX = 0;
-  let sumY = 0;
-  for (const [x, y] of points) {
-    sumX += x;
-    sumY += y;
-  }
-  const meanX = sumX / n;
-  const meanY = sumY / n;
-  let sxy = 0;
-  let sxx = 0;
-  let syy = 0;
-  for (const [x, y] of points) {
-    const dx = x - meanX;
-    const dy = y - meanY;
-    sxy += dx * dy;
-    sxx += dx * dx;
-    syy += dy * dy;
-  }
-  if (sxx === 0 || syy === 0) {
-    return null;
-  }
-  const slope = sxy / sxx;
-  const intercept = meanY - slope * meanX;
-  let ssRes = 0;
-  for (const [x, y] of points) {
-    const residual = y - (intercept + slope * x);
-    ssRes += residual * residual;
-  }
-  const rSquared = Math.max(0, Math.min(1, 1 - ssRes / syy));
-  const firstIndex = points[0]![0];
-  const lastIndex = points[points.length - 1]![0];
+  const firstIndex = xs[0]!;
+  const lastIndex = xs[xs.length - 1]!;
 
   return {
     values: values.map((_, i) => {
       if (i < firstIndex || i > lastIndex) return null;
-      return Math.round((intercept + slope * i) * 100) / 100;
+      return Math.round(ols.predict(i) * 100) / 100;
     }),
-    slopePerBucket: slope,
-    intercept,
-    rSquared,
-    sampleCount: n,
+    slopePerBucket: ols.slope,
+    intercept: ols.intercept,
+    rSquared: ols.rSquared,
+    sampleCount: xs.length,
     firstIndex,
     lastIndex,
   };

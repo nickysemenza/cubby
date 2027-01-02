@@ -56,13 +56,9 @@ const IDENTITY_FIELDS = [
 /**
  * Reads a product's identity off its photos and offers each field it found.
  *
- * Two things changed here. The button used to **vanish** when the form had no
- * photo yet — an affordance that is absent and one that does not exist look
- * identical, so nobody learned that adding a photo unlocks it; it is now
- * disabled and says why. And acceptance used to be all four fields or none,
- * which is the wrong grain for a model that reliably reads the brandName
- * off a label and guesses at the model number: each field is its own row, and
- * "Accept all" is still one tap.
+ * Stays disabled (rather than hidden) when no photo is attached so users learn
+ * adding a photo unlocks it. Each field is accepted independently, with
+ * "Accept all" available in one tap.
  */
 export function IdentifyProductButton({
   form,

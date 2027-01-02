@@ -119,6 +119,44 @@ describe("product list server-side group folding", () => {
     expect(ids.map((id) => diffs?.get(id))).toEqual(["4 count", "12 count"]);
   });
 
+  const makeListCaller = (
+    parseOutput: { parse: (data: unknown) => unknown },
+    defaultFields?: readonly string[],
+  ) => {
+    const apiContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: testUserId("test-user-id") },
+      }),
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(apiContext, { channel: "cli", credential: "api-key" }),
+    });
+    return async (input: Record<string, unknown>) => {
+      const response = await handleOperationRequest(
+        new Request("https://cubby.example/api/operations/entity.list", {
+          method: "POST",
+          body: JSON.stringify({
+            operation: "entity.list",
+            input: {
+              entity: "product",
+              ...(defaultFields ? { fields: defaultFields } : {}),
+              ...input,
+            },
+          }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://cubby.example",
+          },
+        }),
+      );
+      const { data } = z
+        .object({ data: z.unknown() })
+        .parse(await response.json());
+      return foldedPageSchema.parse(parseOutput.parse(data));
+    };
+  };
+
   it("folds groups by active sort across directions, filters, paging, and single-member groups", async () => {
     const bramble = await insertWithShortcode(ctx.db, "vendor", {
       name: "Bramble & Co",
@@ -187,7 +225,7 @@ describe("product list server-side group folding", () => {
     });
 
     // No-brand product: never folds
-    const unbranded = await seedProduct(ctx.db, {
+    await seedProduct(ctx.db, {
       name: "Loose Brass Washer",
       brandId: null,
       price: 2,
@@ -220,38 +258,7 @@ describe("product list server-side group folding", () => {
     // Through the endpoint and the browser's own row schema: the request is
     // parsed twice and the page once, and a field any of them omits is dropped.
     const { selectedListOutput } = await loadEntityListSchemas("product");
-    const apiContext = requireActor(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: testUserId("test-user-id") },
-      }),
-    );
-    const { handleOperationRequest } = createOperationDispatch({
-      authenticate: async () =>
-        systemPrincipal(apiContext, { channel: "cli", credential: "api-key" }),
-    });
-    const list = async (input: Record<string, unknown>) => {
-      const response = await handleOperationRequest(
-        new Request("https://cubby.example/api/operations/entity.list", {
-          method: "POST",
-          body: JSON.stringify({
-            operation: "entity.list",
-            input: {
-              entity: "product",
-              fields: ["id", "name", "price"],
-              ...input,
-            },
-          }),
-          headers: {
-            "content-type": "application/json",
-            origin: "https://cubby.example",
-          },
-        }),
-      );
-      const { data } = z
-        .object({ data: z.unknown() })
-        .parse(await response.json());
-      return foldedPageSchema.parse(selectedListOutput.parse(data));
-    };
+    const list = makeListCaller(selectedListOutput, ["id", "name", "price"]);
 
     // 1. Flat read stays unchanged: all 8 products, zero groupFold metadata
     const flat = await list({
@@ -544,8 +551,6 @@ describe("product list server-side group folding", () => {
       expect(seen).toHaveLength(5);
       expect(new Set(seen).size).toBe(5);
     }
-
-    expect(unbranded.shortcode).toMatch(/^PRD-/);
   });
 
   it("never folds Generic / Unbranded (systemKey) Products even with stale catalog entries", async () => {
@@ -885,34 +890,7 @@ describe("product list server-side group folding", () => {
     });
 
     const { listOutput } = await loadEntityListSchemas("product");
-    const apiContext = requireActor(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: testUserId("test-user-id") },
-      }),
-    );
-    const { handleOperationRequest } = createOperationDispatch({
-      authenticate: async () =>
-        systemPrincipal(apiContext, { channel: "cli", credential: "api-key" }),
-    });
-    const listFull = async (input: Record<string, unknown>) => {
-      const response = await handleOperationRequest(
-        new Request("https://cubby.example/api/operations/entity.list", {
-          method: "POST",
-          body: JSON.stringify({
-            operation: "entity.list",
-            input: { entity: "product", ...input },
-          }),
-          headers: {
-            "content-type": "application/json",
-            origin: "https://cubby.example",
-          },
-        }),
-      );
-      const { data } = z
-        .object({ data: z.unknown() })
-        .parse(await response.json());
-      return foldedPageSchema.parse(listOutput.parse(data));
-    };
+    const listFull = makeListCaller(listOutput);
 
     const folded = await listFull({
       filters: {},
