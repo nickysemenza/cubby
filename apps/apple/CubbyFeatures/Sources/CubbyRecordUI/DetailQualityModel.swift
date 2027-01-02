@@ -49,6 +49,7 @@ package final class DetailQualityModel {
         let status = value?["status"]?.stringValue
         guard
             showingChecklist || value?["score"]?.doubleValue != nil
+                || value?["blankSummary"]?.stringValue != nil
                 || status == "needs_data" || status == "defect"
         else {
             request += 1
@@ -68,7 +69,11 @@ package final class DetailQualityModel {
             breakdown = explanation.qualityBreakdown
             checkCount = breakdown?.checks.count ?? 0
             let blankReasonCode = raw["qualityBreakdown"]?["blankReason"]?.stringValue
-            score = breakdown.map { QualityScore(breakdown: $0, blankReasonCode: blankReasonCode) }
+            let blankSummary = raw["qualityBreakdown"]?["blankSummary"]?.stringValue
+            score = breakdown.map {
+                QualityScore(
+                    breakdown: $0, blankReasonCode: blankReasonCode, blankSummary: blankSummary)
+            }
             failing = (explanation.qualityBreakdown?.checks ?? []).filter {
                 // Diagnostics remain visible in the checklist.
                 $0.state == .gap && ($0.weight > 0 || $0.kind == .defect)

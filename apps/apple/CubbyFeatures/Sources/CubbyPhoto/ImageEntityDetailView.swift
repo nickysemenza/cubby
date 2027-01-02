@@ -5,6 +5,7 @@ import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
 import CubbyRecordWorkflows
+import Foundation
 import MapKit
 import SwiftUI
 
@@ -16,6 +17,7 @@ package struct ImageEntityDetailView: View {
     @Environment(\.developerOverlays) private var developerOverlays
     @State private var detail: ImageDetailOut?
     @State private var row: EntityRow?
+    @State private var quality: DetailQualityModel?
     @State private var error: String?
     @State private var diagnostics = ImageDiagnosticsCompareModel()
     @State private var processing = ImageProcessingHistoryModel()
@@ -29,6 +31,12 @@ package struct ImageEntityDetailView: View {
     package var body: some View {
         List {
             if let detail, let row {
+                ImageQualitySection(
+                    row: row,
+                    quality: quality,
+                    reload: { await quality?.load(row: row, showingChecklist: true) }
+                )
+                .detailContentsAnchor("quality")
                 PhotoTab(
                     detail: detail, row: row, appModel: appModel, onChanged: { Task { await load() } },
                     processing: processing,
@@ -65,6 +73,12 @@ package struct ImageEntityDetailView: View {
                     }
                 }
                 ImageDiagnosticsCompareView(model: diagnostics)
+                ContinuousDetailSection(title: "Stored record") {
+                    StoredRecordView(entity: .image, raw: row.raw)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+                .detailContentsAnchor("stored-record")
             } else if let error {
                 LoadFailureView(title: "image", message: error) { await load() }
             } else {
@@ -73,6 +87,7 @@ package struct ImageEntityDetailView: View {
         }
         .modifier(
             DetailContentsNavigation(entries: [
+                .init(id: "quality", title: "Quality", group: "Image"),
                 .init(id: "photo", title: "Preferred representation", group: "Image"),
                 .init(id: "compare-representations", title: "Compare representations", group: "Image"),
                 .init(id: "preferred-description", title: "Preferred description", group: "Image"),
@@ -83,6 +98,7 @@ package struct ImageEntityDetailView: View {
                 .init(id: "in-libraries", title: "In libraries", group: "Image"),
                 .init(id: "used-in", title: "Used in", group: "Image"),
                 .init(id: "diagnostics", title: "Diagnostics", group: "Image"),
+                .init(id: "stored-record", title: "Stored record", group: "Image"),
             ])
         )
         .cubbyDetailDensity()
@@ -141,15 +157,200 @@ package struct ImageEntityDetailView: View {
                     .init(codingPath: [], debugDescription: "Image detail returned null"))
             }
             let detail = try resolvedRow.decode(ImageDetailOut.self)
+            let subject = EntityRef(entity: .image, id: resolvedRow.id)
+            let qualityModel: DetailQualityModel
+            if let existing = quality, existing.subject == subject {
+                qualityModel = existing
+            } else {
+                qualityModel = DetailQualityModel(subject: subject, client: appModel.client)
+            }
             if current == latestLoad {
                 self.detail = detail
                 self.row = resolvedRow
+                self.quality = qualityModel
+                async let loadQuality: Void = qualityModel.load(
+                    row: resolvedRow, showingChecklist: true)
+                await analyses
+                await loadQuality
+            } else {
+                await analyses
             }
-            await analyses
         } catch {
             self.error = error.userMessage
             Diagnostics.report(error, context: "photos.imageDetail")
         }
+    }
+}
+
+private struct ImageQualitySection: View {
+    let row: EntityRow
+    let quality: DetailQualityModel?
+    let reload: @MainActor () async -> Void
+    @State private var showingChecklist = false
+
+    private var published: QualityScore? {
+        quality?.score ?? QualityScore(row: row.raw)
+    }
+
+    private var hidingStaleScore: Bool {
+        quality?.score == nil
+            && FieldEnvelope.of(row.raw, key: DetailQualityModel.fieldKey)?.isUpdating == true
+            && published?.score != nil
+            && published?.totalWeight == 0
+    }
+
+    private var headerLabel: String {
+        if hidingStaleScore {
+            return "Updating"
+        }
+        if let published, published.score != nil {
+            return "Quality \(published.figure)/100"
+        }
+        if let blankSummary = published?.blankSummary, !blankSummary.isEmpty {
+            return blankSummary
+        }
+        return published?.blankReason ?? "Not checked"
+    }
+
+    private var counts: String? {
+        guard !hidingStaleScore, let published else { return nil }
+        let parts = [
+            published.fraction.map { "\($0) checks passed" },
+            published.exemptText,
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        ContinuousDetailSection(title: "Quality") {
+            DisclosureGroup(isExpanded: $showingChecklist) {
+                checklistBody
+                    .padding(.top, CubbyTokens.Space.xs)
+                    .accessibilityIdentifier("recordPage.checklist")
+            } label: {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    HStack {
+                        Text(headerLabel)
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        Label("Checklist", icon: .info)
+                            .font(.footnote)
+                            .foregroundStyle(CubbyTokens.interaction)
+                    }
+                    if let counts {
+                        Text(counts)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    }
+                    if !hidingStaleScore, let segments = published?.segments, !segments.isEmpty {
+                        SegmentedScoreBar(segments: segments, label: "Quality checks")
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(minHeight: CubbyTokens.touchTarget)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("recordPage.header.score")
+            }
+            .onChange(of: showingChecklist) { _, expanded in
+                guard expanded, quality?.checkCount == nil, quality?.error == nil else { return }
+                Task { await reload() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var checklistBody: some View {
+        if let breakdown = quality?.breakdown {
+            let score = quality?.score ?? QualityScore(breakdown: breakdown)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if score.totalWeight > 0 {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(
+                            "\(ValueFormat.count(score.earnedWeight)) of \(ValueFormat.count(score.totalWeight)) points"
+                        )
+                        .font(.subheadline.monospacedDigit())
+                        if score.halved {
+                            Text("An open essential check halves the score.").font(.footnote)
+                        }
+                        if let cap = score.scoreCap {
+                            Text("Score capped at \(ValueFormat.count(cap)).").font(.footnote)
+                        }
+                    }
+                }
+                if score.score == nil {
+                    let blankHeading = score.blankSummary ?? score.blankReason
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(blankHeading).font(.subheadline.weight(.semibold))
+                        if !breakdown.summary.isEmpty, breakdown.summary != blankHeading {
+                            Text(breakdown.summary)
+                                .font(.footnote)
+                                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        }
+                    }
+                } else if breakdown.checks.isEmpty {
+                    Text(breakdown.summary)
+                        .font(.footnote)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                }
+                if !breakdown.checks.isEmpty {
+                    checkGroup("Missing", checks: breakdown.checks.filter { $0.state == .gap })
+                    checkGroup(
+                        "Passed", checks: breakdown.checks.filter { $0.state == .satisfied })
+                    checkGroup(
+                        "Exempt", checks: breakdown.checks.filter { $0.state == .excepted })
+                    checkGroup(
+                        "Other checks",
+                        checks: breakdown.checks.filter {
+                            $0.state != .gap && $0.state != .satisfied && $0.state != .excepted
+                        })
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let error = quality?.error {
+            InlineLoadFailure(message: error, retry: reload)
+        } else if quality != nil, quality?.checkCount == nil {
+            LoadingIndicator(label: "Loading checklist")
+        } else {
+            Text(headerLabel)
+                .font(.footnote)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+        }
+    }
+
+    @ViewBuilder
+    private func checkGroup(_ title: String, checks: [ExplainedQualityCheck]) -> some View {
+        if !checks.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                CubbySectionHeader(title, style: .group)
+                ForEach(checks.sorted { $0.exceptionRank < $1.exceptionRank }, id: \.check) { check in
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(check.label).font(.subheadline.weight(.semibold))
+                        let points =
+                            check.weight == 1
+                            ? "1 point" : "\(ValueFormat.count(check.weight)) points"
+                        Text("\(check.weightLabel) · \(points) · \(check.stateLabel)")
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        if let detail = checkDetail(check) {
+                            Text(detail)
+                        }
+                    }
+                    .font(.footnote)
+                }
+            }
+        }
+    }
+
+    private func checkDetail(_ check: ExplainedQualityCheck) -> String? {
+        if check.state == .gap || check.state == .excepted {
+            let activeNote =
+                check.exception?.state == .active
+                ? check.exception?.note.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            if let activeNote, !activeNote.isEmpty {
+                return activeNote
+            }
+        }
+        let description = check.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        return description.isEmpty ? nil : description
     }
 }
 

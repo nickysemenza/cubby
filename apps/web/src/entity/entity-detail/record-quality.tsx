@@ -414,6 +414,7 @@ type QualityReasonInput = Pick<
   | "exempt"
   | "score"
   | "blankReason"
+  | "blankSummary"
   | "totalWeight"
 >;
 
@@ -458,6 +459,9 @@ export function recordScoreReason(
   record: object,
   quality?: Partial<QualityReasonInput> | null,
 ) {
+  const blankSummary =
+    quality?.score == null ? quality?.blankSummary?.trim() : undefined;
+  if (blankSummary) return blankSummary;
   if (entity === "run") {
     const status =
       readRecordField(record, "displayStatus", runDisplayStatus.nullish()) ??

@@ -325,4 +325,80 @@ describe("RecordChecklistTab", () => {
       screen.getByText("Failed · Saved result could not be verified."),
     ).toBeVisible();
   });
+
+  it.each([
+    {
+      name: "failed Run",
+      status: "failed",
+      blankReason: "failed" as const,
+      blankSummary: "Failed · 4 of 5 saved",
+      summary: "Failed · 4 of 5 saved",
+      expectedFooter: "Failed · 4 of 5 saved.",
+    },
+    {
+      name: "waiting Run",
+      status: "running",
+      blankReason: "waiting" as const,
+      blankSummary: "Waiting · 2 of 5 saved",
+      summary: "Waiting · 2 of 5 saved",
+      expectedFooter: "Waiting · 2 of 5 saved.",
+    },
+    {
+      name: "stalled Run",
+      status: "running",
+      blankReason: "failed" as const,
+      blankSummary: "Stalled · 1 of 4 saved",
+      summary: "Stalled · 1 of 4 saved",
+      expectedFooter: "Stalled · 1 of 4 saved.",
+    },
+    {
+      name: "partial completed Run with unresolved check",
+      status: "completed",
+      blankReason: "failed" as const,
+      blankSummary: "Failed · 4 of 5 saved",
+      summary: "1 unresolved: Saved result verified.",
+      expectedFooter:
+        "Failed · 4 of 5 saved · 1 unresolved: Saved result verified.",
+    },
+  ])(
+    "prefers live breakdown blankSummary for $name over local Run progress",
+    async ({ status, blankReason, blankSummary, summary, expectedFooter }) => {
+      await renderChecklist({
+        entity: "run",
+        record: {
+          id: "RUN-SUMMARY",
+          status,
+          progressMeter: {
+            done: 5,
+            failed: 0,
+            active: 0,
+            stalled: 0,
+            queued: 0,
+            total: 5,
+            unit: "emails",
+          },
+        },
+        breakdown: {
+          status: blankReason === "failed" ? "defect" : "not_assessed",
+          passed: 0,
+          missing: 0,
+          exempt: 0,
+          score: null,
+          blankReason,
+          blankSummary,
+          earnedWeight: 0,
+          totalWeight: 0,
+          weightedScore: null,
+          scoreCap: null,
+          expectedWeight: 0,
+          satisfiedWeight: 0,
+          summary,
+          checks: [],
+        },
+      });
+      expect(await screen.findByText(blankSummary)).toBeVisible();
+      expect(screen.getByText(expectedFooter)).toBeVisible();
+      expect(screen.queryByText(/5 of 5 emails completed/u)).toBeNull();
+    },
+  );
 });

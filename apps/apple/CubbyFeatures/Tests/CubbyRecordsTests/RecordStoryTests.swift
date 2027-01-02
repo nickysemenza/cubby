@@ -129,6 +129,100 @@ struct RecordStoryTests {
     }
 
     @Test
+    func blankSummaryTakesPrecedenceInQualityScoreAndRunHeaders() throws {
+        let failedRaw: JSONValue = [
+            "status": "failed",
+            "outcomeLine": "5 of 5 saved",
+            "dataQuality": [
+                "status": "defect",
+                "score": nil,
+                "blankReason": "failed",
+                "blankSummary": "Failed · 4 of 5 saved",
+            ],
+        ]
+        let rowScore = try #require(QualityScore(row: failedRaw))
+        #expect(rowScore.score == nil)
+        #expect(rowScore.blankSummary == "Failed · 4 of 5 saved")
+        #expect(rowScore.blankReason == "Failed · 4 of 5 saved")
+
+        let breakdown = try JSONDecoder().decode(
+            QualityBreakdown.self,
+            from: Data(
+                """
+                {
+                  "passed":0,"missing":1,"exempt":0,"score":null,"status":"defect",
+                  "weightedScore":null,"scoreCap":null,"expectedWeight":0,"satisfiedWeight":0,
+                  "summary":"Failed · 4 of 5 saved","checks":[]
+                }
+                """.utf8))
+        let explainedScore = QualityScore(
+            breakdown: breakdown, blankReasonCode: "failed", blankSummary: "Failed · 4 of 5 saved")
+        #expect(explainedScore.blankSummary == "Failed · 4 of 5 saved")
+        #expect(explainedScore.blankReason == "Failed · 4 of 5 saved")
+
+        let descriptor = EntityCatalog[.run]
+        let failedHeader = RecordHeaderScore(descriptor: descriptor, raw: failedRaw)
+        #expect(failedHeader.score == nil)
+        #expect(failedHeader.label == "Failed · 4 of 5 saved")
+        #expect(failedHeader.progress == nil)
+
+        let waitingHeader = RecordHeaderScore(
+            descriptor: descriptor,
+            raw: [
+                "status": "running",
+                "outcomeLine": "3 of 5 processed",
+                "dataQuality": [
+                    "status": "not_assessed",
+                    "score": nil,
+                    "blankReason": "waiting",
+                    "blankSummary": "Waiting · 2 of 5 saved",
+                ],
+            ])
+        #expect(waitingHeader.score == nil)
+        #expect(waitingHeader.label == "Waiting · 2 of 5 saved")
+        #expect(waitingHeader.progress == nil)
+
+        let stalledHeader = RecordHeaderScore(
+            descriptor: descriptor,
+            raw: [
+                "status": "running",
+                "stalled": true,
+                "dataQuality": [
+                    "status": "not_assessed",
+                    "score": nil,
+                    "blankReason": "failed",
+                    "blankSummary": "Stalled · 1 of 4 saved",
+                ],
+            ])
+        #expect(stalledHeader.score == nil)
+        #expect(stalledHeader.label == "Stalled · 1 of 4 saved")
+        #expect(stalledHeader.progress == nil)
+
+        let partialCompleted = RecordHeaderScore(
+            descriptor: descriptor,
+            raw: [
+                "status": "completed",
+                "dataQuality": [
+                    "status": "defect",
+                    "score": nil,
+                    "blankReason": "failed",
+                    "blankSummary": "Failed · 4 of 5 saved",
+                ],
+            ])
+        #expect(partialCompleted.score == nil)
+        #expect(partialCompleted.label == "Failed · 4 of 5 saved")
+        #expect(partialCompleted.progress == nil)
+
+        let explainedOverride = RecordHeaderScore(
+            descriptor: descriptor,
+            raw: ["status": "completed"],
+            explained: explainedScore)
+        #expect(explainedOverride.score == nil)
+        #expect(explainedOverride.label == "Failed · 4 of 5 saved")
+        #expect(explainedOverride.progress == nil)
+    }
+
+    @Test
     func purchaseStoryHasSevenStableTabs() {
         typealias Purchase = RecordPageTabs.Purchase
         #expect(

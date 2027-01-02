@@ -96,6 +96,95 @@ describe("recordScoreReason", () => {
     ).toBe("Not checked");
   });
 
+  it("prefers server blankSummary over local Run status and progress counts", () => {
+    expect(
+      recordScoreReason(
+        "run",
+        {
+          status: "failed",
+          progressMeter: {
+            done: 5,
+            failed: 0,
+            active: 0,
+            stalled: 0,
+            queued: 0,
+            total: 5,
+            unit: "emails",
+          },
+        },
+        baseQuality({
+          status: "defect",
+          score: null,
+          blankReason: "failed",
+          blankSummary: "Failed · 4 of 5 saved",
+        }),
+      ),
+    ).toBe("Failed · 4 of 5 saved");
+
+    expect(
+      recordScoreReason(
+        "run",
+        { status: "running" },
+        baseQuality({
+          status: "not_assessed",
+          score: null,
+          blankReason: "waiting",
+          blankSummary: "Waiting · 2 of 5 saved",
+        }),
+      ),
+    ).toBe("Waiting · 2 of 5 saved");
+
+    expect(
+      recordScoreReason(
+        "run",
+        {
+          status: "running",
+          progressMeter: {
+            done: 2,
+            failed: 0,
+            active: 1,
+            stalled: 1,
+            queued: 0,
+            total: 4,
+            unit: "emails",
+          },
+        },
+        baseQuality({
+          status: "not_assessed",
+          score: null,
+          blankReason: "failed",
+          blankSummary: "Stalled · 1 of 4 saved",
+        }),
+      ),
+    ).toBe("Stalled · 1 of 4 saved");
+
+    expect(
+      recordScoreReason(
+        "run",
+        { status: "completed" },
+        baseQuality({
+          status: "defect",
+          score: null,
+          blankReason: "failed",
+          blankSummary: "Failed · 4 of 5 saved",
+        }),
+      ),
+    ).toBe("Failed · 4 of 5 saved");
+
+    expect(
+      recordScoreReason(
+        "run",
+        { status: "failed" },
+        baseQuality({
+          status: "defect",
+          score: null,
+          blankReason: "failed",
+          blankSummary: "   ",
+        }),
+      ),
+    ).toBe("Failed");
+  });
+
   it("falls back to Nothing to check for unscored entities", () => {
     expect(recordScoreReason("usda-food", {}, null)).toBe("Nothing to check");
   });
@@ -327,5 +416,79 @@ describe("RecordHeaderScore", () => {
     );
     expect(screen.getByText("Running")).toBeVisible();
     expect(screen.queryByText("100 of 100")).toBeNull();
+  });
+
+  it("renders server blankSummary verbatim in the Run header for failed, waiting, stalled, and partial Runs", () => {
+    const { rerender } = render(
+      <RecordHeaderScore
+        entity="run"
+        record={{
+          status: "failed",
+          progressMeter: {
+            done: 5,
+            failed: 0,
+            active: 0,
+            stalled: 0,
+            queued: 0,
+            total: 5,
+            unit: "emails",
+          },
+        }}
+        quality={baseQuality({
+          status: "defect",
+          score: null,
+          blankReason: "failed",
+          blankSummary: "Failed · 4 of 5 saved",
+        })}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("Failed · 4 of 5 saved")).toBeVisible();
+    expect(screen.queryByText(/5 of 5 emails completed/u)).toBeNull();
+
+    rerender(
+      <RecordHeaderScore
+        entity="run"
+        record={{ status: "running" }}
+        quality={baseQuality({
+          status: "not_assessed",
+          score: null,
+          blankReason: "waiting",
+          blankSummary: "Waiting · 2 of 5 saved",
+        })}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("Waiting · 2 of 5 saved")).toBeVisible();
+
+    rerender(
+      <RecordHeaderScore
+        entity="run"
+        record={{ status: "running" }}
+        quality={baseQuality({
+          status: "not_assessed",
+          score: null,
+          blankReason: "failed",
+          blankSummary: "Stalled · 1 of 4 saved",
+        })}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("Stalled · 1 of 4 saved")).toBeVisible();
+
+    rerender(
+      <RecordHeaderScore
+        entity="run"
+        record={{ status: "completed" }}
+        quality={baseQuality({
+          status: "defect",
+          score: null,
+          blankReason: "failed",
+          blankSummary: "Failed · 4 of 5 saved",
+        })}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("Failed · 4 of 5 saved")).toBeVisible();
   });
 });

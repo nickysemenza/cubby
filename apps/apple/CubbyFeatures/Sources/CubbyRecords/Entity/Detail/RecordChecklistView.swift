@@ -28,7 +28,10 @@ struct RecordHeaderScore {
                 ?? raw.recordValue("waitingOn")?["label"]?.stringValue
             if status != "completed" {
                 score = nil
-                if stalled && status == "running" {
+                if let blankSummary = published?.blankSummary, !blankSummary.isEmpty {
+                    label = blankSummary
+                    progress = nil
+                } else if stalled && status == "running" {
                     label = "Run is stuck"
                     progress = stateNote ?? "Waiting for progress"
                 } else {
@@ -42,17 +45,24 @@ struct RecordHeaderScore {
                 }
                 return
             }
-            progress = stateNote
             if staleEnvelope, published?.score != nil {
                 score = nil
                 label = "Updating"
+                progress = stateNote
                 return
             }
-            score = published
             if let published, published.score != nil {
+                score = published
                 label = "Quality \(published.figure)/100"
+                progress = stateNote
+            } else if let blankSummary = published?.blankSummary, !blankSummary.isEmpty {
+                score = nil
+                label = blankSummary
+                progress = nil
             } else {
+                score = nil
                 label = published?.blankReason ?? "Not checked"
+                progress = stateNote
             }
             return
         }
@@ -61,14 +71,19 @@ struct RecordHeaderScore {
             let state = raw.recordValue("state")?.stringValue
             if let state, state != "ready", state != "skipped", state != "failed" {
                 score = nil
-                label =
-                    published?.blankReasonCode.flatMap(QualityScore.blankReasonLabel)
-                    ?? "Waiting"
-                progress =
-                    raw.recordValue("waitingOn")?.stringValue
-                    ?? descriptor.field("state").map {
-                        EntityFieldValue.enumLabel(state, field: $0)
-                    }
+                if let blankSummary = published?.blankSummary, !blankSummary.isEmpty {
+                    label = blankSummary
+                    progress = nil
+                } else {
+                    label =
+                        published?.blankReasonCode.flatMap(QualityScore.blankReasonLabel)
+                        ?? "Waiting"
+                    progress =
+                        raw.recordValue("waitingOn")?.stringValue
+                        ?? descriptor.field("state").map {
+                            EntityFieldValue.enumLabel(state, field: $0)
+                        }
+                }
                 return
             }
             progress = nil
@@ -85,6 +100,8 @@ struct RecordHeaderScore {
         score = published
         if let published, published.score != nil {
             label = "Quality \(published.figure)/100"
+        } else if let blankSummary = published?.blankSummary, !blankSummary.isEmpty {
+            label = blankSummary
         } else {
             label =
                 published?.blankReason
@@ -157,7 +174,14 @@ struct RecordChecklistView: View {
                         Text("Score capped at \(ValueFormat.count(cap)).").font(.footnote)
                     }
                 }
-                if score.score == nil || breakdown.checks.isEmpty {
+                if score.score == nil {
+                    let blankHeading = score.blankSummary ?? score.blankReason
+                    Text(blankHeading).font(.subheadline.weight(.semibold))
+                    if !breakdown.summary.isEmpty, breakdown.summary != blankHeading {
+                        Text(breakdown.summary).font(.footnote)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    }
+                } else if breakdown.checks.isEmpty {
                     Text(breakdown.summary).font(.footnote)
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                 }

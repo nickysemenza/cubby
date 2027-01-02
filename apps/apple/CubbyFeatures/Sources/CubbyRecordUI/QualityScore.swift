@@ -1,5 +1,6 @@
 import CubbyDesignSystem
 import CubbyKit
+import Foundation
 
 /// One check as `fieldExplanation.explain` sends it.
 package typealias ExplainedQualityCheck = FieldExplanationQualityCheck
@@ -70,6 +71,7 @@ package struct QualityScore: Hashable {
     package let scoreCap: Double?
     package let status: String?
     package let blankReasonCode: String?
+    package let blankSummary: String?
     package let segments: [ScoreSegment]
 
     /// The denominator count: exempt checks and defect gates are outside it.
@@ -105,6 +107,9 @@ package struct QualityScore: Hashable {
     }
 
     package var blankReason: String {
+        if let blankSummary, !blankSummary.isEmpty {
+            return blankSummary
+        }
         if let blankReasonCode, let label = Self.blankReasonLabel(for: blankReasonCode) {
             return label
         }
@@ -132,7 +137,9 @@ package struct QualityScore: Hashable {
         .compactMap { $0 }.joined(separator: ", ")
     }
 
-    package init(breakdown: QualityBreakdown, blankReasonCode: String? = nil) {
+    package init(
+        breakdown: QualityBreakdown, blankReasonCode: String? = nil, blankSummary: String? = nil
+    ) {
         score = breakdown.score.map(Double.init)
         passed = breakdown.passed
         missing = breakdown.missing
@@ -143,6 +150,7 @@ package struct QualityScore: Hashable {
         scoreCap = breakdown.scoreCap
         status = breakdown.status.rawValue
         self.blankReasonCode = blankReasonCode
+        self.blankSummary = breakdown.score == nil ? Self.nonEmpty(blankSummary) : nil
         segments = breakdown.checks.compactMap { check in
             check.scoreState.map {
                 ScoreSegment(
@@ -161,6 +169,7 @@ package struct QualityScore: Hashable {
         score = value["score"]?.doubleValue
         status = value["status"]?.stringValue
         blankReasonCode = value["blankReason"]?.stringValue
+        blankSummary = score == nil ? Self.nonEmpty(value["blankSummary"]?.stringValue) : nil
         passed = count("passed")
         missing = count("missing")
         exempt = count("exempt")
@@ -222,6 +231,12 @@ package struct QualityScore: Hashable {
                 id: "\(state)", label: count == 1 ? "1 check" : "\(ValueFormat.count(count)) checks",
                 state: state, weight: max(1, w), checkCount: count)
         ]
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
+        else { return nil }
+        return trimmed
     }
 
     /// The row sends a check's key without its label.
