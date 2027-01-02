@@ -1,6 +1,6 @@
 import { plantingShortcode } from "./identifiers";
 import { oneOrMany } from "./pagination";
-import { gardenEntryFilterFields as gardenEntryBaseFilterFields } from "@cubby/schemas/entities/gardenEntry";
+import { gardenEntryFilterFields as gardenEntryBaseFilterFields } from "./generated/entity-contracts.gardenEntry.gen";
 
 export const gardenEntryFilterFields = {
   ...gardenEntryBaseFilterFields,

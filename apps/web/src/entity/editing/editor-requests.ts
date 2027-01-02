@@ -1,5 +1,4 @@
-import { type inventoryDetailOut as inventoryWithLocationAndProductOut } from "@cubby/schemas/entities/inventory";
-import { type LocationDetailOut as InfLocation } from "@cubby/schemas/entities/location";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { EXPENSE_DISPOSITION_COST_TYPE } from "@cubby/schemas/expense-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
@@ -10,7 +9,6 @@ import type {
 import type { MealType } from "@cubby/schemas/meal-classification";
 import type { TaskStatus, Trade } from "@cubby/schemas/project";
 import type { QueryClient } from "@tanstack/react-query";
-import type { z } from "zod";
 
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -288,14 +286,16 @@ export const financialTransactionEditRequest = (
   }));
 
 const inventoryEditRequest = (
-  record: z.infer<typeof inventoryWithLocationAndProductOut>,
+  record: EntityFieldEnvelopeRead<"inventory", "detail">,
 ) =>
   projectedUpdate("inventory", record, (item) => ({
     productId: item.product.id,
     locationId: item.location.id,
   }));
 
-const locationEditRequest = (record: InfLocation) =>
+const locationEditRequest = (
+  record: EntityFieldEnvelopeRead<"location", "detail">,
+) =>
   projectedUpdate("location", record, (location) => ({
     productId: fieldValueOf(location.fields.product)?.id ?? null,
     parentId: location.parent?.id ?? null,

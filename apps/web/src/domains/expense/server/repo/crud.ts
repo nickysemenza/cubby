@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { type ExpenseUpdateInput } from "@cubby/schemas/entities/expense";
+import type { ExpenseUpdateInput } from "@cubby/schemas/entity-contracts/expense";
 import {
   EXPENSE_DATE_REQUIRED_MESSAGE,
   hasValidExpenseDate,

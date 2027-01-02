@@ -201,6 +201,7 @@ export default defineEntity(
         {
           key: "kind",
           column: { defaultValue: "concert" },
+          filter: true,
           control: {
             options: [
               {
@@ -288,6 +289,7 @@ export default defineEntity(
           column: true,
           reference: { entity: "place" },
           control: true,
+          filter: { optionsKey: "place" },
           display: {
             preview: true,
             columnGroup: "Location",
@@ -306,6 +308,10 @@ export default defineEntity(
           label: "Trip / Project",
           reference: { entity: "project" },
           control: true,
+          filter: {
+            placeholder: "Filter by project...",
+            optionsKey: "project",
+          },
           display: {
             columnGroup: "Connections",
             labelPath: "projectName",
@@ -395,22 +401,6 @@ export default defineEntity(
         {
           name: "Outing_date_range_check",
           sql: "{endDate} IS NULL OR {endDate} >= {startDate}",
-        },
-      ],
-    },
-    filters: {
-      descriptors: [
-        {
-          columnId: "kind",
-        },
-        {
-          columnId: "placeId",
-          optionsKey: "place",
-        },
-        {
-          columnId: "projectId",
-          placeholder: "Filter by project...",
-          optionsKey: "project",
         },
       ],
     },

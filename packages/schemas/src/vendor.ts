@@ -1,12 +1,12 @@
-import {
-  vendorOut,
-  vendorFilterFields as vendorBaseFilterFields,
-} from "@cubby/schemas/entities/vendor";
+import { vendorFilterFields as vendorBaseFilterFields } from "./generated/entity-contracts.vendor.gen";
+import { vendorFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.vendor.gen";
 import { z } from "zod";
 
 import { purchaseShortcode, vendorShortcode } from "./identifiers";
 import { presenceFilter } from "./pagination";
 import { vendorEmailSender } from "./vendor-import-fields";
+
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 /** Comparison key for photo Brand evidence, member rejections and batch choices. */
 export const brandNameKey = (text: string): string =>

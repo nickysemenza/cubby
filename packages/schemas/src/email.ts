@@ -10,7 +10,7 @@ import {
   vendorShortcode,
 } from "./identifiers";
 import { oneOrMany, oneOrManyValues } from "./pagination";
-import { emailFilterFields as emailBaseFilterFields } from "@cubby/schemas/entities/email";
+import { emailFilterFields as emailBaseFilterFields } from "./generated/entity-contracts.email.gen";
 
 /** A scope filter's declared `singleValue`: one record, as a scalar or a one-element list. */
 const oneScopeValue = <T extends z.ZodTypeAny>(code: T) =>

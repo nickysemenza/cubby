@@ -1,4 +1,5 @@
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import { ENTITY_IDENTITIES } from "@cubby/schemas/values/entity-identities";
 import type { BrowserRoutedEntity } from "./entity-manifest";
 import type { WayfindingDomain } from "./entity-definitions/definition/primitives";
 
@@ -61,6 +62,64 @@ type SidebarSection = {
   readonly destinations: readonly NavDestination[];
 };
 
+type IdentityByKey = {
+  readonly [E in (typeof ENTITY_IDENTITIES)[number] as E["key"]]: E;
+};
+type LastPathSegment<S extends string> = S extends `${string}/${infer Rest}`
+  ? LastPathSegment<Rest>
+  : S;
+type DefaultDestinationId<E extends BrowserRoutedEntity> = LastPathSegment<
+  IdentityByKey[E]["basePath"]
+>;
+type DefaultDestinationRoute<E extends BrowserRoutedEntity> =
+  `/${IdentityByKey[E]["basePath"]}`;
+
+const BASE_PATH_BY_ENTITY = Object.fromEntries(
+  ENTITY_IDENTITIES.map((entry) => [entry.key, entry.basePath]),
+) as { readonly [K in keyof IdentityByKey]: IdentityByKey[K]["basePath"] };
+
+type EntityDestinationOptions = {
+  readonly id?: string;
+  readonly label?: string;
+  readonly route?: string;
+  readonly root?: NavRootId;
+  readonly aliases?: readonly string[];
+};
+
+function entityDestination<
+  const E extends BrowserRoutedEntity,
+  const Opts extends EntityDestinationOptions = Record<never, never>,
+>(
+  entity: E,
+  options?: Opts,
+): {
+  readonly id: Opts extends { readonly id: infer Id extends string }
+    ? Id
+    : DefaultDestinationId<E>;
+  readonly label: string;
+  readonly route: Opts extends { readonly route: infer Route extends string }
+    ? Route
+    : DefaultDestinationRoute<E>;
+  readonly entity: E;
+  readonly root?: NavRootId;
+  readonly aliases?: readonly string[];
+} {
+  const basePath = BASE_PATH_BY_ENTITY[entity];
+  const id = options?.id ?? basePath.slice(basePath.lastIndexOf("/") + 1);
+  const rawLabel = id.replaceAll("-", " ");
+  const label =
+    options?.label ?? rawLabel[0]!.toUpperCase() + rawLabel.slice(1);
+  const route = options?.route ?? `/${basePath}`;
+  return {
+    id,
+    label,
+    route,
+    entity,
+    ...(options?.root ? { root: options.root } : {}),
+    ...(options?.aliases ? { aliases: options.aliases } : {}),
+  } as never;
+}
+
 /**
  * Every stable destination by topic, shared by web and generated Swift. Roots,
  * contextual links, search and the Records chooser all select from this catalogue.
@@ -118,13 +177,7 @@ export const SIDEBAR_SECTIONS = [
         icon: "calendar",
         root: "plan",
       },
-      {
-        id: "meals",
-        label: "Meals",
-        route: "/meals",
-        entity: "meal",
-        root: "plan",
-      },
+      entityDestination("meal", { root: "plan" }),
       {
         id: "what-can-i-make",
         label: "What can I make?",
@@ -132,27 +185,9 @@ export const SIDEBAR_SECTIONS = [
         icon: "whatCanIMake",
         root: "plan",
       },
-      {
-        id: "outings",
-        label: "Outings",
-        route: "/outings",
-        entity: "outing",
-        root: "plan",
-      },
-      {
-        id: "artists",
-        label: "Artists",
-        route: "/artists",
-        entity: "artist",
-        root: "records",
-      },
-      {
-        id: "places",
-        label: "Places",
-        route: "/places",
-        entity: "place",
-        root: "records",
-      },
+      entityDestination("outing", { root: "plan" }),
+      entityDestination("artist", { root: "records" }),
+      entityDestination("place", { root: "records" }),
       {
         id: "health",
         label: "Health",
@@ -175,27 +210,9 @@ export const SIDEBAR_SECTIONS = [
     label: "Cook",
     domain: "cook",
     destinations: [
-      {
-        id: "recipes",
-        label: "Recipes",
-        route: "/recipes",
-        entity: "recipe",
-        root: "records",
-      },
-      {
-        id: "cookbooks",
-        label: "Cookbooks",
-        route: "/cookbooks",
-        entity: "cookbook",
-        root: "records",
-      },
-      {
-        id: "ingredients",
-        label: "Ingredients",
-        route: "/ingredients",
-        entity: "ingredient",
-        root: "records",
-      },
+      entityDestination("recipe", { root: "records" }),
+      entityDestination("cookbook", { root: "records" }),
+      entityDestination("ingredient", { root: "records" }),
       {
         id: "import-recipes",
         label: "Import recipes",
@@ -204,13 +221,11 @@ export const SIDEBAR_SECTIONS = [
         root: "records",
         actionOf: "recipes",
       },
-      {
+      entityDestination("usda-food", {
         id: "usda-foods",
         label: "USDA foods",
-        route: "/usda",
-        entity: "usda-food",
         root: "records",
-      },
+      }),
     ],
   },
   {
@@ -226,27 +241,9 @@ export const SIDEBAR_SECTIONS = [
         root: "records",
         aliases: ["Closet", "Clothes"],
       },
-      {
-        id: "inventory",
-        label: "Inventory",
-        route: "/inventory",
-        entity: "inventory",
-        root: "records",
-      },
-      {
-        id: "products",
-        label: "Products",
-        route: "/products",
-        entity: "product",
-        root: "records",
-      },
-      {
-        id: "locations",
-        label: "Locations",
-        route: "/locations",
-        entity: "location",
-        root: "records",
-      },
+      entityDestination("inventory", { root: "records" }),
+      entityDestination("product", { root: "records" }),
+      entityDestination("location", { root: "records" }),
       {
         id: "categories",
         label: "Categories",
@@ -268,13 +265,10 @@ export const SIDEBAR_SECTIONS = [
         root: "work",
         aliases: ["Uncategorized expenses", "Review categories by seller"],
       },
-      {
+      entityDestination("productCategory", {
         id: "item-categories",
-        label: "Item categories",
-        route: "/product-categories",
-        entity: "productCategory",
         root: "records",
-      },
+      }),
       {
         id: "labels",
         label: "Print labels",
@@ -299,27 +293,12 @@ export const SIDEBAR_SECTIONS = [
         root: "plan",
         aliases: ["Garden", "Garden plan", "Timing", "Practice"],
       },
-      {
-        id: "plantings",
-        label: "Plantings",
-        route: "/garden/plantings",
-        entity: "planting",
-        root: "records",
-      },
-      {
-        id: "plants",
-        label: "Plants",
-        route: "/garden/plants",
-        entity: "plant",
-        root: "records",
-      },
-      {
+      entityDestination("planting", { root: "records" }),
+      entityDestination("plant", { root: "records" }),
+      entityDestination("gardenEntry", {
         id: "garden-log",
-        label: "Garden log",
-        route: "/garden/log",
-        entity: "gardenEntry",
         root: "records",
-      },
+      }),
     ],
   },
   {
@@ -327,20 +306,8 @@ export const SIDEBAR_SECTIONS = [
     label: "House",
     domain: "house",
     destinations: [
-      {
-        id: "projects",
-        label: "Projects",
-        route: "/projects",
-        entity: "project",
-        root: "plan",
-      },
-      {
-        id: "tasks",
-        label: "Tasks",
-        route: "/tasks",
-        entity: "task",
-        root: "plan",
-      },
+      entityDestination("project", { root: "plan" }),
+      entityDestination("task", { root: "plan" }),
       {
         id: "maintenance",
         label: "Maintenance",
@@ -360,41 +327,11 @@ export const SIDEBAR_SECTIONS = [
     label: "Purchases",
     domain: "purchases",
     destinations: [
-      {
-        id: "purchases",
-        label: "Purchases",
-        route: "/purchases",
-        entity: "purchase",
-        root: "records",
-      },
-      {
-        id: "wishlist",
-        label: "Wishlist",
-        route: "/wishlist",
-        entity: "wishlistItem",
-        root: "records",
-      },
-      {
-        id: "prices",
-        label: "Prices",
-        route: "/prices",
-        entity: "price",
-        root: "records",
-      },
-      {
-        id: "shop-orders",
-        label: "Shop orders",
-        route: "/shop-orders",
-        entity: "shopOrder",
-        root: "records",
-      },
-      {
-        id: "shipments",
-        label: "Shipments",
-        route: "/shipments",
-        entity: "shipment",
-        root: "records",
-      },
+      entityDestination("purchase", { root: "records" }),
+      entityDestination("wishlistItem", { root: "records" }),
+      entityDestination("price", { root: "records" }),
+      entityDestination("shopOrder", { root: "records" }),
+      entityDestination("shipment", { root: "records" }),
       {
         id: "shipment-insights",
         label: "Shipment insights",
@@ -403,27 +340,9 @@ export const SIDEBAR_SECTIONS = [
         root: "explore",
         aliases: ["Carrier volume", "Transit time", "Delivery speed"],
       },
-      {
-        id: "emails",
-        label: "Emails",
-        route: "/emails",
-        entity: "email",
-        root: "records",
-      },
-      {
-        id: "vendors",
-        label: "Vendors",
-        route: "/vendors",
-        entity: "vendor",
-        root: "records",
-      },
-      {
-        id: "vendor-accounts",
-        label: "Vendor accounts",
-        route: "/vendor-accounts",
-        entity: "vendorAccount",
-        root: "records",
-      },
+      entityDestination("email", { root: "records" }),
+      entityDestination("vendor", { root: "records" }),
+      entityDestination("vendorAccount", { root: "records" }),
     ],
   },
   {
@@ -431,14 +350,10 @@ export const SIDEBAR_SECTIONS = [
     label: "Finance",
     domain: "finance",
     destinations: [
-      {
-        id: "expenses",
-        label: "Expenses",
-        route: "/finance/expenses",
-        entity: "expense",
+      entityDestination("expense", {
         root: "records",
         aliases: ["Finance"],
-      },
+      }),
       {
         id: "spending",
         label: "Spending",
@@ -469,28 +384,18 @@ export const SIDEBAR_SECTIONS = [
         root: "explore",
         aliases: ["Points and miles", "Miles used", "Points by program"],
       },
-      {
+      entityDestination("financialAccount", {
         id: "accounts",
-        label: "Accounts",
-        route: "/financial-accounts",
-        entity: "financialAccount",
         root: "records",
-      },
-      {
+      }),
+      entityDestination("financialTransaction", {
         id: "transactions",
-        label: "Transactions",
-        route: "/financial-transactions",
-        entity: "financialTransaction",
         root: "records",
-      },
-      {
-        id: "transaction-imports",
-        label: "Transaction imports",
-        route: "/transaction-imports",
-        entity: "transactionImport",
+      }),
+      entityDestination("transactionImport", {
         root: "work",
         aliases: ["Statement imports"],
-      },
+      }),
       {
         id: "finance-triage",
         label: "Finance triage",
@@ -498,27 +403,12 @@ export const SIDEBAR_SECTIONS = [
         icon: "rules",
         root: "work",
       },
-      {
-        id: "spending-categories",
-        label: "Spending categories",
-        route: "/spending-categories",
-        entity: "spendingCategory",
-        root: "records",
-      },
-      {
-        id: "people",
-        label: "People",
-        route: "/ledger-parties",
-        entity: "ledgerParty",
-        root: "records",
-      },
-      {
+      entityDestination("spendingCategory", { root: "records" }),
+      entityDestination("ledgerParty", { id: "people", root: "records" }),
+      entityDestination("ledgerTransfer", {
         id: "transfers",
-        label: "Transfers",
-        route: "/ledger-transfers",
-        entity: "ledgerTransfer",
         root: "records",
-      },
+      }),
     ],
   },
   {
@@ -526,25 +416,9 @@ export const SIDEBAR_SECTIONS = [
     label: "Records",
     domain: null,
     destinations: [
-      {
-        id: "images",
-        label: "Images",
-        route: "/images",
-        entity: "image",
-        root: "records",
-      },
-      {
-        id: "runs",
-        label: "Runs",
-        route: "/system/runs",
-        entity: "run",
-      },
-      {
-        id: "devices",
-        label: "Devices",
-        route: "/devices",
-        entity: "device",
-      },
+      entityDestination("image", { root: "records" }),
+      entityDestination("run", { route: "/system/runs" }),
+      entityDestination("device"),
       {
         id: "graph",
         label: "Graph",

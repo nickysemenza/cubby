@@ -3,7 +3,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type {
   PriceCreateInput,
   PriceUpdateData,
-} from "@cubby/schemas/entities/price";
+} from "@cubby/schemas/entity-contracts/price";
 import { priceRawOut as rawPriceOut } from "@cubby/schemas/entity-contracts/price";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { PriceShortcode } from "@cubby/schemas/identifiers";

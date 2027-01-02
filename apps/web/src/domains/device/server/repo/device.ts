@@ -3,7 +3,7 @@ import type {
   DeviceSetAllPausedInput,
   DeviceSetAllPausedOutput,
 } from "@cubby/schemas/device";
-import { type DeviceCreateInput } from "@cubby/schemas/entities/device";
+import type { DeviceCreateInput } from "@cubby/schemas/entity-contracts/device";
 import { deviceRawOut as rawDeviceOut } from "@cubby/schemas/entity-contracts/device";
 import {
   type DeviceId,

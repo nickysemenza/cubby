@@ -1,4 +1,4 @@
-import { vendorDetailOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import type { Entity } from "@cubby/schemas/entity";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -31,6 +31,8 @@ import {
   type EntityPreviewBrowserOperations,
   type UseEntityPreviewOptions,
 } from "./use-entity-preview";
+
+const vendorDetailOut = vendorFieldEnvelopeSchemas.detail;
 
 installFeatures();
 // Warm lazy modules once during file load so continuum docking tests never race

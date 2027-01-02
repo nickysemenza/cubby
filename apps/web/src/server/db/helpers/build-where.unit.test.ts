@@ -1,7 +1,4 @@
-import {
-  type LedgerPartyFilters,
-  ledgerPartyFiltersSchema,
-} from "@cubby/schemas/entities/ledgerParty";
+import { ledgerPartyFilterFields } from "@cubby/schemas/entity-contracts/ledgerParty";
 import type { FinancialAccountFilters } from "@cubby/schemas/financial-account";
 import type { FinancialTransactionFilters } from "@cubby/schemas/financial-transaction";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -20,6 +17,7 @@ import type {
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
 import { financialAccountScaffold } from "~/domains/financial-account/server/repo/financial-account";
@@ -37,6 +35,9 @@ import { recipeScaffold } from "~/domains/recipe/server/repo/crud";
 import type { RecipeFilters } from "~/domains/recipe/server/repo/internal-types";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { mockWhereDatabase, renderWhereSql } from "~/server/testing/mock-db";
+
+const ledgerPartyFiltersSchema = z.object(ledgerPartyFilterFields);
+type LedgerPartyFilters = z.output<typeof ledgerPartyFiltersSchema>;
 
 const dialect = new PgDialect();
 

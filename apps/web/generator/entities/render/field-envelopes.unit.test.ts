@@ -1,5 +1,4 @@
 import { renderEntityManifest } from "./swift-catalog.ts";
-import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -181,9 +180,8 @@ describe("recursive field projections", () => {
       "array of UUID references",
     );
   });
-  it("publishes canonical wrappers while declaration inputs remain raw", async () => {
+  it("keeps declaration inputs raw and preserves native search wire keys", async () => {
     const entities = await loadEntityDeclarations();
-    const wrappers = renderSchemaWrapperArtifacts(entities);
     const nativeCatalog = renderEntityManifest(entities, {});
     const nativeCategories = z
       .array(
@@ -209,19 +207,6 @@ describe("recursive field projections", () => {
       module: "@cubby/schemas/entity-contracts/recipe",
       export: "recipeRawListItemOut",
     });
-    for (const artifact of wrappers) {
-      expect(artifact.source).not.toContain("definition.readSchemas");
-      expect(artifact.source).not.toContain("withEntityListMedia");
-    }
-    const planting = wrappers.find((artifact) =>
-      artifact.relativePath.endsWith("/planting.gen.ts"),
-    );
-    expect(planting?.source).toContain(
-      "plantingOut = plantingFieldEnvelopeSchemas.output",
-    );
-    expect(planting?.source).toContain(
-      "plantingListItemOut = plantingFieldEnvelopeSchemas.list",
-    );
     expect(
       entities.find((entity) => entity.key === "planting")?.contract?.output,
     ).toMatchObject({

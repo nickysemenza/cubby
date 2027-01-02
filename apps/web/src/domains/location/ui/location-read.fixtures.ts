@@ -1,7 +1,5 @@
-import {
-  locationDetailOut as infLocation,
-  type LocationDetailOut as InfLocation,
-} from "@cubby/schemas/entities/location";
+import { locationFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/location";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { inventoryItemForTree } from "@cubby/schemas/location";
 import { z } from "zod";
@@ -10,6 +8,9 @@ import {
   entityReadFixture,
   fieldValueFixture,
 } from "~/entity/fields/field-envelope.fixtures";
+
+const infLocation = locationFieldEnvelopeSchemas.detail;
+type InfLocation = EntityFieldEnvelopeRead<"location", "detail">;
 
 /** Synthetic records specify outcomes independently from ordinary topology. */
 export function locationReadFixture(input: unknown): InfLocation {

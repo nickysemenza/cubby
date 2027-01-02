@@ -1,4 +1,4 @@
-import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { fetchVendorLogoInput } from "@cubby/schemas/vendor";
 import { useMutationState, useQueryClient } from "@tanstack/react-query";
@@ -14,6 +14,8 @@ import { VerbMenuItem } from "./action-verb-ui";
 import { defineEntityAction } from "./entity-action-definition";
 import type { EntityActionHandles, EntityActionRow } from "./entity-actions";
 import { serverActionState } from "./server-action-state";
+
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 /** Every surface observes the same record's in-flight operation. */
 function useFetchVendorLogo() {

@@ -1,5 +1,5 @@
 import { MCP_DEFAULT_BATCH_MAX_ITEMS } from "@cubby/schemas/batch";
-import { imageDetailOut as imageWithEntitySchema } from "@cubby/schemas/entities/image";
+import { imageFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/image";
 import {
   attachableImageEntity,
   attachFileFields,
@@ -19,6 +19,8 @@ import {
 import { z } from "zod";
 
 import { defineContract, mutation } from "~/contracts/define";
+
+const imageWithEntitySchema = imageFieldEnvelopeSchemas.detail;
 
 // `entityKind` is derived from the shortcode's prefix, so it is not asked for.
 const {

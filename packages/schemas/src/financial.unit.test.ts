@@ -8,7 +8,7 @@ import {
 import {
   financialAccountCreateInput,
   financialAccountUpdateData,
-} from "@cubby/schemas/entities/financialAccount";
+} from "./generated/entity-contracts.financialAccount.gen";
 import { financialTransactionCreateInput } from "./financial-transaction";
 
 const card = (

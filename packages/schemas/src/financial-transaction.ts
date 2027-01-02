@@ -10,7 +10,7 @@ import {
 } from "./financial-transaction-fields";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
-import { financialTransactionFilterFields as financialTransactionBaseFilterFields } from "@cubby/schemas/entities/financialTransaction";
+import { financialTransactionFilterFields as financialTransactionBaseFilterFields } from "./generated/entity-contracts.financialTransaction.gen";
 import {
   financialTransactionShortcode,
   purchaseShortcode,

@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { TaskUpdateInput } from "@cubby/schemas/entities/task";
+import type { TaskUpdateInput } from "@cubby/schemas/entity-contracts/task";
 import type { TaskId, TaskShortcode } from "@cubby/schemas/identifiers";
 import { rawTaskOut, type RawTaskOut } from "@cubby/schemas/work-raw-read";
 

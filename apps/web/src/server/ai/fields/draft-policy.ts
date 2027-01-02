@@ -1,4 +1,4 @@
-import type { TaskCreateInput } from "@cubby/schemas/entities/task";
+import type { TaskCreateInput } from "@cubby/schemas/entity-contracts/task";
 import { resolveExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import { z } from "zod";

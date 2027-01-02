@@ -1,4 +1,4 @@
-import { financialAccountOut } from "@cubby/schemas/entities/financialAccount";
+import { financialAccountFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/financialAccount";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -10,6 +10,8 @@ import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contra
 
 import { createEntityMutationPort } from "./use-entity-commands";
 import { useEntityEditSession } from "./use-entity-edit-session";
+
+const financialAccountOut = financialAccountFieldEnvelopeSchemas.output;
 
 function financialAccountMutationPort() {
   const item = mock(financialAccountOut, {

@@ -1,4 +1,4 @@
-import { locationDetailOut as infLocation } from "@cubby/schemas/entities/location";
+import { locationFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/location";
 import {
   infLocationListOut,
   locationFiltersSchema,
@@ -12,6 +12,8 @@ import { sortDirection } from "@cubby/schemas/pagination";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+
+const infLocation = locationFieldEnvelopeSchemas.detail;
 
 const rosterInput = z.object({
   filters: locationFiltersSchema,

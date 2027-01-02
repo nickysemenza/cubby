@@ -1,4 +1,4 @@
-import { gardenEntryOut } from "@cubby/schemas/entities/gardenEntry";
+import { gardenEntryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/gardenEntry";
 import { imageOut } from "@cubby/schemas/image";
 import { productWithMappingsAndFoodOut } from "@cubby/schemas/product";
 import { testShortcode } from "@cubby/schemas/testing";
@@ -40,6 +40,8 @@ import { usePhotoIdOwners } from "./media-draft";
 import type { EntityEditRequest } from "./types";
 import { createEntityMutationPort } from "./use-entity-commands";
 import { useEntityEditSession } from "./use-entity-edit-session";
+
+const gardenEntryOut = gardenEntryFieldEnvelopeSchemas.output;
 
 installFeatures();
 

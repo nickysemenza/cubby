@@ -144,7 +144,9 @@ const defaultControlForField = (
   return { kind: "text", renderer: null };
 };
 
-export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
+export const buildFieldModelSchemas = <InlineFilter = unknown>(
+  p: SchemaPrimitives,
+) => {
   const {
     declaredZodSchema,
     nonEmptyString,
@@ -810,6 +812,14 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         .optional()
         .default(null),
       control: orNull(entityFieldControlMetadataSchema),
+      filter: z
+        .custom<true | InlineFilter>((value) => {
+          if (value === true) return true;
+          if (typeof value !== "object" || value === null) return false;
+          const proto = Object.getPrototypeOf(value);
+          return proto === Object.prototype || proto === null;
+        })
+        .optional(),
       display: entityFieldDisplayMetadataSchema.prefault({}),
       validation: entityFieldValidationMetadataSchema.prefault({}),
     })

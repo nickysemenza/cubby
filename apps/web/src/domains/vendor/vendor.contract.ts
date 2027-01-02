@@ -1,4 +1,4 @@
-import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { vendorCreateInput } from "@cubby/schemas/entity-contracts/vendor";
 import { vendorShortcode } from "@cubby/schemas/identifiers";
 import {
@@ -12,6 +12,8 @@ import {
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 export const vendorContract = defineContract(
   "vendor",

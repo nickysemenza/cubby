@@ -1,7 +1,5 @@
-import {
-  type recipeOut,
-  type recipeUpdateData,
-} from "@cubby/schemas/entities/recipe";
+import type { recipeUpdateData } from "@cubby/schemas/entity-contracts/recipe";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import type { RecipeShortcode } from "@cubby/schemas/identifiers";
 import {
   type recipeIngredientInput,
@@ -24,7 +22,7 @@ import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 
-type RecipeDetail = z.infer<typeof recipeOut>;
+type RecipeDetail = EntityFieldEnvelopeRead<"recipe", "output">;
 type LineInput = z.infer<typeof recipeIngredientInput>;
 type SectionsUpdate = NonNullable<z.infer<typeof recipeUpdateData>["sections"]>;
 type RecipeLinePatch = z.infer<typeof recipeLinePatchFields>;

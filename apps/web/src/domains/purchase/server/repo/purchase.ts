@@ -1,5 +1,6 @@
 import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
+import type { PurchaseCreateInput } from "@cubby/schemas/entity-contracts/purchase";
 import {
   resolveExpenseLineKind,
   type ExpenseLineKind,
@@ -26,7 +27,6 @@ import type {
   LinkExpensesToPurchaseInput,
   MergePurchasesInput,
   MergePurchasesOut,
-  PurchaseCreateInput,
   PurchaseUpdateData,
   ReclassifyPurchaseDocumentInput,
   SplitExpenseInput,

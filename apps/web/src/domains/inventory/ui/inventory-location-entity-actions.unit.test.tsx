@@ -1,4 +1,4 @@
-import { inventoryListItemOut } from "@cubby/schemas/entities/inventory";
+import { inventoryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/inventory";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
   fireEvent,
@@ -16,6 +16,8 @@ import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { useDiscardInventoryAction } from "./discard-inventory-action";
 import { useMoveInventoryEntityAction } from "./inventory-location-entity-actions";
 import { inventoryEntityActions } from "./plugin";
+
+const inventoryListItemOut = inventoryFieldEnvelopeSchemas.list;
 
 const inventoryRow = {
   id: testShortcode("inventory", "INV-4K7M"),

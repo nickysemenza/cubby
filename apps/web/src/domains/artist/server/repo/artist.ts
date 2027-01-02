@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ArtistCreateInput,
   ArtistUpdateInput,
-} from "@cubby/schemas/entities/artist";
+} from "@cubby/schemas/entity-contracts/artist";
 import { artistRawOut as rawArtistOut } from "@cubby/schemas/entity-contracts/artist";
 import { MUSICBRAINZ_SOURCE, SPOTIFY_SOURCE } from "@cubby/schemas/external-id";
 import {

@@ -1,4 +1,4 @@
-import { type RunOut } from "@cubby/schemas/entities/run";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -15,6 +15,8 @@ import {
   runHealthPollInterval,
   runPollInterval,
 } from "./run-polling";
+
+type RunOut = EntityFieldEnvelopeRead<"run", "output">;
 
 /** Shared live Run read for detail slots and pointers to continued work. */
 export function useRun(runId: RunOut["id"]) {

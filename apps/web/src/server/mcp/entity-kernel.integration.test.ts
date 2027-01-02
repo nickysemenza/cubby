@@ -1,5 +1,5 @@
-import { productCreateInput } from "@cubby/schemas/entities/product";
-import { vendorCreateInput } from "@cubby/schemas/entities/vendor";
+import { productCreateInput } from "@cubby/schemas/entity-contracts/product";
+import { vendorCreateInput } from "@cubby/schemas/entity-contracts/vendor";
 import {
   recordSourceTransactionRecordsInput,
   sourceTransactionRecordFilters,

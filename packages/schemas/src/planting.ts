@@ -1,5 +1,5 @@
 import { dateBound, dateRangeFields } from "./base-entity";
-import { plantingFilterFields as plantingBaseFilterFields } from "@cubby/schemas/entities/planting";
+import { plantingFilterFields as plantingBaseFilterFields } from "./generated/entity-contracts.planting.gen";
 
 export const plantingFilterFields = {
   ...plantingBaseFilterFields,

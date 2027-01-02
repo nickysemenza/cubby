@@ -1,8 +1,8 @@
 import type { amount } from "@cubby/schemas/codec";
-import {
-  type RecipeCreateInput,
-  type RecipeUpdateInput,
-} from "@cubby/schemas/entities/recipe";
+import type {
+  RecipeCreateInput,
+  RecipeUpdateInput,
+} from "@cubby/schemas/entity-contracts/recipe";
 import type {
   CookbookId,
   IngredientId,

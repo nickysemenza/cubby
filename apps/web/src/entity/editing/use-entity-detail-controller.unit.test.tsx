@@ -1,4 +1,4 @@
-import { productOut as productTopLevelOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { testShortcode } from "@cubby/schemas/testing";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -14,6 +14,8 @@ import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contra
 
 import { createEntityMutationPort } from "./use-entity-commands";
 import { useEntityDetailController } from "./use-entity-detail-controller";
+
+const productTopLevelOut = productFieldEnvelopeSchemas.output;
 
 describe("useEntityDetailController uncertain-ack recovery", () => {
   it("keeps editing open with uncertain-save guidance on RUN_OPERATION_OUTCOME_UNCERTAIN and NETWORK_ERROR", async () => {

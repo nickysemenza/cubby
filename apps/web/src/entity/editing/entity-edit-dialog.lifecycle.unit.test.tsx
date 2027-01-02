@@ -1,4 +1,4 @@
-import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { testShortcode } from "@cubby/schemas/testing";
 import { onlineManager } from "@tanstack/react-query";
 import {
@@ -37,6 +37,8 @@ import { lazyEntityFieldExtensions } from "./entity-field-extensions";
 import { unsupportedSpecializedFields } from "./entity-primitive-fields-core";
 import type { EntityMutationPort } from "./types";
 import { createEntityMutationPort } from "./use-entity-commands";
+
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 installFeatures();
 

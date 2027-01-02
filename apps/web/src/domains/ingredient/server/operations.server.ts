@@ -1,4 +1,4 @@
-import { ingredientOut } from "@cubby/schemas/entities/ingredient";
+import { ingredientFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/ingredient";
 import {
   type ingredientIdInput,
   ingredientWithFoodLeanOut,
@@ -22,6 +22,8 @@ import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-re
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+const ingredientOut = ingredientFieldEnvelopeSchemas.output;
 
 const ingredients = bindShortcodeResolver("ingredient");
 

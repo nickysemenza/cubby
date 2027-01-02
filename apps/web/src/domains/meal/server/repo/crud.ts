@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type MealCreateInput,
-  type MealUpdateInput,
-} from "@cubby/schemas/entities/meal";
+import type {
+  MealCreateInput,
+  MealUpdateInput,
+} from "@cubby/schemas/entity-contracts/meal";
 import type {
   MealId,
   MealRecipeId,

@@ -12,7 +12,7 @@ import {
   type GoogleCalendarSyncMode,
   type GoogleCalendarSyncTrigger,
 } from "./calendar-kinds";
-import { taskOut } from "@cubby/schemas/entities/task";
+import { taskFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.task.gen";
 import { expenseBeneficiaryResult } from "./expense-beneficiaries";
 import { fieldResolutionsSchema } from "./field-resolution";
 import {
@@ -73,7 +73,7 @@ import { shipmentFilterFields } from "@cubby/schemas/entity-contracts/shipment";
 import { outingKindSchema } from "./outing-fields";
 import { mealKindSchema, mealTypeSchema } from "./meal-classification";
 import { measureEstimate } from "./nutrition";
-import { plantingOut } from "@cubby/schemas/entities/planting";
+import { plantingFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.planting.gen";
 import {
   plainDate,
   taskFilterFields,
@@ -84,6 +84,9 @@ import {
   taskStatusSchema,
   tradeSchema,
 } from "./project";
+
+const taskOut = taskFieldEnvelopeSchemas.output;
+const plantingOut = plantingFieldEnvelopeSchemas.output;
 
 function calendarRangeDays(value: {
   startDate: string;

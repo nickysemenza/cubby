@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type ProductCreateInput,
-  type ProductUpdateInput,
-} from "@cubby/schemas/entities/product";
+import type {
+  ProductCreateInput,
+  ProductUpdateInput,
+} from "@cubby/schemas/entity-contracts/product";
 /**
  * Product Orchestration Service
  *

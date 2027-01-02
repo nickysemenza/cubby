@@ -90,6 +90,7 @@ export default defineEntity({
         column: true,
         reference: { entity: "product" },
         control: true,
+        filter: true,
         display: {
           columnGroup: "Price",
           width: "md",
@@ -103,6 +104,7 @@ export default defineEntity({
         label: "Seller",
         reference: { entity: "vendor" },
         control: true,
+        filter: true,
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Price",
@@ -255,16 +257,6 @@ export default defineEntity({
     checks: [
       { name: "Price_priceMinor_nonnegative", sql: "{price} >= 0" },
       { name: "Price_amountValue_positive", sql: "{amountValue} > 0" },
-    ],
-  },
-  filters: {
-    descriptors: [
-      {
-        columnId: "productId",
-      },
-      {
-        columnId: "vendorId",
-      },
     ],
   },
   capabilities: {

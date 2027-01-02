@@ -1,4 +1,4 @@
-import { type LocationListItemOut } from "@cubby/schemas/entities/location";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -19,6 +19,8 @@ import {
   createCubbyColumnHelper,
   type CubbyColumnCollection,
 } from "~/ui/data-ink/table/table-features";
+
+type LocationListItemOut = EntityFieldEnvelopeRead<"location", "list">;
 
 type LocationFilters = EntityListParamsByEntity["location"]["filters"];
 

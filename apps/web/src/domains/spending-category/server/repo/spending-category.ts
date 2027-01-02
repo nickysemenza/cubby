@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type SpendingCategoryCreateInput,
-  type SpendingCategoryUpdateData,
-} from "@cubby/schemas/entities/spendingCategory";
+import type {
+  SpendingCategoryCreateInput,
+  SpendingCategoryUpdateData,
+} from "@cubby/schemas/entity-contracts/spendingCategory";
 import { spendingCategoryRawOut as rawSpendingCategoryOut } from "@cubby/schemas/entity-contracts/spendingCategory";
 import type { EntityId, ShortcodeFor } from "@cubby/schemas/identifiers";
 import {

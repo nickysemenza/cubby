@@ -1,7 +1,7 @@
-import {
-  type RecipeCreateInput,
-  type RecipeUpdateInput,
-} from "@cubby/schemas/entities/recipe";
+import type {
+  RecipeCreateInput,
+  RecipeUpdateInput,
+} from "@cubby/schemas/entity-contracts/recipe";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   cookbookShortcode,

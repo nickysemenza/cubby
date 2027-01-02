@@ -52,12 +52,21 @@ const buildMetadataSchemas = () => {
   const { declaredZodSchema, nonEmptyString, bool, sourceRefMetadataSchema } =
     p;
   const {
+    entityFilterDescriptorMetadataSchema,
+    entityTableStorageMetadataSchema,
+    entityExtensionsMetadataSchema,
+  } = buildStorageFilterSchemas(p);
+  type InlineFieldFilter = Omit<
+    z.input<typeof entityFilterDescriptorMetadataSchema>,
+    "columnId"
+  >;
+  const {
     entityFieldMetadataSchema,
     entityFieldDisplayMetadataSchema,
     entityFieldModelMetadataSchema,
     storageColumn,
     derivedInputSchema,
-  } = buildFieldModelSchemas(p);
+  } = buildFieldModelSchemas<InlineFieldFilter>(p);
   const {
     entityRouteMetadataSchema,
     entityIdentifiersMetadataSchema,
@@ -65,11 +74,6 @@ const buildMetadataSchemas = () => {
   } = buildPresentationSchemas(p);
   const { entityCapabilitiesMetadataSchema, entityContractMetadataSchema } =
     buildCapabilitiesSchemas(p, derivedInputSchema);
-  const {
-    entityFilterDescriptorMetadataSchema,
-    entityTableStorageMetadataSchema,
-    entityExtensionsMetadataSchema,
-  } = buildStorageFilterSchemas(p);
   const { entityAnalyticsMetadataSchema } = buildAnalyticsSchemas(p);
 
   const entityDeclarationMetadataSchema = z
@@ -98,11 +102,14 @@ const buildMetadataSchemas = () => {
         .optional(),
       model: entityFieldModelMetadataSchema.optional(),
       storage: entityTableStorageMetadataSchema.optional(),
-      filters: z.strictObject({
-        audit: bool().optional(),
-        schema: sourceRefMetadataSchema.nullable().optional(),
-        descriptors: z.array(entityFilterDescriptorMetadataSchema),
-      }),
+      filters: z
+        .strictObject({
+          audit: bool().optional(),
+          schema: sourceRefMetadataSchema.nullable().optional(),
+          descriptors: z.array(entityFilterDescriptorMetadataSchema),
+        })
+        .optional()
+        .default({ descriptors: [] }),
       relations: z.array(entityRelationMetadataSchema),
       edges: z.array(edgeDefinitionSchema).optional().default([]),
       /**
@@ -231,9 +238,49 @@ const buildMetadataSchemas = () => {
             "stored requires a table and no custom search, report or merge operation",
         });
       }
+      const inlineFilterDescriptorSchema =
+        entityFilterDescriptorMetadataSchema.omit({ columnId: true });
+      const inlineDescriptors: z.output<
+        typeof entityFilterDescriptorMetadataSchema
+      >[] = [];
+      const explicitColumnIds = new Set(
+        declaration.filters.descriptors.map((desc) => desc.columnId),
+      );
+      const modelFields = declaration.model?.fields ?? [];
+      for (let i = 0; i < modelFields.length; i++) {
+        const field = modelFields[i]!;
+        if (field.filter === undefined) continue;
+        if (explicitColumnIds.has(field.key)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["model", "fields", i, "filter"],
+            message: `duplicates filters.descriptors entry for ${field.key}`,
+          });
+          return z.NEVER;
+        }
+        if (field.filter === true) {
+          inlineDescriptors.push({ columnId: field.key });
+        } else {
+          const parsed = inlineFilterDescriptorSchema.safeParse(field.filter);
+          if (!parsed.success) {
+            for (const issue of parsed.error.issues) {
+              ctx.addIssue({
+                ...issue,
+                path: ["model", "fields", i, "filter", ...issue.path],
+              });
+            }
+            return z.NEVER;
+          }
+          inlineDescriptors.push({
+            ...parsed.data,
+            columnId: field.key,
+          });
+        }
+        delete field.filter;
+      }
       const descriptors = resolveFilterDescriptors(
-        declaration.filters.descriptors,
-        declaration.model?.fields ?? [],
+        [...inlineDescriptors, ...declaration.filters.descriptors],
+        modelFields,
         declaration.filters.schema == null,
       );
       return {

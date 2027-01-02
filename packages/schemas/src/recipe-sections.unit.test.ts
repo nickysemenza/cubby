@@ -1,4 +1,4 @@
-import { recipeUpdateData } from "@cubby/schemas/entities/recipe";
+import { recipeUpdateData } from "./generated/entity-contracts.recipe.gen";
 import { describe, expect, it } from "vite-plus/test";
 import { recipeSectionsInput } from "./recipe-fields";
 

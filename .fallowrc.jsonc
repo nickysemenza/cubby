@@ -55,13 +55,6 @@
   // Generated schema exports form shared contracts. Tests and fixtures may cross layers for setup.
   "overrides": [
     {
-      "files": ["packages/schemas/src/generated/entities/*.gen.ts"],
-      "rules": {
-        "unused-export": "off",
-        "unused-type": "off",
-      },
-    },
-    {
       "files": ["packages/schemas/src/generated/entity-contracts.*.gen.ts"],
       "rules": {
         "unused-export": "off",

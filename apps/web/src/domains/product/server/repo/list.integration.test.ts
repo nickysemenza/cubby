@@ -1,4 +1,4 @@
-import { type LocationCreateInput } from "@cubby/schemas/entities/location";
+import type { LocationCreateInput } from "@cubby/schemas/entity-contracts/location";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import {

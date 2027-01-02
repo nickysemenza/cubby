@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { DEVICE_INACTIVE_AFTER_DAYS } from "@cubby/schemas/device-fields";
 import { deviceInstallBundle } from "@cubby/schemas/device-fields";
-import type { DeviceInstallCreateInput } from "@cubby/schemas/entities/deviceInstall";
+import type { DeviceInstallCreateInput } from "@cubby/schemas/entity-contracts/deviceInstall";
 import { deviceInstallRawOut as rawDeviceInstallOut } from "@cubby/schemas/entity-contracts/deviceInstall";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";

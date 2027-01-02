@@ -1,4 +1,4 @@
-import { expenseOut } from "@cubby/schemas/entities/expense";
+import { expenseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/expense";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -9,6 +9,8 @@ import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contra
 
 import { EntityEditDialogContent } from "./entity-edit-dialog-content";
 import { createEntityMutationPort } from "./use-entity-commands";
+
+const expenseOut = expenseFieldEnvelopeSchemas.output;
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
 beforeEach(() => {

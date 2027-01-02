@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type VendorCreateInput,
-  type VendorUpdateData,
-} from "@cubby/schemas/entities/vendor";
+import type {
+  VendorCreateInput,
+  VendorUpdateData,
+} from "@cubby/schemas/entity-contracts/vendor";
 import {
   vendorRawOut as rawVendorOut,
   type VendorRawOut as RawVendorOut,

@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type ProductCategoryCreateInput,
-  type ProductCategoryUpdateData,
-} from "@cubby/schemas/entities/productCategory";
+import type {
+  ProductCategoryCreateInput,
+  ProductCategoryUpdateData,
+} from "@cubby/schemas/entity-contracts/productCategory";
 import { productCategoryRawOut as rawProductCategoryOut } from "@cubby/schemas/entity-contracts/productCategory";
 import { normalizeAliases } from "@cubby/schemas/entity-definitions/field-policy";
 import type { DetailBreadcrumb } from "@cubby/schemas/entity-detail-summary";

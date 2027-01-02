@@ -1,8 +1,4 @@
-import {
-  productOut as productTopLevelOut,
-  productDetailOut as productWithFoodOut,
-  productFilterFields as productBaseFilterFields,
-} from "@cubby/schemas/entities/product";
+import { productFilterFields as productBaseFilterFields } from "./generated/entity-contracts.product.gen";
 import {
   rawProductResolveCandidate,
   rawProductPickerItem,
@@ -14,6 +10,9 @@ import {
 } from "./generated/entity-field-envelope-fields.product.gen";
 import { productFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.product.gen";
 import { productQuantityFields } from "./product-read-fields";
+
+const productTopLevelOut = productFieldEnvelopeSchemas.output;
+const productWithFoodOut = productFieldEnvelopeSchemas.detail;
 export {
   productPrimaryPlacement,
   type ProductQuantityLedgerOut,

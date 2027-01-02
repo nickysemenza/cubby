@@ -1,4 +1,4 @@
-import { inventoryListItemOut } from "@cubby/schemas/entities/inventory";
+import { inventoryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/inventory";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import { useCallback, useState } from "react";
@@ -14,6 +14,8 @@ import {
   inventoryDialogItemSchema,
   type InventoryDialogItem,
 } from "./dialog-item";
+
+const inventoryListItemOut = inventoryFieldEnvelopeSchemas.list;
 
 /**
  * "Discard" for one shelf row or a whole selection of them.

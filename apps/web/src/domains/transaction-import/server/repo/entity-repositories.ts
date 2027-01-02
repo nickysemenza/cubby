@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { sourceTransactionRecordUpdateData } from "@cubby/schemas/entities/sourceTransactionRecord";
+import { sourceTransactionRecordUpdateData } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
 import { sourceTransactionRecordRawOut as rawSourceTransactionRecordOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
 import type { ShortcodeFor } from "@cubby/schemas/identifiers";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";

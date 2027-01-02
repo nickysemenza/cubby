@@ -1,4 +1,4 @@
-import { mealOut } from "@cubby/schemas/entities/meal";
+import { mealFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/meal";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldEmptyLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RecipeShortcode } from "@cubby/schemas/identifiers";
@@ -48,6 +48,8 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { summarizeRecipeDecisions } from "./recipe-decision-summary";
 import { useInvalidateMeals } from "./use-meal-mutations";
+
+const mealOut = mealFieldEnvelopeSchemas.output;
 
 const NEW_MEAL = "new";
 

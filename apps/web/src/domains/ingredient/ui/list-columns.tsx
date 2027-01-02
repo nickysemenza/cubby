@@ -1,4 +1,4 @@
-import { type IngredientListItemOut as IngredientListItem } from "@cubby/schemas/entities/ingredient";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { IngredientFilters } from "@cubby/schemas/ingredient";
 import { useQueryClient } from "@tanstack/react-query";
@@ -44,6 +44,8 @@ import {
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
 import { Row } from "~/ui/surfaces/row";
+
+type IngredientListItem = EntityFieldEnvelopeRead<"ingredient", "list">;
 
 type IngredientProduct = NonNullable<
   IngredientListItem["productSummaries"]

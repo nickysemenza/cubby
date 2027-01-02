@@ -1,15 +1,15 @@
 import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type ProductCreateInput,
-  type ProductUpdateInput,
-} from "@cubby/schemas/entities/product";
 import { entityRefKey } from "@cubby/schemas/entity";
 import {
   isCollectionPatch,
   type ValueCollectionPatch,
 } from "@cubby/schemas/entity-collection";
 import type { ImageRawOut as RawImageOutput } from "@cubby/schemas/entity-contracts/image";
+import type {
+  ProductCreateInput,
+  ProductUpdateInput,
+} from "@cubby/schemas/entity-contracts/product";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { EntityLinkKind } from "@cubby/schemas/entity-link-catalog";
 import {

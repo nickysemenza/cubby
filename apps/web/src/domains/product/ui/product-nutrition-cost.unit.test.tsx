@@ -1,4 +1,4 @@
-import { productDetailOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import {
   type ProductAveragePrice,
   productPricingOut,
@@ -13,6 +13,8 @@ import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { mock } from "~/lib/test/mock-schema";
 
 import { ProductNutrition } from "./slots";
+
+const productDetailOut = productFieldEnvelopeSchemas.detail;
 
 let harness: ReturnType<typeof createEditorBrowserTestHarness>;
 beforeEach(() => {

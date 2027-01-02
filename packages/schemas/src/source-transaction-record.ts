@@ -24,6 +24,7 @@ import { numericRangeFields, plainDate } from "./base-entity";
  */
 
 export * from "./source-transaction-record-fields";
+import { sourceTransactionRecordFilterFields } from "./generated/entity-contracts.sourceTransactionRecord.gen";
 import {
   statementDateKind,
   sourceTransactionRecordDisposition,
@@ -32,7 +33,9 @@ import {
   sourceTransactionRecordMatchState,
 } from "./source-transaction-record-fields";
 
-export { sourceTransactionRecordFiltersSchema as sourceTransactionRecordFilters } from "@cubby/schemas/entities/sourceTransactionRecord";
+export const sourceTransactionRecordFilters = z.object(
+  sourceTransactionRecordFilterFields,
+);
 
 const sourceTransactionRecordLegacyFilters = z.object({
   source: z.string().optional(),

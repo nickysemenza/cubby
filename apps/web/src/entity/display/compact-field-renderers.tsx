@@ -1,6 +1,6 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
-import { type ProductListItemOut as ProductListItem } from "@cubby/schemas/entities/product";
 import type { Entity } from "@cubby/schemas/entity";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
 import { productCategoryShortcode } from "@cubby/schemas/identifiers";
 import { productCategorySummary } from "@cubby/schemas/product-category-fields";
@@ -17,6 +17,8 @@ import { NoneValue } from "~/ui/primitives/none-value";
 
 import { EntityQualityFact } from "./data-quality-value";
 import { ProductCostValue } from "./product-cost-value";
+
+type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
 
 /** `label`: a value's known display name, shown while its record resolves. */
 type CompactFieldContext = { label?: string };

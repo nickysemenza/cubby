@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { vendorCreateInput } from "@cubby/schemas/entities/vendor";
+import { vendorCreateInput } from "@cubby/schemas/entity-contracts/vendor";
 import {
   parseShortcodeFor,
   type FinancialAccountId,

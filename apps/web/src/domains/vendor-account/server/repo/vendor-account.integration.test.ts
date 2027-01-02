@@ -543,7 +543,7 @@ describe("derived vendor account label", () => {
       ctx.actor.userId,
     );
     const { vendorAccountCreateInput } =
-      await import("@cubby/schemas/entities/vendorAccount");
+      await import("@cubby/schemas/entity-contracts/vendorAccount");
     const created = await executeEntity(kernel, {
       action: "create",
       entity: "vendorAccount",

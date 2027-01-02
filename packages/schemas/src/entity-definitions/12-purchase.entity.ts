@@ -501,12 +501,6 @@ const entity = defineEntity(
         },
       }),
     ],
-    route: {
-      listColumns: {
-        module: "~/domains/purchase/ui/list-columns",
-        export: "purchaseListOverride",
-      },
-    },
     presentation: purchasePresentation,
     model: {
       research: { fillFields: ["spendingCategoryId"] },
@@ -1082,7 +1076,6 @@ const entity = defineEntity(
           },
         }),
         readField("reconciliation", purchaseReconciliation, {
-          kind: "json",
           display: {
             columnGroup: "Booking",
             detail: false,
@@ -1591,10 +1584,6 @@ const entity = defineEntity(
       },
     },
     fields: {
-      create: {
-        module: "@cubby/schemas/purchase",
-        export: "purchaseCreateInput",
-      },
       update: {
         module: "@cubby/schemas/purchase",
         export: "purchaseUpdateData",

@@ -1,4 +1,4 @@
-import { mealListItemOut, mealOut } from "@cubby/schemas/entities/meal";
+import { mealFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/meal";
 import { getMealPreparationsOut, mealRecipeOut } from "@cubby/schemas/meal";
 import {
   buildNutrition,
@@ -21,6 +21,9 @@ import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { mock } from "~/lib/test/mock-schema";
 
 import { useMealPreparationController } from "./use-meal-preparation-controller";
+
+const mealListItemOut = mealFieldEnvelopeSchemas.list;
+const mealOut = mealFieldEnvelopeSchemas.output;
 
 function emptyMealPreparation() {
   const client = new QueryClient({

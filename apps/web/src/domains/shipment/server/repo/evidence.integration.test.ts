@@ -1,4 +1,4 @@
-import type { ShipmentUpdateData } from "@cubby/schemas/entities/shipment";
+import type { ShipmentUpdateData } from "@cubby/schemas/entity-contracts/shipment";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import type {

@@ -10,7 +10,7 @@ import {
 import {
   ledgerTransferCreateInput,
   ledgerTransferUpdateData,
-} from "@cubby/schemas/entities/ledgerTransfer";
+} from "./generated/entity-contracts.ledgerTransfer.gen";
 
 const claim = {
   source: "splitwise",

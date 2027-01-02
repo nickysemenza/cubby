@@ -1,9 +1,6 @@
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
-import {
-  locationOut,
-  locationDetailOut as infLocation,
-  locationFilterFields as locationBaseFilterFields,
-} from "@cubby/schemas/entities/location";
+import { locationFilterFields as locationBaseFilterFields } from "./generated/entity-contracts.location.gen";
+import { locationFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.location.gen";
 import { locationDetailNode } from "./generated/entity-field-envelopes.location.gen";
 import type { ParseableSchema } from "./parseable-schema";
 import { withFieldEnvelopes } from "./field-envelope";
@@ -24,6 +21,9 @@ import {
   locationType,
   locationValuation,
 } from "./location-fields";
+
+const locationOut = locationFieldEnvelopeSchemas.output;
+const infLocation = locationFieldEnvelopeSchemas.detail;
 
 export { locationType, locationValuation } from "./location-fields";
 

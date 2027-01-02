@@ -284,6 +284,7 @@ export default defineEntity(
         {
           key: "kind",
           column: { defaultValue: "venue" },
+          filter: true,
           control: {
             options: [
               {
@@ -464,13 +465,6 @@ export default defineEntity(
     },
     storage: {
       indexes: [{ on: ["name"] }, { on: ["parentPlaceId"] }],
-    },
-    filters: {
-      descriptors: [
-        {
-          columnId: "kind",
-        },
-      ],
     },
     capabilities: {
       merge: true,

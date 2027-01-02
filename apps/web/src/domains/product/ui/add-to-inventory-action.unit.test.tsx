@@ -1,4 +1,4 @@
-import { productDetailOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { shortcode } from "@cubby/schemas/identifiers";
 import { act, render, screen, waitFor } from "@testing-library/react";
@@ -20,6 +20,8 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 
 import { useAddToInventoryAction } from "./add-to-inventory-action";
+
+const productDetailOut = productFieldEnvelopeSchemas.detail;
 
 const SERVICE = shortcode("PRD-4K7M");
 const GOOD = shortcode("PRD-8H2N");

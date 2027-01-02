@@ -1,15 +1,5 @@
-import {
-  ingredientOut,
-  ingredientDetailOut as ingredientWithFoodOut,
-  ingredientListItemOut,
-  ingredientMcpDetailOut as ingredientWithFoodMcpEntityOut,
-  ingredientMcpListItemOut as ingredientListItemMcpEntityOut,
-} from "@cubby/schemas/entities/ingredient";
-import {
-  recipeOut,
-  recipeListItemOut,
-  recipeMcpOut as recipeMcpEntityOut,
-} from "@cubby/schemas/entities/recipe";
+import { ingredientFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/ingredient";
+import { recipeFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/recipe";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { ingredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
 import { mcpUsdaFoodListItemOut } from "@cubby/schemas/mcp";
@@ -34,6 +24,15 @@ import {
   slimUsdaFood,
   slimUsdaFoodListItem,
 } from "./mcp-projections";
+
+const ingredientOut = ingredientFieldEnvelopeSchemas.output;
+const ingredientWithFoodOut = ingredientFieldEnvelopeSchemas.detail;
+const ingredientListItemOut = ingredientFieldEnvelopeSchemas.list;
+const ingredientWithFoodMcpEntityOut = ingredientFieldEnvelopeSchemas.mcpDetail;
+const ingredientListItemMcpEntityOut = ingredientFieldEnvelopeSchemas.mcpList;
+const recipeOut = recipeFieldEnvelopeSchemas.output;
+const recipeListItemOut = recipeFieldEnvelopeSchemas.list;
+const recipeMcpEntityOut = recipeFieldEnvelopeSchemas.mcpOutput;
 
 describe("canonical Product MCP attachments", () => {
   it("retains the published image evidence without reconstructing a second Product shape", () => {

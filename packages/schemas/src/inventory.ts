@@ -1,4 +1,5 @@
-import { inventoryDetailOut as inventoryWithLocationAndProductOut } from "@cubby/schemas/entities/inventory";
+import { inventoryFilterFields } from "./generated/entity-contracts.inventory.gen";
+import { inventoryFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.inventory.gen";
 
 import {
   inventoryFieldEnvelopeFields,
@@ -70,7 +71,9 @@ export { positiveAmount } from "./codec";
 export type { InventoryPlacement } from "@cubby/schemas/values/category-theme";
 export const inventoryPlacement = cycleSafeInventoryPlacement;
 
-export { inventoryFiltersSchema } from "@cubby/schemas/entities/inventory";
+const inventoryWithLocationAndProductOut = inventoryFieldEnvelopeSchemas.detail;
+
+export const inventoryFiltersSchema = z.object(inventoryFilterFields);
 
 const inventoryDetailProductOut =
   inventoryWithLocationAndProductOut.shape.product;

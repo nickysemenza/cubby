@@ -1,4 +1,4 @@
-import { cookbookOut as cookbookSummary } from "@cubby/schemas/entities/cookbook";
+import { cookbookFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.cookbook.gen";
 import { z } from "zod";
 import { batchProgressEvent } from "./batch";
 import { MAX_EXTERNAL_HTML_BYTES } from "./values/constants";
@@ -24,6 +24,8 @@ import {
 import { cookbookExtractionSchema, cookbookRunReportSchema } from "./cookbook";
 
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_UPLOAD_BYTES } from "./image";
+
+const cookbookSummary = cookbookFieldEnvelopeSchemas.output;
 
 const bundlePath = z
   .string()

@@ -1,6 +1,6 @@
-import { financialAccountOut } from "@cubby/schemas/entities/financialAccount";
-import { projectOut } from "@cubby/schemas/entities/project";
-import { taskOut } from "@cubby/schemas/entities/task";
+import { financialAccountFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/financialAccount";
+import { projectFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/project";
+import { taskFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/task";
 import { EXPENSE_DATE_REQUIRED_MESSAGE } from "@cubby/schemas/expense-fields";
 import { productWithMappingsAndFoodOut } from "@cubby/schemas/product";
 import { testShortcode } from "@cubby/schemas/testing";
@@ -20,6 +20,10 @@ import {
   resolveEntityEdit,
 } from "./kernel";
 import type { EditableEntity } from "./types";
+
+const financialAccountOut = financialAccountFieldEnvelopeSchemas.output;
+const projectOut = projectFieldEnvelopeSchemas.output;
+const taskOut = taskFieldEnvelopeSchemas.output;
 
 const queryClient = createEditorTestQueryClient();
 

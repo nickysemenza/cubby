@@ -1,5 +1,5 @@
 import { activitySubmissionId } from "./activity";
-import { imageJobFilterFields as imageJobBaseFilterFields } from "@cubby/schemas/entities/imageJob";
+import { imageJobFilterFields as imageJobBaseFilterFields } from "./generated/entity-contracts.imageJob.gen";
 import { oneOrMany } from "./pagination";
 
 export const imageJobFilterFields = {

@@ -1,8 +1,7 @@
 import {
   recipeCreateInput,
-  recipeOut,
   recipeFilterFields as recipeBaseFilterFields,
-} from "@cubby/schemas/entities/recipe";
+} from "./generated/entity-contracts.recipe.gen";
 
 import { recipeFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.recipe.gen";
 import {
@@ -29,6 +28,8 @@ import { mealDate, mealScale, mealYieldGrams } from "./meal-shared";
 import { presenceFilter } from "./pagination";
 import { rawRecipeTopLevel, recipeRefOut } from "./recipe-shared";
 import { recipeIngredientInput } from "./recipe-fields";
+
+const recipeOut = recipeFieldEnvelopeSchemas.output;
 
 export {
   recipeIngredientInput,

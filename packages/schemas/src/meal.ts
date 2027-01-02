@@ -1,10 +1,9 @@
-import {
-  mealListItemOut,
-  mealFilterFields as mealBaseFilterFields,
-} from "@cubby/schemas/entities/meal";
+import { mealFilterFields as mealBaseFilterFields } from "./generated/entity-contracts.meal.gen";
 import { mealFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.meal.gen";
 import { rawUpcomingMealSummary } from "./meal-raw-read";
 import { z } from "zod";
+
+const mealListItemOut = mealFieldEnvelopeSchemas.list;
 
 export * from "./meal-nutrition";
 export * from "./meal-amount";

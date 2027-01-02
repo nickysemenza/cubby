@@ -1,11 +1,10 @@
-import { type inventoryListItemOut } from "@cubby/schemas/entities/inventory";
 import { multiSelectFilterFn } from "@cubby/schemas/entity-definitions/list-filters";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-import type { z } from "zod";
 
 import { ColorLabel } from "~/domains/color/ui/color-swatch";
 import { SizeLabel } from "~/domains/product/ui/size-label";
@@ -64,7 +63,7 @@ import {
   InventoryPriceDisplay,
 } from "./inventory-shelf-card";
 
-type InventoryListItem = z.infer<typeof inventoryListItemOut>;
+type InventoryListItem = EntityFieldEnvelopeRead<"inventory", "list">;
 type InventoryFilters = EntityListParamsByEntity["inventory"]["filters"];
 
 const INVENTORY_DELETABLE = { entityLabel: "Inventory Entry" } as const;

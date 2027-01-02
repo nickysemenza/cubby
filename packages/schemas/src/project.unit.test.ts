@@ -1,7 +1,7 @@
 import {
   projectCreateInput,
   projectUpdateData,
-} from "@cubby/schemas/entities/project";
+} from "./generated/entity-contracts.project.gen";
 import { describe, expect, it } from "vite-plus/test";
 import {
   describeAttentionItem,

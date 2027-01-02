@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { type ShipmentUpdateData } from "@cubby/schemas/entities/shipment";
+import type { ShipmentUpdateData } from "@cubby/schemas/entity-contracts/shipment";
 import { shipmentRawOut as rawShipmentOut } from "@cubby/schemas/entity-contracts/shipment";
 import {
   parseEntityId,

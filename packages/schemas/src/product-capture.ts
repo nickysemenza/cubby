@@ -1,12 +1,13 @@
-import { inventoryDetailOut as inventoryWithLocationAndProductOut } from "@cubby/schemas/entities/inventory";
-import {
-  productDetailOut as productWithFoodOut,
-  productCreateInput,
-} from "@cubby/schemas/entities/product";
+import { inventoryFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.inventory.gen";
+import { productCreateInput } from "./generated/entity-contracts.product.gen";
+import { productFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.product.gen";
 import { z } from "zod";
 
 import { inventoryCreatePayloadData, inventoryPlacement } from "./inventory";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
+
+const inventoryWithLocationAndProductOut = inventoryFieldEnvelopeSchemas.detail;
+const productWithFoodOut = productFieldEnvelopeSchemas.detail;
 
 export const productCreateWithInventoryInput = z.object({
   product: productCreateInput,

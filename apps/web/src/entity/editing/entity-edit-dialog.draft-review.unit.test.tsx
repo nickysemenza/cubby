@@ -1,4 +1,4 @@
-import { vendorDetailOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { imageOut } from "@cubby/schemas/image";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
@@ -29,6 +29,8 @@ import {
   readHostedDraft,
   saveHostedDraft,
 } from "./hosted-draft";
+
+const vendorDetailOut = vendorFieldEnvelopeSchemas.detail;
 
 installFeatures();
 

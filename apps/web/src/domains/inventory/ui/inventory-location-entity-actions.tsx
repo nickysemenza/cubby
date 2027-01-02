@@ -1,5 +1,5 @@
-import { inventoryListItemOut } from "@cubby/schemas/entities/inventory";
-import { locationListItemOut } from "@cubby/schemas/entities/location";
+import { inventoryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/inventory";
+import { locationFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/location";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
@@ -18,6 +18,9 @@ import {
   inventoryDialogItemSchema,
 } from "./dialog-item";
 import { MoveInventoryDialog } from "./move-inventory-dialog";
+
+const inventoryListItemOut = inventoryFieldEnvelopeSchemas.list;
+const locationListItemOut = locationFieldEnvelopeSchemas.list;
 
 const inventoryMoveReadSchema = inventoryDialogItemSchema
   .omit({ amount: true })

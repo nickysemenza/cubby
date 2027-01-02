@@ -6,7 +6,6 @@
   "exports": {
     "./select-control-options": "./src/entity-definitions/select-control-options.ts",
     "./entity-contracts/*": "./src/generated/entity-contracts.*.gen.ts",
-    "./entities/*": "./src/generated/entities/*.gen.ts",
     "./compiler/activity-fields": "./src/activity-fields.ts",
     "./compiler/connected-view-definitions": "./src/connected-view-definitions.ts",
     "./compiler/entity-definitions/01-recipe.entity": "./src/entity-definitions/01-recipe.entity.ts",
