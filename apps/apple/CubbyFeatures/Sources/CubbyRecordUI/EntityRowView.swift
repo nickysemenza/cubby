@@ -77,6 +77,8 @@ package struct EntityRowView: View {
     package var contextFields: Set<String> = []
     package var showsFallbackImage = true
     package var showsLeadingImage = true
+    /// Layer the entity-type corner badge over custom record imagery in mixed-entity lists.
+    package var entityBadge = false
     /// Replaces the record's own title, for a surface that words an unnamed record.
     package var title: String? = nil
     package var note: Note? = nil
@@ -93,6 +95,7 @@ package struct EntityRowView: View {
         contextFields: Set<String> = [],
         showsFallbackImage: Bool = true,
         showsLeadingImage: Bool = true,
+        entityBadge: Bool = false,
         title: String? = nil,
         note: Note? = nil,
         accessory: Accessory? = nil,
@@ -106,6 +109,7 @@ package struct EntityRowView: View {
         self.contextFields = contextFields
         self.showsFallbackImage = showsFallbackImage
         self.showsLeadingImage = showsLeadingImage
+        self.entityBadge = entityBadge
         self.title = title
         self.note = note
         self.accessory = accessory
@@ -295,6 +299,7 @@ package struct EntityRowView: View {
             symbol: EntityCatalog[key].recordSymbol(in: row),
             emoji: showsLeadingImage ? EntityCatalog[key].recordEmoji(in: row) : nil,
             people: showsLeadingImage ? rowPeople(imageURL: presentation.imageURL) : [],
+            entityBadge: entityBadge ? key : nil,
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
             titleLineLimit: role == .list ? RecordRowMetrics.titleLineLimit : nil,
             contextLineLimit: role == .list ? 1 : nil,

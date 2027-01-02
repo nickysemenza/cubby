@@ -20,6 +20,8 @@ package struct MediaCover: View {
     package var emoji: String? = nil
     package var contentMode: ContentMode = .fit
     package var isUploading = false
+    /// Notified once the image (and any canonical fallback retry) fails to load.
+    package var onImageError: (() -> Void)? = nil
 
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var glyphScale: CGFloat = 1
@@ -36,7 +38,8 @@ package struct MediaCover: View {
         symbol: CubbyIcon = .image,
         emoji: String? = nil,
         contentMode: ContentMode = .fit,
-        isUploading: Bool = false
+        isUploading: Bool = false,
+        onImageError: (() -> Void)? = nil
     ) {
         self.url = url
         self.localImage = localImage
@@ -47,6 +50,7 @@ package struct MediaCover: View {
         self.emoji = emoji
         self.contentMode = contentMode
         self.isUploading = isUploading
+        self.onImageError = onImageError
     }
 
     private var frameWidth: CGFloat { width ?? size }
@@ -78,8 +82,14 @@ package struct MediaCover: View {
                         }
                     }
                     .onCompletion { result in
-                        if case .failure = result, !useCanonicalURL {
-                            useCanonicalURL = true
+                        if case .failure = result {
+                            let transformedURL = ImageTransform.transformed(
+                                url, renderedWidth: max(frameWidth, frameHeight))
+                            if !useCanonicalURL && transformedURL != url {
+                                useCanonicalURL = true
+                            } else {
+                                onImageError?()
+                            }
                         }
                     }
                 } else {

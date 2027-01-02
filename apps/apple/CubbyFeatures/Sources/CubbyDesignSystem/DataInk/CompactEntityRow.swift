@@ -16,6 +16,8 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     package var emoji: String?
     /// Drawn as initials or circular photo when the record has no emoji of its own.
     package var people: [PersonIdentity]
+    /// When set, layers an entity-type corner badge over custom record imagery in mixed-entity lists.
+    package var entityBadge: EntityKey?
     package var thumbnailSize: CGFloat
     package var titleIdentifier: String
     package var titleLineLimit: Int?
@@ -30,6 +32,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     private let rail: Rail
     private let supplement: Supplement
     @ScaledMetric(relativeTo: .subheadline) private var identityWidth: CGFloat = 120
+    @State private var failedImageURL: URL?
 
     package init(
         title: String,
@@ -37,6 +40,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
         people: [PersonIdentity] = [],
+        entityBadge: EntityKey? = nil,
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
@@ -52,6 +56,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         self.symbol = symbol
         self.emoji = emoji
         self.people = people
+        self.entityBadge = entityBadge
         self.thumbnailSize = thumbnailSize
         self.titleIdentifier = titleIdentifier
         self.titleLineLimit = titleLineLimit
@@ -64,14 +69,35 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     }
 
     package var body: some View {
-        HStack(
+        let showsPeople = emoji == nil && showsFallbackImage && !people.isEmpty
+        let hasEmoji = !(emoji?.isEmpty ?? true)
+        let imageFailed = imageURL != nil && failedImageURL == imageURL
+        let resolvedBadge: EntityKey? = entityBadge.flatMap { entity in
+            EntityCornerBadge.shouldShow(
+                entity: entity,
+                hasCover: imageURL != nil,
+                imageFailed: imageFailed,
+                hasEmoji: hasEmoji,
+                hasPeople: showsPeople,
+                symbol: symbol
+            ) ? entity : nil
+        }
+        return HStack(
             alignment: .center,
             spacing: RecordRowMetrics.columnSpacing
         ) {
-            if emoji == nil, showsFallbackImage, !people.isEmpty {
+            if showsPeople {
                 PeopleMark(people: people, size: thumbnailSize)
+                    .entityCornerBadge(resolvedBadge, markSize: thumbnailSize)
             } else if imageURL != nil || emoji != nil || showsFallbackImage {
-                MediaCover(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
+                MediaCover(
+                    url: imageURL,
+                    size: thumbnailSize,
+                    symbol: symbol,
+                    emoji: emoji,
+                    onImageError: entityBadge != nil ? { failedImageURL = imageURL } : nil
+                )
+                .entityCornerBadge(resolvedBadge, markSize: thumbnailSize)
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 RecordRowColumns(
@@ -115,6 +141,15 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         .padding(.vertical, RecordRowMetrics.verticalPadding)
         .frame(maxWidth: .infinity, minHeight: RecordRowMetrics.minHeight, alignment: .leading)
         .contentShape(Rectangle())
+        .onChange(of: imageURL) {
+            failedImageURL = nil
+        }
+    }
+
+    package func entityBadge(_ entity: EntityKey?) -> Self {
+        var copy = self
+        copy.entityBadge = entity
+        return copy
     }
 }
 
@@ -132,10 +167,10 @@ package extension CompactEntityRow where Supplement == EmptyView {
         @ViewBuilder rail: () -> Rail
     ) {
         self.init(
-            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, thumbnailSize: thumbnailSize,
-            titleIdentifier: titleIdentifier, titleLineLimit: titleLineLimit,
-            showsFallbackImage: showsFallbackImage, context: context, rail: rail,
-            supplement: { EmptyView() })
+            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji,
+            thumbnailSize: thumbnailSize, titleIdentifier: titleIdentifier,
+            titleLineLimit: titleLineLimit, showsFallbackImage: showsFallbackImage,
+            context: context, rail: rail, supplement: { EmptyView() })
     }
 }
 
@@ -152,10 +187,10 @@ package extension CompactEntityRow where Rail == EmptyView, Supplement == EmptyV
         @ViewBuilder context: () -> Context
     ) {
         self.init(
-            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, thumbnailSize: thumbnailSize,
-            titleIdentifier: titleIdentifier, titleLineLimit: titleLineLimit,
-            showsFallbackImage: showsFallbackImage, context: context, rail: { EmptyView() },
-            supplement: { EmptyView() })
+            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji,
+            thumbnailSize: thumbnailSize, titleIdentifier: titleIdentifier,
+            titleLineLimit: titleLineLimit, showsFallbackImage: showsFallbackImage,
+            context: context, rail: { EmptyView() }, supplement: { EmptyView() })
     }
 }
 

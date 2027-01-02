@@ -85,6 +85,7 @@ private struct ConnectedRecordRow: View {
                     // A direct record needs no hop count; only an indirect one says how far.
                     if item.shortestHops > 1 { Text(ConnectedPathPresentation.hopLabel(item.shortestHops)) }
                 }
+                .entityBadge(item.target.entityKind)
             }
             .navigationLinkIndicatorVisibility(.hidden)
             RecordPathView(paths: item.paths)
