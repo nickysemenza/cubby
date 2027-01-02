@@ -188,6 +188,7 @@ struct EntityHeroView<Actions: View>: View {
                     .font(media == .tile ? .title3.weight(.semibold) : .headline)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
             }
             // The declared kind and state, each drawn once, plus Apple's current-device marker.
             let kind = descriptor.recordKind(in: row.raw)
@@ -229,12 +230,14 @@ struct EntityHeroView<Actions: View>: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                             .strokeBorder(
-                                CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                                CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                    )
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Why this cover image")
                 .accessibilityIdentifier("detail.hero.whyImage")
-                .padding(.top, CubbyTokens.Space.xs)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -764,8 +767,8 @@ struct FieldsSectionView: View {
                 }
             }
             .frame(
-                minHeight: exactKeys
-                    ? 24 : (isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
+                minHeight: isInteractive(field)
+                    ? CubbyTokens.touchTarget : (exactKeys ? 24 : listRowMinimumHeight)
             )
             .modifier(inlineEntry(field))
             .modifier(
@@ -941,15 +944,28 @@ struct FieldsSectionView: View {
         } else if field.detailRenderer == .productExternalIds {
             let identifiers = IdentifierPresentation.grouped(
                 field.surfaceValue(in: row.raw, surface: "detail") ?? .null)
-            ForEach(identifiers.stableKeyed(by: \.text)) { entry in
-                let identifier = entry.value
-                if let url = identifier.url {
-                    Link(identifier.text, destination: url)
-                        .font(.cubbyBody).fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: CubbyTokens.touchTarget)
+            LabeledContent {
+                VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
+                    ForEach(identifiers.stableKeyed(by: \.text)) { entry in
+                        let identifier = entry.value
+                        if let url = identifier.url {
+                            Link(identifier.text, destination: url)
+                                .font(.cubbyBody)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: CubbyTokens.touchTarget)
+                        } else {
+                            Text(identifier.text)
+                                .font(.cubbyBody)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            } label: {
+                if showsFieldIcons {
+                    AttributeLabel(field.label, icon: field.icon)
                 } else {
-                    Text(identifier.text).font(.cubbyBody).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(field.label)
                 }
             }
         } else if field.detailRenderer == .spendingCategorySummary {
@@ -1347,15 +1363,24 @@ private struct DetailFieldContentStyle: LabeledContentStyle {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
         } else {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.md) {
-                configuration.label
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: CubbyTokens.Space.sm)
-                configuration.content
-                    .multilineTextAlignment(.trailing)
-                    .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.md) {
+                    configuration.label
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    configuration.content
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    configuration.label
+                    configuration.content
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
         }
     }

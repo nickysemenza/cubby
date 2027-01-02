@@ -2,9 +2,8 @@
     import CubbyAppCore
     import CubbyDesignSystem
     import CubbyKit
-    import PhotosUI
+    import CubbyPhotoServices
     import SwiftUI
-    import UIKit
 
     struct WardrobeLooksView: View {
         static func validLookName(_ raw: String) -> String? {
@@ -19,38 +18,43 @@
         let onReturn: () -> Void
 
         var body: some View {
-            List {
-                if let looks, !looks.isEmpty {
-                    Section("Visible to the household") {
-                        ForEach(looks, id: \.id) { look in
-                            NavigationLink(value: look) {
-                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                    Text(look.name).font(.headline)
-                                    Label(look.authorName, icon: .person)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                    ForEach(look.pieces, id: \.productId) { piece in
-                                        Text(piece.name)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    if look.pieces.contains(where: { !$0.available }) {
-                                        Label("Some pieces are unavailable", icon: .info)
-                                            .font(.caption)
-                                            .foregroundStyle(CubbyTokens.warningInk)
+            Group {
+                if let looks {
+                    if looks.isEmpty {
+                        ContentUnavailableView(
+                            "No saved looks", systemImage: CubbyIcon.apparel.systemName,
+                            description: Text("Start a look from a garment in Wardrobe."))
+                    } else {
+                        List {
+                            Section("Visible to the household") {
+                                ForEach(looks, id: \.id) { look in
+                                    NavigationLink(value: look) {
+                                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                            Text(look.name).font(.headline)
+                                            Label(look.authorName, icon: .person)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                            ForEach(look.pieces, id: \.productId) { piece in
+                                                Text(piece.name)
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            if look.pieces.contains(where: { !$0.available }) {
+                                                Label("Some pieces are unavailable", icon: .info)
+                                                    .font(.caption)
+                                                    .foregroundStyle(CubbyTokens.warningInk)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                        .refreshable { await load() }
                     }
                 } else if let failure {
-                    InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: false) { await load() }
-                } else if looks != nil {
-                    ContentUnavailableView(
-                        "No saved looks", systemImage: CubbyIcon.apparel.systemName,
-                        description: Text("Start a look from a garment in Wardrobe."))
+                    LoadFailureView(title: "looks", message: failure) { await load() }
                 } else {
-                    ProgressView("Loading looks")
+                    LoadingIndicator.screen(label: "Loading looks")
                 }
             }
             .navigationTitle("Looks")
@@ -64,7 +68,6 @@
                 }
             }
             .task { await load() }
-            .refreshable { await load() }
             .reloadsForEntityChanges(of: [.inventorySet, .inventory, .product]) { await load() }
         }
 
@@ -217,14 +220,21 @@
 
         private func loadPhotos() async {
             let ids = look.pieces.map(\.productId)
+            guard !ids.isEmpty else {
+                productPhotos = [:]
+                return
+            }
+            guard
+                let rows = try? await app.client.rows(
+                    EntityCatalog[.product], ids: ids.map(\.rawValue)),
+                !Task.isCancelled, ids == look.pieces.map(\.productId)
+            else { return }
             var photos: [ProductCode: URL] = [:]
-            for id in ids {
-                guard !Task.isCancelled else { return }
-                if let row = try? await app.client.row(EntityCatalog[.product], id: id.rawValue) {
-                    photos[id] = row.imageURL
+            for row in rows {
+                if let url = row.imageURL {
+                    photos[ProductCode(row.id)] = url
                 }
             }
-            guard !Task.isCancelled, ids == look.pieces.map(\.productId) else { return }
             productPhotos = photos
         }
 
@@ -298,8 +308,11 @@
         @State private var available: [InventoryShelfItem] = []
         @State private var findingPieces = false
         @State private var search = ""
-        @State private var photo: PhotosPickerItem?
+        @State private var photoPicker: PhotoPickerRequest?
+        @State private var pickedPhoto: PhotoSelectionItem?
+        @State private var photoPreview: CGImage?
         @State private var photoData: Data?
+        @State private var readingPhoto = false
         @State private var lookSave = WardrobeLookSaveSession()
         @State private var sharePhoto = false
         @State private var removePhoto = false
@@ -346,20 +359,29 @@
                         if look.inspirationImageId != nil {
                             Toggle("Remove shared inspiration photo", isOn: $removePhoto)
                         }
-                        PhotosPicker(selection: photoSelection, matching: .images) {
-                            Label {
-                                Text("Choose inspiration photo")
-                            } icon: {
-                                Image(.image)
-                            }
+                        Button {
+                            photoPicker = PhotoPickerRequest(
+                                mode: .selectOnly(title: "Inspiration photo", limit: 1) { items in
+                                    guard let item = items.first else { return }
+                                    pickedPhoto = item
+                                    photoPreview = item.preview
+                                    photoData = nil
+                                    sharePhoto = false
+                                    failure = nil
+                                })
+                        } label: {
+                            Label("Choose inspiration photo", icon: .image)
                         }
-                        if let photoData, let image = UIImage(data: photoData) {
-                            Image(uiImage: image)
+                        if let photoPreview {
+                            Image(photoPreview, scale: 1, label: Text("Selected inspiration photo"))
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxHeight: 144)
-                                .accessibilityLabel("Selected inspiration photo")
-                            Toggle("Include inspiration photo", isOn: $sharePhoto)
+                            if readingPhoto {
+                                LoadingIndicator(label: "Reading photo…")
+                            } else if photoData != nil {
+                                Toggle("Include inspiration photo", isOn: $sharePhoto)
+                            }
                         }
                     } header: {
                         Text("Inspiration")
@@ -377,23 +399,14 @@
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { Task { await save() } }
-                            .disabled(saving || !canSave)
+                            .disabled(saving || readingPhoto || !canSave)
                     }
                 }
             }
+            .sheet(item: $photoPicker) { AppHooks.photoPicker($0.mode) }
             .interactiveDismissDisabled(saving)
             .task { await loadPieces() }
-            .task(id: photo) { await readPhoto() }
-        }
-
-        private var photoSelection: Binding<PhotosPickerItem?> {
-            Binding(
-                get: { photo },
-                set: {
-                    photoData = nil
-                    sharePhoto = false
-                    photo = $0
-                })
+            .task(id: pickedPhoto?.id) { await readPhoto() }
         }
 
         private var canSave: Bool {
@@ -417,11 +430,15 @@
                     }
                 }
                 Spacer()
-                Button("Remove \(name)", systemImage: CubbyIcon.close.systemName) {
+                Button {
                     selected.removeAll { $0 == id }
+                } label: {
+                    Image(.close)
+                        .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+                        .contentShape(Rectangle())
                 }
-                .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(name)")
             }
         }
 
@@ -441,14 +458,20 @@
         }
 
         private func readPhoto() async {
-            guard let photo else { return }
+            guard let item = pickedPhoto else { return }
+            readingPhoto = true
+            defer {
+                if pickedPhoto?.id == item.id { readingPhoto = false }
+            }
             do {
-                let data = try await photo.loadTransferable(type: Data.self)
-                guard !Task.isCancelled else { return }
-                guard let data, UIImage(data: data) != nil else { throw WardrobeFailure.invalidPhoto }
+                let file = try await item.materialize()
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try Data(contentsOf: file.url)
+                }.value
+                guard !Task.isCancelled, pickedPhoto?.id == item.id else { return }
                 photoData = data
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, pickedPhoto?.id == item.id else { return }
                 failure = error.userMessage
             }
         }

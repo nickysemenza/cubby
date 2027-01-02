@@ -105,6 +105,7 @@ enum DetailSlotRegistry {
                     Spacer(minLength: CubbyTokens.Space.sm)
                     Image(.open).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
+                .frame(minHeight: CubbyTokens.hitTarget)
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("detail.handoff.\(id)"))

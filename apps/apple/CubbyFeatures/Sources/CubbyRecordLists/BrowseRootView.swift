@@ -307,11 +307,7 @@ package struct BrowseRootView<HealthDestination: View>: View {
     }
 
     private var rowMinHeight: CGFloat {
-        #if os(iOS)
-            CubbyTokens.touchTarget
-        #else
-            30
-        #endif
+        CubbyTokens.rowHeight
     }
 
     /// The row owns its own minimum height, so the list must not add default vertical padding.

@@ -253,7 +253,7 @@
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else if failure == nil {
-                        ProgressView("Loading fits")
+                        LoadingIndicator(label: "Loading fits")
                     }
                     if let notice {
                         HStack {

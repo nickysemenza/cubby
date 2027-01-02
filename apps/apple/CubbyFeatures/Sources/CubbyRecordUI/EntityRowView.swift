@@ -521,6 +521,11 @@ package struct EntityRowView: View {
             let value = date.dateValue.flatMap { DatePresentation.value($0)?.text } ?? date.spokenValue
             parts.append("\(label(date.id)): \(value)")
         }
+        for field in layout.provenanceFields {
+            if let provenanceText = FieldProvenanceCaption.spokenText(raw: row.raw, field: field) {
+                parts.append(provenanceText)
+            }
+        }
         return parts.joined(separator: ", ")
     }
 }

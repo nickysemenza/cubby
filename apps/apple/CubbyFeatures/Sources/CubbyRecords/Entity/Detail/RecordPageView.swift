@@ -43,6 +43,7 @@ struct RecordPageContent: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
     @Environment(\.detailRefreshToken) private var detailRefreshToken
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.detailRefreshMutationRevision) private var detailRefreshMutationRevision
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("detail.showsPropertiesInspector") private var showsInspector = true
@@ -734,12 +735,12 @@ struct RecordPageContent: View {
                                 LoadingIndicator(label: command.label)
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 28)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(command.tone == .primary ? CubbyTokens.cta : CubbyTokens.surface)
-                    .foregroundStyle(
-                        command.tone == .primary ? CubbyTokens.onAccent : CubbyTokens.interaction
+                    .buttonStyle(
+                        CubbyButtonStyle(
+                            role: command.tone == .primary ? .primary : .secondary,
+                            fullWidth: true
+                        )
                     )
                     .disabled(busyRunCommandID != nil)
                     .help(command.description)
@@ -1288,6 +1289,7 @@ struct RecordPageContent: View {
                 Text("Gaps")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
+                    .accessibilityAddTraits(.isHeader)
                 ForEach(gaps) { check in
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Label(check.label, icon: .warning)
@@ -1349,7 +1351,7 @@ struct RecordPageContent: View {
                         Text(summary)
                             .font(.caption)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     }
                 }
             }

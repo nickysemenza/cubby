@@ -184,18 +184,34 @@ struct CategorySpendingReviewSheet: View {
                         Text(parentLabel)
                             .foregroundStyle(CubbyTokens.foregroundSecondary)
                     }
-                    HStack(spacing: CubbyTokens.Space.md) {
-                        Button("Choose parent…") {
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+                        Button {
                             pickingParent = true
+                        } label: {
+                            Text("Choose parent…")
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                         if currentParentID != nil || draft.parentChange != .untouched {
-                            Button("Make root") { draft.setParent(.root) }
-                                .buttonStyle(.borderless)
+                            Button {
+                                draft.setParent(.root)
+                            } label: {
+                                Text("Make root")
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
                         }
                         if draft.parentChange != .untouched {
-                            Button("Keep current") { draft.setParent(.untouched) }
-                                .buttonStyle(.borderless)
+                            Button {
+                                draft.setParent(.untouched)
+                            } label: {
+                                Text("Keep current")
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                     .font(.footnote)

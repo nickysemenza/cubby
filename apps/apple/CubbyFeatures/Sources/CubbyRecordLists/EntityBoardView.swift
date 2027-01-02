@@ -124,7 +124,10 @@ struct EntityBoardView: View {
                                     Image(.sort)
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(.secondary)
-                                        .frame(width: 32, height: RecordRowMetrics.minHeight)
+                                        .frame(
+                                            width: CubbyTokens.hitTarget,
+                                            height: RecordRowMetrics.minHeight
+                                        )
                                         .contentShape(Rectangle())
                                 }
                                 .accessibilityLabel("Move \(row.title)")
@@ -139,11 +142,26 @@ struct EntityBoardView: View {
                         Text("\(rows.count) of \(current.count) shown").foregroundStyle(.secondary)
                     } else {
                         HStack {
-                            Button("Previous") { page -= 1 }.disabled(page == 1 || loading)
+                            Button {
+                                page -= 1
+                            } label: {
+                                Text("Previous")
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(page == 1 || loading)
                             Spacer()
                             Text("Page \(page)").monospacedDigit()
-                            Button("Next") { page += 1 }.disabled(page * size >= current.count || loading)
-                        }.buttonStyle(.borderless)
+                            Button {
+                                page += 1
+                            } label: {
+                                Text("Next")
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(page * size >= current.count || loading)
+                        }
+                        .buttonStyle(.borderless)
                     }
                 } header: {
                     AttributeLabel("\(current.label) · \(current.count)", icon: choice?.icon ?? .stack)

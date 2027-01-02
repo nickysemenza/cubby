@@ -123,20 +123,32 @@ struct DeviceInstallsDetailSlot: View {
             if !installs.isEmpty {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if anyActive {
-                        Button("Pause all") {
+                        Button {
                             Task { await setAllPaused(true) }
+                        } label: {
+                            Text("Pause all")
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        #if os(macOS)
+                            .controlSize(.small)
+                        #endif
                         .disabled(settingAllPaused || !busyIDs.isEmpty)
                         .accessibilityIdentifier("device.installs.pauseAll")
                     }
                     if anyPaused {
-                        Button("Resume all") {
+                        Button {
                             Task { await setAllPaused(false) }
+                        } label: {
+                            Text("Resume all")
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        #if os(macOS)
+                            .controlSize(.small)
+                        #endif
                         .disabled(settingAllPaused || !busyIDs.isEmpty)
                         .accessibilityIdentifier("device.installs.resumeAll")
                     }
@@ -144,9 +156,7 @@ struct DeviceInstallsDetailSlot: View {
             }
 
             if let actionError {
-                Text(actionError)
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.destructive)
+                ActionFailureNotice(title: "Couldn’t update device installs", message: actionError)
             }
 
             if let loadError {
@@ -163,7 +173,7 @@ struct DeviceInstallsDetailSlot: View {
                     ForEach(installs, id: \.id) { install in
                         installRow(install)
                         if install.id != installs.last?.id {
-                            Divider()
+                            Separator()
                         }
                     }
                 }

@@ -57,8 +57,14 @@ package struct EntityTimelineView: View {
             }
         }
         if timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty {
-            Section(title ?? "") {
-                Text("No events").foregroundStyle(.secondary)
+            if let title, !title.isEmpty {
+                Section(title) {
+                    Text("No events").foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    Text("No events").foregroundStyle(.secondary)
+                }
             }
         }
         ForEach(timeline.groups, id: \.key) { group in
@@ -164,6 +170,7 @@ private struct TimelineEventRow: View {
             amount
         }
         .frame(minHeight: CubbyTokens.touchTarget)
+        .accessibilityElement(children: .combine)
     }
 
     /// `amount` is signed USD by contract (an Expense cost; negative is money recovered), never an
@@ -324,14 +331,18 @@ private struct TimelineControlsBar: View {
                 .labelsHidden()
                 .disabled(isLoading)
                 if query.from != nil || query.to != nil {
-                    Button("Clear dates") {
+                    Button {
                         var next = query
                         next.from = nil
                         next.to = nil
                         next.pageIndex = 0
                         onChange(next)
+                    } label: {
+                        Text("Clear dates")
+                            .font(.caption)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption)
                     .buttonStyle(.borderless)
                     .disabled(isLoading)
                 }
@@ -376,18 +387,26 @@ private struct TimelineControlsBar: View {
                     Image(.remove)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear \(label.lowercased()) date")
                 .disabled(isLoading)
             }
         } else {
-            Button("\(label)…") {
+            Button {
                 onUpdate(initialValue())
+            } label: {
+                Text("\(label)…")
+                    .font(.caption)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
             }
-            .font(.caption)
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            #if os(macOS)
+                .controlSize(.small)
+            #endif
             .disabled(isLoading)
         }
     }
@@ -399,35 +418,69 @@ private struct TimelinePagerRow: View {
     let pageCount: Int
     let isLoading: Bool
     let onPageChange: (Int) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            Text(
-                "Page \(ValueFormat.count(meta.pageIndex + 1)) of \(ValueFormat.count(pageCount)) (\(ValueFormat.count(meta.totalCount)) records)"
-            )
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
-            Spacer(minLength: CubbyTokens.Space.sm)
-            if isLoading {
-                LoadingIndicator.spinner(label: "Loading page", hiddenFromAccessibility: true)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    pageLabel
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        pagerButtons
+                    }
+                }
+            } else {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    pageLabel
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    pagerButtons
+                }
             }
-            Button("Previous") {
-                onPageChange(meta.pageIndex - 1)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(isLoading || meta.pageIndex <= 0)
-            .accessibilityIdentifier("timeline.pager.previous")
-            Button("Next") {
-                onPageChange(meta.pageIndex + 1)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(isLoading || meta.pageIndex + 1 >= pageCount)
-            .accessibilityIdentifier("timeline.pager.next")
         }
         .frame(minHeight: CubbyTokens.hitTarget)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.pager")
+    }
+
+    private var pageLabel: some View {
+        Text(
+            "Page \(ValueFormat.count(meta.pageIndex + 1)) of \(ValueFormat.count(pageCount)) (\(ValueFormat.count(meta.totalCount)) records)"
+        )
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(CubbyTokens.graphiteSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var pagerButtons: some View {
+        if isLoading {
+            LoadingIndicator.spinner(label: "Loading page", hiddenFromAccessibility: true)
+        }
+        Button {
+            onPageChange(meta.pageIndex - 1)
+        } label: {
+            Text("Previous")
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        #if os(macOS)
+            .controlSize(.small)
+        #endif
+        .disabled(isLoading || meta.pageIndex <= 0)
+        .accessibilityIdentifier("timeline.pager.previous")
+        Button {
+            onPageChange(meta.pageIndex + 1)
+        } label: {
+            Text("Next")
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        #if os(macOS)
+            .controlSize(.small)
+        #endif
+        .disabled(isLoading || meta.pageIndex + 1 >= pageCount)
+        .accessibilityIdentifier("timeline.pager.next")
     }
 }

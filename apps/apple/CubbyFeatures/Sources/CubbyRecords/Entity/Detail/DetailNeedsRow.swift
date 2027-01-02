@@ -192,8 +192,8 @@ struct DetailNeedsRow: View {
     }
 
     @ViewBuilder private var items: some View {
-        ForEach(openQuestions.indices, id: \.self) { index in
-            let question = openQuestions[index]
+        ForEach(openQuestions.stableKeyed { $0.id ?? "unknown" }) { entry in
+            let question = entry.value
             RecordNeedsYouQuestionRow(
                 question: question,
                 recordID: row.id,
@@ -372,13 +372,29 @@ private struct RecordNeedsYouQuestionRow: View {
                                 target: .route(path: "/work", query: ["question": qid]),
                                 label: label)
                         } else if action.id == recommendedActionID {
-                            Button(label) { onAnswer(action) }
-                                .buttonStyle(.borderedProminent)
+                            Button {
+                                onAnswer(action)
+                            } label: {
+                                Text(label)
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderedProminent)
+                            #if os(macOS)
                                 .controlSize(.small)
+                            #endif
                         } else {
-                            Button(label) { onAnswer(action) }
-                                .buttonStyle(.bordered)
+                            Button {
+                                onAnswer(action)
+                            } label: {
+                                Text(label)
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
+                            #if os(macOS)
                                 .controlSize(.small)
+                            #endif
                         }
                     }
                 } else if question.id == nil {
@@ -487,7 +503,11 @@ struct DetailQualityFoot: View {
             .buttonStyle(.plain)
             .accessibilityHint(scopesToPurchase ? "Shows purchase checks" : "Shows the quality checks")
             .accessibilityIdentifier("detail.quality")
-            .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+            #if os(macOS)
+                .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+            #else
+                .sheet(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+            #endif
         }
     }
 }

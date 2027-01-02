@@ -425,27 +425,17 @@ private struct RecordPageNoticeCard: View {
                     LoadingIndicator(label: action.label)
                 }
             }
-            .frame(minHeight: 28)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(tint(for: action.style))
-        .foregroundStyle(foreground(for: action.style))
+        .buttonStyle(CubbyButtonStyle(role: buttonRole(for: action.style)))
         .disabled(action.isDisabled)
         .accessibilityIdentifier(action.accessibilityIdentifier ?? "recordPage.notice.action.\(action.id)")
     }
 
-    private func tint(for style: RecordPageNoticeItem.Action.Style) -> Color {
+    private func buttonRole(for style: RecordPageNoticeItem.Action.Style) -> CubbyButtonStyle.Role {
         switch style {
-        case .primary: CubbyTokens.cta
-        case .secondary: CubbyTokens.surface
-        case .destructive: CubbyTokens.destructive
-        }
-    }
-
-    private func foreground(for style: RecordPageNoticeItem.Action.Style) -> Color {
-        switch style {
-        case .primary, .destructive: CubbyTokens.onAccent
-        case .secondary: CubbyTokens.interaction
+        case .primary: .primary
+        case .secondary: .secondary
+        case .destructive: .destructive
         }
     }
 }

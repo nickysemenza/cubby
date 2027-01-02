@@ -17,7 +17,7 @@ struct EntityProvenanceSection: View {
     @State private var model: EntityProvenanceModel?
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             DisclosureGroup(isExpanded: $isExpanded) {
                 if let model {
                     EntityProvenanceView(descriptor: descriptor, model: model)
@@ -27,9 +27,11 @@ struct EntityProvenanceSection: View {
                 }
             } label: {
                 Text("Sources and provenance")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .accessibilityAddTraits(.isHeader)
             }
             .accessibilityIdentifier("detail.provenance.disclosure")
-
         }
         .onChange(of: isExpanded) { _, expanded in
             guard expanded else { return }
@@ -89,21 +91,31 @@ struct EntityProvenanceView: View {
                     Button {
                         Task { await model.loadMore() }
                     } label: {
-                        if model.isLoadingMore {
-                            LoadingIndicator.spinner(label: "Loading more facts")
-                        } else {
-                            Text("Load more facts (\(model.facts.count)/\(graph.page.totalFacts))")
-                                .font(.caption.weight(.medium))
+                        Group {
+                            if model.isLoadingMore {
+                                LoadingIndicator.spinner(label: "Loading more facts")
+                            } else {
+                                Text("Load more facts (\(model.facts.count)/\(graph.page.totalFacts))")
+                                    .font(.caption.weight(.medium))
+                            }
                         }
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
                     .disabled(model.isLoadingMore)
                 }
             }
         }
-        .sheet(item: $whyTarget) { trail in
-            FieldInspectorPanel(trail: trail) { whyTarget = nil }
-        }
+        #if os(macOS)
+            .popover(item: $whyTarget) { trail in
+                FieldInspectorPanel(trail: trail) { whyTarget = nil }
+            }
+        #else
+            .sheet(item: $whyTarget) { trail in
+                FieldInspectorPanel(trail: trail) { whyTarget = nil }
+            }
+        #endif
         .sheet(isPresented: $showingImageChain) {
             NavigationStack {
                 DisplayImageChainView(subject: model.subject) {
@@ -133,51 +145,61 @@ struct EntityProvenanceView: View {
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if !model.peeledLayers.isEmpty {
-                    Button("Restore all") { model.resetPeel() }
-                        .font(.caption.weight(.medium))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.tint)
+                    Button {
+                        model.resetPeel()
+                    } label: {
+                        Text("Restore all")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CubbyTokens.interaction)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             Text("Hide a source to see which values would change. Your records stay the same.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    ForEach(graph.layers, id: \.key) { chip in
-                        let peeled = model.peeledLayers.contains(chip.key)
-                        Button {
-                            model.togglePeelLayer(chip.key)
-                        } label: {
-                            HStack(spacing: CubbyTokens.Space.xs) {
-                                Circle()
-                                    .fill(ProvenancePalette.color(for: chip.key))
-                                    .frame(width: 7, height: 7)
-                                Text(chip.label)
-                                    .strikethrough(peeled)
-                                Text("\(chip.activeCount)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, CubbyTokens.Space.sm)
-                            .padding(.vertical, CubbyTokens.Space.xs)
-                            .background(
-                                Capsule()
-                                    .fill(peeled ? Color.clear : Color.secondary.opacity(0.12))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(
-                                        Color.secondary.opacity(peeled ? 0.35 : 0.2),
-                                        style: StrokeStyle(lineWidth: 1, dash: peeled ? [3, 3] : [])
-                                    )
-                            )
-                            .opacity(peeled ? 0.45 : 1)
+            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                ForEach(graph.layers, id: \.key) { chip in
+                    let peeled = model.peeledLayers.contains(chip.key)
+                    Button {
+                        model.togglePeelLayer(chip.key)
+                    } label: {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            Circle()
+                                .fill(ProvenancePalette.color(for: chip.key))
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(chip.label)
+                                .strikethrough(peeled)
+                            Text(ValueFormat.count(chip.activeCount))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("provenance.layer.\(chip.key.rawValue)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(peeled ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
+                        .padding(.horizontal, CubbyTokens.Space.sm)
+                        .padding(.vertical, CubbyTokens.Space.xs)
+                        .background(
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                                .fill(peeled ? CubbyTokens.surface : CubbyTokens.well)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                                .strokeBorder(
+                                    peeled ? CubbyTokens.hairlineStrong : CubbyTokens.hairline,
+                                    style: StrokeStyle(
+                                        lineWidth: CubbyTokens.hairlineWidth,
+                                        dash: peeled ? [3, 3] : []
+                                    )
+                                )
+                        )
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("provenance.layer.\(chip.key.rawValue)")
                 }
             }
         }
@@ -225,10 +247,14 @@ private struct SourceFilters: View {
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if selectedTier != nil {
-                    Button("Clear filter", action: onClearTier)
-                        .font(.caption.weight(.medium))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.tint)
+                    Button(action: onClearTier) {
+                        Text("Clear filter")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CubbyTokens.interaction)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -242,34 +268,34 @@ private struct SourceFilters: View {
                             Circle()
                                 .fill(ProvenancePalette.color(for: ring.tier))
                                 .frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text(ring.label)
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(CubbyTokens.foreground)
                                 Text("\(ring.winningCount) won · \(ring.sourceCount) src")
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
-                            Spacer(minLength: 4)
+                            Spacer(minLength: CubbyTokens.Space.xs)
                             Text("\(Int((ring.weight * 100).rounded()))%")
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
                         .padding(.horizontal, CubbyTokens.Space.sm)
                         .padding(.vertical, CubbyTokens.Space.xs)
+                        .frame(minHeight: CubbyTokens.hitTarget)
                         .background(
                             RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                                .fill(
-                                    isSelected
-                                        ? Color.accentColor.opacity(0.12)
-                                        : Color.secondary.opacity(0.06))
+                                .fill(isSelected ? CubbyTokens.linkSurface : CubbyTokens.surface)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                                 .strokeBorder(
-                                    isSelected ? Color.accentColor : Color.clear,
-                                    lineWidth: 1)
+                                    isSelected ? CubbyTokens.interaction : CubbyTokens.hairline,
+                                    lineWidth: CubbyTokens.hairlineWidth)
                         )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("provenance.ring.\(ring.tier.rawValue)")
@@ -278,17 +304,18 @@ private struct SourceFilters: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if graph.summary.redactedSources > 0 {
+                let count = graph.summary.redactedSources
                 Text(
-                    "\(graph.summary.redactedSources) private mail source(s) redacted for another household member."
+                    "\(ValueFormat.count(count)) private mail \(count == 1 ? "source" : "sources") redacted for another household member."
                 )
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
         .padding(CubbyTokens.Space.sm)
         .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                .fill(Color.secondary.opacity(0.05))
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                .fill(CubbyTokens.well)
         )
     }
 
@@ -309,33 +336,18 @@ private struct ProvenanceRolesStrip: View {
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ForEach(roles, id: \.role) { role in
+                let why = role.whyField.flatMap { descriptor.field($0)?.explanation != nil ? $0 : nil }
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    HStack {
-                        Text(role.label.uppercased())
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if let why = role.whyField,
-                            descriptor.field(why)?.explanation != nil
-                        {
-                            Button {
-                                onOpenWhy(why)
-                            } label: {
-                                Image(.info)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Explain \(role.label)")
-                        }
-                    }
+                    Text(role.label)
+                        .cubbyEyebrow()
                     Text(role.summary)
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
                         .lineLimit(2)
                     if let sourceLabel = role.sourceLabel {
                         Text(sourceLabel)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                             .lineLimit(1)
                     }
                 }
@@ -343,8 +355,23 @@ private struct ProvenanceRolesStrip: View {
                 .padding(CubbyTokens.Space.sm)
                 .background(
                     RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                        .fill(Color.secondary.opacity(0.06))
+                        .fill(CubbyTokens.well)
                 )
+                .accessibilityElement(children: .combine)
+                .contextMenu {
+                    if let why {
+                        Button("Explain \(role.label)", systemImage: CubbyIcon.info.systemName) {
+                            onOpenWhy(why)
+                        }
+                    }
+                }
+                .accessibilityActions {
+                    if let why {
+                        Button("Explain \(role.label)") {
+                            onOpenWhy(why)
+                        }
+                    }
+                }
             }
         }
     }
@@ -382,50 +409,54 @@ private struct ProvenanceFactRowView: View {
                             .foregroundStyle(peeledState.effectiveValue == nil ? .secondary : .primary)
                             .multilineTextAlignment(.trailing)
                     }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: CubbyTokens.Space.xs) {
-                            ForEach(fact.candidates, id: \.id) { candidate in
-                                let isPeeled = peeledLayers.contains(candidate.layerKey)
-                                let isWinner = peeledState.effectiveCandidate?.id == candidate.id
-                                HStack(spacing: CubbyTokens.Space.xs) {
-                                    Circle()
-                                        .fill(ProvenancePalette.color(for: candidate.layerKey))
-                                        .frame(width: 6, height: 6)
-                                    Text("\(candidate.sourceLabel): \(candidate.value)")
-                                        .lineLimit(1)
-                                }
-                                .font(.caption2)
-                                .padding(.horizontal, CubbyTokens.Space.sm)
-                                .padding(.vertical, CubbyTokens.Space.xs)
-                                .background(
-                                    RoundedRectangle(
-                                        cornerRadius: CubbyTokens.Radius.chip, style: .continuous
-                                    )
-                                    .fill(
-                                        isWinner && !isPeeled
-                                            ? Color.accentColor.opacity(0.14)
-                                            : Color.secondary.opacity(0.08))
-                                )
-                                .overlay(
-                                    RoundedRectangle(
-                                        cornerRadius: CubbyTokens.Radius.chip, style: .continuous
-                                    )
-                                    .strokeBorder(
-                                        isWinner && !isPeeled
-                                            ? Color.accentColor
-                                            : Color.secondary.opacity(0.25),
-                                        style: StrokeStyle(
-                                            lineWidth: 1,
-                                            dash: isWinner && !isPeeled ? [] : [3, 3]
-                                        )
-                                    )
-                                )
-                                .strikethrough(isPeeled)
-                                .opacity(isPeeled ? 0.3 : (isWinner ? 1 : 0.7))
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                        ForEach(fact.candidates, id: \.id) { candidate in
+                            let isPeeled = peeledLayers.contains(candidate.layerKey)
+                            let isWinner = peeledState.effectiveCandidate?.id == candidate.id
+                            HStack(spacing: CubbyTokens.Space.xs) {
+                                Circle()
+                                    .fill(ProvenancePalette.color(for: candidate.layerKey))
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text("\(candidate.sourceLabel): \(candidate.value)")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
+                            .font(.caption2)
+                            .foregroundStyle(
+                                isPeeled
+                                    ? CubbyTokens.graphiteSecondary
+                                    : (isWinner ? CubbyTokens.foreground : CubbyTokens.foregroundSecondary)
+                            )
+                            .padding(.horizontal, CubbyTokens.Space.sm)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .background(
+                                RoundedRectangle(
+                                    cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                )
+                                .fill(
+                                    isWinner && !isPeeled
+                                        ? CubbyTokens.linkSurface
+                                        : CubbyTokens.well)
+                            )
+                            .overlay(
+                                RoundedRectangle(
+                                    cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                )
+                                .strokeBorder(
+                                    isWinner && !isPeeled
+                                        ? CubbyTokens.interaction
+                                        : CubbyTokens.hairlineStrong,
+                                    style: StrokeStyle(
+                                        lineWidth: CubbyTokens.hairlineWidth,
+                                        dash: isWinner && !isPeeled ? [] : [3, 3]
+                                    )
+                                )
+                            )
+                            .strikethrough(isPeeled)
                         }
                     }
                 }
+                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -444,6 +475,8 @@ private struct ProvenanceFactRowView: View {
                                 icon: .info
                             )
                             .font(.caption.weight(.medium))
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                     }
@@ -468,12 +501,12 @@ private struct ProvenanceFactRowView: View {
                 .padding(CubbyTokens.Space.sm)
                 .background(
                     RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                        .fill(Color.secondary.opacity(0.05))
+                        .fill(CubbyTokens.well)
                 )
             }
         }
         .padding(.vertical, CubbyTokens.Space.xs)
-        Divider()
+        Separator()
     }
 }
 

@@ -15,6 +15,11 @@
 
     struct InventoryShelfView: View {
         @Environment(AppModel.self) private var appModel
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+        private var horizontalPadding: CGFloat {
+            horizontalSizeClass == .compact ? CubbyTokens.Space.md : CubbyTokens.Space.xl
+        }
         @Environment(\.dynamicTypeSize) private var typeSize
         @FocusState private var searchFocused: Bool
         @State private var model = InventoryShelfBrowserModel()
@@ -103,7 +108,7 @@
                     VStack(alignment: .leading, spacing: 0) {
                         results
                     }
-                    .padding(.horizontal, CubbyTokens.Space.xl)
+                    .padding(.horizontal, horizontalPadding)
                     .padding(.bottom, CubbyTokens.Space.xl + CubbyTokens.touchTarget)
                     .frame(maxWidth: 920)
                     .frame(maxWidth: .infinity)
@@ -222,7 +227,7 @@
                 filterMenu
             }
             .padding(.vertical, CubbyTokens.Space.xs)
-            .padding(.horizontal, CubbyTokens.Space.xl)
+            .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: 920)
         }
 
@@ -335,7 +340,7 @@
                         .accessibilityAddTraits(type == query.type ? .isSelected : [])
                     }
                 }
-                .padding(.horizontal, CubbyTokens.Space.xl)
+                .padding(.horizontal, horizontalPadding)
             }
             .scrollIndicators(.hidden)
             .frame(maxWidth: 920)

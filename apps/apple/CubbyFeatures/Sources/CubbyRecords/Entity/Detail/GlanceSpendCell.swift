@@ -95,7 +95,7 @@ struct GlanceSpendCell: View {
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 PeriodSeriesChart(points: points, mark: .bar, label: label, selection: $selection)
-                    .frame(maxWidth: 240, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 footer(points)
             } else if !shared.failed {
                 LoadingIndicator(label: "Loading \(label)")
@@ -135,7 +135,7 @@ struct GlanceSpendCell: View {
             }
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: 240, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func icon(_ symbol: CubbyIcon) -> some View {
@@ -196,19 +196,6 @@ private struct SpendTrendView: View {
         let domain = RankedBarRow.domain(shown.compactMap(\.value))
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                HStack {
-                    Text(title).font(.headline)
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    Button(action: onClose) {
-                        Image(.close)
-                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    // Escape releases a locked month before it closes the trend.
-                    .keyboardShortcut(selection.isLocked ? nil : .cancelAction)
-                    .accessibilityLabel("Close")
-                }
                 ChoiceStrip(
                     "Range", selection: $months,
                     options: [3, 6, 12].filter { $0 <= points.count }.map { ($0, "\($0) months") })
@@ -239,7 +226,7 @@ private struct SpendTrendView: View {
                 VStack(spacing: 0) {
                     ForEach(shown.reversed()) { point in
                         row(point, domain: domain)
-                        Rectangle().fill(CubbyTokens.hairline).frame(height: CubbyTokens.hairlineWidth)
+                        Separator()
                     }
                 }
                 NavigationLink(value: source.all) {
@@ -250,6 +237,17 @@ private struct SpendTrendView: View {
                 .buttonStyle(.borderless)
             }
             .padding(CubbyTokens.Space.md)
+        }
+        .navigationTitle(title)
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close", action: onClose)
+                    // Escape releases a locked month before it closes the trend.
+                    .keyboardShortcut(selection.isLocked ? nil : .cancelAction)
+            }
         }
     }
 

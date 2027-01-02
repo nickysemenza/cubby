@@ -12,55 +12,62 @@
         @State private var failure: String?
 
         var body: some View {
-            List {
+            Group {
                 if let data {
-                    if data.members.count > 1 {
-                        Picker("Wearer", selection: $memberID) {
-                            Text("Me").tag(nil as String?)
-                            ForEach(data.members.filter { $0.id != data.viewerMemberId }, id: \.id) {
-                                member in
-                                Text(member.name).tag(Optional(member.id))
-                            }
-                        }
-                    }
-                    if loadedMemberID == memberID {
-                        ownership("Brands owned", buckets: data.brands)
-                        ownership("Colors owned", buckets: data.colors)
-                        Section {
-                            if data.wear.isEmpty {
-                                Text("No wear days recorded").foregroundStyle(.secondary)
-                            }
-                            ForEach(data.wear, id: \.productId) { garment in
-                                NavigationLink {
-                                    RouteDestinationView(
-                                        route: .entityDetail(.product, id: garment.productId.rawValue),
-                                        stack: .local)
-                                } label: {
-                                    LabeledContent(garment.name) {
-                                        Text(garment.loggedDays.formatted()).monospacedDigit()
-                                    }
+                    List {
+                        if data.members.count > 1 {
+                            Picker("Wearer", selection: $memberID) {
+                                Text("Me").tag(nil as String?)
+                                ForEach(data.members.filter { $0.id != data.viewerMemberId }, id: \.id) {
+                                    member in
+                                    Text(member.name).tag(Optional(member.id))
                                 }
                             }
-                        } header: {
-                            Text("Logged wear days")
-                        } footer: {
-                            Text("Counts days the wearer logged each piece.")
+                        }
+                        if loadedMemberID == memberID {
+                            ownership("Brands owned", buckets: data.brands)
+                            ownership("Colors owned", buckets: data.colors)
+                            Section {
+                                if data.wear.isEmpty {
+                                    Text("No wear days recorded").foregroundStyle(.secondary)
+                                }
+                                ForEach(data.wear, id: \.productId) { garment in
+                                    NavigationLink {
+                                        RouteDestinationView(
+                                            route: .entityDetail(.product, id: garment.productId.rawValue),
+                                            stack: .local)
+                                    } label: {
+                                        LabeledContent(garment.name) {
+                                            Text(garment.loggedDays.formatted()).monospacedDigit()
+                                        }
+                                    }
+                                }
+                            } header: {
+                                Text("Logged wear days")
+                            } footer: {
+                                Text("Counts days the wearer logged each piece.")
+                            }
+                        } else if failure == nil {
+                            LoadingIndicator(label: "Loading wardrobe insights")
+                        }
+                        if let failure {
+                            InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: false) {
+                                await load(member: memberID)
+                            }
                         }
                     }
-                }
-                if (data == nil || loadedMemberID != memberID), failure == nil {
-                    ProgressView("Loading wardrobe insights")
-                }
-                if let failure {
-                    InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: false) {
+                    .refreshable { await load(member: memberID) }
+                } else if let failure {
+                    LoadFailureView(title: "wardrobe insights", message: failure) {
                         await load(member: memberID)
                     }
+                } else {
+                    LoadingIndicator.screen(label: "Loading wardrobe insights")
                 }
             }
             .navigationTitle("Wardrobe insights")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: memberID) { await load(member: memberID) }
-            .refreshable { await load(member: memberID) }
             .reloadsForEntityChanges(of: [.inventory, .product]) { await load(member: memberID) }
         }
 
@@ -108,34 +115,38 @@
         let memberID: String?
 
         var body: some View {
-            List {
+            Group {
                 if let items {
-                    if items.isEmpty {
-                        Text("These pieces are no longer in this wardrobe.").foregroundStyle(.secondary)
-                    }
-                    ForEach(items, id: \.productId) { item in
-                        NavigationLink {
-                            RouteDestinationView(
-                                route: .entityDetail(.product, id: item.productId.rawValue), stack: .local)
-                        } label: {
-                            HStack(spacing: CubbyTokens.Space.md) {
-                                MediaCover(
-                                    url: item.cover.flatMap { URL(string: $0.url) }, size: 44,
-                                    symbol: .apparel)
-                                Text(item.title)
+                    List {
+                        if items.isEmpty {
+                            Text("These pieces are no longer in this wardrobe.")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(items, id: \.productId) { item in
+                            NavigationLink {
+                                RouteDestinationView(
+                                    route: .entityDetail(.product, id: item.productId.rawValue),
+                                    stack: .local)
+                            } label: {
+                                HStack(spacing: CubbyTokens.Space.md) {
+                                    MediaCover(
+                                        url: item.cover.flatMap { URL(string: $0.url) }, size: 44,
+                                        symbol: .apparel)
+                                    Text(item.title)
+                                }
                             }
                         }
                     }
+                    .refreshable { await load() }
                 } else if let failure {
-                    InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: false) { await load() }
+                    LoadFailureView(title: "pieces", message: failure) { await load() }
                 } else {
-                    ProgressView("Loading pieces")
+                    LoadingIndicator.screen(label: "Loading pieces")
                 }
             }
             .navigationTitle(bucket.label)
             .navigationBarTitleDisplayMode(.inline)
             .task { await load() }
-            .refreshable { await load() }
         }
 
         private func load() async {

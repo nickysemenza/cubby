@@ -389,7 +389,8 @@ struct RecordStoryTests {
     func purchaseSideProseCardsOnlyAppearOnOverviewTab() {
         let page = EntityCatalog[.purchase].presentation.page
         let plan = DetailPagePlanner.plan(
-            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true })
+            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true },
+            presentation: .testProjection(for: page, can: { _ in true }))
         for tab in RecordPageTabs.Purchase.allCases {
             #expect(
                 RecordPageContent.showsSideProseCards(

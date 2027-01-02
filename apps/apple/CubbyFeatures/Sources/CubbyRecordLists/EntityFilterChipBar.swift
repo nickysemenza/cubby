@@ -19,6 +19,7 @@ struct EntityFilterChipBar: View {
     let apply: (EntityFilterState) -> Void
 
     @Environment(AppModel.self) private var appModel
+    @ScaledMetric(relativeTo: .footnote) private var chipMaxWidth: CGFloat = 260
     @State private var names = RecordSelectionResolver()
     @State private var counts = EntityFilterCounts()
 
@@ -35,14 +36,17 @@ struct EntityFilterChipBar: View {
                         .padding(.leading, CubbyTokens.Space.md)
                     }
                     .scrollIndicators(.hidden)
-                    Button("Edit", systemImage: CubbyIcon.filter.systemName, action: onEdit)
-                        .font(.footnote)
-                        .buttonStyle(.borderless)
-                        .fixedSize()
-                        .frame(minHeight: CubbyTokens.hitTarget)
-                        .padding(.trailing, CubbyTokens.Space.md)
-                        .accessibilityLabel("Edit filters")
-                        .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.edit")
+                    Button(action: onEdit) {
+                        Label("Edit", icon: .filter)
+                            .font(.footnote)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .fixedSize()
+                    .padding(.trailing, CubbyTokens.Space.md)
+                    .accessibilityLabel("Edit filters")
+                    .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.edit")
                 }
                 recovery(chips)
             }
@@ -128,8 +132,7 @@ struct EntityFilterChipBar: View {
                     .layoutPriority(1)
             }
             .font(.footnote)
-            .frame(maxWidth: Self.chipMaxWidth)
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: chipMaxWidth)
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
             .background(Capsule().fill(CubbyTokens.well))
@@ -146,8 +149,6 @@ struct EntityFilterChipBar: View {
         .accessibilityLabel("Remove filter \(chip.label)")
         .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.\(chip.id)")
     }
-
-    private static let chipMaxWidth: CGFloat = 260
 
     /// More than two picked values read as the first and a count: "Purpose is Account sync + 10
     /// more". Anything else keeps the sheet's own sentence.

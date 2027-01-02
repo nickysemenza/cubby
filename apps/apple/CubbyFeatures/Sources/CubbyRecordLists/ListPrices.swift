@@ -66,13 +66,17 @@ struct PaidPriceCell: View {
         {
             let active = prices.reading.active
             let selected = active == nil ? last : days.first { $0.id == active }
+            let dayID = active ?? last.id
+            let formattedDay = DatePresentation.format(day: dayID, as: .dateShort) ?? dayID
             HStack(spacing: CubbyTokens.Space.xs) {
                 if days.count > 1 {
                     let values = Dictionary(uniqueKeysWithValues: days.map { ($0.id, $0.price) })
                     PeriodSeriesChart(
                         points: prices.dates.map { day in
                             PeriodPoint(
-                                id: day, label: day, value: values[day],
+                                id: day,
+                                label: DatePresentation.format(day: day, as: .dateShort) ?? day,
+                                value: values[day],
                                 valueText: values[day]?.usdColumn ?? "No purchase")
                         }, mark: .bar, label: "Paid per stock unit", selection: $prices.reading
                     )
@@ -80,7 +84,7 @@ struct PaidPriceCell: View {
                 }
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(selected.map { $0.price.usdColumn + " / unit" } ?? "No purchase")
-                    Text(active ?? last.id).foregroundStyle(.secondary)
+                    Text(formattedDay).foregroundStyle(.secondary)
                 }
                 if prices.reading.isLocked, let selected {
                     Menu {
@@ -91,14 +95,17 @@ struct PaidPriceCell: View {
                                 hasMenu: false)
                         }
                     } label: {
-                        Label("Receipts", icon: .receipt)
-                    }.labelStyle(.iconOnly)
+                        Image(.receipt)
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Receipts")
                 }
             }.font(.caption.monospacedDigit()).frame(maxWidth: .infinity, alignment: .trailing)
         } else if prices.failed && prices.rows[id] == nil {
             HStack(spacing: CubbyTokens.Space.xs) {
                 Label("Receipts unavailable", icon: .warning)
-                    .foregroundStyle(CubbyTokens.warning)
+                    .foregroundStyle(CubbyTokens.warningInk)
                 Button {
                     prices.invalidate()
                 } label: {
@@ -106,6 +113,8 @@ struct PaidPriceCell: View {
                         prices.retrying ? SharedCopy.Loading.retrying : SharedCopy.Failure.retry,
                         icon: .refresh
                     )
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .disabled(prices.retrying)

@@ -235,7 +235,7 @@ package struct RecordPeekContent: View {
                 } icon: {
                     Image(.warning)
                 }
-                .foregroundStyle(CubbyTokens.warning)
+                .foregroundStyle(CubbyTokens.warningInk)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }

@@ -71,7 +71,12 @@
 
         @ViewBuilder
         private var results: some View {
-            if let failure, loadedInput != input || result == nil {
+            if let failure, result == nil {
+                LoadFailureView(title: "Wardrobe", message: failure) {
+                    await load(input)
+                }
+                .padding(CubbyTokens.Space.lg)
+            } else if let failure, loadedInput != input {
                 InlineLoadFailure(diagnostic: .from(message: failure)) {
                     await load(input)
                 }
@@ -299,7 +304,6 @@
                     searchFocused = false
                     onCapture()
                 }
-                .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("capture.toolbar")
             }
         }
@@ -459,13 +463,12 @@
                         initial: item, choices: detail.choices, scope: .me, writes: writes,
                         filterMaker: filterMaker, showsWardrobeActions: true)
                 } else if let failure {
-                    InlineLoadFailure(diagnostic: .from(message: failure)) { await load() }
-                        .padding(CubbyTokens.Space.lg)
+                    LoadFailureView(title: "garment", message: failure) { await load() }
                 } else if detail != nil {
                     ContentUnavailableView(
                         "Item no longer available", systemImage: CubbyIcon.apparel.systemName)
                 } else {
-                    LoadingIndicator.spinner(label: "Loading garment")
+                    LoadingIndicator.screen(label: "Loading garment")
                 }
             }
             .task { if detail == nil { await load() } }

@@ -388,6 +388,7 @@ struct EntityBulkEditSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var pickedTitlesByField: [String: [String: String]] = [:]
     @State private var preview = EntityBulkEditPreview()
     @State private var previewAttempt = 0
@@ -702,6 +703,7 @@ struct EntityBulkEditSheet: View {
             Text(item.title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(item.effect == .unchanged ? Color.secondary : CubbyTokens.foreground)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
             Group {
                 switch item.effect {
                 case .unchanged:
@@ -719,8 +721,8 @@ struct EntityBulkEditSheet: View {
             .font(.caption)
             .monospacedDigit()
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.title)

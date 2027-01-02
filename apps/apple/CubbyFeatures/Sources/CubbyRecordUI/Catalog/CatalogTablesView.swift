@@ -238,8 +238,12 @@ private struct CatalogTableSectionView: View {
                         Text("No matching products")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(CubbyTokens.foreground)
-                        Button("Clear filters") {
+                        Button {
                             filters.clear()
+                        } label: {
+                            Text("Clear filters")
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.bordered)
                     }
@@ -459,6 +463,8 @@ private struct CatalogTableSectionView: View {
                         } label: {
                             Label("Clear filters", icon: .clear)
                                 .font(.caption.weight(.medium))
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(CubbyTokens.interaction)
@@ -746,7 +752,7 @@ private struct CatalogTableSectionView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.vertical, CubbyTokens.Space.sm + 2)
+                    .padding(.vertical, CubbyTokens.Space.sm)
                     .padding(.leading, CubbyTokens.Space.md)
                     .contentShape(Rectangle())
                 }
@@ -971,6 +977,8 @@ private struct CatalogTableSectionView: View {
                             .overlay(alignment: .leading) {
                                 Rectangle().fill(CubbyTokens.hairlineStrong).frame(width: 3)
                             }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isHeader)
                         case .row(let row, let inGroup, _, _):
                             tableDataRow(row: row, inGroup: inGroup, thumbSize: thumb)
                         }
@@ -1018,7 +1026,7 @@ private struct CatalogTableSectionView: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .frame(width: scaledColumnWidth(112), alignment: .trailing)
-                    .frame(minHeight: 30)
+                    .frame(minHeight: CubbyTokens.rowHeight)
             }
         }
         .padding(.horizontal, CubbyTokens.Space.md)
@@ -1050,7 +1058,7 @@ private struct CatalogTableSectionView: View {
                 if alignment == .leading { Spacer(minLength: 0) }
             }
             .frame(width: width, alignment: alignment)
-            .frame(minHeight: 30)
+            .frame(minHeight: CubbyTokens.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1159,7 +1167,7 @@ private struct CatalogTableSectionView: View {
             .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, CubbyTokens.Space.sm)
             .frame(minHeight: CubbyTokens.rowHeight)
-            .background(inGroup ? CubbyTokens.well.opacity(0.35) : Color.clear)
+            .background(inGroup ? CubbyTokens.well.opacity(0.45) : Color.clear)
             .overlay(alignment: .leading) {
                 if inGroup {
                     Rectangle().fill(CubbyTokens.hairlineStrong).frame(width: 3)

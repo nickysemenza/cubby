@@ -41,6 +41,7 @@ struct DetailActivitySection: View {
 
     struct Day: Identifiable {
         let id: String
+        let day: String
         var entries: [Entry]
     }
 
@@ -49,7 +50,9 @@ struct DetailActivitySection: View {
         var days: [Day] = []
         for event in events {
             let day = DetailActivityDate.day(for: event.date, allDay: event.allDay)
-            if days.last?.id != day { days.append(Day(id: day, entries: [])) }
+            if days.last?.day != day {
+                days.append(Day(id: "\(day):\(event.id)", day: day, entries: []))
+            }
             let last = days.count - 1
             if event.actor == .cubby {
                 if case .cubby(let run) = days[last].entries.last {
@@ -70,7 +73,7 @@ struct DetailActivitySection: View {
         } else {
             LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 ForEach(Self.days(events)) { day in
-                    Text(DatePresentation.plainDate(day.id)?.absolute ?? day.id)
+                    Text(DatePresentation.plainDate(day.day)?.absolute ?? day.day)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .accessibilityAddTraits(.isHeader)
@@ -138,8 +141,7 @@ struct DetailActivitySection: View {
                 Text(ValueFormat.currency(Double(cents) / 100))
                     .font(.cubbyData)
             } else if !event.allDay {
-                Text(DatePresentation.timestamp(event.date).absolute)
-                    .monospacedDigit()
+                DateDisplay(date: event.date, compact: true)
             }
         } supplement: {
             EmptyView()

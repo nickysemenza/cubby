@@ -47,19 +47,28 @@ struct RelatedRecipes: View {
                     TextField("Find a recipe or ingredient line", text: $query).textFieldStyle(.roundedBorder)
                 }
                 if matches.isEmpty {
-                    Button("No matches · Clear search") { query = "" }
+                    Button {
+                        query = ""
+                    } label: {
+                        Text("No matches · Clear search")
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                 }
                 ForEach(matches.prefix(expanded || !search.isEmpty ? matches.count : 3)) { recipe in
-                    Divider()
+                    Separator()
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         RecordReferenceLink(
                             ref: RecordReference(entity: .recipe, id: recipe.id, title: recipe.name),
                             hasMenu: false)
                         if let cooked = recipe.lastCook {
-                            Text(
-                                "Cooked "
-                                    + (DatePresentation.format(day: cooked, as: .weekdayMonthDay) ?? cooked)
-                            ).font(.caption.monospacedDigit())
+                            let formatted =
+                                DatePresentation.format(day: cooked, as: .weekdayMonthDay)
+                                ?? DatePresentation.value(cooked, compact: true)?.absolute
+                                ?? cooked
+                            Text("Cooked \(formatted)")
+                                .font(.caption.monospacedDigit())
                         }
                         ForEach(recipe.lines.stableKeyed { $0 }) { entry in
                             Text(entry.value).font(.caption).foregroundStyle(.secondary)
@@ -67,9 +76,14 @@ struct RelatedRecipes: View {
                     }
                 }
                 if recipes.count > 3 && search.isEmpty {
-                    Button(expanded ? "Show fewer recipes" : "All " + String(recipes.count) + " recipes") {
+                    Button {
                         expanded.toggle()
+                    } label: {
+                        Text(expanded ? "Show fewer recipes" : "All \(recipes.count) recipes")
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
                 }
             }
         }

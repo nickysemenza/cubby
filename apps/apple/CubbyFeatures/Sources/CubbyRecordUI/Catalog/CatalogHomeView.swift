@@ -145,7 +145,7 @@ package struct CatalogHomeView: View {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                                 if !layout.sections.isEmpty {
                                     Text("Other categories")
-                                        .font(.cubbyTitle)
+                                        .font(.headline)
                                         .foregroundStyle(CubbyTokens.foreground)
                                         .accessibilityAddTraits(.isHeader)
                                 }
@@ -369,7 +369,7 @@ private struct CatalogCoverCollage: View {
     private let height: CGFloat = 112
 
     private var plateColor: Color {
-        colorScheme == .dark ? CubbyTokens.mediaPlate : Color.white
+        colorScheme == .dark ? CubbyTokens.mediaPlate : CubbyTokens.surface
     }
 
     var body: some View {

@@ -614,6 +614,7 @@ struct EntityFilterSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .body) private var relativeDaysWidth: CGFloat = 64
     @State private var names = RecordSelectionResolver()
     @State private var draft: EntityFilterDraft
     @State private var picking: FilterDescriptor?
@@ -666,13 +667,25 @@ struct EntityFilterSheet: View {
                                 EntityFilterDraft.label(for: filter, in: descriptor), icon: filter.icon)
                             Spacer()
                             if draft.isActive(filter) {
-                                Button("Clear") { draft.clear(filter) }
-                                    .font(.caption)
-                                    .buttonStyle(.borderless)
+                                Button {
+                                    draft.clear(filter)
+                                } label: {
+                                    Text("Clear")
+                                        .font(.caption)
+                                        .frame(minHeight: CubbyTokens.hitTarget)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
                             } else {
-                                Button("Hide") { opened.remove(filter.columnId) }
-                                    .font(.caption)
-                                    .buttonStyle(.borderless)
+                                Button {
+                                    opened.remove(filter.columnId)
+                                } label: {
+                                    Text("Hide")
+                                        .font(.caption)
+                                        .frame(minHeight: CubbyTokens.hitTarget)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
                             }
                         }
                     }
@@ -970,11 +983,16 @@ struct EntityFilterSheet: View {
             HStack {
                 Text(summary).foregroundStyle(.secondary)
                 Spacer()
-                Button("Remove", systemImage: CubbyIcon.clear.systemName) { draft.clearExcluded(filter) }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove \(summary)")
+                Button {
+                    draft.clearExcluded(filter)
+                } label: {
+                    Image(.clear)
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(summary)")
             }
             .frame(minHeight: CubbyTokens.touchTarget)
             .accessibilityIdentifier("filter.\(filter.columnId).excluded")
@@ -1020,11 +1038,14 @@ struct EntityFilterSheet: View {
                 HStack {
                     Text(value)
                     Spacer()
-                    Button("Remove", systemImage: CubbyIcon.clear.systemName) {
+                    Button {
                         draft.set(value, false, for: filter, side: side)
+                    } label: {
+                        Image(.clear)
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove \(value)")
                 }
@@ -1245,7 +1266,7 @@ struct EntityFilterSheet: View {
                     format: .number
                 )
                 .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 64)
+                .frame(minWidth: relativeDaysWidth, maxWidth: relativeDaysWidth * 1.5)
                 #if os(iOS)
                     .keyboardType(.numberPad)
                 #endif

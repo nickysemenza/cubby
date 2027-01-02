@@ -205,13 +205,9 @@ struct RunChildrenListView: View {
             separator: " · ")
         let secondary = progress.isEmpty ? wall : progress
         let label = Self.statusLabel(rawStatus)
-        let dotColor = Self.statusColor(rawStatus)
+        let statusStyle = Self.statusStyle(rawStatus)
 
         return HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 8, height: 8)
-                .accessibilityLabel(label)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 RecordReferenceLink(
                     ref: RecordReference(entity: .run, id: child.id, title: child.title),
@@ -225,14 +221,12 @@ struct RunChildrenListView: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.xs)
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(dotColor)
-                .padding(.horizontal, CubbyTokens.Space.xs)
-                .padding(.vertical, CubbyTokens.Space.xs)
-                .background(
-                    Capsule().fill(dotColor.opacity(0.12))
-                )
+            StatusPill(
+                text: label,
+                tone: statusStyle.tone,
+                color: statusStyle.color,
+                symbol: statusStyle.symbol
+            )
         }
         .padding(.vertical, CubbyTokens.Space.xs)
     }
@@ -255,13 +249,16 @@ struct RunChildrenListView: View {
         }
     }
 
-    private static func statusColor(_ status: String?) -> Color {
+    private static func statusStyle(_ status: String?) -> (
+        tone: StatusPill.Tone, color: Color?, symbol: CubbyIcon?
+    ) {
         switch status {
-        case "completed": CubbyTokens.positive
-        case "running": CubbyTokens.interaction
-        case "paused", "paused_auth", "needs_review", "waiting_for_funding": CubbyTokens.warningInk
-        case "failed", "dispatch_failed": CubbyTokens.destructive
-        default: CubbyTokens.graphiteSecondary
+        case "completed": (.positive, CubbyTokens.Work.done, .approve)
+        case "running": (.neutral, CubbyTokens.Work.running, .activity)
+        case "paused", "paused_offline": (.neutral, CubbyTokens.Work.paused, .pause)
+        case "paused_auth", "needs_review", "waiting_for_funding": (.warning, nil, .warning)
+        case "failed", "dispatch_failed": (.destructive, CubbyTokens.Work.failed, .failure)
+        default: (.neutral, nil, nil)
         }
     }
 }
@@ -308,18 +305,21 @@ struct RunImageJobsFoldView: View {
         let errorMessage = job.raw.recordValue("errorMessage")?.stringValue
         let title = kind.map { $0.replacingOccurrences(of: "_", with: " ") } ?? job.title
         let secondary = errorMessage ?? lane.map { "\($0) lane" }
-        let dotColor: Color =
+        let stateOption = state.flatMap { value in
+            EntityCatalog[.imageJob].field("state")?.optionRoster?.first { $0.value == value }
+        }
+        let stateLabel =
+            stateOption?.label
+            ?? state.map { $0.replacingOccurrences(of: "_", with: " ").capitalized }
+        let stateStyle: (tone: StatusPill.Tone, color: Color?, symbol: CubbyIcon?) =
             switch state {
-            case "ready": CubbyTokens.positive
-            case "failed": CubbyTokens.destructive
-            default: CubbyTokens.interaction
+            case "ready": (.positive, CubbyTokens.Work.done, .approve)
+            case "failed": (.destructive, CubbyTokens.Work.failed, .failure)
+            case "queued", "pending": (.neutral, CubbyTokens.Work.queued, .waiting)
+            default: (.neutral, CubbyTokens.Work.running, .activity)
             }
 
         return HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 8, height: 8)
-                .accessibilityLabel(state ?? "Job")
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 RecordReferenceLink(
                     ref: RecordReference(entity: .imageJob, id: job.id, title: title),
@@ -333,13 +333,13 @@ struct RunImageJobsFoldView: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.xs)
-            if let state, !state.isEmpty {
-                Text(state)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(dotColor)
-                    .padding(.horizontal, CubbyTokens.Space.xs)
-                    .padding(.vertical, CubbyTokens.Space.xs)
-                    .background(Capsule().fill(dotColor.opacity(0.12)))
+            if let stateLabel, !stateLabel.isEmpty {
+                StatusPill(
+                    text: stateLabel,
+                    tone: stateStyle.tone,
+                    color: stateStyle.color,
+                    symbol: stateStyle.symbol
+                )
             }
         }
         .padding(.vertical, CubbyTokens.Space.xs)
