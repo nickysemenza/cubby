@@ -31,15 +31,11 @@ export const NutritionInfoTable: React.FC<{
             cell: (info) => {
               const name = info.getValue();
               return (
-                <LazyTooltip content={name}>
-                  <span
-                    // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip reveals full truncated nutrient name to keyboard users.
-                    tabIndex={0}
-                    title={name}
-                    className="block truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {name}
-                  </span>
+                <LazyTooltip
+                  content={name}
+                  when={(el) => el.scrollWidth > el.clientWidth}
+                >
+                  <span className="block truncate">{name}</span>
                 </LazyTooltip>
               );
             },

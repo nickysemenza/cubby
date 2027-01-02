@@ -131,7 +131,7 @@ export function DependencyGraphViewer({
                   : kind === "task"
                     ? "var(--chart-3)"
                     : kind === "recipe"
-                      ? "var(--domain-cook)"
+                      ? "var(--brand-domain-cook)"
                       : "var(--muted-foreground)"
               }
             />

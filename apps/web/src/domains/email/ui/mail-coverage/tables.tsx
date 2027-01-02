@@ -1109,14 +1109,13 @@ export function UnknownSendersTable({
               mono: true,
             }),
             cell: ({ row: { original: row } }) => (
-              <LazyTooltip content={row.sender}>
-                <button
-                  type="button"
-                  title={row.sender}
-                  className="block max-w-full cursor-help truncate border-0 bg-transparent p-0 text-left font-mono text-xs text-inherit focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-ring"
-                >
+              <LazyTooltip
+                content={row.sender}
+                when={(el) => el.scrollWidth > el.clientWidth}
+              >
+                <span className="block max-w-full truncate font-mono text-xs">
                   {row.sender}
-                </button>
+                </span>
               </LazyTooltip>
             ),
           }),

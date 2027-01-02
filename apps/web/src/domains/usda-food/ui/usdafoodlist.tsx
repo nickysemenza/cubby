@@ -64,6 +64,27 @@ type USDAListFilters = {
   foodsOnly: boolean;
 };
 
+function TruncatedCell({
+  value,
+  muted = false,
+}: {
+  value: string | null | undefined;
+  muted?: boolean;
+}) {
+  if (!value) return <NoneValue />;
+  return (
+    <LazyTooltip content={value} when={(el) => el.scrollWidth > el.clientWidth}>
+      {muted ? (
+        <Description as="span" size="xs" className="block truncate">
+          {value}
+        </Description>
+      ) : (
+        <span className="block truncate">{value}</span>
+      )}
+    </LazyTooltip>
+  );
+}
+
 const USDA_TABLE_STATE = { initialSort: "fdc_id" } as const;
 
 interface USDAFoodListOperations {
@@ -214,22 +235,7 @@ export function USDAFoodList({
             meta: {
               className: "w-48 max-w-48",
             },
-            cell: (info) => {
-              const owner = info.getValue();
-              if (!owner) return <NoneValue />;
-              return (
-                <LazyTooltip content={owner}>
-                  <span
-                    // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip reveals full truncated brand name to keyboard users.
-                    tabIndex={0}
-                    title={owner}
-                    className="block truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {owner}
-                  </span>
-                </LazyTooltip>
-              );
-            },
+            cell: (info) => <TruncatedCell value={info.getValue()} />,
           }),
         );
         add(
@@ -239,23 +245,7 @@ export function USDAFoodList({
               id: "brandCategory",
               header: "Category",
               meta: { className: "w-48 max-w-48" },
-              cell: (info) => {
-                const category = info.getValue();
-                if (!category) return <NoneValue />;
-                return (
-                  <LazyTooltip content={category}>
-                    <Description
-                      as="span"
-                      size="xs"
-                      tabIndex={0}
-                      title={category}
-                      className="block truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {category}
-                    </Description>
-                  </LazyTooltip>
-                );
-              },
+              cell: (info) => <TruncatedCell value={info.getValue()} muted />,
             },
           ),
         );
@@ -303,18 +293,34 @@ export function USDAFoodList({
               });
               const extraCount = Math.max(0, values.length - 3);
               const tooltipText = `Per ${basis}: ${values.join(", ")} (${total} nutrients total)`;
+              const summaryText = values.length
+                ? `${basis} · ${values.slice(0, 3).join(" · ")}${extraCount > 0 ? ` · +${extraCount} more` : ""}`
+                : `${total} nutrients`;
               return (
-                <LazyTooltip content={tooltipText}>
-                  <Description
-                    as="span"
-                    size="xs"
-                    tabIndex={0}
-                    className="block truncate rounded-chip tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {values.length
-                      ? `${basis} · ${values.slice(0, 3).join(" · ")}${extraCount > 0 ? ` · +${extraCount} more` : ""}`
-                      : `${total} nutrients`}
-                  </Description>
+                <LazyTooltip
+                  content={tooltipText}
+                  when={
+                    extraCount > 0
+                      ? undefined
+                      : (el) => el.scrollWidth > el.clientWidth
+                  }
+                >
+                  {extraCount > 0 ? (
+                    <button
+                      type="button"
+                      className="block max-w-full cursor-help truncate rounded-chip border-0 bg-transparent p-0 text-left text-xs text-muted-foreground tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {summaryText}
+                    </button>
+                  ) : (
+                    <Description
+                      as="span"
+                      size="xs"
+                      className="block truncate tabular-nums"
+                    >
+                      {summaryText}
+                    </Description>
+                  )}
                 </LazyTooltip>
               );
             },

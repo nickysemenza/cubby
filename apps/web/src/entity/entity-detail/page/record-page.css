@@ -167,11 +167,11 @@
 }
 @media (hover: hover) {
   .record-page-details-toggle:hover {
-    background-color: var(--fill-1);
+    background-color: var(--brand-fill-1);
   }
 }
 .record-page-details-toggle:active {
-  background-color: var(--fill-2);
+  background-color: var(--brand-fill-2);
 }
 .record-page-details-toggle:focus-visible {
   border-radius: var(--brand-radius-sheet);

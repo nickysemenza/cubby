@@ -113,30 +113,22 @@ const MappingSource: React.FC<{ mapping: UnitMapping; recordId?: string }> = ({
     (sourceMetadata.type === "product" && sourceMetadata.productId === recordId)
   ) {
     return label ? (
-      <LazyTooltip content={label}>
-        <span
-          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip reveals full truncated source to keyboard users.
-          tabIndex={0}
-          title={label}
-          className="block truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {label}
-        </span>
+      <LazyTooltip
+        content={label}
+        when={(el) => el.scrollWidth > el.clientWidth}
+      >
+        <span className="block truncate">{label}</span>
       </LazyTooltip>
     ) : null;
   }
   return (
     <Row as="span" align="center" gap="xs" className="min-w-0">
       {label ? (
-        <LazyTooltip content={label}>
-          <span
-            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip reveals full truncated source to keyboard users.
-            tabIndex={0}
-            title={label}
-            className="truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {label}
-          </span>
+        <LazyTooltip
+          content={label}
+          when={(el) => el.scrollWidth > el.clientWidth}
+        >
+          <span className="truncate">{label}</span>
         </LazyTooltip>
       ) : null}
       {sourceMetadata.type === "food" && (
