@@ -10,7 +10,6 @@ import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 
 const WORK_RECORDS_TAGS: readonly CacheTag[] = [
   ...ENTITY_ROOT_TAGS,
-  ["usda-food"],
   ["workRecords"],
 ];
 

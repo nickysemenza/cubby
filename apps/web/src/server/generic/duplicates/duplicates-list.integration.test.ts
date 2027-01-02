@@ -1557,7 +1557,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       .where(eq(needsYouQuestion.id, rowDiff.id));
     expect(diffQ?.status).toBe("open");
 
-    // A void charge fails verification -> refused, not folded as an ordinary booking.
+    // A void charge no longer counts as a live bank match -> refused as stale evidence, not folded.
     const setSameBankStatus = (status: "posted" | "void") =>
       getDb(ctx.db)
         .update(financialTransaction)
@@ -1570,7 +1570,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       rows: [{ questionId: rowSame.id, keepId: sameOrder.shortcode }],
     });
     expect(voidRes.merged).toEqual([]);
-    expect(voidRes.skipped[0]?.reason).toBe("merge_failed");
+    expect(voidRes.skipped[0]?.reason).toBe("stale_evidence");
     await setSameBankStatus("posted");
 
     // A) Single same-store placeholder -> merges to $45 spend and $45 allocated, preserves confirmsMerchant, undoable.
