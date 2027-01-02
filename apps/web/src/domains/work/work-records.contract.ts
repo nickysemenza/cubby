@@ -1,5 +1,7 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
+import { entitySchema } from "@cubby/schemas/entity";
 import type { WayfindingDomain } from "@cubby/schemas/entity-summary";
+import { imageUrlSummary } from "@cubby/schemas/image-summary";
 import { dataTypeEnum } from "@cubby/schemas/usda-food";
 import { mapRecord } from "@cubby/schemas/values/record";
 import { z } from "zod";
@@ -143,6 +145,10 @@ const workRecordBrowseItemSchema = z.object({
   qualifier: z.string().nullable(),
   keyFact: z.string().nullable(),
   keyFactNegative: z.boolean().optional(),
+  displayImage: imageUrlSummary.nullable().optional(),
+  emoji: z.string().nullable().optional(),
+  iconEntity: entitySchema.nullable().optional(),
+  glyphValue: z.string().nullable().optional(),
   dataQuality: dataQuality.nullable(),
   usdaMeta: workRecordUsdaMetaSchema.optional(),
 });

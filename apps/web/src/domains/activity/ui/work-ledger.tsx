@@ -12,8 +12,9 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { EntityIcon } from "~/entity/entity-identity";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
@@ -163,6 +164,30 @@ function LedgerSearch({
   );
 }
 
+function WorkEntryMark({ entry }: { entry: WorkEntry }) {
+  const record = entry.record;
+  const seeded =
+    entry.kind === "record" ? entry.row.displayImages[0] : undefined;
+  const resolvedImage = useEntityDisplayImage(
+    record
+      ? { entityKind: record.entity, entityId: record.id }
+      : { entityKind: "product", entityId: "" },
+    record ? seeded : null,
+  );
+  if (!record) return null;
+  return (
+    <EntityIdentityMark
+      entity={record.entity}
+      id={record.id}
+      name={record.name ?? entry.title}
+      displayImage={seeded ?? resolvedImage}
+      pixels={28}
+      entityBadge
+      preview={false}
+    />
+  );
+}
+
 function WorkTitleCell({
   entry,
   selected,
@@ -192,15 +217,9 @@ function WorkTitleCell({
       type="button"
       aria-pressed={selected}
       onClick={onSelect}
-      className="flex min-h-11 w-full min-w-0 items-start gap-2 py-2 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+      className="flex min-h-11 w-full min-w-0 items-center gap-3 py-2 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
     >
-      {entry.record ? (
-        <EntityIcon
-          entity={entry.record.entity}
-          className="mt-0.5 size-4 shrink-0"
-          aria-hidden
-        />
-      ) : null}
+      <WorkEntryMark entry={entry} />
       <span className="grid min-w-0 flex-1 content-center gap-0.5">
         <span className="text-sm font-semibold text-foreground-strong">
           {title}

@@ -43,6 +43,17 @@ export const recordGlyphOf = (entity: Entity, record: unknown) => {
   return optionGlyphName(value ? glyph?.glyphs[value] : null);
 };
 
+/** The entity named by `recordIconEntityField` when the record supplies one. */
+export const recordIconEntityOf = (
+  entity: Entity,
+  record: unknown,
+): Entity | null => {
+  const iconField = entityRoster[entity]?.recordIconEntityField;
+  if (!iconField) return null;
+  const parsed = entitySchema.safeParse(readPathValue(record, iconField));
+  return parsed.success ? parsed.data : null;
+};
+
 /**
  * All record marks share a fixed footprint. The record's emoji wins; then a
  * declared option glyph (a product category's family); then the type glyph,
@@ -61,10 +72,7 @@ export function RecordEmoji({
   size?: number;
   className?: string;
 }) {
-  const iconField = entityRoster[entity]?.recordIconEntityField;
-  const icon = entitySchema.safeParse(
-    iconField ? readPathValue(record, iconField) : null,
-  );
+  const iconEntity = recordIconEntityOf(entity, record);
   const legacy = Boolean(emoji && !recordEmojiInput.safeParse(emoji).success);
   const glyph = emoji ? null : recordGlyphOf(entity, record);
   if (emoji)
@@ -100,7 +108,7 @@ export function RecordEmoji({
     );
   return (
     <EntityIcon
-      entity={icon.success ? icon.data : entity}
+      entity={iconEntity ?? entity}
       size={size}
       aria-hidden="true"
       className={className}

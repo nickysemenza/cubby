@@ -26,6 +26,7 @@ export interface MediaCoverProps {
   totalCount?: number;
   placeholder?: "entity" | "none";
   fallback?: ReactNode;
+  onImageError?: () => void;
 }
 
 /**
@@ -44,6 +45,7 @@ export function MediaCover({
   totalCount,
   placeholder = "entity",
   fallback,
+  onImageError,
 }: MediaCoverProps) {
   // An empty cover is "no photo yet", not a broken one: a quiet photo glyph.
   const placeholderContent = fallback ?? (
@@ -116,6 +118,7 @@ export function MediaCover({
         loadingFallback={mediaFallback}
         displayWidth={size ?? 64}
         fit={effectiveFit}
+        onImageError={onImageError}
         // A contained mark (vendor logo, product cutout) sits on the logo
         // plate, which lightens in dark mode so black artwork stays visible.
         // The shell draws the hairline ring; the image draws none of its own.

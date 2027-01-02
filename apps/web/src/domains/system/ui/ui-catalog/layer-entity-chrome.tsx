@@ -356,7 +356,7 @@ function EntityIdentityMarksSpecimen() {
           />
         </RecordPillHost>
       </Demo>
-      <Demo label="EntityIdentityMark (image, emoji, icon, person, sizes)">
+      <Demo label="EntityIdentityMark (image, emoji, icon, person, sizes, entityBadge)">
         <EntityIdentityMark
           entity="product"
           displayImage={{ url: SAMPLE_IMAGE_URL }}
@@ -373,18 +373,31 @@ function EntityIdentityMarksSpecimen() {
           size="card"
         />
         <EntityIdentityMark
+          entity="purchase"
+          displayImage={{ url: SAMPLE_IMAGE_URL }}
+          pixels={28}
+          entityBadge
+        />
+        <EntityIdentityMark
           entity="recipe"
           displayImage={null}
           emoji="🍲"
           size="row"
+          entityBadge
         />
-        <EntityIdentityMark entity="vendor" displayImage={null} size="row" />
+        <EntityIdentityMark
+          entity="vendor"
+          displayImage={null}
+          size="row"
+          entityBadge
+        />
         <EntityIdentityMark
           entity="ledgerParty"
           id="LPY-2D9F"
           name={f.personName}
           displayImage={null}
           size="row"
+          entityBadge
         />
       </Demo>
       <Demo label="RecordEmoji, EntityIcon and LocationIcon">
