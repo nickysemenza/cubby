@@ -502,12 +502,8 @@ package struct CubbyPhotoPicker: View {
             shelf.handOff(ids)
         } catch {
             guard !error.isCancellation else { return }
-            if card.venue != nil || card.charge != nil {
-                model.message = "Couldn’t save this meal."
-            } else {
-                model.message = error.userMessage
-                Diagnostics.report(error, context: "photos.shelf.add")
-            }
+            model.message = error.userMessage
+            Diagnostics.report(error, context: "photos.shelf.add")
         }
     }
 

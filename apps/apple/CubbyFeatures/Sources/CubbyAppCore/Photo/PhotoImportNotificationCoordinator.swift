@@ -223,7 +223,36 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
         permissionDenied = false
     }
 
-    /// Sign-out and server change. Drain an already-issued request before ending its registration.
+    /// Per-server registration work captured before switching hosts so cleanup for the previous
+    /// server cannot clear the member's preference, unregister APNs, or race a resumed session.
+    package struct DetachedSession {
+        fileprivate let runs: Set<String>
+        fileprivate let reconciliation: Task<Void, Never>?
+    }
+
+    /// Captures and clears per-server registration state synchronously for a server switch without
+    /// disabling the member's notification preference or unregistering the device token.
+    package func detachForServerSwitch() -> DetachedSession {
+        let detached = DetachedSession(runs: attemptedRuns, reconciliation: reconciliation)
+        endSession()
+        return detached
+    }
+
+    /// Ends the previous server's push registration after a server switch without disturbing
+    /// whatever new session has already resumed.
+    package func endDetachedSession(_ detached: DetachedSession, client: CubbyClient) async {
+        await detached.reconciliation?.value
+        do { _ = try await client.endDevicePush() } catch {
+            Diagnostics.report(error, context: "notifications.end")
+        }
+        for runID in detached.runs {
+            do { _ = try await client.endPhotoRunNotification(.init(runId: runID)) } catch {
+                Diagnostics.report(error, context: "photos.import.notification.end")
+            }
+        }
+    }
+
+    /// Explicit sign-out. Drain an already-issued request before ending its registration.
     package func stop(client: CubbyClient) async {
         let runs = attemptedRuns
         endSession()

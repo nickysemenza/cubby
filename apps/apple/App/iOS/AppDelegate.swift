@@ -3,12 +3,81 @@ import CubbyAppServices
 import CubbyKit
 import UIKit
 
+/// Tracks UIKit's background URLSession completion handlers and the single background task
+/// keeping the app awake while photo imports settle, so overlapping deliveries never drop a
+/// completion handler or leak a `UIBackgroundTaskIdentifier`.
+@MainActor
+final class BackgroundUploadEventTracker {
+    private var pendingCompletions: [() -> Void] = []
+    private var activeCompletions: [() -> Void] = []
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var activeSettles = 0
+    private let beginTask: (@escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier
+    private let endTask: (UIBackgroundTaskIdentifier) -> Void
+
+    init(
+        beginTask: @escaping (@escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier = {
+            onExpire in
+            UIApplication.shared.beginBackgroundTask(
+                withName: "Finalize photo import", expirationHandler: onExpire)
+        },
+        endTask: @escaping (UIBackgroundTaskIdentifier) -> Void = {
+            UIApplication.shared.endBackgroundTask($0)
+        }
+    ) {
+        self.beginTask = beginTask
+        self.endTask = endTask
+    }
+
+    func register(completion: @escaping () -> Void) {
+        pendingCompletions.append(completion)
+    }
+
+    func settle(
+        onExpire: @escaping @MainActor @Sendable () -> Void,
+        work: () async -> Void
+    ) async {
+        activeCompletions.append(contentsOf: pendingCompletions)
+        pendingCompletions.removeAll()
+        activeSettles += 1
+        if backgroundTask == .invalid {
+            backgroundTask = beginTask { [weak self] in
+                Task { @MainActor in
+                    onExpire()
+                    self?.finishAll(includingPending: true)
+                }
+            }
+        }
+        await work()
+        activeSettles = max(0, activeSettles - 1)
+        if activeSettles == 0 {
+            finishAll(includingPending: false)
+        }
+    }
+
+    func finishAll(includingPending: Bool = true) {
+        var handlers = activeCompletions
+        activeCompletions.removeAll()
+        if includingPending {
+            handlers.append(contentsOf: pendingCompletions)
+            pendingCompletions.removeAll()
+        }
+        for completion in handlers {
+            completion()
+        }
+        if backgroundTask != .invalid {
+            let taskID = backgroundTask
+            backgroundTask = .invalid
+            endTask(taskID)
+        }
+    }
+}
+
 /// Routes iOS home-screen Quick Actions (`UIApplicationShortcutItems` in `project.yml`) into
 /// `CubbyLink` navigation, for both a cold launch (`connectionOptions.shortcutItem`) and a
 /// shortcut invoked while the app is already running (`performActionFor`).
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    private var backgroundUploadCompletion: (() -> Void)?
-    private var importEventsBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private let backgroundUploadEvents = BackgroundUploadEventTracker()
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -29,7 +98,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             completionHandler()
             return
         }
-        backgroundUploadCompletion = completionHandler
+        backgroundUploadEvents.register(completion: completionHandler)
         PhotoImportBackgroundUpload.shared.handleEvents { [weak self] in
             Task { @MainActor in
                 await self?.settleBackgroundUploads()
@@ -50,30 +119,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private func settleBackgroundUploads() async {
-        importEventsBackgroundTask = UIApplication.shared.beginBackgroundTask(
-            withName: "Finalize photo import"
-        ) {
-            [weak self] in
-            Task { @MainActor in
-                AppModel.active?.interruptPhotoImports()
-                self?.finishImportEvents()
+        await backgroundUploadEvents.settle(
+            onExpire: { AppModel.active?.interruptPhotoImports() },
+            work: {
+                if let model = AppModel.active {
+                    if model.phase == .restoring { await model.restoreSession() }
+                    model.continuePhotoImports()
+                    await model.waitForPhotoImports()
+                }
             }
-        }
-        if let model = AppModel.active {
-            if model.phase == .restoring { await model.restoreSession() }
-            model.continuePhotoImports()
-            await model.waitForPhotoImports()
-        }
-        finishImportEvents()
-    }
-
-    private func finishImportEvents() {
-        backgroundUploadCompletion?()
-        backgroundUploadCompletion = nil
-        if importEventsBackgroundTask != .invalid {
-            UIApplication.shared.endBackgroundTask(importEventsBackgroundTask)
-            importEventsBackgroundTask = .invalid
-        }
+        )
     }
 
     /// A link that arrived before `AppModel.active` existed. In practice this should never be

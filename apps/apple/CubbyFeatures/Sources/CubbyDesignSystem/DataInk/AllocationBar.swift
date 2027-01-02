@@ -43,11 +43,13 @@ package struct AllocationBar: View {
                         .offset(x: frame.lowerBound)
                         .opacity(selection.active == nil || selection.active == segment.id ? 1 : 0.35)
                 }
-                if let marker, scale > 0 {
+                if let marker,
+                    let offset = Self.markerOffset(marker: marker, scale: scale, width: width)
+                {
                     Rectangle()
                         .fill(CubbyTokens.foreground)
                         .frame(width: 2)
-                        .offset(x: min(max(width * marker / scale - 1, 0), width - 2))
+                        .offset(x: offset)
                 }
             }
         }
@@ -70,6 +72,14 @@ package struct AllocationBar: View {
 
     private func reading(_ segment: SummarySplitSegment) -> String {
         "\(segment.label), \(segment.valueText), \(Self.share(segment.value, of: total))"
+    }
+
+    /// Horizontal offset for the 2pt marker, or `nil` when the track is too narrow to place it.
+    package nonisolated static func markerOffset(
+        marker: Double, scale: Double, width: CGFloat
+    ) -> CGFloat? {
+        guard scale > 0, width >= 2 else { return nil }
+        return min(max(width * marker / scale - 1, 0), max(0, width - 2))
     }
 
     /// A part's share in words; a sliver reads `<1%`, never `0%`.

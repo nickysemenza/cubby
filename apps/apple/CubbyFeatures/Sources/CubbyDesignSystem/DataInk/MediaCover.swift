@@ -147,7 +147,16 @@ package struct MediaCover: View {
     }
 
     /// The fallback glyph grows with Dynamic Type but stays inside the fixed thumbnail slot.
-    private var glyphSize: CGFloat { min(size * 0.34 * glyphScale, size * 0.6) }
+    private var glyphSize: CGFloat {
+        Self.resolvedGlyphSize(width: frameWidth, height: frameHeight, glyphScale: glyphScale)
+    }
+
+    package nonisolated static func resolvedGlyphSize(
+        width: CGFloat, height: CGFloat, glyphScale: CGFloat = 1
+    ) -> CGFloat {
+        let shortEdge = min(width, height)
+        return min(shortEdge * 0.34 * glyphScale, shortEdge * 0.6)
+    }
 
     @ViewBuilder private var glyph: some View {
         Group {

@@ -219,15 +219,107 @@ struct DesignSystemCatalogCompletenessTests {
     }
 
     private static func stripComments(_ source: String) -> String {
-        source
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { line -> Substring in
-                if let idx = line.range(of: "//")?.lowerBound {
-                    return line[..<idx]
-                }
-                return line
+        let chars = Array(source)
+        let count = chars.count
+        var output = ""
+        output.reserveCapacity(count)
+        var i = 0
+
+        func matchesHashes(at index: Int, expected: Int) -> Bool {
+            guard index + expected <= count else { return false }
+            for offset in 0..<expected where chars[index + offset] != "#" { return false }
+            return true
+        }
+
+        while i < count {
+            let ch = chars[i]
+            // Line comment: drop until newline, preserving the newline.
+            if ch == "/", i + 1 < count, chars[i + 1] == "/" {
+                i += 2
+                while i < count, chars[i] != "\n" { i += 1 }
+                continue
             }
-            .joined(separator: "\n")
+            // Nested block comment: drop contents, preserving newlines and a space separator.
+            if ch == "/", i + 1 < count, chars[i + 1] == "*" {
+                var depth = 1
+                i += 2
+                output.append(" ")
+                while i < count, depth > 0 {
+                    if chars[i] == "/", i + 1 < count, chars[i + 1] == "*" {
+                        depth += 1
+                        i += 2
+                    } else if chars[i] == "*", i + 1 < count, chars[i + 1] == "/" {
+                        depth -= 1
+                        i += 2
+                    } else {
+                        if chars[i] == "\n" { output.append("\n") }
+                        i += 1
+                    }
+                }
+                continue
+            }
+            // String literal (standard, multiline, or extended raw #"..."#): copy verbatim so
+            // URLs like "https://..." and "/*" inside strings are never treated as comments.
+            if ch == "#" || ch == "\"" {
+                var hashCount = 0
+                while i + hashCount < count, chars[i + hashCount] == "#" { hashCount += 1 }
+                let quoteStart = i + hashCount
+                if quoteStart < count, chars[quoteStart] == "\"" {
+                    let isMultiline =
+                        quoteStart + 2 < count && chars[quoteStart + 1] == "\""
+                        && chars[quoteStart + 2] == "\""
+                    let delimEnd = quoteStart + (isMultiline ? 3 : 1)
+                    for idx in i..<delimEnd { output.append(chars[idx]) }
+                    i = delimEnd
+                    while i < count {
+                        if chars[i] == "\\", matchesHashes(at: i + 1, expected: hashCount) {
+                            let escapeEnd = min(i + 1 + hashCount + 1, count)
+                            for idx in i..<escapeEnd { output.append(chars[idx]) }
+                            i = escapeEnd
+                            continue
+                        }
+                        if isMultiline {
+                            if i + 2 < count, chars[i] == "\"", chars[i + 1] == "\"",
+                                chars[i + 2] == "\"", matchesHashes(at: i + 3, expected: hashCount)
+                            {
+                                let closeEnd = i + 3 + hashCount
+                                for idx in i..<closeEnd { output.append(chars[idx]) }
+                                i = closeEnd
+                                break
+                            }
+                        } else if chars[i] == "\"", matchesHashes(at: i + 1, expected: hashCount) {
+                            let closeEnd = i + 1 + hashCount
+                            for idx in i..<closeEnd { output.append(chars[idx]) }
+                            i = closeEnd
+                            break
+                        }
+                        output.append(chars[i])
+                        i += 1
+                    }
+                    continue
+                }
+            }
+            output.append(ch)
+            i += 1
+        }
+        return output
+    }
+
+    @Test func stripCommentsPreservesStringsAndRemovesNestedBlockComments() {
+        let input = """
+            let url = "https://example.invalid/path" // trailing comment
+            let view = MediaCover(url: URL(string: "https://example.invalid")!)
+            /* RemovedView() /* nested RemovedInner() */ */ KeptView()
+            let raw = #"https://example.invalid /* kept */"# // drop
+            """
+        let stripped = Self.stripComments(input)
+        #expect(stripped.contains("MediaCover(url: URL(string: \"https://example.invalid\")!)"))
+        #expect(stripped.contains("KeptView()"))
+        #expect(stripped.contains("#\"https://example.invalid /* kept */\"#"))
+        #expect(!stripped.contains("trailing comment"))
+        #expect(!stripped.contains("RemovedView"))
+        #expect(!stripped.contains("RemovedInner"))
+        #expect(!stripped.contains("drop"))
     }
 
     @Test func everyEntryIsEitherRenderedOrExplainedNonVisualAndHasUniqueID() {

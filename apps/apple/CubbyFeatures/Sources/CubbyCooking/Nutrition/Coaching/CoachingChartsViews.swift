@@ -321,12 +321,23 @@ struct WeightTrendChart: View {
             }
 
             if !projectionPoints.isEmpty {
+                let hasAnchor = trendPoints.last?.trendWeight != nil
                 if let anchor = trendPoints.last, let weight = anchor.trendWeight {
                     projectedLine(date: anchor.date, weight: weight)
                 }
-                ForEach(projectionPoints) { point in
-                    if let projection = point.projection {
-                        projectedLine(date: point.date, weight: projection)
+                if !hasAnchor, projectionPoints.count == 1, let point = projectionPoints.first,
+                    let projection = point.projection
+                {
+                    PointMark(
+                        x: .value("Date", point.date),
+                        y: .value("Goal pace (projected)", projection)
+                    )
+                    .foregroundStyle(CubbyTokens.positive)
+                } else {
+                    ForEach(projectionPoints) { point in
+                        if let projection = point.projection {
+                            projectedLine(date: point.date, weight: projection)
+                        }
                     }
                 }
             }

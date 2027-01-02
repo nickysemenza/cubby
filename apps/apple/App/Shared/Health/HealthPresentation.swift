@@ -103,8 +103,10 @@ struct HealthArchiveSummary: Equatable, Sendable {
     /// When the run was last reported; nil for the live session on this iPhone.
     let runReportedAt: Date?
     let lastCheckedAt: Date?
+    let referenceNow: Date
 
     init(status: HealthStatus, live: HealthLiveSyncProgress?, now: Date = .now) {
+        self.referenceNow = now
         let matchedLive =
             live.flatMap { progress in
                 status.connected && progress.isRunning && progress.generation == status.generation
@@ -217,7 +219,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
         if !connected {
             return ("Disconnected", .neutral, .offline)
         }
-        if isRunStale() {
+        if isRunStale(now: referenceNow) {
             return ("Waiting for iPhone", .warning, .offline)
         }
         if isSyncing {
@@ -254,7 +256,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
         var parts: [String] = []
         if failedTypes > 0 {
             let retry =
-                if let at = run?.nextRetryAt, at > .now {
+                if let at = run?.nextRetryAt, at > referenceNow {
                     ", retrying at \(DatePresentation.format(at, as: .clock))"
                 } else {
                     isSyncing ? ", retrying" : ""

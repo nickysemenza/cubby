@@ -239,15 +239,7 @@ public actor HealthSyncEngine {
         if let scope = requestedScope, lifecycleGeneration == generation, acceptsResult(for: scope) {
             for identifier in targetIDs {
                 var cp = loadCheckpoint(scope: scope, identifier: identifier)
-                let newDate = result[identifier]
-                if cp.earliestAuthorizedDate != newDate {
-                    // A wider grant can make older samples visible behind the last saved anchor.
-                    if let old = cp.earliestAuthorizedDate, newDate == nil || (newDate ?? old) < old {
-                        cp.setAnchor(nil)
-                        cp.backfillComplete = false
-                        cp.recentPassComplete = false
-                    }
-                    cp.earliestAuthorizedDate = newDate
+                if Self.applyEarliestAuthorizedDate(result[identifier], to: &cp) {
                     checkpointRevisions[identifier, default: 0] += 1
                     saveCheckpoint(cp, scope: scope, identifier: identifier)
                 }
@@ -256,6 +248,25 @@ public actor HealthSyncEngine {
         }
 
         return result
+    }
+
+    /// Applies an updated `earliestAuthorizedDate` to a checkpoint. When the grant widens (moves
+    /// earlier or becomes unlimited), resets the anchor and history ETA counters so older samples
+    /// are re-sized and re-drained cleanly.
+    static func applyEarliestAuthorizedDate(
+        _ newDate: Date?, to checkpoint: inout HealthTypeCheckpoint
+    ) -> Bool {
+        guard checkpoint.earliestAuthorizedDate != newDate else { return false }
+        if let old = checkpoint.earliestAuthorizedDate, newDate == nil || (newDate ?? old) < old {
+            checkpoint.setAnchor(nil)
+            checkpoint.backfillComplete = false
+            checkpoint.recentPassComplete = false
+            checkpoint.estimatedSampleCount = nil
+            checkpoint.lastHistoryEstimateAttemptAt = nil
+            checkpoint.drainedCount = 0
+        }
+        checkpoint.earliestAuthorizedDate = newDate
+        return true
     }
 
     // MARK: - Start / Update / Stop
@@ -878,7 +889,9 @@ public actor HealthSyncEngine {
             checkpoint.estimatedSampleCount = try await estimateHistory(
                 sampleType: sampleType, earliestAuthorizedDate: checkpoint.earliestAuthorizedDate)
             checkpoint.lastHistoryEstimateAttemptAt = .now
-            checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
+            if checkpoint.anchorData != nil {
+                checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
+            }
             if checkpointReplaced(identifier, since: revision) { return }
             try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
@@ -1846,7 +1859,9 @@ public actor HealthSyncEngine {
         }
 
         let remaining = run.planned.subtracting(run.done)
-        let remainingCheckpoints = remaining.compactMap { checkpoints[$0] }
+        let remainingEntries = remaining.compactMap { id in
+            checkpoints[id].map { (identifier: id, checkpoint: $0) }
+        }
         let recentRemaining = remaining.filter(needsRecentWindow)
         // Count the same types as the history bar, unless this run only covers others.
         let automaticPlanned = run.planned.intersection(automatic.map(\.identifier))
@@ -1856,7 +1871,7 @@ public actor HealthSyncEngine {
             phase = .paused
         } else if !recentRemaining.isEmpty {
             phase = .recent
-        } else if remainingCheckpoints.contains(where: { !$0.backfillComplete }) {
+        } else if remainingEntries.contains(where: { !$0.checkpoint.backfillComplete }) {
             phase = .history
         } else {
             phase = .catchUp
@@ -1867,26 +1882,16 @@ public actor HealthSyncEngine {
         var etaLow: Double?
         var etaHigh: Double?
         var lowerBound = false
-        let unfinished = remainingCheckpoints.filter { !$0.backfillComplete }
+        let unfinished = remainingEntries.filter { !$0.checkpoint.backfillComplete }
         // Wait until every unfinished type is sized, or the first figures would be far too low.
-        let sized = unfinished.allSatisfy { $0.estimatedSampleCount != nil }
+        let sized = unfinished.allSatisfy { $0.checkpoint.estimatedSampleCount != nil }
         var samplesLeft: Int?
         if phase == .history, sized {
-            // Samples left, from each type's estimated size. A type past its estimate with more
-            // pages pending makes the figure a floor.
-            var left = 0
-            for checkpoint in unfinished {
-                let estimate = checkpoint.estimatedSampleCount ?? 0
-                if checkpoint.drainedCount >= estimate {
-                    lowerBound = true
-                    left += HealthSyncConfiguration.maxSamplesPerBatch
-                } else {
-                    left += estimate - checkpoint.drainedCount
-                }
-            }
-            samplesLeft = left
+            let estimate = Self.historySamplesRemaining(for: unfinished)
+            lowerBound = estimate.isLowerBound
+            samplesLeft = estimate.samplesLeft
             if let rate {
-                let eta = Double(left) / rate
+                let eta = Double(estimate.samplesLeft) / rate
                 etaLow = eta * 0.5
                 etaHigh = eta * 2
             }
@@ -1908,6 +1913,29 @@ public actor HealthSyncEngine {
             etaLowSeconds: etaLow, etaHighSeconds: etaHigh, etaIsLowerBound: lowerBound,
             active: Array(active.prefix(16)), next: next, pausedReason: pausedReason,
             nextRetryAt: nextRetryAt, lastSuccessAt: lastSuccessAt)
+    }
+
+    /// Samples left across unfinished history types. A type past its estimate with more pages
+    /// pending contributes one page at its own `pageLimit` and marks the figure a floor.
+    static func historySamplesRemaining(
+        for unfinished: [(identifier: String, checkpoint: HealthTypeCheckpoint)]
+    ) -> (samplesLeft: Int, isLowerBound: Bool) {
+        var left = 0
+        var lowerBound = false
+        for (identifier, checkpoint) in unfinished {
+            let estimate = checkpoint.estimatedSampleCount ?? 0
+            if checkpoint.drainedCount >= estimate {
+                lowerBound = true
+                let pageLimit =
+                    HealthKitCatalog.descriptor(for: identifier)
+                    .map { syncLimits(for: $0.kind).pageLimit }
+                    ?? HealthSyncConfiguration.maxSamplesPerBatch
+                left += pageLimit
+            } else {
+                left += estimate - checkpoint.drainedCount
+            }
+        }
+        return (left, lowerBound)
     }
 
     /// Samples per second over the last minute of uploads. A gap means iOS suspended the app, so

@@ -206,8 +206,8 @@ private struct CalendarContent: View {
         }
         .refreshesCalendarDay(model)
         .task { await model.refreshStaleGoogleCalendars() }
-        .onChange(of: appModel.entityMutationRevision) { _, _ in
-            Task { await model.handleMutation(of: appModel.entityMutationKeys) }
+        .reloadsForEntityChanges(of: model.refreshKeys) {
+            await model.refresh()
         }
         .onChange(of: appModel.navigator.pendingCalendar, initial: true) { _, _ in
             guard case .section = host, let request = appModel.navigator.takeCalendarRequest() else { return }

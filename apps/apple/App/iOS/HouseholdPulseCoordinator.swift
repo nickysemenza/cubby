@@ -600,6 +600,7 @@ final class HouseholdPulseCoordinator {
             // Re-check in case an APNs push-to-start Activity arrived while thumbnails downloaded.
             if let existing = await settlePrimaryActivity(session: session) {
                 guard isCurrent(session) else { return }
+                pendingDeliverySnapshot = nil
                 lastActiveSemanticState = state.semanticCopy
                 if existing.state != state {
                     await DeliveryActivityAttributes.update(

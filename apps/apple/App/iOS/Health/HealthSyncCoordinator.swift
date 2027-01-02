@@ -175,9 +175,7 @@ final class HealthSyncCoordinator {
                         HealthProgressChecksItem(
                             type: row.identifier, checkedAt: row.lastSuccessAt,
                             earliestAuthorized: row.earliestAuthorizedDate,
-                            state: HealthProgressChecksItemState.allCases.first {
-                                $0.rawValue == row.state.rawValue
-                            } ?? .idle)
+                            state: HealthProgressChecksItemState(row.state))
                     }
                     let progress = HealthProgress(
                         generation: scope.generation, checks: checks, run: .value(HealthRun(snapshot.run)))
@@ -247,7 +245,7 @@ final class HealthSyncCoordinator {
 extension HealthRun {
     init(_ run: HealthSyncRunProgress) {
         self.init(
-            phase: HealthRunPhase.allCases.first { $0.rawValue == run.phase.rawValue } ?? .idle,
+            phase: HealthRunPhase(run.phase),
             startedAt: run.startedAt, typesPlanned: run.typesPlanned, typesDone: run.typesDone,
             historyComplete: run.historyComplete, historyTotal: run.historyTotal, samples: run.samples,
             deletions: run.deletions, samplesPerSecond: run.samplesPerSecond,
@@ -291,6 +289,34 @@ private extension HealthLiveTypeState {
         case .pausedForConsent: self = .pausedForConsent
         case .unavailable: self = .unavailable
         case .failed: self = .failed
+        }
+    }
+}
+
+private extension HealthProgressChecksItemState {
+    init(_ state: HealthTypeSyncState) {
+        switch state {
+        case .idle: self = .idle
+        case .syncing: self = .syncing
+        case .upToDate: self = .upToDate
+        case .possiblyStale: self = .possiblyStale
+        case .waitingForUnlock: self = .waitingForUnlock
+        case .needsAuthorization: self = .needsAuthorization
+        case .pausedForConsent: self = .pausedForConsent
+        case .unavailable: self = .unavailable
+        case .failed: self = .failed
+        }
+    }
+}
+
+private extension HealthRunPhase {
+    init(_ phase: HealthSyncRunPhase) {
+        switch phase {
+        case .idle: self = .idle
+        case .recent: self = .recent
+        case .history: self = .history
+        case .catchUp: self = .catchUp
+        case .paused: self = .paused
         }
     }
 }

@@ -122,6 +122,7 @@ struct CommandPalette: View {
                     localCatalog: { [weak model] in model?.localCatalogStore }
                 )
             self.search = search
+            if search.query != query { search.query = query }
             fieldFocused = true
             await search.start()
         }

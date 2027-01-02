@@ -270,8 +270,12 @@ struct DeliveryStatusPill: View {
 }
 
 extension DeliveryActivityAttributes.ContentState {
+    private var effectiveOutForDeliveryCount: Int {
+        outForDeliveryCount ?? items.filter { $0.outForDelivery == true }.count
+    }
+
     var showingDelay: Bool {
-        !allDelivered && (outForDeliveryCount ?? 0) == 0 && items.contains { $0.delayed == true }
+        !allDelivered && effectiveOutForDeliveryCount == 0 && items.contains { $0.delayed == true }
     }
 
     var sharedPackageTitle: String? {
@@ -289,7 +293,7 @@ extension DeliveryActivityAttributes.ContentState {
             }
             return totalCount == 1 ? "Package delivered" : "\(totalCount) delivered today"
         }
-        let out = outForDeliveryCount ?? items.filter { $0.outForDelivery == true }.count
+        let out = effectiveOutForDeliveryCount
         let delivered = deliveredCount ?? items.filter(\.delivered).count
         let delayed = delayedCount ?? items.filter { $0.delayed == true }.count
         let activeBuckets = [

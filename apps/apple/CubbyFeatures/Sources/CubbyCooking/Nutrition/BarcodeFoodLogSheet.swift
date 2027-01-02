@@ -24,6 +24,7 @@ struct BarcodeFoodLogSheet: View {
     @State private var manualCode = ""
     #if os(iOS)
         @State private var scannerError: String?
+        @State private var scanResetToken = 0
     #endif
     @State private var isLookingUp = false
     @State private var lookupResult: NutritionDiaryModel.BarcodeMatchResult?
@@ -129,7 +130,7 @@ struct BarcodeFoodLogSheet: View {
                         && selectedProductID == nil
                     {
                         Section("Scan package barcode") {
-                            NutritionBarcodeCameraView { code in
+                            NutritionBarcodeCameraView(resetToken: scanResetToken) { code in
                                 guard !isLookingUp, !isSaving, code != lookupResult?.code else { return }
                                 manualCode = code
                                 Task { await lookup(code) }
@@ -191,6 +192,13 @@ struct BarcodeFoodLogSheet: View {
                 }
             }
             .task(id: historyRequest) { await loadPortions() }
+            #if os(iOS)
+                .onChange(of: currentCode) { _, code in
+                    if code.isEmpty || (submittedCode != nil && code != submittedCode) {
+                        scanResetToken += 1
+                    }
+                }
+            #endif
             .navigationTitle("Barcode to log")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -281,6 +289,9 @@ struct BarcodeFoodLogSheet: View {
         } catch {
             guard !Task.isCancelled, submittedCode == trimmed, trimmed == currentCode else { return }
             errorMessage = error.userMessage
+            #if os(iOS)
+                scanResetToken += 1
+            #endif
         }
     }
 
@@ -323,6 +334,7 @@ struct BarcodeFoodLogSheet: View {
 
 #if os(iOS)
     private struct NutritionBarcodeCameraView: UIViewControllerRepresentable {
+        let resetToken: Int
         let onBarcode: (String) -> Void
         let onUnavailable: @MainActor (String) -> Void
 
@@ -343,6 +355,10 @@ struct BarcodeFoodLogSheet: View {
 
         func updateUIViewController(_ controller: DataScannerViewController, context: Context) {
             context.coordinator.onBarcode = onBarcode
+            if context.coordinator.lastResetToken != resetToken {
+                context.coordinator.lastResetToken = resetToken
+                context.coordinator.resetLastReported()
+            }
             guard !controller.isScanning, !context.coordinator.failedToStart else { return }
             do {
                 try controller.startScanning()
@@ -360,16 +376,22 @@ struct BarcodeFoodLogSheet: View {
         }
 
         func makeCoordinator() -> Coordinator {
-            Coordinator(onBarcode: onBarcode)
+            Coordinator(resetToken: resetToken, onBarcode: onBarcode)
         }
 
         final class Coordinator: NSObject, DataScannerViewControllerDelegate {
             var onBarcode: (String) -> Void
             var failedToStart = false
+            var lastResetToken: Int
             private var lastReported: String?
 
-            init(onBarcode: @escaping (String) -> Void) {
+            init(resetToken: Int, onBarcode: @escaping (String) -> Void) {
+                self.lastResetToken = resetToken
                 self.onBarcode = onBarcode
+            }
+
+            func resetLastReported() {
+                lastReported = nil
             }
 
             func dataScanner(

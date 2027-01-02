@@ -157,7 +157,7 @@ extension CalendarWindow {
         }
         if entries.contains(where: { $0.kind == .planting }) { marks.append(.garden) }
         if entries.contains(where: { $0.kind == .shipment }) { marks.append(.delivery) }
-        if let event = self.entries(on: day, where: model.isVisible).first(where: { $0.kind == .event }) {
+        if let event = entries.first(where: { $0.kind == .event }) {
             marks.append(.event(event.eventCalendars.first?.hexColor))
         }
         if entries.contains(where: { $0.lateDays(today: today) != nil }) { marks.append(.late) }
@@ -699,11 +699,11 @@ struct CalendarMonthDots: View {
                 Task { await model.load(prefetchingNeighbours: false) }
             }
             .refreshesCalendarDay(model, prefetchingNeighbours: false)
-            .onChange(of: appModel.entityMutationRevision) { _, _ in
-                Task {
-                    await model?.handleMutation(
-                        of: appModel.entityMutationKeys, prefetchingNeighbours: false)
-                }
+            .reloadsForEntityChanges(
+                of: model?.refreshKeys ?? Set(CalendarEntryKind.allCases.compactMap(\.entity)),
+                ready: model != nil
+            ) {
+                await model?.refresh(prefetchingNeighbours: false)
             }
         }
 
