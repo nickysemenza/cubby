@@ -961,4 +961,214 @@ describe("food and recipe edit Undo vertical slice", () => {
       recalculation: { status: "fresh" },
     });
   });
+
+  it("refuses older label Undo after 11 unrelated mapping edits, blocks product unlink used by a cooked batch, and retries stale recipes on relink Undo", async () => {
+    const ingA = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic Grain A",
+    });
+    const ingB = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic Grain B",
+    });
+    const ingC = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic Grain C",
+    });
+    const ingCCode = parseShortcodeFor("ingredient", ingC.shortcode);
+
+    const pack = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Multi-Edit Pack",
+      ingredientId: ingA.id,
+      labelNutrition: {
+        servingGrams: 100,
+        nutrients: { kcal: 380 },
+        source: null,
+      },
+    });
+    const packCode = parseShortcodeFor("product", pack.shortcode);
+    const subject = { kind: "product", productId: packCode } as const;
+
+    // Label 380 -> 370 (R1) -> 360 -> 370, followed by 11 unrelated unit-mapping edits.
+    await updateProduct(
+      ctx.db,
+      pack.id,
+      {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 370 },
+          source: null,
+        },
+      },
+      ctx.actor,
+    );
+    const r1 = await inspectLatestFoodEditUndo(ctx.db, subject);
+    if (r1.status !== "undoable") throw new Error("expected undoable r1");
+
+    await updateProduct(
+      ctx.db,
+      pack.id,
+      {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 360 },
+          source: null,
+        },
+      },
+      ctx.actor,
+    );
+    await updateProduct(
+      ctx.db,
+      pack.id,
+      {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 370 },
+          source: null,
+        },
+      },
+      ctx.actor,
+    );
+    for (let i = 1; i <= 11; i++) {
+      await updateProduct(
+        ctx.db,
+        pack.id,
+        {
+          unitMappings: [
+            {
+              a: { value: 1, unit: "cup" },
+              b: { value: 80 + i, unit: "g" },
+              source: "measured",
+            },
+          ],
+        },
+        ctx.actor,
+      );
+    }
+
+    const refusedR1 = await undoFoodEditReceipt(
+      ctx.db,
+      { subject, receiptId: r1.receiptId },
+      ctx.actor,
+      costingServices(),
+    );
+    expect(refusedR1.status).toBe("refused");
+    if (refusedR1.status !== "refused") throw new Error("expected refused");
+    expect(refusedR1.conflicts.some((c) => c.kind === "newer_edit")).toBe(true);
+
+    // Relink A -> B -> C, and seed a recipe using C + a meal explicitly picking pack on C.
+    await updateProduct(ctx.db, pack.id, { ingredientId: ingB.id }, ctx.actor);
+    await updateProduct(ctx.db, pack.id, { ingredientId: ingC.id }, ctx.actor);
+    const relinkBC = await inspectLatestFoodEditUndo(ctx.db, subject);
+    if (relinkBC.status !== "undoable") {
+      throw new Error(
+        `expected relinkBC undoable, got ${JSON.stringify(relinkBC)}`,
+      );
+    }
+
+    const createdC = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic Grain C Porridge",
+        servings: 2,
+        sections: [
+          {
+            name: "Pot",
+            instructions: [{ instruction: "Cook grain C." }],
+            ingredients: [
+              {
+                type: "ingredient",
+                ingredientId: ingCCode,
+                recipeId: null,
+                amounts: [{ value: 100, unit: "g" }],
+                optional: false,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [recipeCRow] = await getDb(ctx.db)
+      .select({ id: recipe.id })
+      .from(recipe)
+      .where(eq(recipe.shortcode, createdC.id));
+    if (!recipeCRow) throw new Error("missing recipe C");
+    const realServices = costingServices();
+    await realServices.recipeCosting.recompute([recipeCRow.id]);
+
+    const snapC = await readRecipeUndoSnapshot(ctx.db, recipeCRow.id);
+    const lineCId = snapC?.sections[0]?.ingredients[0]?.id;
+    if (!lineCId) throw new Error("missing line C");
+
+    const mealC = await insertFieldsFixture(ctx.db, "meal", {
+      date: "2027-01-05",
+      mealType: "breakfast",
+    });
+    const prepC = await insertAndReturn(ctx.db, mealRecipe, {
+      mealId: mealC.id,
+      recipeId: recipeCRow.id,
+      scale: 1,
+      decisions: { [lineCId]: { productId: packCode } },
+    });
+
+    // Undo of B -> C must refuse while prepC explicitly picks pack for ingredient C!
+    const refusedPick = await undoFoodEditReceipt(
+      ctx.db,
+      { subject, receiptId: relinkBC.receiptId },
+      ctx.actor,
+      realServices,
+    );
+    expect(refusedPick.status).toBe("refused");
+    if (refusedPick.status !== "refused") throw new Error("expected refused");
+    expect(
+      refusedPick.conflicts.some(
+        (c) => c.kind === "preparation_decision" && c.id === mealC.shortcode,
+      ),
+    ).toBe(true);
+
+    // Clear the explicit product pick, then Undo B -> C with failing recalculation.
+    await getDb(ctx.db)
+      .update(mealRecipe)
+      .set({ decisions: null })
+      .where(eq(mealRecipe.id, prepC.id));
+
+    const failingServices = {
+      recipeCosting: {
+        recompute: async () => {
+          throw new Error("Synthetic outage on relink undo");
+        },
+        computeTotalsWithDecisions:
+          realServices.recipeCosting.computeTotalsWithDecisions.bind(
+            realServices.recipeCosting,
+          ),
+      },
+    };
+    const undoneBC = await undoFoodEditReceipt(
+      ctx.db,
+      { subject, receiptId: relinkBC.receiptId },
+      ctx.actor,
+      failingServices,
+    );
+    expect(undoneBC).toMatchObject({
+      status: "undone",
+      recalculation: { status: "pending", pendingRecipeCount: 1 },
+    });
+
+    // Status must stay on the consumed B -> C receipt (already_undone + pending), NOT fall back to active A -> B!
+    const statusPending = await inspectLatestFoodEditUndo(ctx.db, subject);
+    expect(statusPending).toMatchObject({
+      status: "already_undone",
+      receiptId: relinkBC.receiptId,
+      recalculation: { status: "pending", pendingRecipeCount: 1 },
+    });
+
+    // Retry must find and recompute the stale recipe using C!
+    const retried = await retryFoodEditRecalculation(
+      ctx.db,
+      subject,
+      realServices,
+    );
+    expect(retried).toMatchObject({
+      recomputedRecipes: 1,
+      recalculation: { status: "fresh", pendingRecipeCount: 0 },
+    });
+  });
 });

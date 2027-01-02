@@ -10,6 +10,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
+import { FOOD_EDIT_UNDO_SECTION } from "@cubby/schemas/food-edit-undo";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -55,8 +56,6 @@ import {
   tableNameForEntityKind,
   writeRecorderTableRoster,
 } from "~/server/db/write-recorder-tables";
-
-const FOOD_EDIT_UNDO_SECTION = "food-edit-undo";
 
 export type UndoTouchedSummary = {
   readonly touchedIdsByTable: ReadonlyMap<string, readonly string[]>;

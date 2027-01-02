@@ -201,10 +201,14 @@ private struct StockIngredient: View {
 
     private var note: String? {
         switch item.status {
+        case .missing:
+            item.hasUnmeasuredNeed == true ? StockCopy.plusUnmeasured : nil
         case .unknown, .unrecognized:
-            item.need == nil ? StockCopy.missingQuantity : StockCopy.unavailableStock
+            item.need == nil
+                ? StockCopy.missingQuantity
+                : (item.hasUnmeasuredNeed == true ? StockCopy.plusUnmeasured : StockCopy.unavailableStock)
         case .staple: StockCopy.stapleAssumption
-        case .missing, .covered: nil
+        case .covered: nil
         }
     }
 

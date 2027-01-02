@@ -4,6 +4,7 @@ import type {
   DerivedPart,
   IngredientApplicabilityKey,
 } from "@cubby/schemas/codec";
+import { FOOD_EDIT_UNDO_SECTION } from "@cubby/schemas/food-edit-undo";
 import type {
   CookbookId,
   IngredientId,
@@ -24,7 +25,7 @@ import type {
 } from "@cubby/schemas/recipe-shared";
 import { z } from "zod";
 
-export const FOOD_EDIT_UNDO_SECTION = "food-edit-undo" as const;
+export { FOOD_EDIT_UNDO_SECTION };
 export const FOOD_EDIT_UNDO_TABLE = "FoodEditUndoReceipt" as const;
 export const FOOD_EDIT_UNDO_VERSION = 1 as const;
 export const FOOD_EDIT_UNDO_AUDIT_FIELD = "undoneFoodEditReceiptId" as const;
@@ -81,6 +82,7 @@ export type RecipeOptionUndoSnapshot = {
   amounts: Amount[];
   quantity: StoredIngredientQuantity | null;
   modifier: string | null;
+  createdAt?: string;
 };
 
 export type RecipeLineUndoSnapshot = {
@@ -100,12 +102,13 @@ export type RecipeLineUndoSnapshot = {
   parseQuality: StoredParseQuality | null;
   retainedFraction: number | null;
   sortOrder: number | null;
+  createdAt?: string;
   options: RecipeOptionUndoSnapshot[];
 };
 
 export function pickRecipeLineColumns<
-  T extends Omit<RecipeLineUndoSnapshot, "id" | "options">,
->(line: T): Omit<RecipeLineUndoSnapshot, "id" | "options"> {
+  T extends Omit<RecipeLineUndoSnapshot, "id" | "options" | "createdAt">,
+>(line: T): Omit<RecipeLineUndoSnapshot, "id" | "options" | "createdAt"> {
   return {
     ingredientId: line.ingredientId,
     subRecipeId: line.subRecipeId,
@@ -129,6 +132,7 @@ export type RecipeSectionUndoSnapshot = {
   id: string;
   name: string | null;
   sortOrder: number | null;
+  createdAt?: string;
   instructions: StoredRecipeInstruction[];
   ingredients: RecipeLineUndoSnapshot[];
 };
@@ -279,59 +283,104 @@ export function formatRecipeEditSummary(
 }
 
 /**
- * Inspect `MealRecipe.decisions` keys against the lines & option counts that
- * restoring `before` would produce. Returns every conflicting line ID whose
- * removal or option-count shrinkage would strand an active cooked/planned
- * preparation decision.
+ * Inspect `MealRecipe.decisions` keys against the lines and option targets that
+ * restoring `before` would produce. Refuses if a referenced line disappears, if
+ * an intermediate sub-recipe target changes, or if the leaf's selected option or
+ * line target changes or disappears.
  */
 export function findStrandedPreparationDecisionLines(
   decisions: RecipeDecisions | null | undefined,
   before: RecipeUndoSnapshot,
   after: RecipeUndoSnapshot,
-): Array<{ lineId: string; reason: "line_removed" | "option_removed" }> {
+): Array<{
+  lineId: string;
+  reason:
+    | "line_removed"
+    | "option_removed"
+    | "option_changed"
+    | "line_target_changed";
+}> {
   if (!decisions) return [];
-  const beforeOptionCounts = new Map<string, number>();
+  const beforeLines = new Map<string, RecipeLineUndoSnapshot>();
   for (const section of before.sections) {
     for (const line of section.ingredients) {
-      beforeOptionCounts.set(line.id, line.options.length);
+      beforeLines.set(line.id, line);
     }
   }
-  const afterLineIds = new Set<string>();
+  const afterLines = new Map<string, RecipeLineUndoSnapshot>();
   for (const section of after.sections) {
     for (const line of section.ingredients) {
-      afterLineIds.add(line.id);
+      afterLines.set(line.id, line);
     }
   }
 
   const hits: Array<{
     lineId: string;
-    reason: "line_removed" | "option_removed";
+    reason:
+      | "line_removed"
+      | "option_removed"
+      | "option_changed"
+      | "line_target_changed";
   }> = [];
   const seen = new Set<string>();
+  const addHit = (
+    lineId: string,
+    reason:
+      | "line_removed"
+      | "option_removed"
+      | "option_changed"
+      | "line_target_changed",
+  ) => {
+    const key = `${lineId}:${reason}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      hits.push({ lineId, reason });
+    }
+  };
+
   for (const [path, entry] of Object.entries(decisions)) {
     const segments = path.split("/").filter(Boolean);
-    for (const segment of segments) {
-      // Only lines that currently belong to this recipe (`afterLineIds`) are
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index]!;
+      const isLeaf = index === segments.length - 1;
+      const afterLine = afterLines.get(segment);
+      // Only lines that currently belong to this recipe (`afterLines`) are
       // checked; parent or sibling sub-recipe line IDs are unaffected.
-      if (!afterLineIds.has(segment)) continue;
-      if (!beforeOptionCounts.has(segment)) {
-        const key = `${segment}:line_removed`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          hits.push({ lineId: segment, reason: "line_removed" });
+      if (!afterLine) continue;
+      const beforeLine = beforeLines.get(segment);
+      if (!beforeLine) {
+        addHit(segment, "line_removed");
+        continue;
+      }
+      if (!isLeaf) {
+        if (beforeLine.subRecipeId !== afterLine.subRecipeId) {
+          addHit(segment, "line_target_changed");
         }
         continue;
       }
       // Option index 0 is the primary line; >= 1 indexes into `options` (1-based).
-      if (
-        typeof entry.optionIndex === "number" &&
-        entry.optionIndex > 0 &&
-        entry.optionIndex > (beforeOptionCounts.get(segment) ?? 0)
+      if (typeof entry.optionIndex === "number" && entry.optionIndex > 0) {
+        const beforeOpt = beforeLine.options[entry.optionIndex - 1];
+        const afterOpt = afterLine.options[entry.optionIndex - 1];
+        if (!beforeOpt) {
+          addHit(segment, "option_removed");
+        } else if (
+          afterOpt &&
+          (beforeOpt.ingredientId !== afterOpt.ingredientId ||
+            beforeOpt.subRecipeId !== afterOpt.subRecipeId)
+        ) {
+          addHit(segment, "option_changed");
+        }
+      } else if (
+        entry.optionIndex === 0 ||
+        entry.productId !== undefined ||
+        entry.substituteIngredientId !== undefined
       ) {
-        const key = `${segment}:option_removed`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          hits.push({ lineId: segment, reason: "option_removed" });
+        if (
+          beforeLine.ingredientId !== afterLine.ingredientId ||
+          beforeLine.subRecipeId !== afterLine.subRecipeId
+        ) {
+          addHit(segment, "line_target_changed");
         }
       }
     }

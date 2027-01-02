@@ -18,14 +18,16 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { isEqual, uniq } from "es-toolkit";
 
 import { markMealRecipeDecisionTotalsStaleForWrite } from "~/domains/meal/server/repo/decision-totals";
+import { assertProductCategoryChange } from "~/domains/product/server/repo/classification";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import { markRecipesStale } from "~/domains/recipe/server/repo/totals";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyScope } from "~/server/db/money-lock";
 import { ingredient, product, recipe, writeReceipt } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   auditActionSchema,
   computeChanges,
@@ -202,10 +204,36 @@ async function loadLatestFoodEditReceipt(
       AND r."entityKind" = ${entityKind}
       AND r."survivorId" = ${entityId}::uuid
       AND r."sealedAt" IS NOT NULL
-    ORDER BY (CASE WHEN r."undoneAt" IS NULL THEN 0 ELSE 1 END) ASC, r.seq DESC
+    ORDER BY r.seq DESC
     LIMIT 1
   `);
   return rows[0] ? parseLoadedReceiptRow(rows[0]) : null;
+}
+
+async function loadRecentFoodEditExtraIngredients(
+  db: Database | DrizzleTransaction,
+  entityKind: FoodEditEntityKind,
+  entityId: string,
+): Promise<IngredientId[]> {
+  if (entityKind === "recipe") return [];
+  const { rows } = await unwrapDb(db).execute<LoadedReceiptQueryRow>(sql`
+    SELECT ${RECEIPT_SELECT_FIELDS}
+    FROM "WriteReceipt" r
+    JOIN "WriteReceiptEntry" e
+      ON e."receiptId" = r.id AND e."tableName" = ${FOOD_EDIT_UNDO_TABLE}
+    WHERE r.section = ${FOOD_EDIT_UNDO_SECTION}
+      AND r."entityKind" = ${entityKind}
+      AND r."survivorId" = ${entityId}::uuid
+      AND r."sealedAt" IS NOT NULL
+    ORDER BY r.seq DESC
+    LIMIT 10
+  `);
+  const ids: IngredientId[] = [];
+  for (const row of rows) {
+    const parsed = parseLoadedReceiptRow(row);
+    if (parsed) ids.push(...extraIngredientsForReceipt(parsed));
+  }
+  return uniq(ids);
 }
 
 function buildRecalculationStatus(input: {
@@ -273,6 +301,15 @@ async function checkLaterReceiptsAndAudits(
   const fieldSet = new Set(loaded.changedFields);
 
   // 1. Strictly monotonic check against later live food-edit receipts.
+  // Filter overlapping fields in SQL before LIMIT so unrelated edits cannot push
+  // an intervening overlapping edit past the page cap.
+  const overlapReceiptSql =
+    loaded.entityKind === "recipe"
+      ? sql`TRUE`
+      : sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(e.after -> 'changedFields') f
+          WHERE f = ANY(${textArrayParam(loaded.changedFields)})
+        )`;
   const { rows: laterReceipts } = await unwrapDb(db).execute<{
     id: string;
     createdAt: Date | string;
@@ -288,6 +325,7 @@ async function checkLaterReceiptsAndAudits(
       AND r."sealedAt" IS NOT NULL
       AND r."undoneAt" IS NULL
       AND r.seq > ${loaded.seq}
+      AND ${overlapReceiptSql}
     ORDER BY r.seq DESC
     LIMIT 10
   `);
@@ -313,6 +351,13 @@ async function checkLaterReceiptsAndAudits(
 
   // 2. Catch any later out-of-band update logged to AuditLog that did not
   //    record a food-edit receipt (e.g., direct column updates).
+  const overlapAuditSql =
+    loaded.entityKind === "recipe"
+      ? sql`a.changes IS NOT NULL AND a.changes <> '{}'::jsonb`
+      : sql`a.changes IS NOT NULL AND EXISTS (
+          SELECT 1 FROM jsonb_object_keys(a.changes) k
+          WHERE k = ANY(${textArrayParam(loaded.changedFields)})
+        )`;
   const { rows: laterAudits } = await unwrapDb(db).execute<{
     id: string;
     createdAt: Date | string;
@@ -325,6 +370,7 @@ async function checkLaterReceiptsAndAudits(
       AND a.action = ${auditActionSchema.enum.update}
       AND a."createdAt" > ${loaded.createdAt.toISOString()}::timestamp
       AND (a.changes IS NULL OR NOT (a.changes ? ${FOOD_EDIT_UNDO_AUDIT_FIELD}))
+      AND ${overlapAuditSql}
       AND NOT EXISTS (
         SELECT 1 FROM "WriteReceipt" r
         JOIN "WriteReceiptEntry" e
@@ -369,6 +415,7 @@ async function checkProductStateAndDependencies(
   const changed = loaded.changedFields as ProductFoodUndoField[];
   const [live] = await unwrapDb(db)
     .select({
+      categoryId: product.categoryId,
       labelNutrition: product.labelNutrition,
       fdc_id: product.fdc_id,
       ingredientId: product.ingredientId,
@@ -422,6 +469,71 @@ async function checkProductStateAndDependencies(
         kind: "missing_target",
         entity: "ingredient",
         detail: "The previous linked ingredient was deleted.",
+      });
+    }
+  }
+  // Changing the product's ingredient link can invalidate saved meal preparation
+  // decisions that explicitly picked this product for the newer ingredient.
+  if (
+    changed.includes("ingredientId") &&
+    live.ingredientId !== (before.ingredientId ?? null)
+  ) {
+    const { rows: prepPicks } = await unwrapDb(db).execute<{
+      mealShortcode: string;
+      mealDate: string;
+      mealType: string | null;
+    }>(sql`
+      SELECT DISTINCT
+        m.shortcode AS "mealShortcode",
+        m.date::text AS "mealDate",
+        m."mealType" AS "mealType"
+      FROM "MealRecipe" mr
+      JOIN "Meal" m ON m.id = mr."mealId" AND ${notDeleted("m")}
+      WHERE mr.decisions IS NOT NULL
+        AND ${notDeleted("mr")}
+        AND EXISTS (
+          SELECT 1 FROM jsonb_each(mr.decisions) d
+          WHERE lower(d.value ->> 'productId') = ${subject.shortcode.toLowerCase()}
+        )
+      ORDER BY "mealDate" DESC
+      LIMIT 5
+    `);
+    for (const prep of prepPicks) {
+      const mealLabel = prep.mealType
+        ? `${prep.mealDate} · ${prep.mealType}`
+        : prep.mealDate;
+      conflicts.push({
+        kind: "preparation_decision",
+        entity: "meal",
+        id: prep.mealShortcode,
+        label: mealLabel,
+        detail:
+          "A meal preparation explicitly chose this product for its current linked ingredient.",
+      });
+    }
+  }
+  // Run the owning product category admission guard against the restored food evidence.
+  if (changed.includes("ingredientId") || changed.includes("fdc_id")) {
+    const restoredIngredientId = changed.includes("ingredientId")
+      ? (before.ingredientId ?? null)
+      : live.ingredientId;
+    const restoredFdcId = changed.includes("fdc_id")
+      ? (before.fdc_id ?? null)
+      : live.fdc_id;
+    try {
+      await assertProductCategoryChange(
+        db,
+        loaded.entityId as ProductId,
+        live.categoryId,
+        { ingredientId: restoredIngredientId, fdc_id: restoredFdcId },
+      );
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      conflicts.push({
+        kind: "value_changed",
+        entity: "product",
+        id: subject.shortcode,
+        detail: error.message,
       });
     }
   }
@@ -589,8 +701,13 @@ async function checkRecipeStateAndDependencies(
       entity: "meal",
       id: prep.mealShortcode,
       label: mealLabel,
-      detail:
-        "A cooked meal preparation decision references an ingredient line or option that undoing this edit would remove.",
+      detail: stranded.some(
+        (hit) =>
+          hit.reason === "option_changed" ||
+          hit.reason === "line_target_changed",
+      )
+        ? "A cooked meal preparation decision selects an ingredient or option that undoing this edit would replace."
+        : "A cooked meal preparation decision references an ingredient line or option that undoing this edit would remove.",
     });
   }
   return conflicts;
@@ -643,7 +760,11 @@ export async function inspectLatestFoodEditUndo(
   if (!latest) {
     return { status: "none", subject };
   }
-  const extraIngredientIds = extraIngredientsForReceipt(latest);
+  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
+    db,
+    resolved.entityKind,
+    resolved.entityId,
+  );
   const ingredientShortcodes = await resolveIngredientShortcodes(
     db,
     extraIngredientIds,
@@ -860,6 +981,7 @@ export async function undoFoodEditReceipt(
         };
       }
     } else if (resolved.entityKind === "ingredient") {
+      await acquireMoneyScope(tx, ["ingredient:derivation"]);
       const [locked] = await unwrapDb(tx)
         .select({ id: ingredient.id })
         .from(ingredient)
@@ -1024,23 +1146,39 @@ export async function undoFoodEditReceipt(
   }
 
   if (txOutcome.kind === "already_undone") {
-    const stale = await inspectRecalculationState(db, {
-      ...resolved,
-      extraIngredientIds: txOutcome.extraIngredientIds,
-      ingredientShortcodes: txOutcome.ingredientShortcodes,
-    });
-    return {
-      status: "undone",
-      subject: input.subject,
-      receiptId: input.receiptId,
-      alreadyUndone: true,
-      summary: txOutcome.summary,
-      recalculation: buildRecalculationStatus({
-        pendingRecipeCount: stale.staleRecipeIds.length,
-        pendingMealRecipeCount: stale.staleMealRecipeIds.length,
-        afterUndo: true,
-      }),
-    };
+    try {
+      const stale = await inspectRecalculationState(db, {
+        ...resolved,
+        extraIngredientIds: txOutcome.extraIngredientIds,
+        ingredientShortcodes: txOutcome.ingredientShortcodes,
+      });
+      return {
+        status: "undone",
+        subject: input.subject,
+        receiptId: input.receiptId,
+        alreadyUndone: true,
+        summary: txOutcome.summary,
+        recalculation: buildRecalculationStatus({
+          pendingRecipeCount: stale.staleRecipeIds.length,
+          pendingMealRecipeCount: stale.staleMealRecipeIds.length,
+          afterUndo: true,
+        }),
+      };
+    } catch (error) {
+      return {
+        status: "undone",
+        subject: input.subject,
+        receiptId: input.receiptId,
+        alreadyUndone: true,
+        summary: txOutcome.summary,
+        recalculation: buildRecalculationStatus({
+          pendingRecipeCount: 1,
+          pendingMealRecipeCount: 0,
+          afterUndo: true,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      };
+    }
   }
 
   const recalc = await runRecalculationForSubject(
@@ -1078,7 +1216,11 @@ export async function retryFoodEditRecalculation(
     resolved.entityKind,
     resolved.entityId,
   );
-  const extraIngredientIds = latest ? extraIngredientsForReceipt(latest) : [];
+  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
+    db,
+    resolved.entityKind,
+    resolved.entityId,
+  );
   const ingredientShortcodes = await resolveIngredientShortcodes(
     db,
     extraIngredientIds,
@@ -1131,7 +1273,11 @@ export async function foodEditUndoOperatorBlocks(
   const total = Number(counts?.total ?? 0);
   if (total === 0) return [];
   const latest = await loadLatestFoodEditReceipt(db, entityKind, entityId);
-  const extraIngredientIds = latest ? extraIngredientsForReceipt(latest) : [];
+  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
+    db,
+    entityKind,
+    entityId,
+  );
   const ingredientShortcodes = await resolveIngredientShortcodes(
     db,
     extraIngredientIds,

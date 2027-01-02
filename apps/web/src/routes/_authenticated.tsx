@@ -19,9 +19,24 @@ export const Route = createFileRoute("/_authenticated")({
     }
 
     if (location.pathname !== "/inventory") return;
-    // Old saved-view links encode Wardrobe as Inventory filters.
+    // Old saved-view links encode Wardrobe as Inventory filters without extra constraints.
     const params = new URLSearchParams(location.searchStr);
+    const wardrobeSavedViewKeys = new Set([
+      "view",
+      "categoryFeature",
+      "placement",
+      "owner",
+      "searchQuery",
+      "sort",
+      "groupBy",
+      "columns",
+      "savedView",
+    ]);
+    const hasExtraConstraint = [...params.keys()].some(
+      (key) => !wardrobeSavedViewKeys.has(key),
+    );
     if (
+      !hasExtraConstraint &&
       params.get("view") === "shelf" &&
       params.get("categoryFeature") === "apparel" &&
       params.get("placement") === "stock" &&

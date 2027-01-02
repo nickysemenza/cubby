@@ -268,10 +268,9 @@ struct SearchContent: View {
 
         var isWebOnly: Bool {
             if case .manifest(let destination) = self {
-                #if os(iOS)
-                    if destination.id == .wardrobe { return false }
-                #endif
-                return destination.nativeDestination == nil && destination.id != .health
+                return destination.nativeDestination == nil
+                    && destination.id != .health
+                    && destination.id != .wardrobe
             }
             return false
         }
@@ -323,12 +322,7 @@ struct SearchContent: View {
                 #endif
                 model.navigator.push(.healthArchive)
             } else if destination.id == .wardrobe {
-                #if os(iOS)
-                    model.navigator.openWardrobe()
-                #else
-                    model.navigator.showsSearch = false
-                    openURL(model.webHandoff.url(destination.webTarget))
-                #endif
+                model.navigator.open(.wardrobe)
             } else if let entity = destination.entity, destination.nativeDestination != nil {
                 model.navigator.openEntityList(entity)
             } else if let native = destination.nativeDestination {

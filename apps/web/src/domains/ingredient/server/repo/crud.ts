@@ -26,6 +26,7 @@ import {
 } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyScope } from "~/server/db/money-lock";
 import { ingredient, product } from "~/server/db/schema";
 import {
   createEntityCrud,
@@ -168,6 +169,9 @@ export const createIngredient = ingredientCrud.createWriter(
     data: Parameters<typeof ENTITY_STORED_WRITES.ingredient.create>[1],
   ) => {
     const values = await ENTITY_STORED_WRITES.ingredient.create(tx, data);
+    if (values.derivedFromIngredientId != null) {
+      await acquireMoneyScope(tx, ["ingredient:derivation"]);
+    }
     await validateDerivedIngredientTriple(tx, null, {
       derivedFromIngredientId: values.derivedFromIngredientId ?? null,
       yieldFactor: values.yieldFactor ?? null,
@@ -197,6 +201,7 @@ const baseUpdateIngredient = ingredientCrud.updateWriter(
       nextData.nutritionMode !== undefined ||
       nextData.derivedPart !== undefined;
     if (touchesDerived) {
+      await acquireMoneyScope(tx, ["ingredient:derivation"]);
       const [existing] = await tx
         .select({
           derivedFromIngredientId: ingredient.derivedFromIngredientId,

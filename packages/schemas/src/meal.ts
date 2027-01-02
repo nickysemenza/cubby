@@ -543,6 +543,8 @@ const mealStockItem = shoppingListItem
     need: stockRangeOut.nullable(),
     available: stockRangeOut.nullable(),
     missing: stockRangeOut.nullable(),
+    /** True when this meal also has an unmeasured contribution (such as "to taste") alongside a measured amount. */
+    hasUnmeasuredNeed: z.boolean().default(false),
     /** Earlier meals that actually drew on this item's stock, in allocation order. */
     earlierMeals: z.array(
       z.object({

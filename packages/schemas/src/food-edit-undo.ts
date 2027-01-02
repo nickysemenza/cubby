@@ -2,6 +2,8 @@ import { z } from "zod";
 
 import { diaryHistorySubject } from "./diary";
 
+export const FOOD_EDIT_UNDO_SECTION = "food-edit-undo" as const;
+
 const foodEditUndoConflictKind = z
   .enum([
     "newer_edit",

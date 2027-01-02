@@ -2,6 +2,8 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vite-plus/test";
 
+import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -211,5 +213,114 @@ describe("FoodEditUndoBanner", () => {
       await screen.findByText(/cooked meal preparation depends/u),
     ).toBeVisible();
     expect(screen.getByText("2027-01-02 · dinner")).toBeVisible();
+  });
+
+  it("clears a prior undone outcome when a newer receipt arrives while mounted", async ({
+    onTestFinished,
+  }) => {
+    const harness = createBrowserTestHarness();
+    const subject = {
+      kind: "product",
+      productId: testShortcode("product", "PRD-2AAA"),
+    } as const;
+    const NEW_RECEIPT_ID = "00000000-0000-4000-8000-000000000099";
+    let phase: "first" | "undone" | "second" = "first";
+
+    const restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "foodEditUndo.latestFoodEdit") {
+        if (phase === "first") {
+          return {
+            ok: true,
+            data: {
+              status: "undoable",
+              subject,
+              receiptId: RECEIPT_ID,
+              createdAt: "2027-01-01T12:00:00.000Z",
+              summary: "First edit",
+              changedFields: ["labelNutrition"],
+              recalculation: {
+                status: "fresh",
+                pendingRecipeCount: 0,
+                pendingMealRecipeCount: 0,
+              },
+            },
+          };
+        }
+        if (phase === "undone") {
+          return {
+            ok: true,
+            data: {
+              status: "already_undone",
+              subject,
+              receiptId: RECEIPT_ID,
+              createdAt: "2027-01-01T12:00:00.000Z",
+              undoneAt: "2027-01-01T12:01:00.000Z",
+              summary: "First edit",
+              recalculation: {
+                status: "fresh",
+                pendingRecipeCount: 0,
+                pendingMealRecipeCount: 0,
+              },
+            },
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            status: "undoable",
+            subject,
+            receiptId: NEW_RECEIPT_ID,
+            createdAt: "2027-01-01T12:02:00.000Z",
+            summary: "Second edit",
+            changedFields: ["labelNutrition"],
+            recalculation: {
+              status: "fresh",
+              pendingRecipeCount: 0,
+              pendingMealRecipeCount: 0,
+            },
+          },
+        };
+      }
+      if (operation === "foodEditUndo.undoFoodEdit") {
+        phase = "undone";
+        return {
+          ok: true,
+          data: {
+            status: "undone",
+            subject,
+            receiptId: RECEIPT_ID,
+            alreadyUndone: false,
+            summary: "First edit",
+            recalculation: {
+              status: "fresh",
+              pendingRecipeCount: 0,
+              pendingMealRecipeCount: 0,
+            },
+          },
+        };
+      }
+      throw new Error(operation);
+    });
+    onTestFinished(() => {
+      restore();
+      harness.dispose();
+    });
+
+    render(<FoodEditUndoBanner subject={subject} />, {
+      wrapper: harness.wrapper,
+    });
+
+    expect(await screen.findByText("Last edit · First edit")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Edit undone · First edit")).toBeVisible();
+
+    // Simulate a new edit saved while the component remains mounted.
+    phase = "second";
+    await invalidateOperationTags(
+      harness.queryClient,
+      exactRippleTags([["foodEditUndo"]]),
+    );
+    expect(await screen.findByText("Last edit · Second edit")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeVisible();
   });
 });

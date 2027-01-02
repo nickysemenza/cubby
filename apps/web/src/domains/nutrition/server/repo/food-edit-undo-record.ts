@@ -171,6 +171,7 @@ export async function readRecipeUndoSnapshot(
       amounts: opt.amounts,
       quantity: opt.quantity,
       modifier: opt.modifier,
+      createdAt: opt.createdAt.toISOString(),
     });
     optionsByLine.set(opt.recipeSectionIngredientId, bucket);
   }
@@ -181,6 +182,7 @@ export async function readRecipeUndoSnapshot(
     bucket.push({
       id: line.id,
       ...pickRecipeLineColumns(line),
+      createdAt: line.createdAt.toISOString(),
       options: optionsByLine.get(line.id) ?? [],
     });
     linesBySection.set(line.recipeSectionId, bucket);
@@ -191,6 +193,7 @@ export async function readRecipeUndoSnapshot(
       id: section.id,
       name: section.name,
       sortOrder: section.sortOrder,
+      createdAt: section.createdAt.toISOString(),
       instructions: section.instructions,
       ingredients: linesBySection.get(section.id) ?? [],
     }),

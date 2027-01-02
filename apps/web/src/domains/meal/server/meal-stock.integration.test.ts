@@ -150,3 +150,84 @@ it("gives a single onion to lunch and shows the same day's dinner one short", as
   expect(result.isError).not.toBe(true);
   expect(result.structuredContent).toEqual(dinnerStock);
 });
+
+it("keeps a confirmed shortage when another line for the same ingredient is unmeasured", async () => {
+  const scallion = await createIngredientFixture(
+    ctx.db,
+    { name: "Synthetic Scallion" },
+    ctx.actor,
+  );
+  const soup = await createRecipeFixture(
+    ctx.db,
+    makeRecipeInput({
+      name: "Synthetic Scallion Soup",
+      sections: [
+        {
+          name: "Pot",
+          ingredients: [
+            ingredientRef(scallion.id, {
+              amounts: [{ value: 2, unit: "each" }],
+            }),
+          ],
+          instructions: [{ instruction: "Simmer with scallions." }],
+        },
+      ],
+    }),
+    ctx.actor,
+  );
+  const garnish = await createRecipeFixture(
+    ctx.db,
+    makeRecipeInput({
+      name: "Synthetic Garnish Bowl",
+      sections: [
+        {
+          name: "Top",
+          ingredients: [
+            ingredientRef(scallion.id, {
+              amounts: [],
+              rawLine: "scallions, chopped",
+            }),
+          ],
+          instructions: [{ instruction: "Top with scallions to taste." }],
+        },
+      ],
+    }),
+    ctx.actor,
+  );
+  const meal = await insertFieldsFixture(ctx.db, "meal", {
+    date: "2027-01-06",
+    mealType: "dinner",
+    name: "Scallion Dinner",
+  });
+  await addRecipeToMeal(
+    ctx.db,
+    meal.id,
+    { recipeId: soup.id, scale: 1 },
+    ctx.actor,
+  );
+  await addRecipeToMeal(
+    ctx.db,
+    meal.id,
+    { recipeId: garnish.id, scale: 1 },
+    ctx.actor,
+  );
+  const request = createTestRequestContext(ctx.db, {
+    auth: { userId: ctx.actor.userId },
+  });
+  const stock = mealStockOut.parse(
+    await getMealStockWorkflow(
+      ctx.db,
+      { mealId: parseShortcodeFor("meal", meal.shortcode) },
+      request.services.availability,
+    ),
+  );
+  expect(stock.toBuy).toBe(1);
+  expect(stock.items).toEqual([
+    expect.objectContaining({
+      name: "Synthetic Scallion",
+      status: "missing",
+      missing: { least: 2, most: 2 },
+      hasUnmeasuredNeed: true,
+    }),
+  ]);
+});

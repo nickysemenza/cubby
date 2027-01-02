@@ -159,5 +159,65 @@ describe("food edit undo summaries and decision checks", () => {
         after,
       ),
     ).toEqual([{ lineId: keepLineId, reason: "option_removed" }]);
+
+    // Replacing alternative 1 with a different ingredient refuses Undo when selected.
+    const thirdIngId = testEntityId("ingredient", "synthetic-millet");
+    const afterSwappedAlt = baseRecipeSnapshot([
+      {
+        id: sectionId,
+        name: "Base",
+        sortOrder: 0,
+        instructions: [{ text: "Mix" }],
+        ingredients: [
+          {
+            ...makeLine(keepLineId, 1),
+            options: [
+              {
+                id: "00000000-0000-4000-8000-000000000301",
+                sortOrder: 0,
+                ingredientId: thirdIngId,
+                subRecipeId: null,
+                amounts: [{ value: 100, unit: "g" }],
+                quantity: null,
+                modifier: null,
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(
+      findStrandedPreparationDecisionLines(
+        { [keepLineId]: { optionIndex: 1 } },
+        before,
+        afterSwappedAlt,
+      ),
+    ).toEqual([{ lineId: keepLineId, reason: "option_changed" }]);
+
+    // A nested child line selecting optionIndex 2 must NOT check optionIndex against an ancestor sub-recipe line.
+    const subRecipeId = testEntityId("recipe", "synthetic-sub");
+    const childLineId = "00000000-0000-4000-8000-000000000401";
+    const subParentLine: RecipeUndoSnapshot["sections"][number]["ingredients"][number] =
+      {
+        ...makeLine(keepLineId, 0),
+        ingredientId: null,
+        subRecipeId,
+      };
+    const subBefore = baseRecipeSnapshot([
+      {
+        id: sectionId,
+        name: "Base",
+        sortOrder: 0,
+        instructions: [{ text: "Mix" }],
+        ingredients: [subParentLine],
+      },
+    ]);
+    expect(
+      findStrandedPreparationDecisionLines(
+        { [`${keepLineId}/${childLineId}`]: { optionIndex: 2 } },
+        subBefore,
+        subBefore,
+      ),
+    ).toEqual([]);
   });
 });

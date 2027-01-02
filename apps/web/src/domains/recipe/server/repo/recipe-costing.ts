@@ -77,9 +77,23 @@ import {
   getRecipeIngredientName,
 } from "~/lib/recipe-graph";
 import type { Database } from "~/server/db";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
+import {
+  contributingCaptureTables,
+  rebuildDeclarations,
+  requestDerivedCatchUp,
+} from "~/server/generic/derived/repo/rebuild";
+import {
+  captureSourceRevisionFence,
+  publishFencedProjectionObligation,
+  StaleSourceRevision,
+  withoutDerivedCapture,
+} from "~/server/generic/derived/repo/write-capture";
 import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
@@ -553,13 +567,51 @@ export class RecipeCostingService {
   async recompute(recipeIds: RecipeId[]): Promise<number> {
     const ids = uniq(recipeIds);
     if (ids.length === 0) return 0;
+    const recipeTotalsDecl = rebuildDeclarations().find(
+      (decl) => decl.target === "recipe.totals",
+    );
+    const contributingTables = recipeTotalsDecl
+      ? contributingCaptureTables(recipeTotalsDecl)
+      : [
+          "Recipe",
+          "RecipeSection",
+          "RecipeSectionIngredient",
+          "Ingredient",
+          "Product",
+        ];
+    const fence = await captureSourceRevisionFence(
+      this.db,
+      contributingTables,
+      [],
+      undefined,
+      { trackDrainXmin: true },
+    );
     const totals = await this.computeStoredTotals(ids);
     const updates = ids.flatMap((id) => {
       const value = totals.get(id);
       return value ? [{ id, totals: value }] : [];
     });
     if (updates.length === 0) return 0;
-    await commitRecipeTotals(this.db, { updates, freshOnlyIds: [] });
+    try {
+      await withTransaction(this.db, (tx) =>
+        publishFencedProjectionObligation(tx, fence, async () => {
+          await withoutDerivedCapture(tx, () =>
+            commitRecipeTotals(databaseForTransaction(tx), {
+              updates,
+              freshOnlyIds: [],
+            }),
+          );
+        }),
+      );
+    } catch (error) {
+      if (error instanceof StaleSourceRevision) {
+        // A newer edit landed while totals were computing; keep recipes stale
+        // for catch-up instead of publishing obsolete totals as fresh.
+        await requestDerivedCatchUp(this.db);
+        return 0;
+      }
+      throw error;
+    }
     if (
       (await enumerateStaleMealRecipeDecisionTotals(this.db, null, 1)).length >
       0

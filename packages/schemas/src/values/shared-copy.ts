@@ -78,6 +78,7 @@ export const SHARED_COPY = {
     possibleShortage: "Up to {amount} missing",
     takesFirst: "Takes {amount} first",
     missingQuantity: "Some required quantities could not be determined.",
+    plusUnmeasured: "Plus an unmeasured amount.",
     unavailableStock: "No comparable pantry quantity is recorded.",
     stapleAssumption: "Usually on hand. Quantity is unverified.",
     planningNote: "Planning leaves pantry quantities unchanged.",

@@ -56,16 +56,20 @@ function stockForItem(
   if (!contributions.length) return [];
 
   const demands = contributions.map(knownDemand);
+  const measuredDemands = demands.filter(
+    (range): range is StockRange => range != null,
+  );
   const turns = contributions.flatMap((line) => line.allocation ?? []);
   const fullyAllocated = turns.length === contributions.length;
+  const hasUnmeasuredNeed = !fullyAllocated && turns.length > 0;
   const unmet = sum(turns.map((turn) => turn.unmet));
   const isStaple = item.membership === "usuallyOnHand";
   const status = isStaple
     ? "staple"
-    : !fullyAllocated
-      ? "unknown"
-      : unmet.most > 0
-        ? "missing"
+    : unmet.most > 0
+      ? "missing"
+      : !fullyAllocated
+        ? "unknown"
         : "covered";
 
   return [
@@ -75,9 +79,10 @@ function stockForItem(
       basisUnit: item.basisUnit,
       presentation: item.presentation,
       status,
-      need: demands.every((range) => range != null) ? sum(demands) : null,
+      need: measuredDemands.length > 0 ? sum(measuredDemands) : null,
       available: isStaple ? null : (turns[0]?.opening ?? null),
-      missing: !isStaple && fullyAllocated ? unmet : null,
+      missing: !isStaple && (fullyAllocated || unmet.most > 0) ? unmet : null,
+      hasUnmeasuredNeed: !isStaple && hasUnmeasuredNeed,
       earlierMeals:
         status === "missing" ? earlierDraws(item.perMeal.slice(0, first)) : [],
     },

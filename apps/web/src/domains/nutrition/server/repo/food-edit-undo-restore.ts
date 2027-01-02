@@ -225,19 +225,21 @@ export async function runRecalculationForSubject(
   pendingMealRecipeCount: number;
   error?: string;
 }> {
-  const initial = await inspectRecalculationState(db, input);
-  if (
-    initial.staleRecipeIds.length === 0 &&
-    initial.staleMealRecipeIds.length === 0
-  ) {
-    return {
-      recomputedRecipes: 0,
-      recomputedMealRecipes: 0,
-      pendingRecipeCount: 0,
-      pendingMealRecipeCount: 0,
-    };
-  }
+  let initial: Awaited<ReturnType<typeof inspectRecalculationState>> | null =
+    null;
   try {
+    initial = await inspectRecalculationState(db, input);
+    if (
+      initial.staleRecipeIds.length === 0 &&
+      initial.staleMealRecipeIds.length === 0
+    ) {
+      return {
+        recomputedRecipes: 0,
+        recomputedMealRecipes: 0,
+        pendingRecipeCount: 0,
+        pendingMealRecipeCount: 0,
+      };
+    }
     let recomputedRecipes = 0;
     if (initial.staleRecipeIds.length > 0) {
       recomputedRecipes = await services.recipeCosting.recompute(
@@ -265,18 +267,29 @@ export async function runRecalculationForSubject(
       pendingMealRecipeCount: after.staleMealRecipeIds.length,
     };
   } catch (error) {
-    const after = await inspectRecalculationState(db, input);
+    let after: Awaited<ReturnType<typeof inspectRecalculationState>> | null;
+    try {
+      after = await inspectRecalculationState(db, input);
+    } catch {
+      // SILENT: Undo already committed; surface the original recalculation error below with pending fallback counts.
+      after = null;
+    }
+    const fallbackRecipes = Math.max(
+      after?.staleRecipeIds.length ?? 0,
+      initial?.staleRecipeIds.length ?? 0,
+    );
+    const fallbackMealRecipes = Math.max(
+      after?.staleMealRecipeIds.length ?? 0,
+      initial?.staleMealRecipeIds.length ?? 0,
+    );
     return {
       recomputedRecipes: 0,
       recomputedMealRecipes: 0,
-      pendingRecipeCount: Math.max(
-        after.staleRecipeIds.length,
-        initial.staleRecipeIds.length,
-      ),
-      pendingMealRecipeCount: Math.max(
-        after.staleMealRecipeIds.length,
-        initial.staleMealRecipeIds.length,
-      ),
+      pendingRecipeCount:
+        fallbackRecipes === 0 && fallbackMealRecipes === 0
+          ? 1
+          : fallbackRecipes,
+      pendingMealRecipeCount: fallbackMealRecipes,
       error: error instanceof Error ? error.message : String(error),
     };
   }
@@ -520,10 +533,13 @@ export async function restoreRecipeSnapshot(
       .where(inArray(recipeSectionIngredient.id, linesToDelete));
   }
 
-  // 3. Upsert every `before` section with its exact ID before updating lines
-  //    that might move back to a restored section.
+  // 3. Upsert every `before` section with its exact ID and original createdAt
+  //    ordering key before updating lines that might move back to it.
   const now = new Date();
   for (const section of before.sections) {
+    const sectionCreatedAt = section.createdAt
+      ? new Date(section.createdAt)
+      : undefined;
     if (currentSectionIds.has(section.id)) {
       await client
         .update(recipeSection)
@@ -531,6 +547,7 @@ export async function restoreRecipeSnapshot(
           name: section.name,
           sortOrder: section.sortOrder,
           instructions: section.instructions,
+          ...(sectionCreatedAt ? { createdAt: sectionCreatedAt } : {}),
           deletedAt: null,
           updatedAt: now,
         })
@@ -542,16 +559,21 @@ export async function restoreRecipeSnapshot(
         name: section.name,
         sortOrder: section.sortOrder,
         instructions: section.instructions,
+        ...(sectionCreatedAt ? { createdAt: sectionCreatedAt } : {}),
       });
     }
   }
 
-  // 4. Upsert every `before` line with its exact ID and full provenance.
+  // 4. Upsert every `before` line with its exact ID, createdAt, and full provenance.
   for (const section of before.sections) {
     for (const line of section.ingredients) {
+      const lineCreatedAt = line.createdAt
+        ? new Date(line.createdAt)
+        : undefined;
       const lineValues = {
         recipeSectionId: section.id,
         ...pickRecipeLineColumns(line),
+        ...(lineCreatedAt ? { createdAt: lineCreatedAt } : {}),
       };
       if (currentLineIds.has(line.id)) {
         await client
@@ -577,7 +599,7 @@ export async function restoreRecipeSnapshot(
       .where(inArray(recipeSection.id, sectionsToDelete));
   }
 
-  // 6. Reinsert exact `before` options with their exact IDs.
+  // 6. Reinsert exact `before` options with their exact IDs and createdAt.
   const optionRows = before.sections.flatMap((section) =>
     section.ingredients.flatMap((line) =>
       line.options.map((opt) => ({
@@ -589,6 +611,7 @@ export async function restoreRecipeSnapshot(
         amounts: opt.amounts,
         quantity: opt.quantity,
         modifier: opt.modifier,
+        ...(opt.createdAt ? { createdAt: new Date(opt.createdAt) } : {}),
       })),
     ),
   );

@@ -60,13 +60,17 @@ function StockRows({
           covered: copy.covered,
         }[item.status];
         const note =
-          item.status === "unknown"
-            ? item.need == null
-              ? copy.missingQuantity
-              : copy.unavailableStock
-            : item.status === "staple"
-              ? copy.stapleAssumption
-              : null;
+          item.status === "missing" && item.hasUnmeasuredNeed
+            ? copy.plusUnmeasured
+            : item.status === "unknown"
+              ? item.need == null
+                ? copy.missingQuantity
+                : item.hasUnmeasuredNeed
+                  ? copy.plusUnmeasured
+                  : copy.unavailableStock
+              : item.status === "staple"
+                ? copy.stapleAssumption
+                : null;
         return (
           <li key={item.key} className="space-y-2 py-2.5">
             <Row align="baseline" justify="between" gap="sm" wrap>

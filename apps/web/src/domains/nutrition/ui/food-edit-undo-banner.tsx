@@ -12,6 +12,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { foodEditUndo } from "~/integrations/tanstack-query/generated/domains/foodEditUndo.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { formatTimestamp } from "~/lib/date-format";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -64,6 +65,11 @@ function FoodEditUndoConflicts({
                   />
                 ) : null}
                 <span className="text-muted-foreground">{conflict.detail}</span>
+                {conflict.changedAt ? (
+                  <span className="text-muted-foreground">
+                    · {formatTimestamp(conflict.changedAt)}
+                  </span>
+                ) : null}
               </li>
             );
           })}
@@ -108,17 +114,35 @@ function PendingRecalculationNotice({
   );
 }
 
+function subjectCacheKey(subject: DiaryHistorySubject): string {
+  switch (subject.kind) {
+    case "product":
+      return `product:${subject.productId}`;
+    case "ingredient":
+      return `ingredient:${subject.ingredientId}`;
+    case "recipe":
+      return `recipe:${subject.recipeId}`;
+  }
+}
+
 export function FoodEditUndoBanner({
   subject,
 }: {
   readonly subject: DiaryHistorySubject;
 }) {
   const queryClient = useQueryClient();
-  const [sessionOutcome, setSessionOutcome] = useState<UndoFoodEditOut | null>(
-    null,
-  );
-  const [recalcOverride, setRecalcOverride] =
-    useState<FoodEditUndoRecalculation | null>(null);
+  const subjectKey = subjectCacheKey(subject);
+  const [sessionState, setSessionState] = useState<{
+    subjectKey: string;
+    receiptId: string;
+    outcome: UndoFoodEditOut;
+    recalcOverride: FoodEditUndoRecalculation | null;
+  } | null>(null);
+  const [retryState, setRetryState] = useState<{
+    subjectKey: string;
+    receiptId: string | null;
+    recalculation: FoodEditUndoRecalculation;
+  } | null>(null);
 
   const latest = useQuery(
     foodEditUndo.latestFoodEdit.queryOptions({ subject }),
@@ -141,10 +165,14 @@ export function FoodEditUndoBanner({
   const undoMutation = useMutation({
     ...foodEditUndo.undoFoodEdit.mutationOptions(),
     onSuccess: async (result) => {
-      setSessionOutcome(result);
-      setRecalcOverride(
-        result.status === "undone" ? result.recalculation : null,
-      );
+      setSessionState({
+        subjectKey,
+        receiptId: result.receiptId,
+        outcome: result,
+        recalcOverride:
+          result.status === "undone" ? result.recalculation : null,
+      });
+      setRetryState(null);
       await refreshFoodData();
     },
   });
@@ -152,7 +180,15 @@ export function FoodEditUndoBanner({
   const retryMutation = useMutation({
     ...foodEditUndo.retryFoodEditRecalculation.mutationOptions(),
     onSuccess: async (result) => {
-      setRecalcOverride(result.recalculation);
+      const currentReceiptId =
+        latest.data && latest.data.status !== "none"
+          ? latest.data.receiptId
+          : (sessionState?.receiptId ?? null);
+      setRetryState({
+        subjectKey,
+        receiptId: currentReceiptId,
+        recalculation: result.recalculation,
+      });
       await refreshFoodData();
     },
   });
@@ -167,8 +203,24 @@ export function FoodEditUndoBanner({
   }
 
   const data = latest.data;
+  const latestReceiptId =
+    data && data.status !== "none" ? data.receiptId : null;
+  const activeSession =
+    sessionState &&
+    sessionState.subjectKey === subjectKey &&
+    (latestReceiptId === null || latestReceiptId === sessionState.receiptId)
+      ? sessionState
+      : null;
+  const activeRetryRecalc =
+    retryState &&
+    retryState.subjectKey === subjectKey &&
+    (latestReceiptId === null || retryState.receiptId === latestReceiptId)
+      ? retryState.recalculation
+      : null;
+  const sessionOutcome = activeSession?.outcome ?? null;
   const activeRecalc =
-    recalcOverride ??
+    activeRetryRecalc ??
+    activeSession?.recalcOverride ??
     (sessionOutcome?.status === "undone"
       ? sessionOutcome.recalculation
       : data && (data.status === "undoable" || data.status === "already_undone")

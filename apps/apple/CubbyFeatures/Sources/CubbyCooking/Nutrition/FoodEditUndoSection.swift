@@ -12,6 +12,7 @@ package struct FoodEditUndoSection: View {
     @Environment(AppModel.self) private var appModel
     @State private var status: FoodEditUndoStatusOut?
     @State private var sessionOutcome: UndoFoodEditOut?
+    @State private var sessionReceiptId: String?
     @State private var recalculationOverride: FoodEditUndoRecalculation?
     @State private var errorMessage: String?
     @State private var isMutating = false
@@ -125,6 +126,10 @@ package struct FoodEditUndoSection: View {
                     }
                     Text(conflict.detail)
                         .foregroundStyle(.secondary)
+                    if let changedAt = conflict.changedAt, let parsed = DatePresentation.parse(changedAt) {
+                        Text(DatePresentation.timestamp(parsed).absolute)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -174,11 +179,34 @@ package struct FoodEditUndoSection: View {
         }
     }
 
+    private func receiptId(of current: FoodEditUndoStatusOut) -> String? {
+        switch current {
+        case .undoable(let value): value.receiptId
+        case .alreadyUndone(let value): value.receiptId
+        case .blocked(let value): value.receiptId
+        case .none, .unrecognized: nil
+        }
+    }
+
+    private func receiptId(of outcome: UndoFoodEditOut) -> String? {
+        switch outcome {
+        case .undone(let value): value.receiptId
+        case .refused(let value): value.receiptId
+        case .unrecognized: nil
+        }
+    }
+
     private func load() async {
         errorMessage = nil
         do {
             let latest = try await appModel.client.latestFoodEditUndo(.init(subject: subject))
             guard !Task.isCancelled else { return }
+            let latestID = receiptId(of: latest)
+            if latestID != sessionReceiptId {
+                sessionOutcome = nil
+                sessionReceiptId = nil
+                recalculationOverride = nil
+            }
             status = latest
         } catch  where !Task.isCancelled {
             errorMessage = error.userMessage
@@ -195,6 +223,7 @@ package struct FoodEditUndoSection: View {
                 .init(subject: subject, receiptId: receiptId)
             )
             sessionOutcome = result
+            sessionReceiptId = self.receiptId(of: result) ?? receiptId
             if case .undone(let undone) = result {
                 recalculationOverride = undone.recalculation
                 appModel.recordEntityMutation(keys: [.product, .ingredient, .recipe, .meal])
