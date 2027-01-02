@@ -258,30 +258,37 @@ private struct QualityExceptionControl: View {
                 } else {
                     HStack(spacing: CubbyTokens.Space.md) {
                         if !permitted.isEmpty, check.state == .gap || check.exception != nil {
-                            Button(
-                                check.exception == nil
-                                    ? SharedCopy.QualityException.exempt
-                                    : SharedCopy.QualityException.editException
-                            ) {
+                            Button {
                                 inspection.exceptionDrafts[check.check] = .init(
                                     reason: check.exception.map(\.reason).flatMap {
                                         permitted.contains($0) ? $0 : nil
                                     },
                                     note: check.exception?.note ?? "")
+                            } label: {
+                                Text(
+                                    check.exception == nil
+                                        ? SharedCopy.QualityException.exempt
+                                        : SharedCopy.QualityException.editException
+                                )
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                             }
                         }
                         if check.exception != nil {
-                            Button(
-                                check.state == .excepted
-                                    ? SharedCopy.QualityException.reopenCheck
-                                    : SharedCopy.QualityException.clear
-                            ) {
+                            Button {
                                 Task { await inspection.clearException(check.check, appModel) }
+                            } label: {
+                                Text(
+                                    check.state == .excepted
+                                        ? SharedCopy.QualityException.reopenCheck
+                                        : SharedCopy.QualityException.clear
+                                )
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                             }
                         }
                     }
                     .disabled(saving)
-                    .frame(minHeight: CubbyTokens.hitTarget)
                 }
             }
             if let error = inspection.exceptionErrors[check.check] {
@@ -326,15 +333,25 @@ private struct QualityExceptionControl: View {
         )
         .textFieldStyle(.roundedBorder)
         HStack(spacing: CubbyTokens.Space.md) {
-            Button(SharedCopy.QualityException.accept) {
+            Button {
                 Task {
                     await inspection.saveException(check.check, permitted: permitted, appModel)
                 }
+            } label: {
+                Text(SharedCopy.QualityException.accept)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
             }
             .disabled(saving || !draft.wrappedValue.canSave)
-            Button("Cancel") { inspection.exceptionDrafts[check.check] = nil }.disabled(saving)
+            Button {
+                inspection.exceptionDrafts[check.check] = nil
+            } label: {
+                Text("Cancel")
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .disabled(saving)
         }
-        .frame(minHeight: CubbyTokens.hitTarget)
     }
 }
 
@@ -376,7 +393,9 @@ private struct CurrentCheckValue: View {
             if let source { Text(source).font(.caption).foregroundStyle(.secondary) }
             if reading.truncated { Text("Partial value").font(.caption) }
             if case .cached(_, _, .stale) = envelope?.result {
-                Text(FieldEnvelopePresentation.staleLabel).font(.caption)
+                Label(FieldEnvelopePresentation.staleLabel, icon: .warning)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.warningInk)
             }
             if inspection.allowsActions, inspection.subject.entity == .expense,
                 reading.field == "spendingCategoryId", case .editable = envelope?.controls,
@@ -385,10 +404,15 @@ private struct CurrentCheckValue: View {
                 if let expense {
                     SpendingImpactReview(expense: expense, inspection: inspection)
                 } else {
-                    if let failure { Text(failure).foregroundStyle(CubbyTokens.destructive) }
-                    Button(failure == nil ? "Review spending category" : "Retry category") {
+                    if let failure { ActionFailureNotice(message: failure) }
+                    Button {
                         attempt += 1
+                    } label: {
+                        Text(failure == nil ? "Review spending category" : "Retry category")
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
                     .task(id: attempt) {
                         guard attempt > 0 else { return }
                         do {

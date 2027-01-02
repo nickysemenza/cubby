@@ -163,7 +163,8 @@ package struct EntityPickerSheet: View {
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                        Button("Cancel") { dismiss() }
+                            .keyboardShortcut(comparing ? nil : .cancelAction)
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Toggle(isOn: $comparing) { Label("Compare", icon: .transfer) }
@@ -212,6 +213,11 @@ package struct EntityPickerSheet: View {
                     guard comparing, let id, let row = visibleRows.first(where: { $0.id == id })
                     else { return }
                     compare(row)
+                }
+                .onKeyPress(.escape) {
+                    guard comparing else { return .ignored }
+                    comparing = false
+                    return .handled
                 }
                 .onKeyPress(.downArrow) { moveFocus(by: 1) }
                 .onKeyPress(.upArrow) { moveFocus(by: -1) }
@@ -281,10 +287,14 @@ package struct EntityPickerSheet: View {
                     .accessibilityIdentifier("picker.clear-search")
             }
         }
+        if search.isShowingPreviousRows {
+            Text("Updating…")
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
         ForEach(search.rows, id: \.entityPickerResultIdentity) { row in
             pickRow(row)
                 .disabled(search.isShowingPreviousRows)
-                .opacity(search.isShowingPreviousRows ? 0.55 : 1)
         }
         if let message = search.refreshError {
             InlineLoadFailure(message: message) { await search.refresh() }
@@ -572,12 +582,12 @@ private struct EntityPickerComparison: View {
     let close: () -> Void
 
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 84
     @State private var details: [String: EntityRow] = [:]
     @State private var failure: String?
     @State private var attempt = 0
     @State private var showsMatching = false
-    @State private var contentHeight: CGFloat = 0
 
     private struct Load: Hashable {
         let ids: [String]
@@ -604,20 +614,21 @@ private struct EntityPickerComparison: View {
     private func detail(_ row: EntityRow) -> EntityRow? { readsDetails ? details[row.id] : row }
 
     var body: some View {
+        let maxPanelHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? 360 : 240
         VStack(spacing: 0) {
             header
-            ScrollView {
+            ViewThatFits(in: .vertical) {
                 content
                     .padding(.horizontal, CubbyTokens.Space.md)
                     .padding(.bottom, CubbyTokens.Space.sm)
-                    .onGeometryChange(for: CGFloat.self) {
-                        $0.size.height
-                    } action: {
-                        contentHeight = $0
-                    }
+                ScrollView {
+                    content
+                        .padding(.horizontal, CubbyTokens.Space.md)
+                        .padding(.bottom, CubbyTokens.Space.sm)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: maxPanelHeight)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(contentHeight, 240))
         }
         .background(CubbyTokens.surface)
         .overlay(alignment: .bottom) { Divider() }
@@ -678,18 +689,31 @@ private struct EntityPickerComparison: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The label column and two equal record columns.
+    /// The label column and two equal record columns, stacking vertically at AX text sizes.
+    @ViewBuilder
     private func columns(
         label: String = "", @ViewBuilder leading: () -> some View, @ViewBuilder trailing: () -> some View
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: labelWidth, alignment: .leading)
-                .accessibilityHidden(label.isEmpty)
-            leading().frame(maxWidth: .infinity, alignment: .leading)
-            trailing().frame(maxWidth: .infinity, alignment: .leading)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                if !label.isEmpty {
+                    Text(label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                leading().frame(maxWidth: .infinity, alignment: .leading)
+                trailing().frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: labelWidth, alignment: .leading)
+                    .accessibilityHidden(label.isEmpty)
+                leading().frame(maxWidth: .infinity, alignment: .leading)
+                trailing().frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 

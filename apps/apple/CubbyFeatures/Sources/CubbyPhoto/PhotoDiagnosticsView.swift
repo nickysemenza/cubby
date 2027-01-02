@@ -620,9 +620,18 @@ private struct CompareRow: View {
 
     @ViewBuilder private func copyButton(_ value: String?) -> some View {
         if let value {
-            Button("Copy", systemImage: CubbyIcon.copy.systemName) { Clipboard.copy(value) }
-                .buttonStyle(.borderless)
-                .font(.caption)
+            Button {
+                Clipboard.copy(value)
+            } label: {
+                Label("Copy", icon: .copy)
+                    .frame(
+                        minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
+                        alignment: .leading
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
         }
     }
 }
@@ -643,11 +652,20 @@ private struct CompareColumn: View {
                 .foregroundStyle(shown == nil ? .secondary : .primary)
                 .textSelection(.enabled)
             if let value = shown {
-                Button("Copy", systemImage: CubbyIcon.copy.systemName) { Clipboard.copy(value) }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                    .labelStyle(.iconOnly)
-                    .accessibilityLabel("Copy \(title.lowercased()) value")
+                Button {
+                    Clipboard.copy(value)
+                } label: {
+                    Label("Copy", icon: .copy)
+                        .labelStyle(.iconOnly)
+                        .frame(
+                            minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
+                            alignment: .leading
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .accessibilityLabel("Copy \(title.lowercased()) value")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

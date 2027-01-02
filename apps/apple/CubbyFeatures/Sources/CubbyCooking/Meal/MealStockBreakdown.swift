@@ -20,8 +20,15 @@ struct MealStockBreakdown: View {
             HStack {
                 CubbySectionHeader(StockCopy.title, style: .editorial)
                 Spacer()
-                Button(failure == nil ? "Refresh" : "Retry") { refresh += 1 }
-                    .disabled(loading)
+                Button {
+                    refresh += 1
+                } label: {
+                    Text(failure == nil ? "Refresh" : "Retry")
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(loading)
             }
             if let failure {
                 Text(result == nil ? failure : "Showing previous stock. " + failure)

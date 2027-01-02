@@ -198,17 +198,19 @@ package struct NutritionTrendView: View {
     }
 
     private func rangeStrip(model: NutritionTrendModel) -> some View {
-        ChoiceStrip(
-            "Time range",
-            selection: Binding(
-                get: { model.range },
-                set: { nextRange in
-                    Task<Void, Never> { await model.selectRange(nextRange) }
-                }
-            ),
-            options: CoachingRange.allCases.map { ($0, $0.label) }
-        )
-        .fixedSize()
+        ScrollView(.horizontal) {
+            ChoiceStrip(
+                "Time range",
+                selection: Binding(
+                    get: { model.range },
+                    set: { nextRange in
+                        Task<Void, Never> { await model.selectRange(nextRange) }
+                    }
+                ),
+                options: CoachingRange.allCases.map { ($0, $0.label) }
+            )
+        }
+        .scrollIndicators(.hidden)
         .accessibilityIdentifier("nutrition.trend.range")
     }
 

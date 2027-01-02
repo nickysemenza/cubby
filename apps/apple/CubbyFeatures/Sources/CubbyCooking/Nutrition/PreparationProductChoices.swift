@@ -57,7 +57,7 @@ struct PreparationProductChoices: View {
                     choiceRow(row, allRows: options)
                 }
             } else {
-                ProgressView("Loading linked products…")
+                LoadingIndicator(label: "Loading linked products…")
             }
 
             if let selection, selection.snapshot == snapshot {
@@ -135,7 +135,7 @@ struct PreparationProductChoices: View {
             }
             .disabled(conflict)
         } else {
-            ProgressView("Calculating batch nutrition…")
+            LoadingIndicator(label: "Calculating batch nutrition…")
         }
         Button("Discard product change") {
             self.selection = nil

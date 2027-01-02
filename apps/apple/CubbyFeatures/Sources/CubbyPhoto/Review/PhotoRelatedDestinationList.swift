@@ -51,7 +51,11 @@ struct PhotoRelatedDestinationList: View {
     private static let pageSize = 25
     private var descriptor: EntityDescriptor { context.option.descriptor }
     private var scope: RelatedScope { RelatedScope(contextID: context.id, captureDate: captureDate) }
-    private var rows: [EntityRow] { (model?.rows ?? []).sorted { $0.title < $1.title } }
+    private var rows: [EntityRow] {
+        (model?.rows ?? []).sorted {
+            $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
+    }
 
     private var filteredRows: [EntityRow] {
         guard !search.isEmpty else { return rows }
@@ -160,6 +164,10 @@ struct PhotoRelatedDestinationList: View {
                     }
                 }
                 .disabled(model.activity != .idle)
+            } else if model.hasMore, !search.isEmpty {
+                Text("Searching loaded results. Clear search to load more.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .recordListStyle()

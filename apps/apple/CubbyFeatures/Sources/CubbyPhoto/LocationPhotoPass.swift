@@ -192,6 +192,7 @@ package struct LocationPhotoPassView: View {
     @Environment(AppModel.self) private var appModel
     @State private var pass: LocationPhotoPassModel?
     @State private var picker: PhotoPickerRequest?
+    @State private var confirmingRestart = false
 
     package init(scope: LocationCode?) {
         self.scope = scope
@@ -234,7 +235,7 @@ package struct LocationPhotoPassView: View {
                         "\(pass.remaining) stops left · \(pass.completed) photographed · \(pass.skipped) skipped"
                     )
                     .font(.cubbyData)
-                    HStack {
+                    HStack(spacing: CubbyTokens.Space.sm) {
                         TextField(
                             "Scan a location label",
                             text: Binding(
@@ -244,14 +245,18 @@ package struct LocationPhotoPassView: View {
                             .textInputAutocapitalization(.characters)
                         #endif
                         .onSubmit { pass.scan(pass.scanCode) }
+                        .cubbyField()
                         Button("Go") { pass.scan(pass.scanCode) }
+                            .buttonStyle(.cubbySecondary)
                     }
                     #if os(iOS)
                         ScannerSlot(onRead: { pass.scan($0) }, annotate: { _ in nil })
-                            .frame(height: 180)
+                            .frame(minHeight: 180)
+                            .clipShape(
+                                RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
                     #endif
                     if let scanError = pass.scanError {
-                        Text(scanError).foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(title: "Invalid location label", message: scanError)
                     }
                     if let stop = pass.current {
                         SheetCard {
@@ -278,11 +283,24 @@ package struct LocationPhotoPassView: View {
                         .buttonStyle(.cubbyPrimary)
                         .accessibilityIdentifier("photoPass.addPhoto")
                         Button("Skip this stop") { pass.advance(photoAdded: false) }
+                            .buttonStyle(.cubbyQuiet)
                     } else {
                         SheetCard { Text("Photo pass complete").font(.cubbyTitle) }
                     }
-                    Button("Start this pass over") { Task { await pass.restart() } }
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Button("Start this pass over") { confirmingRestart = true }
+                        .buttonStyle(.cubbyQuiet)
+                        .confirmationDialog(
+                            "Start this pass over?",
+                            isPresented: $confirmingRestart,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Start over", role: .destructive) {
+                                Task { await pass.restart() }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Your saved progress for this photo pass will be cleared.")
+                        }
                 }
                 .padding(CubbyTokens.Space.md)
                 .frame(maxWidth: CubbyTokens.readingWidth, alignment: .leading)

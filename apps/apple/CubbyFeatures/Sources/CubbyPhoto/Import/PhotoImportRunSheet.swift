@@ -223,9 +223,13 @@ struct PhotoImportRunSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     ForEach(flow.openRuns) { row in
-                        Button(row.title) {
+                        Button {
                             flow.useExistingRun(row.id, items: items)
+                        } label: {
+                            EntityRowView(key: .run, row: row)
                         }
+                        .buttonStyle(.plain)
+                        .recordListRowInsets()
                         .disabled(items.isEmpty)
                         .accessibilityIdentifier("photos.run.existing.\(row.id)")
                     }
@@ -288,76 +292,88 @@ private struct RunningView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            Text(stageTitle)
-                .font(.headline)
-            ProgressView(
-                value: Double(session.progress.transferred), total: Double(max(session.progress.total, 1))
-            )
-            Text("Transferred \(session.progress.transferred) of \(session.progress.total)")
-                .font(.cubbyBody)
-            Text("Imported \(session.progress.uploaded) of \(session.progress.total)")
-                .font(.cubbyLabel)
-            if let reason = session.progress.waitingReason {
-                Label(reason, icon: .waiting)
-            }
-            if let runID = session.runID, session.phase != .complete {
-                NavigationLink("View import") { runDestination(runID) }
-            }
-            if let runID = session.runID {
-                ShareLink(
-                    item: appModel.webHandoff.url(.record(id: runID, section: RecordSectionKey.Run.work))
-                ) {
-                    Label("Send to computer", icon: .share)
-                }
-                Text(
-                    "Open this same import on your computer to review the items. Your photos and progress stay with the run."
+        ScrollView {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                Text(stageTitle)
+                    .font(.headline)
+                ProgressView(
+                    value: Double(session.progress.transferred),
+                    total: Double(max(session.progress.total, 1))
                 )
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            ProgressView(
-                value: Double(session.progress.analyzed), total: Double(max(session.progress.total, 1))
-            )
-            Text("Analyzed \(session.progress.analyzed) of \(session.progress.total)")
-                .font(.cubbyLabel)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-            if session.progress.excluded > 0 {
-                Text("Skipped \(session.progress.excluded) photos")
+                Text("Transferred \(session.progress.transferred) of \(session.progress.total)")
+                    .font(.cubbyBody)
+                Text("Imported \(session.progress.uploaded) of \(session.progress.total)")
                     .font(.cubbyLabel)
-            }
-            if !session.progress.failedIDs.isEmpty {
-                Label(
-                    "\(session.progress.failedIDs.count) photo\(session.progress.failedIDs.count == 1 ? "" : "s") need a retry",
-                    icon: .warning
+                if let reason = session.progress.waitingReason {
+                    Label(reason, icon: .waiting)
+                }
+                if let runID = session.runID, session.phase != .complete {
+                    NavigationLink("View import") { runDestination(runID) }
+                }
+                if let runID = session.runID {
+                    ShareLink(
+                        item: appModel.webHandoff.url(
+                            .record(id: runID, section: RecordSectionKey.Run.work))
+                    ) {
+                        Label("Send to computer", icon: .share)
+                    }
+                    Text(
+                        "Open this same import on your computer to review the items. Your photos and progress stay with the run."
+                    )
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                ProgressView(
+                    value: Double(session.progress.analyzed), total: Double(max(session.progress.total, 1))
                 )
-                .foregroundStyle(CubbyTokens.destructive)
-            }
-            if !session.failedUploadPhotos.isEmpty {
-                ForEach(session.failedUploadPhotos, id: \.id) { photo in
-                    HStack {
-                        Text(photo.file.filename)
-                        Spacer()
-                        Button("Retry") { session.retryPhoto(photo.id) }
+                Text("Analyzed \(session.progress.analyzed) of \(session.progress.total)")
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                if session.progress.excluded > 0 {
+                    Text("Skipped \(session.progress.excluded) photos")
+                        .font(.cubbyLabel)
+                }
+                if !session.progress.failedIDs.isEmpty {
+                    Label(
+                        "\(session.progress.failedIDs.count) photo\(session.progress.failedIDs.count == 1 ? "" : "s") need a retry",
+                        icon: .warning
+                    )
+                    .foregroundStyle(CubbyTokens.destructive)
+                }
+                if !session.failedUploadPhotos.isEmpty {
+                    ForEach(session.failedUploadPhotos, id: \.id) { photo in
+                        HStack {
+                            Text(photo.file.filename)
+                            Spacer()
+                            Button {
+                                session.retryPhoto(photo.id)
+                            } label: {
+                                Text("Retry")
+                                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
                             .disabled(session.hasActiveWork || !session.canRetry)
+                        }
                     }
+                    Button("Continue without failed photos") { session.continueWithoutFailedUploads() }
+                        .buttonStyle(.cubbySecondary)
+                        .disabled(session.hasActiveWork || !session.canRetry)
                 }
-                Button("Continue without failed photos") { session.continueWithoutFailedUploads() }
-                    .disabled(session.hasActiveWork || !session.canRetry)
-            }
-            if !session.failedAnalysisPhotos.isEmpty {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    ForEach(session.failedAnalysisPhotos, id: \.id) { photo in
-                        Label(photo.file.filename, icon: .image)
-                            .font(.cubbyLabel)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                if !session.failedAnalysisPhotos.isEmpty {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        ForEach(session.failedAnalysisPhotos, id: \.id) { photo in
+                            Label(photo.file.filename, icon: .image)
+                                .font(.cubbyLabel)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
                     }
+                    .accessibilityIdentifier("photos.run.failedAnalysis")
                 }
-                .accessibilityIdentifier("photos.run.failedAnalysis")
+                statusAction
             }
-            statusAction
+            .padding(CubbyTokens.Space.md)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(CubbyTokens.Space.md)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var stageTitle: String {

@@ -11,6 +11,7 @@ import SwiftUI
 struct PhotoPickerDock: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let model: PhotoPickerModel
     let canAct: Bool
     let onAct: () -> Void
@@ -35,6 +36,10 @@ struct PhotoPickerDock: View {
             SpringKeyframe(1.0, duration: 0.25)
         }
         .sensoryFeedback(.warning, trigger: model.limitPulse)
+        .onChange(of: model.limitPulse) { old, new in
+            guard new > old else { return }
+            AccessibilityNotification.Announcement("Selection limit of \(model.mode.limit) reached.").post()
+        }
     }
 
     // MARK: Filter
@@ -46,65 +51,92 @@ struct PhotoPickerDock: View {
         }
     }
 
-    private var filterBar: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            if let runFlow {
-                Button {
-                    onOpenRun(runFlow)
-                } label: {
-                    Label(runFlow.needsAttention ? "Run needs you" : "Photo run", icon: .run)
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, CubbyTokens.Space.sm)
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(runFlow.needsAttention ? CubbyTokens.warning : CubbyTokens.interaction)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .accessibilityIdentifier("photos.dock.run")
+    @ViewBuilder private var filterBar: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: CubbyTokens.Space.xs) {
+                if let runFlow { runChip(runFlow) }
+                PhotoScopeControl(model: model)
             }
-            PhotoScopeControl(model: model)
+        } else {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                if let runFlow { runChip(runFlow) }
+                PhotoScopeControl(model: model)
+            }
         }
+    }
+
+    private func runChip(_ runFlow: PhotoImportRunFlow) -> some View {
+        Button {
+            onOpenRun(runFlow)
+        } label: {
+            Label(runFlow.needsAttention ? "Run needs you" : "Photo run", icon: .run)
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, CubbyTokens.Space.sm)
+                .frame(minHeight: CubbyTokens.touchTarget)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(runFlow.needsAttention ? CubbyTokens.warningInk : CubbyTokens.interaction)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityIdentifier("photos.dock.run")
     }
 
     // MARK: Selection
 
-    private func selectionBar(count: Int) -> some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            Button {
-                model.cancelPreparation()
-                model.clearSelection()
-            } label: {
-                Image(.close)
-                    .font(.body.weight(.semibold))
-                    .frame(width: CubbyTokens.touchTarget, height: CubbyTokens.touchTarget)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Clear selection")
-            .accessibilityIdentifier("photos.dock.clear")
-            VStack(alignment: .leading, spacing: 0) {
-                Text("\(count) selected")
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                if let hint {
-                    Text(hint)
-                        .font(.caption)
-                        .foregroundStyle(model.message == nil ? .secondary : CubbyTokens.destructive)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if model.isPreparing {
-                LoadingIndicator.spinner(label: "Opening photos")
-            }
-            Button(actionTitle(count: count), action: onAct)
-                .buttonStyle(.cubbyPrimary)
-                .disabled(!canAct || model.isPreparing)
-                .accessibilityIdentifier(actionIdentifier)
+    @ViewBuilder private func selectionBar(count: Int) -> some View {
+        let clearButton = Button {
+            model.cancelPreparation()
+            model.clearSelection()
+        } label: {
+            Image(.close)
+                .font(.body.weight(.semibold))
+                .frame(width: CubbyTokens.touchTarget, height: CubbyTokens.touchTarget)
+                .contentShape(Rectangle())
         }
-        .padding(.leading, CubbyTokens.Space.xs)
-        .padding(.trailing, CubbyTokens.Space.sm)
-        .padding(.vertical, CubbyTokens.Space.xs)
-        .glassEffect(.regular, in: .capsule)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear selection")
+        .accessibilityIdentifier("photos.dock.clear")
+
+        let summary = VStack(alignment: .leading, spacing: 0) {
+            Text("\(count) selected")
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+            if let hint {
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(model.message == nil ? .secondary : CubbyTokens.destructive)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        let primaryButton = Button(actionTitle(count: count), action: onAct)
+            .buttonStyle(.cubby(.primary, fullWidth: dynamicTypeSize.isAccessibilitySize))
+            .disabled(!canAct || model.isPreparing)
+            .accessibilityIdentifier(actionIdentifier)
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    clearButton
+                    summary
+                    if model.isPreparing { LoadingIndicator.spinner(label: "Opening photos") }
+                }
+                primaryButton
+            }
+            .padding(CubbyTokens.Space.sm)
+            .glassEffect(.regular, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
+        } else {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                clearButton
+                summary
+                if model.isPreparing { LoadingIndicator.spinner(label: "Opening photos") }
+                primaryButton
+            }
+            .padding(.leading, CubbyTokens.Space.xs)
+            .padding(.trailing, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
+            .glassEffect(.regular, in: .capsule)
+        }
     }
 
     private var hint: String? {
@@ -119,7 +151,7 @@ struct PhotoPickerDock: View {
     private func actionTitle(count: Int) -> String {
         switch model.mode {
         case .library: "Assign"
-        case .attach(_, let title, _, _, _): "Add \(count == 1 ? "photo" : "\(count) photos") to \(title)"
+        case .attach: count == 1 ? "Add photo" : "Add \(count) photos"
         case .selectOnly: count == 1 ? "Choose photo" : "Choose \(count) photos"
         }
     }
@@ -141,7 +173,7 @@ private struct PhotoScopeControl: View {
         let binding = Binding(get: { model.grid.scope }, set: { model.grid.setScope($0) })
         Picker("Show", selection: binding) {
             ForEach(PhotoPickerScope.allCases) { scope in
-                Text(model.mode.attachTarget != nil && scope == .inCubby ? "Likely Matches" : scope.title)
+                Text(model.mode.attachTarget != nil && scope == .inCubby ? "Matches" : scope.title)
                     .tag(scope)
             }
         }

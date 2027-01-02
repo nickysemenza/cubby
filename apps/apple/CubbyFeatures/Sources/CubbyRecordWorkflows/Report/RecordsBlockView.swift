@@ -352,12 +352,18 @@ struct ReportCommandBar: View {
 
     @ViewBuilder private var commandButtons: some View {
         ForEach(commands) { command in
-            Button(command.label) { start(command) }
-                .buttonStyle(.borderless)
-                .fontWeight(command.prominent ? .semibold : .regular)
-                .lineLimit(1)
-                .disabled(model.busyActionID != nil)
-                .accessibilityIdentifier("report.command.\(command.id)")
+            Button {
+                start(command)
+            } label: {
+                Text(command.label)
+                    .fontWeight(command.prominent ? .semibold : .regular)
+                    .lineLimit(1)
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(model.busyActionID != nil)
+            .accessibilityIdentifier("report.command.\(command.id)")
         }
     }
 
@@ -397,6 +403,10 @@ struct ReportCommandFormSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var picking: ReportCommandForm.Field?
     @State private var confirming = false
+    @State private var isDirty = false
+    @State private var draftDismissal = DraftDismissalState()
+
+    private var isSaving: Bool { model.busyActionID != nil }
 
     var body: some View {
         NavigationStack {
@@ -404,16 +414,24 @@ struct ReportCommandFormSheet: View {
                 ForEach(draft.form.fields) { field in
                     switch field.kind {
                     case .number:
-                        TextField(
-                            field.label,
-                            text: Binding(
-                                get: { draft.form.numberText(field.key) },
-                                set: { draft.form.setNumberText(field.key, $0) })
-                        )
-                        #if os(iOS)
-                            .keyboardType(.decimalPad)
-                        #endif
-                        .accessibilityIdentifier("report.input.\(field.key)")
+                        LabeledContent(field.label) {
+                            TextField(
+                                field.label,
+                                text: Binding(
+                                    get: { draft.form.numberText(field.key) },
+                                    set: {
+                                        isDirty = true
+                                        draft.form.setNumberText(field.key, $0)
+                                    }),
+                                prompt: Text("Required")
+                            )
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            #if os(iOS)
+                                .keyboardType(.decimalPad)
+                            #endif
+                            .accessibilityIdentifier("report.input.\(field.key)")
+                        }
                     case .record(let entity):
                         Button {
                             picking = field
@@ -438,7 +456,10 @@ struct ReportCommandFormSheet: View {
                             field.label,
                             selection: Binding(
                                 get: { draft.form.text(field.key) },
-                                set: { draft.form.setChoice(field.key, $0) })
+                                set: {
+                                    isDirty = true
+                                    draft.form.setChoice(field.key, $0)
+                                })
                         ) {
                             ForEach(options) { option in
                                 Text(option.label).tag(Optional(option.value))
@@ -446,15 +467,24 @@ struct ReportCommandFormSheet: View {
                         }
                         .accessibilityIdentifier("report.input.\(field.key)")
                     case .text:
-                        TextField(
-                            field.label,
-                            text: Binding(
-                                get: { draft.form.text(field.key) ?? "" },
-                                set: { draft.form.setText(field.key, $0) }),
-                            axis: .vertical
-                        )
-                        .lineLimit(2...6)
-                        .accessibilityIdentifier("report.input.\(field.key)")
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            Text(field.label)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField(
+                                field.label,
+                                text: Binding(
+                                    get: { draft.form.text(field.key) ?? "" },
+                                    set: {
+                                        isDirty = true
+                                        draft.form.setText(field.key, $0)
+                                    }),
+                                axis: .vertical
+                            )
+                            .labelsHidden()
+                            .lineLimit(2...6)
+                            .accessibilityIdentifier("report.input.\(field.key)")
+                        }
                     }
                 }
                 if !draft.form.isComplete {
@@ -462,7 +492,7 @@ struct ReportCommandFormSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = model.actionError {
-                    Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
+                    ActionFailureNotice(message: error)
                 }
             }
             .navigationTitle(draft.command.label)
@@ -470,15 +500,24 @@ struct ReportCommandFormSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        draftDismissal.request(isDirty: isDirty, isSaving: isSaving, dismiss: dismiss)
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(draft.command.label) {
                         if draft.command.declaredConfirmation == nil { run() } else { confirming = true }
                     }
-                    .disabled(!draft.form.isComplete || model.busyActionID != nil)
+                    .disabled(!draft.form.isComplete || isSaving)
                     .accessibilityIdentifier("report.input.run")
                 }
             }
+            .draftDismissal(
+                $draftDismissal, isDirty: isDirty, isSaving: isSaving, confirmInteractiveDismissal: true
+            ) { dismiss() }
             .confirmationDialog(
                 draft.command.label, isPresented: $confirming, titleVisibility: .visible
             ) {
@@ -493,6 +532,7 @@ struct ReportCommandFormSheet: View {
                     ) {
                         picks in
                         guard let picked = picks.first else { return }
+                        isDirty = true
                         draft.form.setRecord(field.key, id: picked.id)
                     }
                 }
@@ -583,11 +623,26 @@ struct RecordsBlockView: View {
                 }
             }
             HStack {
-                Button("Previous captures") { captureOffset = start - 8 }.disabled(start == 0)
-                Text("\(start + 1)–\(min(start + 8, records.rows.count)) of \(records.rows.count)").font(
-                    .caption)
-                Button("Next captures") { captureOffset = start + 8 }.disabled(
-                    start + 8 >= records.rows.count)
+                Button {
+                    captureOffset = start - 8
+                } label: {
+                    Text("Previous captures")
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(start == 0)
+                Text("\(start + 1)–\(min(start + 8, records.rows.count)) of \(records.rows.count)")
+                    .font(.caption.monospacedDigit())
+                Button {
+                    captureOffset = start + 8
+                } label: {
+                    Text("Next captures")
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(start + 8 >= records.rows.count)
             }
             if let selected {
                 if let url = selected.imageURL {
@@ -711,11 +766,17 @@ struct RecordsBlockView: View {
         if let host, let reason = HeroActionRunner.unmet(plan, in: host.row.raw) {
             Label(reason, icon: .info).font(.cubbyLabel).foregroundStyle(.secondary)
         } else {
-            Button(plan.label, systemImage: plan.symbol.systemName) { start(plan, itemID: itemID) }
-                // Several tappable things share one list row: each must take only its own tap.
-                .buttonStyle(.borderless)
-                .disabled(busy)
-                .accessibilityIdentifier("report.\(id.rawValue)")
+            Button {
+                start(plan, itemID: itemID)
+            } label: {
+                Label(plan.label, icon: plan.symbol)
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            // Several tappable things share one list row: each must take only its own tap.
+            .buttonStyle(.borderless)
+            .disabled(busy)
+            .accessibilityIdentifier("report.\(id.rawValue)")
         }
     }
 

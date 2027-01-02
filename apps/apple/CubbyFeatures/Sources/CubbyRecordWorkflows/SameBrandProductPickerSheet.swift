@@ -7,13 +7,13 @@ import CubbyRecordUI
 import SwiftUI
 
 /// Request driving `SameBrandProductPickerSheet` from either "Add a size" (adding the picked
-/// product to the current product's group) or "Same item as..." (moving the current product into
+/// product to the current product's group) or "Same item as…" (moving the current product into
 /// the picked product's group).
 package struct ProductGroupPickerRequest: Identifiable, Hashable, Sendable {
     package enum Mode: Hashable, Sendable {
         /// Subject = picked product, target = current product ("Add a size").
         case addMember
-        /// Subject = current product, target = picked product ("Same item as...").
+        /// Subject = current product, target = picked product ("Same item as…").
         case groupWith
     }
 
@@ -40,7 +40,7 @@ package struct ProductGroupPickerRequest: Identifiable, Hashable, Sendable {
 }
 
 /// Same-brand flat product picker shared by `Add a size` on Product detail and the
-/// `groupWithProduct` ("Same item as...") hero action. Uses an injected `EntityListPageSource`
+/// `groupWithProduct` ("Same item as…") hero action. Uses an injected `EntityListPageSource`
 /// so candidates stay flat and never fold groups.
 package struct SameBrandProductPickerSheet: View {
     package let request: ProductGroupPickerRequest
@@ -64,7 +64,7 @@ package struct SameBrandProductPickerSheet: View {
     private var sheetTitle: String {
         switch request.mode {
         case .addMember: "Add a size"
-        case .groupWith: "Same item as..."
+        case .groupWith: "Same item as…"
         }
     }
 
@@ -101,9 +101,12 @@ package struct SameBrandProductPickerSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { dismiss() }
+                            .keyboardShortcut(.cancelAction)
                             .disabled(isSaving)
                     }
                 }
+                .cubbyScreen()
+                .interactiveDismissDisabled(isSaving)
         }
         .task(id: request.id) {
             let client = appModel.client
@@ -165,7 +168,7 @@ package struct SameBrandProductPickerSheet: View {
 
                 if let saveError {
                     Section {
-                        ActionFailureNotice(title: "Couldn't update group", message: saveError)
+                        ActionFailureNotice(title: "Couldn’t update group", message: saveError)
                     }
                 }
 
@@ -185,14 +188,13 @@ package struct SameBrandProductPickerSheet: View {
                     }
                 } else if candidateRows.isEmpty && !hasMore {
                     Section {
-                        ContentUnavailableView(
+                        EmptyState(
                             isSearching ? "No matching products" : "No other same-brand products",
-                            systemImage: CubbyIcon.product.systemName,
-                            description: Text(
-                                isSearching
-                                    ? "Try a different search term."
-                                    : "Only products with the same brand can be grouped together."
-                            )
+                            icon: .product,
+                            description: isSearching
+                                ? "Try a different search term."
+                                : "Only products with the same brand can be grouped together.",
+                            style: .page
                         )
                     }
                 } else {

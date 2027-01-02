@@ -13,6 +13,8 @@ package struct SourceStackView<Content: View>: View {
     let levels: [SourceStackLevel]
     @ViewBuilder let content: (SourceStackLevel) -> Content
 
+    @ScaledMetric(relativeTo: .callout) private var railDotTopPadding: CGFloat = 8
+
     private static var railWidth: CGFloat { 12 }
 
     package init(
@@ -30,7 +32,7 @@ package struct SourceStackView<Content: View>: View {
                 // The text owns the row height; the rail is a background sized to that measured row
                 // so its flexible connector can never stretch the row (it once filled the viewport).
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                         Text(String(level.index + 1))
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         title(level)
@@ -78,7 +80,7 @@ package struct SourceStackView<Content: View>: View {
         case .blocked:
             Text(status.label).font(.caption).foregroundStyle(CubbyTokens.destructive)
         case .unsupported:
-            Text(status.label).font(.caption).foregroundStyle(CubbyTokens.warning)
+            Text(status.label).font(.caption).foregroundStyle(CubbyTokens.warningInk)
         case .deciding:
             Text(status.label).font(.caption.weight(.semibold)).foregroundStyle(CubbyTokens.positive)
         case .skipped, .fallback, .context, .overridden:
@@ -101,7 +103,7 @@ package struct SourceStackView<Content: View>: View {
                         lineWidth: 1)
                 }
                 .frame(width: 8, height: 8)
-                .padding(.top, CubbyTokens.Space.sm)
+                .padding(.top, railDotTopPadding)
         }
         .frame(width: Self.railWidth)
         .frame(maxHeight: .infinity, alignment: .top)

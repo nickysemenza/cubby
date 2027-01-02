@@ -47,6 +47,7 @@ package struct EntityEditorSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: GenericEntityEditModel?
     @State private var networkAvailable: Bool?
     @State private var openedSession: Int?
@@ -54,6 +55,7 @@ package struct EntityEditorSheet: View {
     @State private var selections: [PhotoSelectionItem] = []
     @State private var pickedTitles: [String: String] = [:]
     @State private var uploadStatus: String?
+    @State private var uploadError: String?
     @State private var showingSources = false
     @State private var revealedSections: Set<String> = []
     @State private var resolutionNotice: String?
@@ -338,16 +340,18 @@ package struct EntityEditorSheet: View {
             {
                 if let suggestion = photoDaySuggestion(model) {
                     Section {
-                        // display-format-ok: camera time
-                        Button("Use photo date: \(suggestion.formatted(date: .abbreviated, time: .omitted))")
-                        {
-                            model.draft["observedOn"] = .string(PlainDate(suggestion).rawValue)
+                        let dayString = PlainDate(suggestion, in: HouseholdDay.timeZone).rawValue
+                        Button(
+                            "Use photo date: \(DatePresentation.format(day: dayString, as: .dateShort) ?? dayString)"
+                        ) {
+                            model.draft["observedOn"] = .string(dayString)
                         }
                     }
                 }
                 EntityImageBlock(
                     model: model, selections: Self.photoSelectionBinding($selections, model: model),
-                    uploadStatus: uploadStatus, disabled: isSaving)
+                    uploadStatus: uploadStatus, uploadError: uploadError,
+                    onRetryUpload: { startSave() }, disabled: isSaving)
             }
         }
         .formStyle(.grouped)
@@ -369,13 +373,23 @@ package struct EntityEditorSheet: View {
             if !fields.isEmpty {
                 let rows = ForEach(fieldRows) { row in
                     if row.fields.count == 2 {
-                        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                            ForEach(row.fields, id: \.key) { field in
-                                editorField(field, model: model, stackedNumber: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                                ForEach(row.fields, id: \.key) { field in
+                                    editorField(field, model: model, stackedNumber: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
+                            .id(row.id)
+                        } else {
+                            HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+                                ForEach(row.fields, id: \.key) { field in
+                                    editorField(field, model: model, stackedNumber: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .id(row.id)
                         }
-                        .id(row.id)
                     } else if let field = row.fields.first {
                         editorField(field, model: model).id(row.id)
                     }
@@ -543,12 +557,15 @@ package struct EntityEditorSheet: View {
         guard let field = model.visibleFields.first(where: { $0.key == "observedOn" }), field.kind == .date,
             let first = selections.first?.capturedAt
         else { return nil }
-        let calendar = Calendar.current
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = HouseholdDay.timeZone
         guard
             selections.allSatisfy({ $0.capturedAt.map { calendar.isDate($0, inSameDayAs: first) } ?? false })
         else { return nil }
         let day = calendar.startOfDay(for: first)
-        if let current = model.draft["observedOn"]?.stringValue, current == PlainDate(day).rawValue {
+        if let current = model.draft["observedOn"]?.stringValue,
+            current == PlainDate(day, in: HouseholdDay.timeZone).rawValue
+        {
             return nil
         }
         return day
@@ -637,13 +654,16 @@ package struct EntityEditorSheet: View {
         else { return }
         if !selections.isEmpty {
             isUploading = true
+            uploadError = nil
             defer { isUploading = false }
             do {
                 try await uploadSelections(into: model)
             } catch is CancellationError {
+                uploadStatus = nil
                 return
             } catch {
-                uploadStatus = "Couldn't upload photos: \(error.userMessage)"
+                uploadStatus = nil
+                uploadError = error.userMessage
                 Diagnostics.report(error, context: "editor.upload")
                 return
             }

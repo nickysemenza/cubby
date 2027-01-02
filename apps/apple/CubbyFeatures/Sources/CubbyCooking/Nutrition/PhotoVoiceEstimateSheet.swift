@@ -96,9 +96,7 @@ struct PhotoVoiceEstimateSheet: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(message: errorMessage)
                     }
                 }
 
@@ -166,6 +164,7 @@ struct PhotoVoiceEstimateSheet: View {
                         voiceController.stop()
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save \(includedValidItems.count)") {
@@ -176,6 +175,7 @@ struct PhotoVoiceEstimateSheet: View {
                             || selectedPersonID.isEmpty)
                 }
             }
+            .interactiveDismissDisabled(isSaving)
             .sheet(item: $picking) { request in AppHooks.photoPicker(request.mode) }
             .onChange(of: voiceController.transcript) { _, next in
                 if !next.isEmpty {
@@ -304,13 +304,18 @@ struct PhotoVoiceEstimateSheet: View {
                         } label: {
                             Image(item.included ? .checkboxChecked : .checkbox)
                                 .foregroundStyle(
-                                    item.included ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
+                                    item.included ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
+                                )
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(item.included ? "Included" : "Excluded")
 
                         TextField("Food name", text: $item.name)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(
+                                item.included ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
 
                         DestructiveButton {
                             items.removeAll { $0.id == item.id }
@@ -318,6 +323,8 @@ struct PhotoVoiceEstimateSheet: View {
                             Image(.delete)
                                 .font(.caption)
                                 .foregroundStyle(CubbyTokens.destructive)
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Remove \(item.name)")
@@ -325,16 +332,19 @@ struct PhotoVoiceEstimateSheet: View {
 
                     HStack(spacing: CubbyTokens.Space.xs) {
                         TextField("Qty", text: $item.amountValueText)
-                            .frame(width: 58)
+                            .frame(minWidth: 58, idealWidth: 68)
                             #if os(iOS)
                                 .keyboardType(.decimalPad)
                             #endif
                         TextField("unit", text: $item.amountUnit)
-                            .frame(width: 78)
+                            .frame(minWidth: 78, idealWidth: 96)
                             #if os(iOS)
                                 .textInputAutocapitalization(.never)
                             #endif
                         Spacer()
+                        if !item.included {
+                            StatusPill(text: "Excluded", tone: .neutral, symbol: .excluded)
+                        }
                         StatusPill(text: "Est.", tone: .warning)
                     }
                     .font(.caption)
@@ -347,7 +357,6 @@ struct PhotoVoiceEstimateSheet: View {
                     }
                     compactMacroField("Fiber (g)", text: $item.fiberText)
                 }
-                .opacity(item.included ? 1 : 0.45)
                 .padding(.vertical, CubbyTokens.Space.xs)
             }
 

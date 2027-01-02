@@ -306,10 +306,16 @@ struct PhotoLibraryStagePanel: View {
             // so a VoiceOver user is not read all four stages on every update.
             .accessibilityElement(children: .combine)
             .accessibilityValue(status.detail)
-            .accessibilityAddTraits(.updatesFrequently)
             Spacer(minLength: 0)
-            Button(expanded ? "Hide details" : "Details") {
+            Button {
                 if reduceMotion { expanded.toggle() } else { withAnimation { expanded.toggle() } }
+            } label: {
+                Text(expanded ? "Hide details" : "Details")
+                    .frame(
+                        minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
+                        alignment: .trailing
+                    )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .font(.caption)
@@ -328,7 +334,7 @@ struct PhotoLibraryStagePanel: View {
         case .determinate(let value):
             ProgressView(value: value)
                 .frame(width: barWidth)
-                .animation(reduceMotion ? nil : .default, value: value)
+                .animation(reduceMotion ? nil : .linear(duration: 0.2), value: value)
         case .warning:
             Image(.warning).foregroundStyle(CubbyTokens.destructive)
         }
@@ -368,9 +374,9 @@ struct PhotoLibraryStagePanel: View {
             if let value, let total, total > 0 {
                 ProgressView(value: value, total: total)
                     .frame(width: barWidth)
-                    .animation(reduceMotion ? nil : .default, value: value)
+                    .animation(reduceMotion ? nil : .linear(duration: 0.2), value: value)
             } else {
-                LoadingIndicator.spinner(label: "Working")
+                LoadingIndicator.spinner(label: "Working", hiddenFromAccessibility: true)
             }
         case .waiting:
             Image(.pending).foregroundStyle(.secondary)

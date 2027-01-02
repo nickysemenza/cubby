@@ -30,9 +30,13 @@ struct RecipeIdentitySection: View {
             ForEach(RecipeSummaryModel.warningMessages(in: row.raw), id: \.self) {
                 NutritionWarningLine(message: $0)
             }
-            Menu("Recipe actions") {
+            Menu {
                 Button("Edit servings & yield…") { editingServings = true }
                 Button("Save as variant…") { showingVariant = true }
+            } label: {
+                Text("Recipe actions")
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
         }

@@ -106,11 +106,7 @@ struct DiaryMoveCopySheet: View {
 
     /// Parses a strictly positive finite decimal, honoring the locale's decimal separator.
     static func parsePositiveAmount(_ raw: String, locale: Locale = .current) -> Double? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        let separator = locale.decimalSeparator ?? "."
-        let normalized = text.replacingOccurrences(of: separator, with: ".")
-        guard let value = Double(normalized), value.isFinite, value > 0 else { return nil }
+        guard let value = CoachingFormat.parseDecimal(raw, locale: locale), value > 0 else { return nil }
         return value
     }
 
@@ -191,9 +187,7 @@ struct DiaryMoveCopySheet: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(message: errorMessage)
                     }
                 }
                 if let destinationLoadError {
@@ -259,7 +253,7 @@ struct DiaryMoveCopySheet: View {
                     }
                 }
             } else if loadedDay != targetDay && destinationLoadError == nil {
-                ProgressView("Checking meals")
+                LoadingIndicator(label: "Checking meals")
             }
             LabeledContent("Day") {
                 Button(DatePresentation.format(day: targetDay, as: .weekdayMonthDay) ?? targetDay) {
@@ -377,7 +371,7 @@ struct DiaryMoveCopySheet: View {
                 Image(isOn ? CubbyIcon.checkboxChecked : CubbyIcon.checkbox)
                     .font(.title3)
                     .foregroundStyle(isOn ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
-                    .frame(minWidth: 28, minHeight: CubbyTokens.hitTarget)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -408,7 +402,7 @@ struct DiaryMoveCopySheet: View {
                     #if os(iOS)
                         .keyboardType(.decimalPad)
                     #endif
-                    .frame(width: 64)
+                    .frame(minWidth: 64, idealWidth: 72)
                     .padding(.horizontal, CubbyTokens.Space.sm)
                     .padding(.vertical, CubbyTokens.Space.xs)
                     .background(CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))

@@ -8,6 +8,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry package var fieldExplanationListFilters = EntityFilterState()
+    @Entry fileprivate var hasEnclosingFieldExplanationPresenter = false
 }
 
 /// One row menu owns Explain and the assignment actions; a parent menu masks a nested label's
@@ -24,6 +25,7 @@ package struct FieldExplanationPresenter: ViewModifier {
     var opensOnClick = false
     var displayed: FieldEnvelope?
     @Environment(\.fieldExplanationListFilters) private var listFilters
+    @Environment(\.hasEnclosingFieldExplanationPresenter) private var hasEnclosingPresenter
     @Environment(InspectorDock.self) private var dock: InspectorDock?
     @Environment(InspectionTrail.self) private var trail: InspectionTrail?
     @State private var opened: InspectionTrail?
@@ -52,34 +54,52 @@ package struct FieldExplanationPresenter: ViewModifier {
     }
 
     package func body(content: Content) -> some View {
-        trigger(content)
-            .accessibilityActions {
-                if field.explanation != nil {
-                    Button("Explain", action: presentExplanation)
+        if hasEnclosingPresenter {
+            #if os(macOS)
+                trigger(content)
+                    .onChange(of: subject) { _, _ in opened = nil }
+                    .onChange(of: explanationScope) { _, _ in opened = nil }
+                    .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+            #else
+                content
+            #endif
+        } else {
+            trigger(content)
+                .environment(\.hasEnclosingFieldExplanationPresenter, true)
+                .accessibilityActions {
+                    if field.explanation != nil {
+                        Button("Explain", action: presentExplanation)
+                    }
                 }
-            }
-            .contextMenu {
-                if field.explanation != nil {
-                    #if os(macOS)
-                        Button("Explain “\(field.label)”", systemImage: CubbyIcon.info.systemName) {
-                            presentExplanation()
-                        }
-                    #else
-                        Button("Explain", systemImage: CubbyIcon.info.systemName) { presentExplanation() }
-                    #endif
+                .contextMenu {
+                    if field.explanation != nil {
+                        #if os(macOS)
+                            Button("Explain “\(field.label)”", systemImage: CubbyIcon.info.systemName) {
+                                presentExplanation()
+                            }
+                        #else
+                            Button("Explain", systemImage: CubbyIcon.info.systemName) { presentExplanation() }
+                        #endif
+                    }
+                    menuActions
                 }
-                menuActions
-            }
-            .onChange(of: subject) { _, _ in opened = nil }
-            .onChange(of: explanationScope) { _, _ in opened = nil }
-            .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+                .onChange(of: subject) { _, _ in opened = nil }
+                .onChange(of: explanationScope) { _, _ in opened = nil }
+                .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+        }
     }
 
     @ViewBuilder private func trigger(_ content: Content) -> some View {
         if opensOnClick, field.explanation != nil {
-            Button(action: presentExplanation) { content }
-                .buttonStyle(ExplainableLabelStyle())
-                .accessibilityHint("Explains this value")
+            Button(action: presentExplanation) {
+                content
+                    #if os(iOS)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                    #endif
+            }
+            .buttonStyle(ExplainableLabelStyle())
+            .accessibilityHint("Explains this value")
         } else {
             content
         }
@@ -357,8 +377,12 @@ package struct WhyThisValueView: View {
         if allowsActions, !actions.isEmpty, inspection.authorityNotice == nil {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(actions, id: \.self) { action in
-                    Button(action.label) {
+                    Button {
                         Task { await inspection.applyAuthority(action, appModel) }
+                    } label: {
+                        Text(action.label)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -371,7 +395,7 @@ package struct WhyThisValueView: View {
             Text(notice).font(.caption).foregroundStyle(.secondary)
         }
         if let error = inspection.authorityError {
-            DiagnosticMessage(diagnostic: error)
+            ActionFailureNotice(title: "Couldn’t update value", diagnostic: error)
         }
     }
 
@@ -642,6 +666,8 @@ package struct WhyThisValueView: View {
                         stage(action)
                     } label: {
                         Text(action.label)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier(
                         "field.explanation.stagePatch.\(action.mode.rawValue)")
@@ -649,7 +675,6 @@ package struct WhyThisValueView: View {
             }
             .buttonStyle(.borderless)
             .font(.callout)
-            .frame(minHeight: CubbyTokens.hitTarget)
             ForEach(
                 actions.compactMap(\.description).stableKeyed { $0 }
             ) { entry in
@@ -700,14 +725,13 @@ package struct WhyThisValueView: View {
     private func sourceEvidence(_ explanation: FieldExplanationOutput, envelope: FieldEnvelope?) -> some View
     {
         let evidence = resolutionEvidence(in: explanation)
-        let nextSource = envelope?.resetPreviewSource
         if explanation.qualityBreakdown == nil {
             if let envelope {
                 effectiveResult(envelope)
                 if let origin = explanation.origin { authorityActions(origin, envelope: envelope) }
                 choice(envelope)
             } else {
-                Text("Unsupported field state").font(.headline).foregroundStyle(CubbyTokens.warning)
+                Text("Unsupported field state").font(.headline).foregroundStyle(CubbyTokens.warningInk)
                 ExplanationEvidenceValue(value: explanation.envelope)
             }
             if let interpretation = explanation.interpretation {
@@ -808,13 +832,13 @@ package struct WhyThisValueView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(
                         state.tone == .redundant || state.tone == .unsupported
-                            ? CubbyTokens.warning : CubbyTokens.graphiteSecondary
+                            ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
                     )
                     .accessibilityIdentifier("field.explanation.state")
             }
             if !envelope.unsupportedKinds.isEmpty {
                 Text("Unsupported field state: \(envelope.unsupportedKinds.joined(separator: ", "))")
-                    .font(.caption).foregroundStyle(CubbyTokens.warning)
+                    .font(.caption).foregroundStyle(CubbyTokens.warningInk)
             }
         }
     }
@@ -833,24 +857,31 @@ package struct WhyThisValueView: View {
                 return false
             }()
         if canSet {
-            HStack(spacing: CubbyTokens.Space.md) {
-                Button("Set value…") {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+                Button {
                     editor = EditorRequest(initialField: field.key, action: nil, stagePatch: nil)
+                } label: {
+                    Text("Set value…")
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("field.explanation.action.set")
                 ForEach(actions) { action in
-                    Button(action.label) {
+                    Button {
                         editor = EditorRequest(
                             initialField: field.key,
                             action: ResolutionActionRequest(field: field.key, kind: action.kind),
                             stagePatch: nil)
+                    } label: {
+                        Text(action.label)
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("field.explanation.action.\(action.kind.rawValue)")
                 }
             }
             .buttonStyle(.borderless)
             .font(.callout)
-            .frame(minHeight: CubbyTokens.hitTarget)
         }
     }
 
@@ -1373,7 +1404,7 @@ struct FieldResolutionLedgerView: View {
     }
 
     private func chainLinks(_ links: [ReportRecordsBlockLinksItem]) -> some View {
-        HStack(spacing: CubbyTokens.Space.md) {
+        WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             ForEach(links.stableKeyed { "\($0.href)|\($0.label)" }) { entry in
                 let link = entry.value
                 if let url = URL(string: link.href) {

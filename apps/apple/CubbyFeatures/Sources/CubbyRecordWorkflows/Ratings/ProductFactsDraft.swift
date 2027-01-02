@@ -82,15 +82,17 @@ struct ProductFactsFields: View {
                     let value = Binding(
                         get: { facts.attributes[item.key] ?? "" }, set: { facts.attributes[item.key] = $0 })
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        HStack(spacing: CubbyTokens.Space.sm) {
-                            field(item.label, text: value)
-                            ForEach(item.options ?? [], id: \.self) { option in
-                                CubbyButton(
-                                    option, role: value.wrappedValue == option ? .primary : .secondary
-                                ) {
-                                    value.wrappedValue = value.wrappedValue == option ? "" : option
+                        field(item.label, text: value)
+                        if let options = item.options, !options.isEmpty {
+                            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                                ForEach(options, id: \.self) { option in
+                                    CubbyButton(
+                                        option, role: value.wrappedValue == option ? .primary : .secondary
+                                    ) {
+                                        value.wrappedValue = value.wrappedValue == option ? "" : option
+                                    }
+                                    .accessibilityLabel("\(item.label): \(option)")
                                 }
-                                .accessibilityLabel("\(item.label): \(option)")
                             }
                         }
                         if let hint = item.hint {

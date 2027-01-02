@@ -437,6 +437,7 @@ struct PhotoAssignContent: View {
                     .accessibilityIdentifier("photos.source-type.\(type.source.rawValue)")
                 }
             }
+            .cubbySectionStyle()
             .navigationTitle("Browse by type")
         case .type(let key):
             if let type = manifest.sourceTypeOptions.first(where: { $0.source == key }) {
@@ -696,7 +697,7 @@ private struct PhotoAssignStrip: View {
                                 if locked {
                                     Image(.success)
                                         .font(.caption)
-                                        .foregroundStyle(.white, CubbyTokens.positive)
+                                        .foregroundStyle(CubbyTokens.onPositive, CubbyTokens.positive)
                                         .padding(CubbyTokens.Space.xs)
                                 }
                             }
@@ -714,7 +715,10 @@ private struct PhotoAssignStrip: View {
             .padding(.vertical, CubbyTokens.Space.xs)
         }
         .scrollIndicators(.hidden)
-        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+        .listRowInsets(
+            EdgeInsets(
+                top: CubbyTokens.Space.xs, leading: CubbyTokens.Space.md,
+                bottom: CubbyTokens.Space.xs, trailing: CubbyTokens.Space.md))
     }
 }
 
@@ -723,17 +727,38 @@ private struct PhotoAssignStatusRow: View {
     let manifest: PhotoImportManifest
 
     var body: some View {
+        let fraction = manifest.uploads.fraction(of: manifest.pendingPhotoIDs)
         HStack(spacing: CubbyTokens.Space.sm) {
-            Label(
-                manifest.isEagerStaging ? "Uploading…" : "Choose a destination to finish",
-                icon: manifest.isEagerStaging ? .upload : .attachment
-            )
-            .font(.caption)
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
-            .accessibilityIdentifier("photos.assign.staging")
+            if manifest.isEagerStaging, fraction != 1 {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    LoadingIndicator.spinner(
+                        label: "Uploading", controlSize: .mini, hiddenFromAccessibility: true)
+                    Text(uploadLabel(fraction))
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .monospacedDigit()
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("photos.assign.staging")
+            } else {
+                Label(
+                    fraction == 1
+                        ? "Uploaded. Choose a destination to finish" : "Choose a destination to finish",
+                    icon: .attachment
+                )
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .accessibilityIdentifier("photos.assign.staging")
+            }
             Spacer(minLength: 0)
             PhotoDuplicateMenu(manifest: manifest)
         }
+    }
+
+    private func uploadLabel(_ fraction: Double?) -> String {
+        guard let fraction else { return "Preparing photos…" }
+        if fraction >= PhotoUploadMeter.unconfirmed { return "Finishing the upload…" }
+        return "Uploading \(fraction.formatted(.percent.precision(.fractionLength(0))))"
     }
 }
 

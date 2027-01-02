@@ -7,6 +7,8 @@ import SwiftUI
 struct CompareProductsView: View {
     let model: CategoryRatingsModel
     let onLog: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var notesVisible = false
 
     private var product: String { model.labels.product.lowercased() }
 
@@ -14,7 +16,7 @@ struct CompareProductsView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
             if model.answeredFocus {
                 EmptyState("Comparison saved", icon: .approve, style: .page) {
-                    HStack(spacing: CubbyTokens.Space.sm) {
+                    adaptiveActions {
                         CubbyButton("Keep comparing", role: .primary) { Task { await model.compareAny() } }
                             .accessibilityIdentifier("ratings.compare.continue")
                         undoButton
@@ -38,7 +40,20 @@ struct CompareProductsView: View {
         .disabled(model.isSaving)
         // Every saved change drops the pair, so find one again.
         .task(id: model.productRevision) {
+            notesVisible = false
             if model.match.value == nil, !model.answeredFocus { await model.loadMatch() }
+        }
+        .onChange(of: model.notes.isEmpty) { _, isEmpty in
+            if isEmpty { notesVisible = false }
+        }
+    }
+
+    @ViewBuilder
+    private func adaptiveActions<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { content() }
+        } else {
+            HStack(spacing: CubbyTokens.Space.sm) { content() }
         }
     }
 
@@ -57,7 +72,7 @@ struct CompareProductsView: View {
         }
         choice(pair.targetA, outcome: .a)
         choice(pair.targetB, outcome: .b)
-        HStack(spacing: CubbyTokens.Space.sm) {
+        adaptiveActions {
             CubbyButton("Draw", icon: .equals, role: .secondary, fullWidth: true) {
                 Task { await model.vote(.draw) }
             }
@@ -68,12 +83,26 @@ struct CompareProductsView: View {
             .accessibilityIdentifier("ratings.compare.skip")
             undoButton
         }
-        if model.notes.isEmpty {
-            CubbyButton("Show my notes", icon: .show, role: .quiet, fullWidth: true) {
-                Task { await model.revealNotes([pair.targetA, pair.targetB]) }
+        CubbyButton(
+            notesVisible ? "Hide my notes" : "Show my notes",
+            icon: notesVisible ? .hide : .show, role: .quiet, fullWidth: true
+        ) {
+            if notesVisible {
+                notesVisible = false
+                AccessibilityNotification.Announcement("Notes hidden").post()
+            } else {
+                Task {
+                    if model.notes.isEmpty {
+                        await model.revealNotes([pair.targetA, pair.targetB])
+                    }
+                    if !model.notes.isEmpty {
+                        notesVisible = true
+                        AccessibilityNotification.Announcement("Notes shown").post()
+                    }
+                }
             }
-            .accessibilityIdentifier("ratings.compare.notes")
         }
+        .accessibilityIdentifier("ratings.compare.notes")
     }
 
     private var undoButton: some View {
@@ -89,7 +118,9 @@ struct CompareProductsView: View {
             SheetCard {
                 HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
                     MediaCover(
-                        url: target.photoURL, width: 84, height: 112, symbol: .product, contentMode: .fill)
+                        url: target.photoURL, width: 84, height: 112, symbol: .product, contentMode: .fill
+                    )
+                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(target.label).font(.cubbyEditorialHeadline)
                         if let subtitle = target.subtitle {
@@ -104,7 +135,7 @@ struct CompareProductsView: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let notes = model.notes[target.id] {
+                if notesVisible, let notes = model.notes[target.id] {
                     WellInset {
                         if notes.isEmpty {
                             Text("No notes from you").foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -137,7 +168,7 @@ struct CompareProductsView: View {
                 "Nothing left to compare", icon: .approve,
                 description: model.hasSkips ? "You skipped the remaining pairs." : nil, style: .page
             ) {
-                HStack(spacing: CubbyTokens.Space.sm) {
+                adaptiveActions {
                     if model.hasSkips || model.focus != nil {
                         CubbyButton("Compare any", role: .primary) { Task { await model.compareAny() } }
                     }
@@ -250,7 +281,9 @@ struct ProductRankingView: View {
                         Text("\(entry.rank)").font(.cubbyData.weight(.semibold)).cubbyIconSlot(width: 28)
                         MediaCover(
                             url: entry.target.photoURL, width: 36, height: 48, symbol: .product,
-                            contentMode: .fill)
+                            contentMode: .fill
+                        )
+                        .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(entry.target.label).font(.cubbyTitle)
                             if let subtitle = entry.target.subtitle { Text(subtitle).font(.caption) }

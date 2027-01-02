@@ -321,7 +321,7 @@ struct CalendarDayRows: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(late.count) late, oldest \(oldest) days")
+        .accessibilityLabel("\(late.count) late, oldest \(oldest == 1 ? "1 day" : "\(oldest) days")")
         .accessibilityValue(folds ? (showsAllLate ? "Expanded" : "Collapsed") : "")
     }
 
@@ -355,7 +355,7 @@ struct CalendarDayRows: View {
                 .contentShape(shape)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(label), \(meal.title)")
+            .accessibilityLabel([label, meal.title, card.context].compactMap { $0 }.joined(separator: ", "))
         } else {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(label.uppercased())
@@ -384,6 +384,7 @@ struct CalendarAgenda: View {
     let onSelectDay: (EpochDay) -> Void
     let onOpen: (CalendarEntry, EpochDay) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsEarlier = false
 
     var body: some View {
@@ -401,7 +402,11 @@ struct CalendarAgenda: View {
                         marks: { window.marks(on: $0, model: model, plansAhead: true) },
                         onSelect: { day in
                             if day < today { showsEarlier = true }
-                            withAnimation { proxy.scrollTo(day, anchor: .top) }
+                            if reduceMotion {
+                                proxy.scrollTo(day, anchor: .top)
+                            } else {
+                                withAnimation { proxy.scrollTo(day, anchor: .top) }
+                            }
                         })
                 }
                 .listRowInsets(
@@ -532,6 +537,7 @@ struct CalendarMonthDots: View {
     let onOpen: (CalendarEntry, EpochDay) -> Void
 
     @ScaledMetric(relativeTo: .body) private var cellHeight: CGFloat = 52
+    @ScaledMetric(relativeTo: .title3) private var dayCircleSize: CGFloat = 36
 
     var body: some View {
         let day = shownDay
@@ -615,12 +621,13 @@ struct CalendarMonthDots: View {
             VStack(spacing: CubbyTokens.Space.xs) {
                 Text("\(CalendarDays.civil(day).day)")
                     .font(.title3.weight(isToday ? .semibold : .regular).monospacedDigit())
+                    .fixedSize(horizontal: true, vertical: true)
                     .foregroundStyle(
                         isToday
                             ? CubbyTokens.onAccent
                             : inMonth ? CubbyTokens.foreground : CubbyTokens.foregroundSecondary
                     )
-                    .frame(width: 36, height: 36)
+                    .frame(minWidth: dayCircleSize, minHeight: dayCircleSize)
                     .background {
                         if isToday {
                             Circle().fill(CubbyTokens.cta)

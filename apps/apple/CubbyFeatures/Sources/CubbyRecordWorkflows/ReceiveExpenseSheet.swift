@@ -109,6 +109,14 @@ struct ReceiveExpenseSheet: View {
     @Bindable var model: ReceivingModel
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @State private var draftDismissal = DraftDismissalState()
+    @State private var isReceiving = false
+
+    private var isDirty: Bool {
+        model.decision == .additionalUnits
+            && (model.locationID != nil
+                || !model.quantityText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
 
     var body: some View {
         NavigationStack {
@@ -128,20 +136,35 @@ struct ReceiveExpenseSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        draftDismissal.request(isDirty: isDirty, isSaving: isReceiving, dismiss: dismiss)
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isReceiving)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Receive") { Task { await receive() } }
-                        .disabled(!model.canReceive)
-                        .accessibilityIdentifier("receive.confirm")
+                    if isReceiving {
+                        LoadingIndicator.spinner(label: "Receiving stock")
+                    } else {
+                        Button("Receive") { Task { await receive() } }
+                            .disabled(!model.canReceive)
+                            .accessibilityIdentifier("receive.confirm")
+                    }
                 }
             }
+            .draftDismissal(
+                $draftDismissal, isDirty: isDirty, isSaving: isReceiving, confirmInteractiveDismissal: true
+            ) { dismiss() }
             .task { await model.load() }
         }
         .nativeSheet(.editor)
     }
 
     private func receive() async {
-        guard model.canReceive else { return }
+        guard model.canReceive, !isReceiving else { return }
+        isReceiving = true
+        defer { isReceiving = false }
         let session = appModel.sessionGeneration
         await model.receive()
         guard model.didReceive, session == appModel.sessionGeneration else { return }
@@ -161,7 +184,7 @@ struct ReceiveExpenseSheet: View {
             }
             if let refusal = model.refusal {
                 Section {
-                    Text(refusal).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
+                    ActionFailureNotice(title: "Couldn’t receive stock", message: refusal)
                         .accessibilityIdentifier("receive.refusal")
                 }
             }
@@ -250,17 +273,31 @@ struct ReceiveExpenseSheet: View {
 
     @ViewBuilder
     private func quantityRow(unit: String, editableUnit: Bool) -> some View {
-        HStack {
-            TextField("Quantity", text: $model.quantityText)
-                #if os(iOS)
-                    .keyboardType(.decimalPad)
-                #endif
-                .accessibilityIdentifier("receive.quantity")
-            if editableUnit {
-                TextField("Unit", text: $model.unit).frame(maxWidth: 90)
+        LabeledContent("Quantity") {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                TextField("Quantity", text: $model.quantityText, prompt: Text("Required"))
+                    .multilineTextAlignment(.trailing)
+                    .labelsHidden()
+                    #if os(iOS)
+                        .keyboardType(.decimalPad)
+                    #endif
+                    .accessibilityIdentifier("receive.quantity")
+                if !editableUnit {
+                    Text(unit).foregroundStyle(.secondary)
+                }
+            }
+        }
+        if editableUnit {
+            LabeledContent("Unit") {
+                TextField("Unit", text: $model.unit, prompt: Text("unit"))
+                    .multilineTextAlignment(.trailing)
+                    .labelsHidden()
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                    #endif
+                    .frame(minWidth: 72, idealWidth: 96)
                     .accessibilityIdentifier("receive.unit")
-            } else {
-                Text(unit).foregroundStyle(.secondary)
             }
         }
     }

@@ -80,16 +80,13 @@ struct RepeatMealDaySheet: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(message: errorMessage)
                     }
                 }
 
                 if let sourceError {
                     Section {
-                        Text(sourceError.userMessage).foregroundStyle(CubbyTokens.destructive)
-                        Button("Retry source day lookup") { previewRetry += 1 }
+                        InlineLoadFailure(message: sourceError.userMessage) { previewRetry += 1 }
                     }
                 }
 
@@ -234,8 +231,10 @@ struct RepeatMealDaySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                        .disabled(isCopying)
                 }
             }
+            .interactiveDismissDisabled(isCopying)
             .task(id: sourceRequest) { await loadSourcePreview(sourceRequest) }
         }
     }

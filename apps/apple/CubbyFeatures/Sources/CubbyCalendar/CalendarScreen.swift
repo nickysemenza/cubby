@@ -248,13 +248,7 @@ private struct CalendarContent: View {
                     }
                 }
         } else if case .failed(let message) = model.phase {
-            ContentUnavailableView {
-                Label("Calendar unavailable", icon: .calendarProblem)
-            } description: {
-                Text(message)
-            } actions: {
-                Button("Retry") { Task { await model.refresh() } }
-            }
+            LoadFailureView(title: "calendar", message: message) { await model.refresh() }
         } else {
             LoadingIndicator.screen(label: "Loading calendar")
         }
@@ -669,17 +663,34 @@ private struct CalendarStepper: View {
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
-            Button("Previous", systemImage: CubbyIcon.chevronLeft.systemName) { model.step(-1) }
-                .labelStyle(.iconOnly)
-                .help("Previous \(model.period.title.lowercased())")
-            Button("Today") { model.goToToday() }
-                .help("Go to today")
-            Button("Next", systemImage: CubbyIcon.chevronRight.systemName) { model.step(1) }
-                .labelStyle(.iconOnly)
-                .help("Next \(model.period.title.lowercased())")
+            Button {
+                model.step(-1)
+            } label: {
+                Label("Previous", icon: .chevronLeft)
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .help("Previous \(model.period.title.lowercased())")
+            Button {
+                model.goToToday()
+            } label: {
+                Text("Today")
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .help("Go to today")
+            Button {
+                model.step(1)
+            } label: {
+                Label("Next", icon: .chevronRight)
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .help("Next \(model.period.title.lowercased())")
         }
         .buttonStyle(.bordered)
-        .frame(minHeight: CubbyTokens.touchTarget)
     }
 }
 
@@ -813,7 +824,7 @@ private struct CalendarCompactBar: View {
                     .minimumScaleFactor(0.85)
             }
             Spacer(minLength: 0)
-            CalendarStepper(model: model).controlSize(.small)
+            CalendarStepper(model: model)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, CubbyTokens.Space.md)
@@ -832,7 +843,7 @@ private enum CalendarTotals {
         let range = model.range.active
         let totals = window.totals(range)
         var parts = ["\(CalendarStyle.money(totals.actualSpend)) spent"]
-        if totals.plannedSpend > 0 { parts.append("\(CalendarStyle.money(totals.plannedSpend)) planned") }
+        if totals.plannedSpend != 0 { parts.append("\(CalendarStyle.money(totals.plannedSpend)) planned") }
         let looksBack = [.quarter, .halfYear, .year].contains(model.period)
         if model.showsDinners && !looksBack {
             parts.append("Dinners \(totals.dinnerDays)/\(range.count)")

@@ -47,10 +47,16 @@ private struct CollectionValueControl: View {
         if let collection = field.collection, let state = CollectionEdit.decode(model.draft[field.key]),
             case .array(let item) = schema.node, case .object(let fields) = item.node
         {
-            ForEach(state.rows.indices, id: \.self) { index in
-                let row = state.rows[index]
+            ForEach(
+                state.rows.stableKeyed { row in
+                    row.baseline.map { summary($0, collection: collection) } ?? "new"
+                }
+            ) { entry in
+                let index = entry.position
+                let row = entry.value
                 let path = ["collectionEdit", "rows", String(index), "value"]
                 let noun = "\(field.label) \(index + 1)"
+                if index > 0 { Separator() }
                 if let baseline = row.baseline {
                     Text(
                         "\(row.value == nil ? "Remove" : row.replacing ? "Replace" : "Saved"): \(summary(baseline, collection: collection))"
@@ -448,51 +454,26 @@ private struct StructuredSchemaView: View {
     /// line's ingredient name, a conversion's `1 cup = 120 g`), else its number.
     @ViewBuilder
     private func arrayRows(_ item: ValueSchema) -> some View {
-        let items = value.arrayValue ?? []
-        let rowTitle = title.replacingOccurrences(of: " *", with: "")
-        attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
-        ForEach(items.indices, id: \.self) { index in
-            let itemTitle = "\(rowTitle) \(index + 1)"
-            let remove = removeButton(
-                label: "Remove \(itemTitle)", identifier: path + [String(index), "remove"]
-            ) {
-                var next = items
-                next.remove(at: index)
-                context.set(path, .array(next))
-            }
-            if item.isComposite {
-                // One item needs no numbered heading under the collection's own title.
-                if let heading = StructuredValue.rowTitle(
-                    items[index], schema: item, referenceTitle: context.title)
-                {
-                    Text(heading).font(.cubbyLabel.weight(.semibold)).lineLimit(2)
-                } else if items.count > 1 {
-                    Text(itemTitle).font(.cubbyLabel.weight(.semibold))
-                }
-                StructuredSchemaView(context: context, schema: item, title: "", path: path + [String(index)])
-                remove.labelStyle(.titleAndIcon)
-            } else {
-                HStack {
-                    StructuredSchemaView(
-                        context: context, schema: item, title: itemTitle, path: path + [String(index)])
-                    remove.labelStyle(.iconOnly)
-                }
-            }
-        }
-        Button("Add \(rowTitle.lowercased())", systemImage: CubbyIcon.add.systemName) {
-            context.set(path, .array(items + [StructuredValue.blank(item, populated: true)]))
-        }
-        .accessibilityIdentifier(context.identifier(path + ["add"]))
+        StructuredArrayRows(
+            context: context, item: item, title: title, path: path,
+            items: value.arrayValue ?? [], attributeTitle: attributeTitle
+        )
     }
 
-    private func removeButton(label: String, identifier: [String], action: @escaping () -> Void)
-        -> some View
-    {
-        Button(label, systemImage: CubbyIcon.remove.systemName, action: action)
-            .foregroundStyle(CubbyTokens.destructive)
-            .buttonStyle(.borderless)
-            .frame(minHeight: CubbyTokens.touchTarget)
-            .accessibilityIdentifier(context.identifier(identifier))
+    private func removeButton(
+        label: String, identifier: [String], iconOnly: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(label, icon: .remove)
+                .frame(
+                    minWidth: iconOnly ? CubbyTokens.hitTarget : nil,
+                    minHeight: CubbyTokens.hitTarget
+                )
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(CubbyTokens.destructive)
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier(context.identifier(identifier))
     }
 
     @ViewBuilder
@@ -503,7 +484,8 @@ private struct StructuredSchemaView: View {
         attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
         ForEach(present, id: \.value) { option in
             let remove = removeButton(
-                label: "Remove \(option.label)", identifier: path + [option.value, "remove"]
+                label: "Remove \(option.label)", identifier: path + [option.value, "remove"],
+                iconOnly: !item.isComposite
             ) {
                 var next = entries
                 next.removeValue(forKey: option.value)
@@ -626,5 +608,85 @@ private struct StructuredReferenceRow: View {
         await resolution.resolve([id], descriptor: descriptor, client: appModel.client)
         guard !Task.isCancelled, resolution.rows[id] != nil else { return }
         context.pickedTitles.wrappedValue[id] = resolution.title(id, descriptor: descriptor)
+    }
+}
+
+private struct StructuredArrayRows<Header: View>: View {
+    let context: StructuredEditorContext
+    let item: ValueSchema
+    let title: String
+    let path: [String]
+    let items: [JSONValue]
+    let attributeTitle: Header
+
+    @State private var rowIDs: [UUID] = []
+
+    private var rowTitle: String { title.replacingOccurrences(of: " *", with: "") }
+
+    private var keyedItems: [(id: UUID, index: Int, value: JSONValue)] {
+        items.enumerated().map { index, value in
+            let id = rowIDs.indices.contains(index) ? rowIDs[index] : UUID()
+            return (id: id, index: index, value: value)
+        }
+    }
+
+    var body: some View {
+        attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
+        ForEach(keyedItems, id: \.id) { entry in
+            let index = entry.index
+            let itemTitle = "\(rowTitle) \(index + 1)"
+            if index > 0 { Separator() }
+            let remove = Button {
+                var next = items
+                next.remove(at: index)
+                if rowIDs.indices.contains(index) { rowIDs.remove(at: index) }
+                context.set(path, .array(next))
+            } label: {
+                Label("Remove \(itemTitle)", icon: .remove)
+                    .frame(
+                        minWidth: item.isComposite ? nil : CubbyTokens.hitTarget,
+                        minHeight: CubbyTokens.hitTarget
+                    )
+                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(CubbyTokens.destructive)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier(context.identifier(path + [String(index), "remove"]))
+
+            if item.isComposite {
+                if let heading = StructuredValue.rowTitle(
+                    entry.value, schema: item, referenceTitle: context.title)
+                {
+                    Text(heading).font(.cubbyLabel.weight(.semibold)).lineLimit(2)
+                } else if items.count > 1 {
+                    Text(itemTitle).font(.cubbyLabel.weight(.semibold))
+                }
+                StructuredSchemaView(
+                    context: context, schema: item, title: "", path: path + [String(index)])
+                remove.labelStyle(.titleAndIcon)
+            } else {
+                HStack {
+                    StructuredSchemaView(
+                        context: context, schema: item, title: itemTitle, path: path + [String(index)])
+                    remove.labelStyle(.iconOnly)
+                }
+            }
+        }
+        Button("Add \(rowTitle.lowercased())", systemImage: CubbyIcon.add.systemName) {
+            syncRowIDs(count: items.count)
+            rowIDs.append(UUID())
+            context.set(path, .array(items + [StructuredValue.blank(item, populated: true)]))
+        }
+        .accessibilityIdentifier(context.identifier(path + ["add"]))
+        .onAppear { syncRowIDs(count: items.count) }
+        .onChange(of: items.count) { _, newCount in syncRowIDs(count: newCount) }
+    }
+
+    private func syncRowIDs(count: Int) {
+        if rowIDs.count < count {
+            rowIDs.append(contentsOf: (0..<(count - rowIDs.count)).map { _ in UUID() })
+        } else if rowIDs.count > count {
+            rowIDs.removeLast(rowIDs.count - count)
+        }
     }
 }

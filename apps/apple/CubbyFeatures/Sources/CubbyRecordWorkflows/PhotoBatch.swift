@@ -140,14 +140,18 @@ package struct PhotoCornerPill: View {
     package var body: some View {
         Text(text)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(prominent ? CubbyTokens.onInteraction : Color.primary)
+            .foregroundStyle(prominent ? CubbyTokens.onInteraction : CubbyTokens.foreground)
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
             .background(
                 Capsule()
-                    .fill(prominent ? CubbyTokens.interaction.opacity(0.92) : Color.clear)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .fill(prominent ? CubbyTokens.interaction : CubbyTokens.surface.opacity(0.92))
             )
+            .overlay {
+                if !prominent {
+                    Capsule().strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                }
+            }
             .accessibilityLabel(text)
     }
 }
@@ -170,7 +174,7 @@ package struct PhotoMetadataFooter: View {
                 .lineLimit(1)
             Text(secondary)
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -221,11 +225,16 @@ package struct PhotoAttachmentImage: View {
                     VStack(spacing: CubbyTokens.Space.sm) {
                         Image(.brokenImage)
                             .foregroundStyle(.secondary)
-                        Button("Retry photo") {
+                        Button {
                             useCanonicalURL = true
                             retry += 1
+                        } label: {
+                            Text("Retry photo")
+                                .font(.caption)
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption)
+                        .buttonStyle(.bordered)
                     }
                 } else {
                     LoadingIndicator(label: "Loading photo")
@@ -297,11 +306,26 @@ package struct PhotoViewer: View {
     @State private var showCutout: Bool
     @State private var zoomScale: CGFloat = 1
     @State private var steadyZoomScale: CGFloat = 1
+    @State private var panOffset: CGSize = .zero
+    @State private var steadyPanOffset: CGSize = .zero
     @State private var showingImageChain = false
+    @State private var pushedRoute: Route?
+    @State private var pendingHide: PendingHide?
     @State private var mutating = false
     @State private var mutationNotice: String?
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
+
+    private struct PendingHide: Identifiable {
+        let id = UUID()
+        let entity: EntityKey
+        let entityID: String
+        let imageID: ImageCode
+    }
+
+    private var effectiveReduceMotion: Bool { reduceMotion || previewReduceMotion }
 
     package init(photos: [PhotoAttachment], selectedID: String, initialCutout: Bool = false) {
         self.photos = photos
@@ -354,13 +378,13 @@ package struct PhotoViewer: View {
                             Spacer()
                             if photos.count > 1 {
                                 Text("\(index + 1) of \(photos.count)")
-                                    .font(.caption)
+                                    .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                         }
                         Text(photo.metadataLine(showsCutout: showCutout && photo.transparentURL != nil))
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                         if let mutationNotice {
                             Text(mutationNotice)
                                 .font(.caption)
@@ -375,7 +399,13 @@ package struct PhotoViewer: View {
                                 index -= 1
                             } label: {
                                 Label("Previous", icon: .chevronLeft)
+                                    .frame(
+                                        minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
+                                        alignment: .leading
+                                    )
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.borderless)
                             .disabled(index == 0)
                             .accessibilityIdentifier("photo.preview.previous")
                             Spacer()
@@ -383,7 +413,13 @@ package struct PhotoViewer: View {
                                 index += 1
                             } label: {
                                 Label("Next", icon: .chevronRight)
+                                    .frame(
+                                        minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
+                                        alignment: .trailing
+                                    )
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.borderless)
                             .disabled(index + 1 == photos.count)
                             .accessibilityIdentifier("photo.preview.next")
                         }
@@ -395,15 +431,34 @@ package struct PhotoViewer: View {
                 #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                 #endif
+                #if os(macOS)
+                    .onKeyPress(.leftArrow) {
+                        guard index > 0 else { return .ignored }
+                        index -= 1
+                        return .handled
+                    }
+                    .onKeyPress(.rightArrow) {
+                        guard index + 1 < photos.count else { return .ignored }
+                        index += 1
+                        return .handled
+                    }
+                #endif
                 .onChange(of: index) { _, _ in
                     zoomScale = 1
                     steadyZoomScale = 1
+                    panOffset = .zero
+                    steadyPanOffset = .zero
                     showCutout = false
                     mutationNotice = nil
+                }
+                .onChange(of: mutationNotice) { _, notice in
+                    guard let notice else { return }
+                    AccessibilityNotification.Announcement(notice).post()
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }
+                            .keyboardShortcut(.cancelAction)
                             .accessibilityIdentifier("photo.preview.close")
                     }
                     ToolbarItem(placement: .primaryAction) {
@@ -417,6 +472,23 @@ package struct PhotoViewer: View {
                     }
                 }
                 .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+                .navigationDestination(item: $pushedRoute) { RouteDestinationView(route: $0) }
+                .confirmationDialog(
+                    "Hide this photo from this record?",
+                    isPresented: Binding(get: { pendingHide != nil }, set: { if !$0 { pendingHide = nil } }),
+                    titleVisibility: .visible,
+                    presenting: pendingHide
+                ) { target in
+                    Button("Hide from this record", role: .destructive) {
+                        Task {
+                            await setImageHidden(
+                                entity: target.entity, entityID: target.entityID, imageID: target.imageID)
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("The photo stays on its original record, but won’t appear on this one.")
+                }
                 .popover(isPresented: $showingImageChain) {
                     if let entity = photo.subjectEntity, let id = photo.subjectID {
                         NavigationStack {
@@ -439,29 +511,76 @@ package struct PhotoViewer: View {
             if let original = photo.originalURL { return original }
             return nil
         }()
-        PhotoAttachmentImage(photo: photo, renderedWidth: nil, contentMode: .fit, overrideURL: overrideURL)
+        GeometryReader { proxy in
+            PhotoAttachmentImage(
+                photo: photo, renderedWidth: nil, contentMode: .fit, overrideURL: overrideURL
+            )
+            .frame(width: proxy.size.width, height: proxy.size.height)
             .scaleEffect(zoomScale)
+            .offset(panOffset)
+            .clipped()
+            .contentShape(Rectangle())
             .gesture(
                 MagnifyGesture()
                     .onChanged { value in
                         zoomScale = min(max(steadyZoomScale * value.magnification, 1), 4)
+                        if zoomScale <= 1.01 {
+                            panOffset = .zero
+                            steadyPanOffset = .zero
+                        } else {
+                            panOffset = clampedPan(steadyPanOffset, in: proxy.size, scale: zoomScale)
+                        }
                     }
                     .onEnded { _ in
                         steadyZoomScale = zoomScale
+                        steadyPanOffset = panOffset
                     }
             )
-            .onTapGesture(count: 2) {
-                withAnimation(.snappy) {
-                    if zoomScale > 1.05 {
-                        zoomScale = 1
-                        steadyZoomScale = 1
-                    } else {
-                        zoomScale = 2.2
-                        steadyZoomScale = 2.2
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        guard zoomScale > 1.01 else { return }
+                        let candidate = CGSize(
+                            width: steadyPanOffset.width + value.translation.width,
+                            height: steadyPanOffset.height + value.translation.height)
+                        panOffset = clampedPan(candidate, in: proxy.size, scale: zoomScale)
                     }
-                }
+                    .onEnded { _ in
+                        guard zoomScale > 1.01 else { return }
+                        steadyPanOffset = panOffset
+                    },
+                isEnabled: zoomScale > 1.01
+            )
+            .onTapGesture(count: 2) {
+                toggleZoom()
+            }
+            .accessibilityAction(named: zoomScale > 1.05 ? "Reset zoom" : "Zoom in") {
+                toggleZoom()
             }
             .contextMenu { photoActions(photo) }
+        }
+    }
+
+    private func toggleZoom() {
+        withAnimation(effectiveReduceMotion ? nil : .snappy) {
+            if zoomScale > 1.05 {
+                zoomScale = 1
+                steadyZoomScale = 1
+                panOffset = .zero
+                steadyPanOffset = .zero
+            } else {
+                zoomScale = 2.2
+                steadyZoomScale = 2.2
+            }
+        }
+    }
+
+    private func clampedPan(_ offset: CGSize, in size: CGSize, scale: CGFloat) -> CGSize {
+        let maxX = max(0, (size.width * (scale - 1)) / 2)
+        let maxY = max(0, (size.height * (scale - 1)) / 2)
+        return CGSize(
+            width: min(max(offset.width, -maxX), maxX),
+            height: min(max(offset.height, -maxY), maxY))
     }
 
     @ViewBuilder
@@ -482,10 +601,8 @@ package struct PhotoViewer: View {
             }
             if photo.isBorrowed {
                 DestructiveButton("Hide from this record", icon: .hide) {
-                    Task {
-                        await setImageHidden(
-                            entity: subjectEntity, entityID: subjectID, imageID: ImageCode(imageID))
-                    }
+                    pendingHide = PendingHide(
+                        entity: subjectEntity, entityID: subjectID, imageID: ImageCode(imageID))
                 }
             }
             Button("Inspect source", systemImage: CubbyIcon.photos.systemName) {
@@ -501,15 +618,13 @@ package struct PhotoViewer: View {
             }
         }
         if let ownerRoute = photo.ownerRoute {
-            NavigationLink(value: ownerRoute) {
-                Label("Open owner", icon: .externalLink)
+            Button("Open owner", systemImage: CubbyIcon.externalLink.systemName) {
+                pushedRoute = ownerRoute
             }
         }
         if let imageID = photo.imageID {
-            NavigationLink {
-                RouteDestinationView(route: .entityDetail(.image, id: imageID))
-            } label: {
-                Label("View Image details", icon: .info)
+            Button("View Image details", systemImage: CubbyIcon.info.systemName) {
+                pushedRoute = .entityDetail(.image, id: imageID)
             }
             .accessibilityIdentifier("photo.preview.details")
         }

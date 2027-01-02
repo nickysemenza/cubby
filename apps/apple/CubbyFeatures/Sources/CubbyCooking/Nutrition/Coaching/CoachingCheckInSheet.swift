@@ -462,22 +462,31 @@ package struct CoachingCheckInSheet: View {
             }
             if isOwner {
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    Menu("Set status") {
+                    Menu {
                         ForEach(DayCompletenessReview.allCases, id: \.self) { option in
                             Button(CoachingFormat.reviewOptionLabel(option)) {
                                 Task { await saveDayReview(date: day.date, completeness: option) }
                             }
                         }
+                    } label: {
+                        Text("Set status")
+                            .font(.caption)
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption)
                     .disabled(!canReviewDays)
 
                     if day.review != nil {
-                        Button("Revert to inferred") {
+                        Button {
                             Task { await clearDayReview(date: day.date) }
+                        } label: {
+                            Text("Revert to inferred")
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.interaction)
+                                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.interaction)
+                        .buttonStyle(.borderless)
                         .disabled(!canReviewDays)
                     }
                 }
@@ -561,7 +570,7 @@ package struct CoachingCheckInSheet: View {
                     .font(.caption.monospacedDigit())
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(
-                        "P \(protein) · C \(carbs) · F \(fat)"
+                        "Protein \(protein), Carbs \(carbs), Fat \(fat)"
                     )
                 }
             }
@@ -720,11 +729,16 @@ package struct CoachingCheckInSheet: View {
             }
 
             if decision == .accept, !showAcceptNote, decisionReason.isEmpty {
-                Button("Add optional note") {
+                Button {
                     showAcceptNote = true
+                } label: {
+                    Text("Add optional note")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.interaction)
+                .buttonStyle(.borderless)
             } else {
                 TextField(
                     reasonPlaceholder,

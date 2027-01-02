@@ -304,7 +304,7 @@ struct CalendarWeekGrid: View {
                     if overflow > 0 {
                         Text("+\(overflow) more")
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(CubbyTokens.cta)
+                            .foregroundStyle(selected ? CubbyTokens.foreground : CubbyTokens.cta)
                             .frame(height: lanePitch, alignment: .leading)
                     }
                 }
@@ -345,7 +345,8 @@ struct CalendarWeekGrid: View {
             )
             .padding(.horizontal, isToday ? 6 : 0)
             .background { if isToday { Capsule().fill(CubbyTokens.cta) } }
-        let money = Text(CalendarStyle.money(summary.actualSpend + summary.plannedSpend))
+        let totalMoney = CalendarStyle.money(summary.actualSpend + summary.plannedSpend)
+        let money = Text(summary.plannedSpend != 0 ? "\(totalMoney) plan" : totalMoney)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(
                 summary.plannedSpend != 0 ? CubbyTokens.warningInk : CubbyTokens.foregroundSecondary
@@ -358,9 +359,9 @@ struct CalendarWeekGrid: View {
                 if summary.actualSpend != 0 || summary.plannedSpend != 0 { money.fixedSize() }
             }
             VStack(alignment: .leading, spacing: 0) {
-                date.lineLimit(1).minimumScaleFactor(0.75)
+                date.lineLimit(1)
                 if summary.actualSpend != 0 || summary.plannedSpend != 0 {
-                    money.minimumScaleFactor(0.75)
+                    money
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -395,8 +396,7 @@ struct CalendarWeekGrid: View {
             }
         }
         .font(.caption2.monospacedDigit())
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        .lineLimit(2)
         .padding(.top, CubbyTokens.Space.xs)
         .padding(.leading, CubbyTokens.Space.xs)
         .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -431,10 +431,10 @@ struct CalendarSpanBar: View {
             bottomTrailingRadius: bar.clippedEnd ? 0 : 4, topTrailingRadius: bar.clippedEnd ? 0 : 4)
         let entry = bar.entry.flatMap { $0.kind == .event ? $0 : nil }
         let label = HStack(spacing: CubbyTokens.Space.xs) {
-            if bar.clippedStart { Image(.chevronLeft).font(.system(size: 7, weight: .bold)) }
+            if bar.clippedStart { Image(.chevronLeft).font(.caption2.weight(.bold)).imageScale(.small) }
             Text(bar.title).font(.caption2.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
-            if bar.clippedEnd { Image(.chevronRight).font(.system(size: 7, weight: .bold)) }
+            if bar.clippedEnd { Image(.chevronRight).font(.caption2.weight(.bold)).imageScale(.small) }
         }
         .foregroundStyle(entry == nil ? CubbyTokens.foreground : Color.primary)
         .padding(.horizontal, CubbyTokens.Space.sm)
@@ -486,7 +486,8 @@ struct CalendarChip: View {
     private func entityChip(_ entry: CalendarEntry) -> some View {
         HStack(spacing: CubbyTokens.Space.xs) {
             Image(CalendarStyle.symbol(entry, today: today))
-                .font(.system(size: 9, weight: .semibold))
+                .font(.caption2.weight(.semibold))
+                .imageScale(.small)
                 .foregroundStyle(
                     chip.late != nil ? CubbyTokens.urgency : CalendarStyle.color(entry, today: today))
             Text(entry.title)

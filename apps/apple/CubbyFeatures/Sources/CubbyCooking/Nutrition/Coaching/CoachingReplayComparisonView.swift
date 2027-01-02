@@ -184,7 +184,7 @@ package struct CoachingReplayComparisonView: View {
         _ metric: CoachingReplayMetric, title: String, chartLabel: String,
         values: (CoachingDailyStateOut) -> (computed: Double?, imported: Double?),
         yDomain: (ClosedRange<Double>) -> ClosedRange<Double>,
-        format: (Double?) -> String, signed: (Double?) -> String
+        format: @escaping (Double?) -> String, signed: (Double?) -> String
     ) -> some View {
         let pairs: [(id: String, date: Date, computed: Double, imported: Double)] = overview.series.compactMap
         {
@@ -206,34 +206,16 @@ package struct CoachingReplayComparisonView: View {
 
             let plotted = pairs.flatMap { [$0.computed, $0.imported] }
             if pairs.count >= 2, let low = plotted.min(), let high = plotted.max() {
-                Chart {
-                    ForEach(pairs, id: \.id) { row in
-                        LineMark(
-                            x: .value("Date", row.date),
-                            y: .value("Computed", row.computed),
-                            series: .value("Series", "Cubby computed")
-                        )
-                        .foregroundStyle(CubbyTokens.interaction)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .interpolationMethod(.monotone)
-
-                        LineMark(
-                            x: .value("Date", row.date),
-                            y: .value("Imported", row.imported),
-                            series: .value("Series", "Imported benchmark")
-                        )
-                        .foregroundStyle(CubbyTokens.categoryRamp[1])
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                        .interpolationMethod(.monotone)
-                    }
-                }
-                .chartYScale(domain: yDomain(low...high))
-                .dateXAxis(desiredCount: 3, grid: false)
-                .frame(height: 128)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(chartLabel)
-                .accessibilityValue(
-                    "Latest computed \(format(metric.latestComputed)) vs imported \(format(metric.latestImported)), mean absolute difference \(format(metric.meanAbsoluteDelta))."
+                ReplayComparisonChart(
+                    pairs: pairs.map {
+                        ReplayComparisonPoint(
+                            id: $0.id, date: $0.date, computed: $0.computed, imported: $0.imported)
+                    },
+                    chartLabel: chartLabel,
+                    yDomain: yDomain(low...high),
+                    summary:
+                        "Latest computed \(format(metric.latestComputed)) vs imported \(format(metric.latestImported)), mean absolute difference \(format(metric.meanAbsoluteDelta)).",
+                    format: format
                 )
             }
 
@@ -368,6 +350,111 @@ extension CoachingReadinessStatus {
         case .ready: .approve
         case .attention: .warning
         case .optional, .unrecognized: .info
+        }
+    }
+}
+
+private struct ReplayComparisonPoint: Identifiable {
+    let id: String
+    let date: Date
+    let computed: Double
+    let imported: Double
+}
+
+private struct ReplayComparisonChart: View {
+    let pairs: [ReplayComparisonPoint]
+    let chartLabel: String
+    let yDomain: ClosedRange<Double>
+    let summary: String
+    let format: (Double?) -> String
+
+    @State private var reading = MarkSelection()
+
+    private var selected: ReplayComparisonPoint? {
+        guard let active = reading.active else { return nil }
+        return pairs.first { $0.id == active }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let selected {
+                WellInset {
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                        Text(DatePresentation.format(day: selected.id, as: .weekdayMonthDay) ?? selected.id)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyTokens.foreground)
+                        Text("Computed \(format(selected.computed))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.interaction)
+                        Text("Imported \(format(selected.imported))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+            Chart {
+                if let selected {
+                    RuleMark(x: .value("Selected date", selected.date))
+                        .foregroundStyle(CubbyTokens.hairlineStrong)
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        .accessibilityHidden(true)
+                }
+                ForEach(pairs) { row in
+                    LineMark(
+                        x: .value("Date", row.date),
+                        y: .value("Computed", row.computed),
+                        series: .value("Series", "Cubby computed")
+                    )
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .interpolationMethod(.monotone)
+
+                    LineMark(
+                        x: .value("Date", row.date),
+                        y: .value("Imported", row.imported),
+                        series: .value("Series", "Imported benchmark")
+                    )
+                    .foregroundStyle(CubbyTokens.categoryRamp[1])
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                    .interpolationMethod(.monotone)
+                }
+            }
+            .chartYScale(domain: yDomain)
+            .dateXAxis(desiredCount: 3, grid: false)
+            .frame(height: 128)
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    if let frame = proxy.plotFrame {
+                        let rect = geometry[frame]
+                        Color.clear.frame(width: rect.width, height: rect.height)
+                            .markReading(
+                                $reading,
+                                ids: pairs.map(\.id),
+                                label: chartLabel,
+                                spoken: { id in
+                                    guard let id, let row = pairs.first(where: { $0.id == id }) else {
+                                        return summary
+                                    }
+                                    let day =
+                                        DatePresentation.format(day: row.id, as: .weekdayMonthDay) ?? row.id
+                                    return
+                                        "\(day): computed \(format(row.computed)), imported \(format(row.imported))"
+                                },
+                                locate: { point, _ in
+                                    guard let date = proxy.value(atX: point.x, as: Date.self) else {
+                                        return nil
+                                    }
+                                    return pairs.min {
+                                        abs($0.date.timeIntervalSince(date))
+                                            < abs($1.date.timeIntervalSince(date))
+                                    }?.id
+                                }
+                            )
+                            .position(x: rect.midX, y: rect.midY)
+                    }
+                }
+            }
         }
     }
 }

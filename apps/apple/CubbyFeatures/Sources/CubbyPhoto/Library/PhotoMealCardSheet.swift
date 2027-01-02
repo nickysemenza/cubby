@@ -68,7 +68,7 @@ private struct PhotoMealCardSheet: View {
                             grid(detail.leftOut)
                         }
                     } else {
-                        ProgressView("Finding photos…")
+                        LoadingIndicator(label: "Finding photos…")
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -384,8 +384,11 @@ private struct PhotoMealCardTile: View {
         .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
     }
 
+    @ScaledMetric(relativeTo: .caption) private var checkmarkSize: CGFloat = 26
+
     private var checkmark: some View {
-        Circle()
+        let size = min(checkmarkSize, 36)
+        return Circle()
             .fill(isChecked ? CubbyTokens.cta : CubbyTokens.surface)
             .overlay { Circle().strokeBorder(CubbyTokens.hairlineStrong) }
             .overlay {
@@ -395,7 +398,7 @@ private struct PhotoMealCardTile: View {
                         .foregroundStyle(CubbyTokens.onAccent)
                 }
             }
-            .frame(width: 26, height: 26)
+            .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
 

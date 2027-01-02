@@ -115,9 +115,7 @@ struct BarcodeFoodLogSheet: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        ActionFailureNotice(message: errorMessage)
                     }
                 }
 
@@ -206,6 +204,7 @@ struct BarcodeFoodLogSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Log") {
@@ -214,6 +213,7 @@ struct BarcodeFoodLogSheet: View {
                     .disabled(assignments == nil || isSaving)
                 }
             }
+            .interactiveDismissDisabled(isSaving)
         }
     }
 

@@ -39,8 +39,8 @@ package struct SpendingBreakdownView: View {
                 ChoiceStrip("Chart", selection: $display, options: [(.bars, "By month"), (.donut, "Share")])
                 content
             }
-            .padding(CubbyTokens.Space.lg)
-            .frame(maxWidth: 760, alignment: .leading)
+            .padding(CubbyTokens.Space.md)
+            .frame(maxWidth: CubbyTokens.readingWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(CubbyTokens.canvas)
@@ -83,7 +83,7 @@ package struct SpendingBreakdownView: View {
                 .font(.callout)
             }
         } else if let failure {
-            InlineLoadFailure(message: failure, isRetrying: loading) { await load() }
+            LoadFailureView(title: "spending", message: failure) { await load() }
         } else {
             LoadingIndicator(label: "Loading spending")
         }

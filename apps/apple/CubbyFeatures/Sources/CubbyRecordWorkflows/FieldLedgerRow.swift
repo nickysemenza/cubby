@@ -336,7 +336,6 @@ struct FieldLedgerRow: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .opacity(isDimmed ? 0.78 : 1)
         .accessibilityElement(children: .contain)
     }
 
@@ -513,7 +512,7 @@ struct FieldLedgerRow: View {
         switch status {
         case .deciding: CubbyTokens.positive
         case .blocked: CubbyTokens.destructive
-        case .unsupported: CubbyTokens.warning
+        case .unsupported: CubbyTokens.warningInk
         case .fallback, .overridden, .skipped, .context: CubbyTokens.graphiteSecondary
         }
     }

@@ -68,16 +68,24 @@ struct CalendarHeat {
 struct CalendarShadeBar: View {
     @Binding var shade: CalendarShade
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         // Beside the picker when it fits (iPad, Mac); under it on iPhone, never squeezed.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: CubbyTokens.Space.md) {
-                picker
-                legend
+                picker.fixedSize()
+                legend.fixedSize()
             }
             VStack(spacing: CubbyTokens.Space.xs) {
-                picker
+                if dynamicTypeSize.isAccessibilitySize {
+                    ScrollView(.horizontal) {
+                        picker
+                    }
+                    .scrollIndicators(.hidden)
+                } else {
+                    picker
+                }
                 legend
             }
         }
@@ -88,7 +96,6 @@ struct CalendarShadeBar: View {
             ForEach(CalendarShade.allCases) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
-        .fixedSize()
     }
 
     @ViewBuilder
@@ -107,7 +114,6 @@ struct CalendarShadeBar: View {
                 }
                 Text("More").font(.caption2).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
-            .fixedSize()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Legend: lighter is less \(shade.title.lowercased()), darker is more")
         }
@@ -126,6 +132,7 @@ struct CalendarYearGrid: View {
     let onSelectRange: (DayRange) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .caption2) private var dayHeaderHeight: CGFloat = 24
     @ScaledMetric(relativeTo: .caption2) private var lanePitch: CGFloat = 14
     @ScaledMetric(relativeTo: .caption2) private var minimumRowHeight: CGFloat = 44
     @State private var dragStart: EpochDay?
@@ -136,7 +143,8 @@ struct CalendarYearGrid: View {
             let placement = model.yearLayout.placement(in: range)
             let colWidth = max(CubbyTokens.touchTarget, proxy.size.width / CGFloat(placement.cols))
             let rowHeight = max(
-                minimumRowHeight, 24 + 3 * lanePitch, proxy.size.height / CGFloat(max(1, placement.rows)))
+                minimumRowHeight, dayHeaderHeight + 3 * lanePitch,
+                proxy.size.height / CGFloat(max(1, placement.rows)))
             let heat = CalendarHeat(shade: shade, window: window, range: range)
             VStack(alignment: .leading, spacing: 0) {
                 #if os(iOS)
@@ -159,9 +167,9 @@ struct CalendarYearGrid: View {
     ) -> some View {
         let layout = CalendarGridLayout(
             window: window, model: model, placement: placement,
-            height: Double(placement.rows) * (rowHeight - 24), header: 0, lanePitch: lanePitch,
+            height: Double(placement.rows) * (rowHeight - dayHeaderHeight), header: 0, lanePitch: lanePitch,
             spanKinds: [.project, .planting, .task, .expense, .event], chipKinds: [.event],
-            fixedLaneCap: max(1, Int((rowHeight - 24) / lanePitch) - 1))
+            fixedLaneCap: max(1, Int((rowHeight - dayHeaderHeight) / lanePitch) - 1))
         return ScrollView([.vertical, .horizontal]) {
             VStack(spacing: 0) {
                 ForEach(layout.rows) { row in
@@ -176,7 +184,7 @@ struct CalendarYearGrid: View {
                                 .frame(width: colWidth - 2, height: lanePitch - 2)
                                 .offset(
                                     x: CGFloat(chip.col) * colWidth + 1,
-                                    y: 24 + CGFloat(chip.lane) * lanePitch)
+                                    y: dayHeaderHeight + CGFloat(chip.lane) * lanePitch)
                         }
                         ForEach(row.days.filter { row.overflow[$0.col] > 0 }, id: \.col) { cell in
                             Text("+\(row.overflow[cell.col])")
@@ -195,7 +203,7 @@ struct CalendarYearGrid: View {
                                 )
                                 .offset(
                                     x: CGFloat(bar.from) * colWidth + 1,
-                                    y: 24 + CGFloat(bar.lane) * lanePitch
+                                    y: dayHeaderHeight + CGFloat(bar.lane) * lanePitch
                                 )
                         }
                     }
@@ -251,6 +259,7 @@ struct CalendarYearGrid: View {
         let civil = CalendarDays.civil(day)
         let inSelection = selection?.contains(day) ?? false
         let isSelectedDay = model.selectedDay == day && selection == nil
+        let heatStep = out ? 0 : heat.step(summary)
         return Button {
             selection = nil
             onSelectDay(day)
@@ -259,10 +268,12 @@ struct CalendarYearGrid: View {
                 Text(civil.day == 1 ? CalendarStyle.monthName(day, wide: false) : "\(civil.day)")
                     .font(.caption2.weight(civil.day == 1 ? .bold : .regular).monospacedDigit())
                     .foregroundStyle(
-                        civil.day == 1
-                            ? CubbyTokens.cta
-                            : out
-                                ? CubbyTokens.graphiteSecondary.opacity(0.5) : CubbyTokens.graphiteSecondary
+                        out
+                            ? (civil.day == 1
+                                ? CubbyTokens.cta : CubbyTokens.graphiteSecondary.opacity(0.5))
+                            : heatStep > 0
+                                ? CubbyTokens.foreground
+                                : (civil.day == 1 ? CubbyTokens.cta : CubbyTokens.graphiteSecondary)
                     )
                     .lineLimit(2)
                 Spacer(minLength: 0)
@@ -287,7 +298,9 @@ struct CalendarYearGrid: View {
                         isToday ? CubbyTokens.cta : CubbyTokens.interaction, lineWidth: 2)
                 }
             }
-            .overlay(alignment: .trailing) { Rectangle().fill(CubbyTokens.hairline).frame(width: 0.5) }
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

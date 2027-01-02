@@ -151,7 +151,7 @@ struct RecipeQuickLogSheet: View {
             }
             Section("Preparation") {
                 if isLoading {
-                    ProgressView("Checking for leftovers")
+                    LoadingIndicator(label: "Checking for leftovers")
                 } else if preparations.count > 1 {
                     ForEach(preparations) { batch in
                         batchButton(preparationLabel(batch), selection: .existing(batch.id))
@@ -226,7 +226,7 @@ struct RecipeQuickLogSheet: View {
             }
             if let errorMessage {
                 Section {
-                    Text(errorMessage).foregroundStyle(CubbyTokens.destructive)
+                    ActionFailureNotice(message: errorMessage)
                 }
             }
             Section {

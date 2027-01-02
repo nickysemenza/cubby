@@ -474,13 +474,18 @@ private struct DiarySharedFoodTitle: View {
 /// A food's name, linked to its record where it has one.
 struct DiaryFoodName: View {
     let food: MealNutritionFood
+    var isSkipped: Bool = false
+    var interactiveLink: Bool = true
 
     var body: some View {
         Group {
-            if let reference {
+            if interactiveLink, let reference {
                 RecordReferenceLink(ref: reference)
+                    .strikethrough(isSkipped)
             } else {
-                Text(food.name).foregroundStyle(CubbyTokens.foreground)
+                Text(food.name)
+                    .foregroundStyle(isSkipped ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
+                    .strikethrough(isSkipped)
             }
         }
         .font(.subheadline.weight(.semibold))
@@ -532,53 +537,91 @@ private struct DiaryFoodRowView: View {
 
     var body: some View {
         let state = food.diaryState
-        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+        let hasRecordLink = !isUnderSharedTitle && food.markKey != nil
+        Group {
             if selection != nil {
-                Image(isSelected ? CubbyIcon.checkboxChecked : CubbyIcon.checkbox)
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
-                    .accessibilityHidden(true)
-            }
-            if !isUnderSharedTitle {
-                MediaCover(
-                    url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
-                    contentMode: .fill
-                )
-                .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                titleLine(state: state)
-                detailLine
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if selection == nil {
-                actionsMenu
+                Button(action: primaryAction) {
+                    HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                        Image(isSelected ? CubbyIcon.checkboxChecked : CubbyIcon.checkbox)
+                            .font(.title3)
+                            .foregroundStyle(
+                                isSelected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
+                            )
+                            .accessibilityHidden(true)
+                        rowMedia
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            titleLine(state: state, interactiveLink: false)
+                            detailLine
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selectionTraits)
+            } else {
+                HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                    if hasRecordLink {
+                        rowMedia
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            titleLine(state: state, interactiveLink: true)
+                            Button(action: primaryAction) {
+                                detailLine
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(
+                                recipeMealRecipeID == nil
+                                    ? "Edit \(food.name)" : "Adjust portion for \(food.name)"
+                            )
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Button(action: primaryAction) {
+                            HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                                rowMedia
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                    titleLine(state: state, interactiveLink: false)
+                                    detailLine
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    actionsMenu
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityActions {
+                    Button(
+                        recipeMealRecipeID == nil ? "Edit amount" : "Adjust portion", action: primaryAction)
+                    Button("Mark eaten") { setIntent(.logged) }
+                    Button("Plan for mealtime") { setIntent(.planned) }
+                    Button("Skip") { setIntent(.skipped) }
+                    Button("Nutrition and sources", action: onShowSources)
+                    Button("Move", action: onMove)
+                    if recipeMealRecipeID == nil { Button("Copy", action: onCopy) }
+                    Button("Remove", action: onDelete)
+                }
+                .contextMenu { menuItems }
             }
         }
-        .opacity(state == .skipped ? 0.55 : 1)
         .padding(.leading, CubbyTokens.Space.md)
         .padding(.trailing, selection == nil ? CubbyTokens.Space.xs : CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
         .frame(minHeight: CubbyTokens.rowHeight)
         .background(isSelected ? CubbyTokens.linkSurface : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: primaryAction)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selectionTraits)
-        .accessibilityAction(.default, primaryAction)
-        .accessibilityActions {
-            if selection == nil {
-                Button("Mark eaten") { setIntent(.logged) }
-                Button("Plan for mealtime") { setIntent(.planned) }
-                Button("Skip") { setIntent(.skipped) }
-                Button("Nutrition and sources", action: onShowSources)
-                Button("Move", action: onMove)
-                if recipeMealRecipeID == nil { Button("Copy", action: onCopy) }
-                Button("Remove", action: onDelete)
-            }
-        }
-        .contextMenu {
-            if selection == nil { menuItems }
+    }
+
+    @ViewBuilder private var rowMedia: some View {
+        if !isUnderSharedTitle {
+            MediaCover(
+                url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
+                contentMode: .fill
+            )
+            .accessibilityHidden(true)
         }
     }
 
@@ -593,14 +636,16 @@ private struct DiaryFoodRowView: View {
         }
     }
 
-    private func titleLine(state: NutritionEntryState) -> some View {
-        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+    private func titleLine(state: NutritionEntryState, interactiveLink: Bool) -> some View {
+        let isSkipped = state == .skipped
+        return WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
             if isUnderSharedTitle {
                 Text(person.name)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(CubbyTokens.foreground)
+                    .foregroundStyle(isSkipped ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
+                    .strikethrough(isSkipped)
             } else {
-                DiaryFoodName(food: food)
+                DiaryFoodName(food: food, isSkipped: isSkipped, interactiveLink: interactiveLink)
                 if showPersonBadge, !person.name.isEmpty {
                     StatusPill(text: person.name, tone: .neutral)
                 }

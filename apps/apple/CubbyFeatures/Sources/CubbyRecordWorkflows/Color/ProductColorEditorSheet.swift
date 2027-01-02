@@ -64,6 +64,7 @@ package struct ProductColorEditorSheet: View {
                     Button("Cancel") {
                         dismissal.request(isDirty: isDirty, isSaving: isSaving, dismiss: dismiss)
                     }
+                    .keyboardShortcut(.cancelAction)
                     .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -161,9 +162,7 @@ package struct ProductColorForm: View {
         Form {
             if let failure {
                 Section {
-                    Label("Couldn’t save color", icon: .warning)
-                        .foregroundStyle(CubbyTokens.warningInk)
-                    DiagnosticMessage(diagnostic: failure)
+                    ActionFailureNotice(title: "Couldn’t save color", diagnostic: failure)
                 }
             }
             Section {

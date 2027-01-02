@@ -61,10 +61,16 @@ private struct PhotoCommitToastModifier: ViewModifier {
 
 extension LocationDetectionModel: Identifiable {}
 
+private struct ToastDiagnostic: Identifiable {
+    let id = UUID()
+    let diagnostic: ErrorDiagnostic
+}
+
 private struct PhotoCommitToast: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let coordinator: PhotoCommitCoordinator
     let onFindItems: (PhotoCommitCoordinator.Attached) -> Void
+    @State private var expandedDiagnostic: ToastDiagnostic?
 
     private enum Content: Equatable {
         case uploading(PhotoCommitCoordinator.Upload)
@@ -120,6 +126,23 @@ private struct PhotoCommitToast: View {
         .animation(reduceMotion ? nil : .snappy, value: slots.count)
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.top, CubbyTokens.Space.xs)
+        .sheet(item: $expandedDiagnostic) { item in
+            ErrorReportSheet(diagnostic: item.diagnostic).nativeSheet(.errorReport)
+        }
+    }
+
+    private func toastButton(
+        _ title: String, role: ButtonRole? = nil, semibold: Bool = false,
+        identifier: String? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
+            Text(title)
+                .fontWeight(semibold ? .semibold : .regular)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier(identifier ?? "")
     }
 
     private func bar(_ content: Content) -> some View {
@@ -128,9 +151,9 @@ private struct PhotoCommitToast: View {
             case .uploading(let upload):
                 PhotoUploadStatus(title: upload.title, progress: coordinator.progress(of: upload))
                 Spacer(minLength: 0)
-                Button("Undo") { coordinator.cancelUpload(upload.id) }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("photos.toast.cancelUpload")
+                toastButton("Undo", semibold: true, identifier: "photos.toast.cancelUpload") {
+                    coordinator.cancelUpload(upload.id)
+                }
             case .undo(let job):
                 Image(.upload).foregroundStyle(CubbyTokens.interaction).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
@@ -146,9 +169,9 @@ private struct PhotoCommitToast: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Button("Undo") { coordinator.undo(jobID: job.id) }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("photos.toast.undo")
+                toastButton("Undo", semibold: true, identifier: "photos.toast.undo") {
+                    coordinator.undo(jobID: job.id)
+                }
             case .linkUndo(let link):
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Saving meal details")
@@ -159,14 +182,14 @@ private struct PhotoCommitToast: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Button("Undo") { coordinator.undoLink(link.id) }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("photos.toast.undoLink")
+                toastButton("Undo", semibold: true, identifier: "photos.toast.undoLink") {
+                    coordinator.undoLink(link.id)
+                }
             case .linkFailure:
                 Text("Couldn’t save meal details")
                 Spacer(minLength: 0)
-                Button("Retry") { coordinator.retryLink() }
-                Button("Dismiss") { coordinator.dismissLinkFailure() }
+                toastButton("Retry") { coordinator.retryLink() }
+                toastButton("Dismiss") { coordinator.dismissLinkFailure() }
             case .saving(let job):
                 LoadingIndicator.spinner(label: "Saving", hiddenFromAccessibility: true)
                 Text("Adding to \(job.title)").lineLimit(1)
@@ -176,34 +199,58 @@ private struct PhotoCommitToast: View {
                 Text("Added to \(added.title)").lineLimit(1)
                 Spacer(minLength: 0)
             case .failure(let failure):
-                Image(.warning).foregroundStyle(CubbyTokens.destructive)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Couldn't add photos").lineLimit(1)
-                    Text(failure.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Button {
+                    expandedDiagnostic = ToastDiagnostic(diagnostic: .from(message: failure.message))
+                } label: {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        Image(.warning).foregroundStyle(CubbyTokens.destructive)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("Couldn’t add photos").lineLimit(1)
+                            Text(failure.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows full error details")
                 Spacer(minLength: 0)
-                Button("OK") { coordinator.failure = nil }
+                toastButton("OK") { coordinator.failure = nil }
             case .attention(let job):
-                Image(.warning).foregroundStyle(CubbyTokens.warning)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(job.title).lineLimit(1)
-                    Text(attentionDetail(job)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                let detail = attentionDetail(job)
+                Button {
+                    expandedDiagnostic = ToastDiagnostic(diagnostic: .from(message: detail))
+                } label: {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        Image(.warning).foregroundStyle(CubbyTokens.warningInk)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(job.title).lineLimit(1)
+                            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows full error details")
                 Spacer(minLength: 0)
                 attentionActions(job)
             case .attached(let attached):
                 Image(.success).foregroundStyle(CubbyTokens.positive)
                 Text("Added to \(attached.title)").lineLimit(1)
                 Spacer(minLength: 0)
-                Button("Find items") {
-                    onFindItems(attached); coordinator.lastAttached = nil
+                toastButton("Find items", identifier: "photos.toast.findItems") {
+                    onFindItems(attached)
+                    coordinator.lastAttached = nil
                 }
-                .accessibilityIdentifier("photos.toast.findItems")
                 Button {
                     coordinator.lastAttached = nil
                 } label: {
                     Image(.close)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
                 .accessibilityLabel("Dismiss")
             }
         }
@@ -222,7 +269,7 @@ private struct PhotoCommitToast: View {
         case .failed(let message): message
         case .interrupted: "Interrupted before sending"
         case .partiallyCommitted(let committed, let total):
-            "\(committed) of \(total) added. The rest weren't sent yet."
+            "\(committed) of \(total) added. The rest weren’t sent yet."
         default: ""
         }
     }
@@ -230,11 +277,11 @@ private struct PhotoCommitToast: View {
     @ViewBuilder private func attentionActions(_ job: PendingPhotoCommitQueue.Job) -> some View {
         switch job.phase {
         case .needsReconciliation:
-            Button("Check status") { coordinator.queue.reconcile(jobID: job.id) }
+            toastButton("Check status") { coordinator.queue.reconcile(jobID: job.id) }
         case .failed, .interrupted, .partiallyCommitted:
             let retryLabel = if case .partiallyCommitted = job.phase { "Continue" } else { "Retry" }
-            Button(retryLabel) { coordinator.queue.retry(jobID: job.id) }
-            Button("Discard", role: .destructive) { coordinator.discard(jobID: job.id) }
+            toastButton(retryLabel) { coordinator.queue.retry(jobID: job.id) }
+            toastButton("Discard", role: .destructive) { coordinator.discard(jobID: job.id) }
         default:
             EmptyView()
         }
@@ -243,6 +290,7 @@ private struct PhotoCommitToast: View {
 
 /// "Adding to …" with the upload's share under it. Its own view, so only it redraws per event.
 private struct PhotoUploadStatus: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     let progress: Double?
 
@@ -252,7 +300,7 @@ private struct PhotoUploadStatus: View {
             ProgressView(value: progress ?? 0)
                 .progressViewStyle(.linear)
                 .tint(CubbyTokens.interaction)
-                .animation(.linear(duration: 0.2), value: progress)
+                .animation(reduceMotion ? nil : .linear(duration: 0.2), value: progress)
                 .accessibilityLabel(progress == nil ? "Preparing photos" : "Uploading")
         }
     }

@@ -180,10 +180,7 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     private func portionValue(_ text: String) -> Double? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard let value = Double(trimmed) ?? (try? Double(trimmed, format: .number)),
-            value.isFinite, value >= 0
-        else { return nil }
+        guard let value = CoachingFormat.parseDecimal(text), value >= 0 else { return nil }
         return value
     }
 
@@ -242,9 +239,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 if errorMessage != nil || needsReload {
                     Section {
                         if let errorMessage {
-                            Text(errorMessage)
-                                .font(.callout)
-                                .foregroundStyle(CubbyTokens.destructive)
+                            ActionFailureNotice(message: errorMessage)
                         }
                         if needsReload {
                             Button(

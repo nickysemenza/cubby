@@ -119,6 +119,7 @@ package struct ImageEntityDetailView: View {
                     .detailContentsHeader().detailContentsAnchor("diagnostics")
                 Section {
                     if diagnostics.loading {
+                        LoadingIndicator(label: "Running diagnostics…")
                         Button("Cancel diagnostics") { diagnostics.cancel() }
                     } else if diagnostics.server == nil, diagnostics.device == nil {
                         Text("Run diagnostics to compare local Vision results with the stored analysis.")
@@ -379,7 +380,7 @@ private struct PhotoTab: View {
                 Text("No AI history").foregroundStyle(.secondary)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
-            ForEach(history.prefix(10).stableKeyed { String(describing: $0) }) { item in
+            ForEach(history.prefix(10).stableKeyed(by: \.stableKey)) { item in
                 ImageAnalysisHistoryRow(entry: item.value)
             }
             if processing.total > 10 {
@@ -554,6 +555,15 @@ private enum ImageAnalysisHistoryEntry {
         case .unparsed(let analysis): analysis.createdAt
         }
     }
+
+    var stableKey: String {
+        switch self {
+        case .parsed(let analysis):
+            "p:\(analysis.createdAt.timeIntervalSinceReferenceDate):\(analysis.provider):\(analysis.model):\(analysis.preferred)"
+        case .unparsed(let analysis):
+            "u:\(analysis.createdAt.timeIntervalSinceReferenceDate):\(analysis.promptVersion):\(analysis.provider ?? ""):\(analysis.model ?? "")"
+        }
+    }
 }
 
 private struct ImageAnalysisRow: View {
@@ -612,7 +622,7 @@ private struct ImageAnalysisHistoryView: View {
 
     var body: some View {
         List {
-            ForEach(model.entries.stableKeyed { String(describing: $0) }) { item in
+            ForEach(model.entries.stableKeyed(by: \.stableKey)) { item in
                 ImageAnalysisHistoryRow(entry: item.value)
             }
             if let error = model.historyError {
@@ -631,10 +641,12 @@ private struct ImageAnalysisHistoryView: View {
 }
 
 private struct ZoomablePhoto: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let url: URL
     let id: String
     let filename: String
     @State private var scale = 1.0
+    @State private var magnificationStart = 1.0
 
     var body: some View {
         PhotoAttachmentImage(
@@ -646,16 +658,29 @@ private struct ZoomablePhoto: View {
         .clipped()
         .contentShape(.rect)
         .gesture(
-            MagnifyGesture().onChanged { value in
-                scale = min(5, max(1, value.magnification))
-            }
+            MagnifyGesture()
+                .onChanged { value in
+                    scale = min(5, max(1, magnificationStart * value.magnification))
+                }
+                .onEnded { _ in magnificationStart = scale }
         )
-        .onTapGesture(count: 2) { scale = scale > 1 ? 1 : 2 }
+        .onTapGesture(count: 2) {
+            toggleZoom()
+        }
         .accessibilityLabel(filename)
         .accessibilityValue(scale > 1 ? "Zoomed in" : "")
         .accessibilityAddTraits(.isImage)
         // Pinch and double-tap are gesture-only; this is their assistive equivalent.
-        .accessibilityAction(named: scale > 1 ? "Zoom out" : "Zoom in") { scale = scale > 1 ? 1 : 2 }
+        .accessibilityAction(named: scale > 1 ? "Zoom out" : "Zoom in") {
+            toggleZoom()
+        }
+    }
+
+    private func toggleZoom() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            scale = scale > 1 ? 1 : 2
+            magnificationStart = scale
+        }
     }
 }
 
