@@ -3,6 +3,11 @@ name: Apple TestFlight
 # Dispatch on main. Retry with a fresh dispatch so each release gets a new build number.
 on:
   workflow_dispatch:
+    inputs:
+      ios_only:
+        description: "Build and upload only the iPhone app"
+        type: boolean
+        default: false
 
 # One publisher at a time; a newer request waits in the single pending slot.
 concurrency:
@@ -80,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ios, macos]
+        platform: ${{ fromJSON(inputs.ios_only && '["ios"]' || '["ios","macos"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

@@ -268,7 +268,9 @@ struct SearchContent: View {
 
         var isWebOnly: Bool {
             if case .manifest(let destination) = self {
-                return destination.nativeDestination == nil && destination.id != .health
+                return destination.nativeDestination == nil
+                    && destination.id != .health
+                    && destination.id != .wardrobe
             }
             return false
         }
@@ -319,6 +321,8 @@ struct SearchContent: View {
                     model.navigator.macDestination = .section(.browse)
                 #endif
                 model.navigator.push(.healthArchive)
+            } else if destination.id == .wardrobe {
+                model.navigator.open(.wardrobe)
             } else if let entity = destination.entity, destination.nativeDestination != nil {
                 model.navigator.openEntityList(entity)
             } else if let native = destination.nativeDestination {

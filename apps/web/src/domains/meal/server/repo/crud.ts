@@ -68,6 +68,7 @@ import {
   mealRecipe,
   mealRecipePortion,
   product,
+  recipe,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
@@ -112,19 +113,78 @@ async function validateRecipeProductChoices(
     previous?: RecipeDecisions | null;
   }[],
 ) {
-  const pending = entries.flatMap(({ recipeId, decisions, previous }) => {
-    const choices = newRecipeProductChoices(decisions, previous);
-    return choices.length ? [{ recipeId, decisions, choices }] : [];
-  });
-  if (pending.length === 0) return;
+  const withDecisions = entries.filter(
+    ({ decisions }) => decisions != null && Object.keys(decisions).length > 0,
+  );
+  if (withDecisions.length === 0) return;
 
   const db = databaseForTransaction(tx);
-  const roots = await getRecipesForCosting(
-    db,
-    pending.map((p) => p.recipeId),
-  );
+  const rootRecipeIds = [...new Set(withDecisions.map((e) => e.recipeId))];
+  // Fence against concurrent recipe structure edits / Undo: lock the recipe
+  // graph FOR SHARE in deterministic ID order, re-read, and lock any newly
+  // discovered sub-recipes before validating.
+  const lockedGraphIds = new Set<RecipeId>();
+  let roots = await getRecipesForCosting(db, rootRecipeIds);
+  let closure = await getSubRecipeClosure(db, roots);
+  for (;;) {
+    const missing = [
+      ...new Set([
+        ...rootRecipeIds,
+        ...roots.map((r) => r.internalId),
+        ...Object.values(closure).map((r) => r.internalId),
+      ]),
+    ]
+      .filter((id) => !lockedGraphIds.has(id))
+      .sort((a, b) => a.localeCompare(b));
+    if (missing.length === 0) break;
+    await tx
+      .select({ id: recipe.id })
+      .from(recipe)
+      .where(and(inArray(recipe.id, missing), notDeleted(recipe)))
+      .orderBy(asc(recipe.id))
+      .for("share");
+    for (const id of missing) lockedGraphIds.add(id);
+    roots = await getRecipesForCosting(db, rootRecipeIds);
+    closure = await getSubRecipeClosure(db, roots);
+  }
   const recipesById = new Map(roots.map((root) => [root.internalId, root]));
-  const closure = await getSubRecipeClosure(db, roots);
+
+  // Resolve each entry once against the locked graph, verifying every new or
+  // changed decision path and option index, and collecting product choices.
+  const resolvedEntries = withDecisions.map(
+    ({ recipeId, decisions, previous }) => {
+      const root = recipesById.get(recipeId);
+      if (!root) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
+      const { resolvedByPath } = resolveRecipeDecisions(
+        root,
+        closure,
+        decisions,
+      );
+      for (const [path, entry] of Object.entries(decisions ?? {})) {
+        if (isEqual(previous?.[path], entry)) continue;
+        const resolved = resolvedByPath.get(path);
+        if (
+          !resolved ||
+          (typeof entry.optionIndex === "number" &&
+            entry.substituteIngredientId === undefined &&
+            resolved.activeOptionIndex !== entry.optionIndex)
+        ) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "This recipe changed. Reload the meal before saving preparation choices.",
+          );
+        }
+      }
+      return {
+        resolvedByPath,
+        choices: newRecipeProductChoices(decisions, previous),
+      };
+    },
+  );
+
+  const pending = resolvedEntries.filter((entry) => entry.choices.length > 0);
+  if (pending.length === 0) return;
+
   const codes = [
     ...new Set(pending.flatMap((p) => p.choices.map(([, id]) => id))),
   ];
@@ -152,10 +212,7 @@ async function validateRecipeProductChoices(
       parseShortcodeFor("ingredient", link.ingredientCode),
     ]),
   );
-  for (const { recipeId, decisions, choices } of pending) {
-    const root = recipesById.get(recipeId);
-    if (!root) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
-    const { resolvedByPath } = resolveRecipeDecisions(root, closure, decisions);
+  for (const { resolvedByPath, choices } of pending) {
     for (const [path, productId] of choices) {
       if (
         !recipeProductChoiceFits(
@@ -337,7 +394,7 @@ const mealReader = createEntityReader({
 export const readMealById = mealReader.getByIDOrNull;
 
 /** Throws MEAL_NOT_FOUND if the meal is missing — for callers that need a value. */
-const requireMeal = mealReader.getByID;
+export const requireMeal = mealReader.getByID;
 
 /** Meals whose date falls within [from, to] (inclusive) — the calendar query. */
 // Bounds are "YYYY-MM-DD" strings compared against the date column (ISO date
@@ -754,7 +811,11 @@ export const updateMealRecipe = async (
           ? null
           : data.cookNote;
     }
-    if (data.expectedBatch || hasRecipeProductChoices(data.decisions)) {
+    if (
+      data.expectedBatch ||
+      data.decisions !== undefined ||
+      hasRecipeProductChoices(data.decisions)
+    ) {
       const [current] = await tx
         .select({
           recipeId: mealRecipe.recipeId,

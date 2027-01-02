@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 
+import { FoodEditUndoBanner } from "~/domains/nutrition/ui/food-edit-undo-banner";
 import { FoodHistory } from "~/domains/nutrition/ui/food-history";
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
@@ -109,4 +110,9 @@ export const RecipeNutrition: DetailSlotComponent<"recipe"> = ({
 
 export const RecipeFoodHistory: DetailSlotComponent<"recipe"> = ({
   record: recipe,
-}) => <FoodHistory subject={{ kind: "recipe", recipeId: recipe.id }} />;
+}) => (
+  <Stack gap="sm">
+    <FoodHistory subject={{ kind: "recipe", recipeId: recipe.id }} />
+    <FoodEditUndoBanner subject={{ kind: "recipe", recipeId: recipe.id }} />
+  </Stack>
+);

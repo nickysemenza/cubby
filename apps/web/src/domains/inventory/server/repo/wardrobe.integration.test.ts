@@ -55,7 +55,7 @@ import {
   emptyInventoryShelfCare,
   saveInventoryShelfCare,
 } from "./inventory-shelf-care";
-import { readWardrobeLooks } from "./wardrobe-read";
+import { readWardrobe, readWardrobeLooks } from "./wardrobe-read";
 import {
   deleteWardrobeLook,
   saveWardrobeLook,
@@ -65,7 +65,7 @@ import {
 describe("authored wardrobe looks and styling", () => {
   const ctx = withTestDb();
 
-  async function closet() {
+  async function closet(color = "Indigo") {
     const db = getDb(ctx.db);
     const other = buildActorContext(testUserId("synthetic-look-second"));
     await db.insert(user).values({
@@ -124,7 +124,7 @@ describe("authored wardrobe looks and styling", () => {
         brandId: brand.id,
         garmentType: "Shirt",
         fit: "Relaxed",
-        color: "Indigo",
+        color,
       });
     const shirt = await variant("Shirt");
     const coat = await variant("Coat");
@@ -141,8 +141,75 @@ describe("authored wardrobe looks and styling", () => {
       otherShirt,
       stock,
       put,
+      apparel,
     };
   }
+
+  it("returns the member's own stock in primary color order and searches its place", async () => {
+    const { apparel, put, other, otherShirt } = await closet("Blue");
+    const [striped, unknown] = await Promise.all([
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Striped Sweater",
+        categoryId: apparel.id,
+        size: "M",
+        color: "Black and White",
+        colorFamily: "Black",
+        secondaryColorFamily: "White",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Unclassified Garment",
+        categoryId: apparel.id,
+      }),
+    ]);
+    const [stripedStock, unknownStock] = await Promise.all([
+      put(striped.id),
+      put(unknown.id),
+    ]);
+    const wardrobe = await readWardrobe(ctx.db, ctx.actor, {});
+    expect(wardrobe.items.map(({ name, color }) => [name, color])).toEqual([
+      ["Synthetic Striped Sweater", "Black"],
+      ["Synthetic Coat", "Blue"],
+      ["Synthetic Shirt", "Blue"],
+      ["Synthetic Unclassified Garment", null],
+    ]);
+    expect(wardrobe.colors.map(({ value, count }) => [value, count])).toEqual([
+      ["Black", 1],
+      ["Blue", 2],
+      ["none", 1],
+    ]);
+    const firstPage = await readWardrobe(ctx.db, ctx.actor, { pageSize: 2 });
+    expect(firstPage.nextCursor).toBeTruthy();
+    const secondPage = await readWardrobe(ctx.db, ctx.actor, {
+      pageSize: 2,
+      cursor: firstPage.nextCursor ?? undefined,
+    });
+    expect([...firstPage.items, ...secondPage.items]).toEqual(wardrobe.items);
+    expect(secondPage.nextCursor).toBeNull();
+    expect(
+      (
+        await readWardrobe(ctx.db, ctx.actor, {
+          q: "shelf striped",
+          color: "Black",
+        })
+      ).items,
+    ).toEqual([
+      expect.objectContaining({
+        id: stripedStock.shortcode,
+        size: "M",
+        place: "Synthetic Look Shelf",
+        photoUrl: null,
+      }),
+    ]);
+    expect(
+      (await readWardrobe(ctx.db, ctx.actor, { color: "White" })).items,
+    ).toEqual([]);
+    expect(
+      (await readWardrobe(ctx.db, ctx.actor, { color: "none" })).items[0]?.id,
+    ).toBe(unknownStock.shortcode);
+    expect(
+      (await readWardrobe(ctx.db, other, {})).items.map(({ name }) => name),
+    ).toEqual([otherShirt.name]);
+  });
 
   it("replays a saved draft, shows stock transfer and rebuy, and restores exact membership", async () => {
     const { shirt, coat, stock, put, other, secondMember } = await closet();

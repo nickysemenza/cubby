@@ -252,6 +252,7 @@ const SPECIMEN_SPECS = {
     ["confirm-dialog", undefined, { overlay: true }],
     ["bulk-action-dialog", undefined, { overlay: true }],
     ["peek-popover", undefined, { overlay: true }],
+    "filter-sidebar",
     "side-panel",
     ["floating-inspector", undefined, { overlay: true }],
     "panel-drill",

@@ -53,6 +53,10 @@ import { z } from "zod";
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
 import { recipeIdsWithImages as getRecipeIdsWithImages } from "~/domains/image/server/repo/image";
 import {
+  readRecipeUndoSnapshot,
+  recordRecipeFoodEditReceipt,
+} from "~/domains/nutrition/server/repo/food-edit-undo-record";
+import {
   mapRecipeSections,
   dbRecipeToAPIGraph,
   liveMealCountForRecipeSql,
@@ -75,6 +79,7 @@ import {
   findLiveRecipesBySourceUrls,
   normalizeRecipeSourceUrl,
 } from "~/domains/recipe/server/repo/source-url";
+import { loadOrderedRecipeStructureRows } from "~/domains/recipe/server/repo/structure-rows";
 import { recipeRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.recipe.gen";
 import {
   collectSubRecipeIds,
@@ -136,6 +141,7 @@ import {
 } from "~/server/errors/db-errors";
 import {
   computeChanges,
+  decodeAuditCursor,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { loadRecipeMealEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
@@ -267,94 +273,11 @@ export const getRecipesForCosting = async (
       if (recipeRows.length === 0) return [];
 
       const loadedRecipeIds = recipeRows.map((row) => row.id);
-      const sectionRows = await client
-        .select({
-          id: recipeSection.id,
-          recipeId: recipeSection.recipeId,
-          name: recipeSection.name,
-        })
-        .from(recipeSection)
-        .where(
-          and(
-            inArray(recipeSection.recipeId, loadedRecipeIds),
-            notDeleted(recipeSection),
-          ),
-        )
-        .orderBy(
-          asc(recipeSection.sortOrder),
-          asc(recipeSection.createdAt),
-          asc(recipeSection.id),
-        );
-
-      const sectionIds = sectionRows.map((row) => row.id);
-      const lineRows =
-        sectionIds.length > 0
-          ? await client
-              .select({
-                id: recipeSectionIngredient.id,
-                recipeSectionId: recipeSectionIngredient.recipeSectionId,
-                ingredientId: recipeSectionIngredient.ingredientId,
-                subRecipeId: recipeSectionIngredient.subRecipeId,
-                amounts: recipeSectionIngredient.amounts,
-                rawLine: recipeSectionIngredient.rawLine,
-                modifier: recipeSectionIngredient.modifier,
-                parserVersion: recipeSectionIngredient.parserVersion,
-                optional: recipeSectionIngredient.optional,
-                usage: recipeSectionIngredient.usage,
-                form: recipeSectionIngredient.form,
-                densityQualifier: recipeSectionIngredient.densityQualifier,
-                itemsRelation: recipeSectionIngredient.itemsRelation,
-                quantity: recipeSectionIngredient.quantity,
-                parseQuality: recipeSectionIngredient.parseQuality,
-                retainedFraction: recipeSectionIngredient.retainedFraction,
-                createdAt: recipeSectionIngredient.createdAt,
-                updatedAt: recipeSectionIngredient.updatedAt,
-              })
-              .from(recipeSectionIngredient)
-              .where(
-                and(
-                  inArray(recipeSectionIngredient.recipeSectionId, sectionIds),
-                  notDeleted(recipeSectionIngredient),
-                ),
-              )
-              .orderBy(
-                asc(recipeSectionIngredient.sortOrder),
-                asc(recipeSectionIngredient.createdAt),
-                asc(recipeSectionIngredient.id),
-              )
-          : [];
-
-      const lineIds = lineRows.map((row) => row.id);
-      const optionRows =
-        lineIds.length > 0
-          ? await client
-              .select({
-                id: recipeSectionIngredientOption.id,
-                recipeSectionIngredientId:
-                  recipeSectionIngredientOption.recipeSectionIngredientId,
-                sortOrder: recipeSectionIngredientOption.sortOrder,
-                ingredientId: recipeSectionIngredientOption.ingredientId,
-                subRecipeId: recipeSectionIngredientOption.subRecipeId,
-                amounts: recipeSectionIngredientOption.amounts,
-                quantity: recipeSectionIngredientOption.quantity,
-                modifier: recipeSectionIngredientOption.modifier,
-              })
-              .from(recipeSectionIngredientOption)
-              .where(
-                and(
-                  inArray(
-                    recipeSectionIngredientOption.recipeSectionIngredientId,
-                    lineIds,
-                  ),
-                  notDeleted(recipeSectionIngredientOption),
-                ),
-              )
-              .orderBy(
-                asc(recipeSectionIngredientOption.sortOrder),
-                asc(recipeSectionIngredientOption.createdAt),
-                asc(recipeSectionIngredientOption.id),
-              )
-          : [];
+      const {
+        sections: sectionRows,
+        lines: lineRows,
+        options: optionRows,
+      } = await loadOrderedRecipeStructureRows(db, loadedRecipeIds);
 
       const referencedIngredientIds = uniq([
         ...recipeRows.flatMap((row) =>
@@ -1332,6 +1255,15 @@ export const duplicateRecipe = async (
 
 export type UpsertedRecipe = { id: RecipeId; shortcode: string };
 
+async function lockLiveRecipe(tx: DrizzleTransaction, recipeId: RecipeId) {
+  const [locked] = await tx
+    .select({ id: recipe.id })
+    .from(recipe)
+    .where(and(eq(recipe.id, recipeId), notDeleted(recipe)))
+    .for("update");
+  return locked ?? null;
+}
+
 const upsertRecipeMatching = async (
   input: RecipeCreateInput,
   db: Database,
@@ -1349,6 +1281,10 @@ const upsertRecipeMatching = async (
   ): Promise<UpsertedRecipe> =>
     withTransaction(targetDb, async (tx) => {
       await enterRemovalGate(tx);
+      const locked = await lockLiveRecipe(tx, existingId);
+      const beforeUndoSnapshot = locked
+        ? await readRecipeUndoSnapshot(tx, existingId)
+        : null;
       // Re-import reflects source-owned fields, while absent imported tags
       // deliberately preserve manual tags.
       const recipeUpdates: Partial<typeof recipe.$inferInsert> = {
@@ -1370,6 +1306,19 @@ const upsertRecipeMatching = async (
         existingId,
       );
       await replaceRecipeSections(tx, updatedRecipe.id, input.sections);
+      if (beforeUndoSnapshot) {
+        const afterUndoSnapshot = await readRecipeUndoSnapshot(
+          tx,
+          updatedRecipe.id,
+        );
+        if (afterUndoSnapshot) {
+          await recordRecipeFoodEditReceipt(tx, actor, {
+            recipeId: updatedRecipe.id,
+            before: beforeUndoSnapshot,
+            after: afterUndoSnapshot,
+          });
+        }
+      }
       return { id: updatedRecipe.id, shortcode: updatedRecipe.shortcode };
     });
 
@@ -1586,17 +1535,14 @@ export const updateRecipe = defineMutationWriter({
       }
       // The section snapshot must be loaded after taking the same recipe lock
       // as line edits and source upserts.
-      const [locked] = await tx
-        .select({ id: recipe.id })
-        .from(recipe)
-        .where(and(eq(recipe.id, id), notDeleted(recipe)))
-        .for("update");
+      const locked = await lockLiveRecipe(tx, id);
       if (!locked) {
         throw createAppError(
           "RECIPE_NOT_FOUND",
           `Recipe with ID ${id} not found`,
         );
       }
+      const beforeUndoSnapshot = await readRecipeUndoSnapshot(tx, id);
       let detachedImageKeys: string[] = [];
       const existingRecipe =
         updates.sections !== undefined
@@ -1664,13 +1610,24 @@ export const updateRecipe = defineMutationWriter({
       const changes = computeChanges(beforeState, afterState, [
         ...entityFieldModels.recipe.audit,
       ]);
-      if (changes) {
-        await logAuditEntry(tx, actor, {
-          entityKind: "recipe",
-          entityId: id,
-          action: "update",
-          changes,
-        });
+      const auditCursor = changes
+        ? await logAuditEntry(tx, actor, {
+            entityKind: "recipe",
+            entityId: id,
+            action: "update",
+            changes,
+          })
+        : null;
+      if (beforeUndoSnapshot) {
+        const afterUndoSnapshot = await readRecipeUndoSnapshot(tx, id);
+        if (afterUndoSnapshot) {
+          await recordRecipeFoodEditReceipt(tx, actor, {
+            recipeId: id,
+            before: beforeUndoSnapshot,
+            after: afterUndoSnapshot,
+            auditLogId: auditCursor ? decodeAuditCursor(auditCursor).id : null,
+          });
+        }
       }
 
       return readOutput(

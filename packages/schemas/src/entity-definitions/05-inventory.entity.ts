@@ -213,17 +213,6 @@ const entity = defineEntity(
             // Apparel is a taxonomy root, so its clothing types (Tops,
             // Outerwear) are the second level.
             groupBy: [{ key: "category", level: 2 }],
-            pin: {
-              surface: "home",
-              order: 0,
-              links: [
-                {
-                  entity: "product",
-                  view: "wardrobe-photos",
-                  label: "Without photos",
-                },
-              ],
-            },
           },
           // `@me` includes the viewing member's stock; `@household` includes
           // explicitly shared stock, so both members see shared collections.

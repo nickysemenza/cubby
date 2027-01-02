@@ -23,6 +23,7 @@ import {
   decisionNodeOptionOut,
   decisionSourceSchema,
   needViaOut,
+  stockRangeOut,
   subRecipeBlockReason,
 } from "./availability";
 import { amount, dateTime } from "./codec";
@@ -528,6 +529,46 @@ export const shoppingListOut = z.object({
   ),
 });
 export type ShoppingListOut = z.infer<typeof shoppingListOut>;
+
+export const mealStockInput = z.object({ mealId: mealShortcode });
+
+const mealStockItem = shoppingListItem
+  .pick({ basisUnit: true, presentation: true })
+  .extend({
+    key: z.string(),
+    name: z.string(),
+    status: z
+      .enum(["missing", "unknown", "staple", "covered"])
+      .meta({ id: "MealStockItemStatus" }),
+    need: stockRangeOut.nullable(),
+    available: stockRangeOut.nullable(),
+    missing: stockRangeOut.nullable(),
+    /** True when this meal also has an unmeasured contribution (such as "to taste") alongside a measured amount. */
+    hasUnmeasuredNeed: z.boolean().default(false),
+    /** Earlier meals that actually drew on this item's stock, in allocation order. */
+    earlierMeals: z.array(
+      z.object({
+        mealId: mealShortcode,
+        mealName: z.string(),
+        date: mealDate,
+        used: stockRangeOut,
+      }),
+    ),
+  })
+  .meta({ id: "MealStockItem" });
+export type MealStockItem = z.infer<typeof mealStockItem>;
+
+export const mealStockOut = z.object({
+  mealId: mealShortcode,
+  from: mealDate,
+  date: mealDate,
+  /** Number of ingredient rows with a confirmed purchase needed. */
+  toBuy: z.number().int().nonnegative(),
+  /** Missing first, then unknown quantities, assumed staples, and covered stock. */
+  items: z.array(mealStockItem),
+  unexpanded: z.array(unexpandedSubRecipeOut.omit({ mealRecipeId: true })),
+});
+export type MealStockOut = z.infer<typeof mealStockOut>;
 
 /** The report block key prefix of one prepared recipe's portions, followed by its mealRecipeId. */
 export const MEAL_PORTIONS_BLOCK_KEY = "portions:";

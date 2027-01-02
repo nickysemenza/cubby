@@ -56,6 +56,25 @@ const inventoryItemsRead = z.array(inventoryFieldEnvelopeSchemas.detail);
 export const inventoryContract = defineContract(
   "inventory",
   {
+    wardrobe: query({
+      native: { method: "wardrobe" },
+      exposure: "capability",
+      description:
+        "List the current member's apparel stock in primary color order. Search by name, brand, size, color or place with q. Filter by a listed color family or none. Pass nextCursor as cursor with the same filters to continue.",
+      input: wardrobe.wardrobeInput,
+      output: wardrobe.wardrobeOut,
+      cache: {
+        tags: [
+          ["inventory"],
+          ["product"],
+          ["location"],
+          ["image"],
+          ["ledgerParty"],
+          ["color"],
+          ["productCategory"],
+        ],
+      },
+    }),
     wardrobeFits: query({
       native: { method: "wardrobeFits" },
       exposure: "view",

@@ -109,7 +109,10 @@ struct FoodIdentityEditorSheet: View {
             onSave()
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            FoodEditImpactDisclosure(subject: subject, editorInsetHeight: 170)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                FoodEditUndoSection(subject: subject, onChanged: onSave)
+                FoodEditImpactDisclosure(subject: subject, editorInsetHeight: 170)
+            }
         }
     }
 }

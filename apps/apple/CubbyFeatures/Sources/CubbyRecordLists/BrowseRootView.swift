@@ -81,7 +81,9 @@ package struct BrowseRootView<HealthDestination: View>: View {
     private func nativeDestinations(in section: SidebarManifest.Section) -> [SidebarManifest.Destination] {
         section.destinations.filter { destination in
             guard destination.matchesSearch(query) else { return false }
-            if destination.id == .health || destination.id == .graph { return true }
+            if destination.id == .health || destination.id == .graph || destination.id == .wardrobe {
+                return true
+            }
             if destination.entity != nil, destination.nativeDestination != nil { return true }
             return false
         }
@@ -118,6 +120,8 @@ package struct BrowseRootView<HealthDestination: View>: View {
                             healthRow(destination).listRowInsets(browseRowInsets)
                         } else if destination.id == .graph {
                             graphRow(destination).listRowInsets(browseRowInsets)
+                        } else if destination.id == .wardrobe {
+                            wardrobeRow(destination).listRowInsets(browseRowInsets)
                         } else if let key = destination.entity {
                             row(for: EntityCatalog[key])
                                 .listRowInsets(browseRowInsets)
@@ -226,6 +230,24 @@ package struct BrowseRootView<HealthDestination: View>: View {
         .accessibilityIdentifier("records.graph")
     }
 
+    private func wardrobeRow(_ destination: SidebarManifest.Destination) -> some View {
+        Button {
+            model.navigator.open(.wardrobe)
+        } label: {
+            HStack(spacing: CubbyTokens.Space.md) {
+                Image(destination.icon ?? .apparel)
+                    .foregroundStyle(AppDomain.pantry.color)
+                    .cubbyIconSlot()
+                Text(destination.label)
+                Spacer(minLength: CubbyTokens.Space.sm)
+            }
+            .frame(minHeight: rowMinHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("records.wardrobe")
+    }
+
     private func headerTitle(_ title: String, domain: AppDomain? = nil) -> some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             if let domain { DomainMark(domain, style: .chip, size: 7) }
@@ -302,7 +324,10 @@ package struct BrowseRootView<HealthDestination: View>: View {
     private var webDestinations: [SidebarManifest.Destination] {
         SidebarManifest.sections.flatMap(\.destinations).filter { destination in
             guard destination.matchesSearch(query) else { return false }
-            guard destination.nativeDestination == nil, destination.id != .health else { return false }
+            guard destination.nativeDestination == nil,
+                destination.id != .health,
+                destination.id != .wardrobe
+            else { return false }
             return destination.root == .records || destination.id == .system
         }
     }

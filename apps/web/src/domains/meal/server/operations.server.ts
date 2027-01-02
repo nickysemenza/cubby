@@ -8,6 +8,8 @@ import type {
   SaveMealRecipePreparationInput,
   SetMealIntakeIntentInput,
   mealAddRecipeInput,
+  mealStockInput,
+  MealStockOut,
   shoppingListInput,
   mealRecipeIdInput,
   mealUpdateRecipeInput,
@@ -29,6 +31,7 @@ import type { z } from "zod";
 
 import { logMealTx } from "~/domains/diary/server/repo/log-meal";
 import { compactEstimateValue as compactValue } from "~/domains/diary/server/service/diary.service";
+import { mealAllocationStart } from "~/domains/meal/meal-search";
 import {
   type addRecipeNutritionDetail,
   type dailyIntakeInput,
@@ -42,6 +45,7 @@ import {
   getMealsByDateRange,
   getUpcomingMealSummary,
   removeMealRecipe,
+  requireMeal,
   updateMeal,
   updateMealRecipe,
 } from "~/domains/meal/server/repo/crud";
@@ -71,6 +75,7 @@ import {
   readIntakeRange,
 } from "~/domains/meal/server/service/meal-entry-read.service";
 import { getMealNutrition } from "~/domains/meal/server/service/meal-nutrition.service";
+import { presentMealStock } from "~/domains/meal/server/service/meal-stock.service";
 import type {
   AvailabilityService,
   PlannedLine,
@@ -198,7 +203,11 @@ export function removeMealRecipeWorkflow(
 type ShoppingInput = typeof shoppingListInput._output;
 type MealRows = Awaited<ReturnType<typeof getMealsByDateRange>>;
 
-const selectShoppingRequirements = (input: ShoppingInput, meals: MealRows) => {
+const selectShoppingRequirements = (
+  input: ShoppingInput,
+  meals: MealRows,
+  throughMealId?: MealStockOut["mealId"],
+) => {
   const publicLines: PlannedLine[] = [];
   const lineMeta: (Omit<
     ShoppingListContribution,
@@ -211,9 +220,12 @@ const selectShoppingRequirements = (input: ShoppingInput, meals: MealRows) => {
     | "allocation"
     | "unallocatedReason"
   > & { currentDecisions: RecipeDecisions })[] = [];
-  const cookedMeals = inStockOrder(
+  const ordered = inStockOrder(
     meals.filter((m) => contributesToShoppingList(m.mealKind)),
   );
+  const cookedMeals = throughMealId
+    ? ordered.slice(0, ordered.findIndex(({ id }) => id === throughMealId) + 1)
+    : ordered;
   const omittedMeals = meals
     .filter((m) => !contributesToShoppingList(m.mealKind))
     .map((m) => ({
@@ -372,6 +384,29 @@ export async function getShoppingListWorkflow(
   });
 }
 
+export async function getMealStockWorkflow(
+  db: Database,
+  { mealId }: typeof mealStockInput._output,
+  availability: Pick<AvailabilityService, "getAggregatedNeeds">,
+): Promise<MealStockOut> {
+  const target = await requireMeal(db, await mealShortcodes.one(db, mealId));
+  const date = target.date;
+  const from = mealAllocationStart(date);
+  if (!contributesToShoppingList(target.mealKind)) {
+    return { mealId, from, date, toBuy: 0, items: [], unexpanded: [] };
+  }
+  const selection = selectShoppingRequirements(
+    { from, to: date },
+    await getMealsByDateRange(db, from, date),
+    mealId,
+  );
+  const plan = presentShoppingRequirements({
+    ...selection,
+    ...(await availability.getAggregatedNeeds(selection.publicLines)),
+  });
+  return presentMealStock(plan, mealId);
+}
+
 async function readMeals(db: Database, rows: MealRows) {
   return readPublicEntityRows({
     db,
@@ -419,6 +454,8 @@ export const mealHandlers = implementOperationDomain(mealContract, {
     }),
   getPreparations: (context, input) =>
     getMealPreparations(context.db, input, context.services.recipeCosting),
+  getStock: (context, input) =>
+    getMealStockWorkflow(context.db, input, context.services.availability),
   getShoppingList: (context, input) =>
     getShoppingListWorkflow(context.db, input, context.services.availability),
   addRecipe: async (context, input) =>

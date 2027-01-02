@@ -1,11 +1,16 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
+import { and, eq } from "drizzle-orm";
 
+import { foodEditUndoOperatorBlocks } from "~/domains/nutrition/server/repo/food-edit-undo-engine";
 import {
   recipeAvailabilityReport,
   recipeCostingCoverageReport,
 } from "~/domains/recipe/server/repo/report-recipe";
 import { recipeOperatorReport } from "~/domains/recipe/server/repo/report-recipe-operator";
 import { recipeWalkthroughReport } from "~/domains/recipe/server/repo/report-recipe-walkthrough";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { recipe } from "~/server/db/schema";
 import {
   reportBuilder,
   reportDependency,
@@ -41,5 +46,20 @@ export const reportBindings = {
       await execution.read(recipeId),
     ),
   })),
-  "recipe.operator": reportBuilder(recipeOperatorReport),
+  "recipe.operator": reportBuilder(async (db, code) => {
+    const [[row], report] = await Promise.all([
+      getDb(db)
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(and(eq(recipe.shortcode, code), notDeleted(recipe)))
+        .limit(1),
+      recipeOperatorReport(db, code),
+    ]);
+    const undoBlocks = row
+      ? await foodEditUndoOperatorBlocks(db, "recipe", row.id, code)
+      : [];
+    return undoBlocks.length > 0
+      ? { ...report, blocks: [...report.blocks, ...undoBlocks] }
+      : report;
+  }),
 };

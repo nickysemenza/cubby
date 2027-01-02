@@ -638,6 +638,10 @@
   },
   { "web": ["ui/surfaces/disclosure"], "only": "SwiftUI DisclosureGroup" },
   {
+    "web": ["ui/surfaces/filter-sidebar"],
+    "only": "Desktop left filter rail; Apple uses native sidebars and bottom color bands"
+  },
+  {
     "web": ["ui/surfaces/floating-inspector"],
     "apple": [
       "CubbyRecordLists/EntityInspectorRail",

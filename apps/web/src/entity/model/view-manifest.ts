@@ -106,11 +106,11 @@ export function viewsForEntity(
   queryClient: QueryClient,
   entity: Entity | undefined,
 ): ViewDefinition[] {
-  return entity
-    ? entityMetadata(queryClient, entity).summary.list.savedViews.map(
-        toViewDefinition,
-      )
-    : [];
+  if (!entity) return [];
+  const { savedViews } = entityMetadata(queryClient, entity).summary.list;
+  return savedViews
+    .filter((view) => entity !== "inventory" || view.id !== "wardrobe")
+    .map(toViewDefinition);
 }
 
 /**

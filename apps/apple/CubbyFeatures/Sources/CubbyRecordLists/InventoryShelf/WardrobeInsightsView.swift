@@ -49,7 +49,7 @@
                     }
                 }
                 if (data == nil || loadedMemberID != memberID), failure == nil {
-                    ProgressView("Loading closet insights")
+                    ProgressView("Loading wardrobe insights")
                 }
                 if let failure {
                     InlineLoadFailure(diagnostic: .from(message: failure), isRetrying: false) {
@@ -57,7 +57,7 @@
                     }
                 }
             }
-            .navigationTitle("Closet insights")
+            .navigationTitle("Wardrobe insights")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: memberID) { await load(member: memberID) }
             .refreshable { await load(member: memberID) }
@@ -111,7 +111,7 @@
             List {
                 if let items {
                     if items.isEmpty {
-                        Text("These pieces are no longer in this closet.").foregroundStyle(.secondary)
+                        Text("These pieces are no longer in this wardrobe.").foregroundStyle(.secondary)
                     }
                     ForEach(items, id: \.productId) { item in
                         NavigationLink {

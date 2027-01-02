@@ -191,6 +191,7 @@
     "./inventory-fields": "./src/inventory-fields.ts",
     "./meal": "./src/meal.ts",
     "./diary": "./src/diary.ts",
+    "./food-edit-undo": "./src/food-edit-undo.ts",
     "./meal-entry-change": "./src/meal-entry-change.ts",
     "./meal-fields": "./src/meal-fields.ts",
     "./ledger-party-fields": "./src/ledger-party-fields.ts",

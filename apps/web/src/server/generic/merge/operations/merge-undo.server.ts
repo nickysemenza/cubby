@@ -5,6 +5,7 @@ import {
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import { FOOD_EDIT_UNDO_SECTION } from "@cubby/schemas/food-edit-undo";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
@@ -205,6 +206,14 @@ export async function runUndoMerge(
       status: "refused",
       ...base,
       reason: "Merge receipt was not found.",
+      changedRecords: [],
+    };
+  }
+  if (header.section === FOOD_EDIT_UNDO_SECTION) {
+    return {
+      status: "refused",
+      ...base,
+      reason: "This receipt is a food-edit receipt, not a merge receipt.",
       changedRecords: [],
     };
   }

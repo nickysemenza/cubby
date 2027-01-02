@@ -53,10 +53,10 @@
             Group {
                 switch closet {
                 case .loading:
-                    ProgressView("Opening your closet…")
+                    ProgressView("Opening your wardrobe…")
                 case .failed(let error):
                     ContentUnavailableView {
-                        Label("Couldn’t open your closet", icon: .apparel)
+                        Label("Couldn’t open your wardrobe", icon: .apparel)
                     } description: {
                         Text(error)
                     } actions: {
@@ -109,7 +109,7 @@
         private var anchorProblem: String? {
             guard anchorProductID != nil else { return nil }
             guard let anchor, anchor.availableQuantity >= 1 else {
-                return "This piece is unavailable in your closet. Choose another starting piece."
+                return "This piece is unavailable in your wardrobe. Choose another starting piece."
             }
             guard anchor.slot != nil else {
                 return "This garment type doesn’t have pairing suggestions."
@@ -148,7 +148,7 @@
                     }
                 }
                 if outfits.isEmpty {
-                    Section("From your closet") {
+                    Section("From your wardrobe") {
                         Label(
                             anchorProblem ?? "There aren’t enough eligible pieces to make a pairing.",
                             icon: .info
@@ -163,7 +163,7 @@
                     }
                     if usingHosted {
                         Section {
-                            Button("Use closet pairings", action: resetToLocal).sunroomRow()
+                            Button("Use wardrobe pairings", action: resetToLocal).sunroomRow()
                         }
                     }
                 }
@@ -221,7 +221,7 @@
                 if enteredPrompt.utf16.count > 1200 {
                     Text("Use 1,200 characters or fewer for an AI request.")
                 } else if inspirationPhoto != nil {
-                    Text("Closet pairings use a rough color cue from the photo.")
+                    Text("Wardrobe pairings use a rough color cue from the photo.")
                 }
             }
         }
@@ -287,7 +287,7 @@
                 } else if usingHosted {
                     Text("Edited pairing \(number)")
                 } else {
-                    Text("Closet pairing \(number)")
+                    Text("Wardrobe pairing \(number)")
                 }
             }
         }
@@ -517,7 +517,7 @@
                 if showProgress {
                     closet = .failed(error.userMessage)
                 } else {
-                    notice = "Couldn’t refresh your closet. \(error.userMessage)"
+                    notice = "Couldn’t refresh your wardrobe. \(error.userMessage)"
                 }
             }
         }
@@ -606,7 +606,7 @@
 
             var errorDescription: String? {
                 switch self {
-                case .previewUnavailable: "The closet changed. Refresh it and preview the request again."
+                case .previewUnavailable: "The wardrobe changed. Refresh it and preview the request again."
                 }
             }
         }

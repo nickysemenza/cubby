@@ -15,6 +15,7 @@ import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 
 import { FoodEditImpactBanner } from "~/domains/nutrition/ui/food-edit-impact-banner";
+import { FoodEditUndoBanner } from "~/domains/nutrition/ui/food-edit-undo-banner";
 import { EntityPrimitiveFields } from "~/entity/editing/entity-primitive-fields";
 import { PendingImageUpload } from "~/entity/entity-media/pending-image-upload";
 import { useImageState } from "~/entity/entity-media/use-image-state";
@@ -1104,12 +1105,17 @@ function RecipeEditImpact({
         }
       : null;
   return (
-    <FoodEditImpactBanner
-      subject={{ kind: "recipe", recipeId }}
-      proposedKcalPerServing={proposed?.lower}
-      proposedKcalPerServingUpper={
-        proposed && proposed.upper > proposed.lower ? proposed.upper : undefined
-      }
-    />
+    <Stack gap="sm">
+      <FoodEditImpactBanner
+        subject={{ kind: "recipe", recipeId }}
+        proposedKcalPerServing={proposed?.lower}
+        proposedKcalPerServingUpper={
+          proposed && proposed.upper > proposed.lower
+            ? proposed.upper
+            : undefined
+        }
+      />
+      <FoodEditUndoBanner subject={{ kind: "recipe", recipeId }} />
+    </Stack>
   );
 }

@@ -94,6 +94,10 @@ import {
   loadLocationAncestorsWithIds,
   locationBreadcrumb,
 } from "~/domains/location/server/repo/tree";
+import {
+  readProductUnitMappingSnapshot,
+  recordProductFoodEditReceipt,
+} from "~/domains/nutrition/server/repo/food-edit-undo-record";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import { recordPrice } from "~/domains/price/server/repo/price";
 import { categoryFeatureInSql } from "~/domains/product-category/server/repo/category-feature";
@@ -225,6 +229,7 @@ import { findPgError } from "~/server/errors/db-errors";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
+  decodeAuditCursor,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -2441,8 +2446,16 @@ export async function updateProduct<TOutput>(
 
       // Conversion coverage and inventory valuation are invalidated only after
       // mappings land; both are projections of the resulting conversion graph.
+      const beforeUnitMappings =
+        unitMappings !== undefined
+          ? await readProductUnitMappingSnapshot(tx, id)
+          : undefined;
       if (unitMappings !== undefined)
         await syncProductUnitMappings(tx, id, unitMappings);
+      const afterUnitMappings =
+        unitMappings !== undefined
+          ? await readProductUnitMappingSnapshot(tx, id)
+          : undefined;
       const admittedCategoryId = classificationRequested
         ? await assertProductCategoryChange(tx, id, updated.categoryId)
         : updated.categoryId;
@@ -2491,14 +2504,22 @@ export async function updateProduct<TOutput>(
         ? { ...scalarChanges, ...gallery }
         : scalarChanges;
 
-      if (changes) {
-        await logAuditEntry(tx, actor, {
-          entityKind: "product",
-          entityId: updated.id,
-          action: "update",
-          changes,
-        });
-      }
+      const auditCursor = changes
+        ? await logAuditEntry(tx, actor, {
+            entityKind: "product",
+            entityId: updated.id,
+            action: "update",
+            changes,
+          })
+        : null;
+      await recordProductFoodEditReceipt(tx, actor, {
+        productId: updated.id,
+        beforeRow: beforeProduct,
+        afterRow: updated,
+        beforeUnitMappings,
+        afterUnitMappings,
+        auditLogId: auditCursor ? decodeAuditCursor(auditCursor).id : null,
+      });
 
       if (!options?.deferConvergence) {
         const beforeIds = new Set(

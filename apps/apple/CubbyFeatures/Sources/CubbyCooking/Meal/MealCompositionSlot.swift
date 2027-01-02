@@ -9,8 +9,8 @@ import SwiftUI
 /// `apps/web/src/domains/meal/ui/slots.tsx`.
 ///
 /// Only meals that contribute to the shopping list (`cooked`, or unset defaulting to `cooked`)
-/// show Shopping; leftovers, takeout, eating out, and other meals keep their recipe scale and
-/// remove commands in Dishes without Shopping.
+/// show Stock; leftovers, takeout, eating out, and other meals keep their recipe scale and
+/// remove commands in Dishes without Stock.
 package enum MealCompositionPolicy {
     package static func mealKind(in raw: JSONValue) -> String {
         raw.recordValue("mealKind")?.stringValue ?? "cooked"
@@ -24,7 +24,7 @@ package enum MealCompositionPolicy {
         !(raw["recipes"]?.arrayValue ?? []).isEmpty
     }
 
-    package static func showsShopping(in raw: JSONValue) -> Bool {
+    package static func showsStock(in raw: JSONValue) -> Bool {
         hasRecipes(in: raw) && contributesToShoppingList(in: raw)
     }
 
@@ -33,26 +33,26 @@ package enum MealCompositionPolicy {
         hasOwnPhotos: Bool,
         today: String = HouseholdDay.string(for: Date())
     ) -> MealCompositionSlot.Mode {
-        guard showsShopping(in: raw), let date = MealSummaryDay(raw: raw).value else {
+        guard showsStock(in: raw), let date = MealSummaryDay(raw: raw).value else {
             return .dishes
         }
-        return date >= today && !hasOwnPhotos ? .shopping : .dishes
+        return date >= today && !hasOwnPhotos ? .stock : .dishes
     }
 }
 
 /// `meal.composition`: Dishes (`report:meal.composition`, carrying Add recipe, Change scale,
 /// Remove, portions, mark eaten, and record yield for cooked, leftovers, and takeout meals alike)
-/// plus Shopping (`MealStockBreakdown`) only when the meal has recipes and contributes to the
+/// plus Stock (`MealStockBreakdown`) only when the meal has recipes and contributes to the
 /// shopping list.
 package struct MealCompositionSlot: View {
     package enum Mode: String, CaseIterable, Hashable {
         case dishes
-        case shopping
+        case stock
 
         var title: String {
             switch self {
             case .dishes: "Dishes"
-            case .shopping: "Shopping"
+            case .stock: SharedCopy.MealStock.tab
             }
         }
     }
@@ -66,12 +66,12 @@ package struct MealCompositionSlot: View {
         self.onChanged = onChanged
     }
 
-    private var canShop: Bool {
-        MealCompositionPolicy.showsShopping(in: row.raw)
+    private var hasStock: Bool {
+        MealCompositionPolicy.showsStock(in: row.raw)
     }
 
     private var activeMode: Mode {
-        guard canShop else { return .dishes }
+        guard hasStock else { return .dishes }
         return chosenMode
             ?? MealCompositionPolicy.defaultMode(
                 in: row.raw,
@@ -86,7 +86,7 @@ package struct MealCompositionSlot: View {
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            if canShop {
+            if hasStock {
                 ChoiceStrip(
                     "Meal view",
                     selection: modeBinding,
@@ -102,15 +102,9 @@ package struct MealCompositionSlot: View {
                     id: row.id,
                     host: ReportHost(entity: .meal, row: row, onChanged: onChanged)
                 )
-            case .shopping:
-                if let day = MealSummaryDay(raw: row.raw).value {
-                    MealStockBreakdown(mealID: row.id, day: day)
-                        .id(day)
-                } else {
-                    OpenOnWebButton(
-                        target: .route(path: "/meals/shopping-list", query: ["view": "matrix"]),
-                        label: "Review the shopping list")
-                }
+            case .stock:
+                MealStockBreakdown(mealID: row.id)
+                    .id(row.id)
             }
         }
     }

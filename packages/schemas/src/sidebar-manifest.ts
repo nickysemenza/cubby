@@ -8,6 +8,7 @@ export type NavRootId = "today" | "work" | "plan" | "records" | "explore";
 export type NavIconName = Extract<
   CrossPlatformIconName,
   | "activity"
+  | "apparel"
   | "calendar"
   | "cashFlow"
   | "contributions"
@@ -225,6 +226,14 @@ export const SIDEBAR_SECTIONS = [
     label: "Inventory",
     domain: "pantry",
     destinations: [
+      {
+        id: "wardrobe",
+        label: "Wardrobe",
+        route: "/wardrobe",
+        icon: "apparel",
+        root: "records",
+        aliases: ["Closet", "Clothes"],
+      },
       {
         id: "inventory",
         label: "Inventory",
@@ -621,6 +630,7 @@ export const NAV_VISIBLE: DesktopLinks = {
   work: ["sources", "transaction-imports"],
   plan: ["calendar", "tasks", "projects", "meals", "garden"],
   records: [
+    "wardrobe",
     "inventory",
     "products",
     "transactions",

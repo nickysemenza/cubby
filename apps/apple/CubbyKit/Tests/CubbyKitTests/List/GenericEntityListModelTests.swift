@@ -137,7 +137,8 @@ struct GenericEntityListModelTests {
         let pinned = EntityCatalog.pinnedSavedViews(surface: "home")
         let orders = pinned.compactMap { $0.savedView.pin?.order }
         #expect(orders == orders.sorted())
-        #expect(pinned.first?.id == "inventory/wardrobe")
+        #expect(pinned.first?.id == "inventory/my-stuff")
+        #expect(!pinned.contains { $0.id == "inventory/wardrobe" })
     }
 
     /// A header sort must restart server paging, retain filters, and use the same order for

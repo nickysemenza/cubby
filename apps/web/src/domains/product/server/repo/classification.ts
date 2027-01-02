@@ -1,4 +1,8 @@
-import type { ProductCategoryId, ProductId } from "@cubby/schemas/identifiers";
+import type {
+  IngredientId,
+  ProductCategoryId,
+  ProductId,
+} from "@cubby/schemas/identifiers";
 import { impliedProductFeature } from "@cubby/schemas/product";
 import {
   isPlantingSourceFeature,
@@ -11,7 +15,8 @@ import {
   getCategoryFeature,
   resolveProductCategory,
 } from "~/domains/product-category/server/repo/category-feature-read";
-import type { DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   entityExternalId,
@@ -30,16 +35,29 @@ import { externalIdsContainIsbn } from "./update-helpers";
  * scalar write bypass food, ISBN, or project-resource admission.
  */
 export async function assertProductCategoryChange(
-  tx: DrizzleTransaction,
+  db: Database | DrizzleTransaction,
   productId: ProductId,
   requestedCategoryId: ProductCategoryId | null,
+  overrideEvidence?: {
+    fdc_id?: number | null;
+    ingredientId?: IngredientId | null;
+  },
 ): Promise<ProductCategoryId | null> {
+  const tx = unwrapDb(db);
   const [current] = await tx
     .select({ fdc_id: product.fdc_id, ingredientId: product.ingredientId })
     .from(product)
     .where(and(eq(product.id, productId), notDeleted(product)))
     .limit(1);
   if (!current) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
+  const effectiveFdcId =
+    overrideEvidence && "fdc_id" in overrideEvidence
+      ? (overrideEvidence.fdc_id ?? null)
+      : current.fdc_id;
+  const effectiveIngredientId =
+    overrideEvidence && "ingredientId" in overrideEvidence
+      ? (overrideEvidence.ingredientId ?? null)
+      : current.ingredientId;
   const externalIds = await tx
     .select()
     .from(entityExternalId)
@@ -50,18 +68,18 @@ export async function assertProductCategoryChange(
       ),
     );
   const requiredFeature = impliedProductFeature({
-    fdc_id: current.fdc_id,
-    ingredientId: current.ingredientId,
+    fdc_id: effectiveFdcId,
+    ingredientId: effectiveIngredientId,
     hasIsbn: externalIdsContainIsbn(externalIds),
   });
   const categoryId = await resolveProductCategory(
-    tx,
+    db,
     requestedCategoryId,
     requiredFeature,
   );
   // Resolution returns a live binding for the required feature, or no category.
   const feature = categoryId
-    ? (requiredFeature ?? (await getCategoryFeature(tx, categoryId)))
+    ? (requiredFeature ?? (await getCategoryFeature(db, categoryId)))
     : null;
   const [projectUsage] = await tx
     .select({ id: entityLink.id })

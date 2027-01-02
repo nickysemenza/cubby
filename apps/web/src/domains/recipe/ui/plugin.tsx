@@ -1,6 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 
-import { detailSlot, headerAction, named } from "~/domains/plugin-helpers";
+import {
+  detailSlot,
+  headerAction,
+  listSlotsFrom,
+  named,
+} from "~/domains/plugin-helpers";
 import {
   defineEntityAction,
   lazyEntityActionModule,
@@ -19,6 +24,10 @@ import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features"
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import { useRecipeReportSetting } from "./recipe-workflow-state";
+
+const recipeList = listSlotsFrom(() =>
+  import("./recipe-insights").then((m) => m.recipeListSlots),
+);
 
 const slots = () => import("./slots");
 
@@ -58,6 +67,9 @@ export const plugin = defineEntityWebPlugin("recipe")({
       undefined,
       () => named(slots(), "RecipeFoodHistory"),
     ),
+  },
+  listSlots: {
+    insights: recipeList("insights"),
   },
   headerAction: headerAction<"recipe">(() => named(slots(), "RecipeActions")),
   detailEditOverride: RecipeEditRedirect,

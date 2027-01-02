@@ -163,7 +163,7 @@ struct RootView: View {
         @State private var showingCamera = false
 
         var body: some View {
-            WardrobeClosetView(
+            WardrobeTabsView(
                 onReturn: { model.navigator.wardrobeSession = nil },
                 onCapture: { showingCamera = true }
             )

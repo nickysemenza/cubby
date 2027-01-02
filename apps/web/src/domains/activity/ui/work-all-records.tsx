@@ -53,6 +53,7 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { FilterSidebar } from "~/ui/surfaces/filter-sidebar";
 
 import {
   browseItemFromEntityRow,
@@ -211,97 +212,80 @@ function TypeSidebar({
   onSelectType: (type: WorkAllRecordsEntity | undefined) => void;
 }) {
   return (
-    <nav
-      aria-label="Record types"
-      className="hidden border-r border-hairline-soft pr-3 lg:block"
-    >
-      <button
-        type="button"
-        aria-current={!selectedType ? "true" : undefined}
-        onClick={() => onSelectType(undefined)}
-        className={cn(
-          "flex min-h-8 w-full items-center gap-2 rounded-control px-2 py-1 text-left text-sm transition-colors",
-          !selectedType
-            ? "bg-fill-2 font-semibold text-foreground-strong"
-            : "text-foreground hover:bg-fill-1",
-        )}
-      >
-        <span className="min-w-0 flex-1 truncate">All types</span>
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          {counts ? formatCount(counts.totalKnown) : countsLoading ? "…" : "—"}
-        </span>
-      </button>
-
-      {WORK_RECORD_GROUPS.map((group) => (
-        <div key={group.id} className="mt-3">
-          <h3 className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
+    <FilterSidebar
+      label="Record types"
+      className="hidden lg:block"
+      allItem={{
+        key: "all",
+        label: "All types",
+        active: !selectedType,
+        onSelect: () => onSelectType(undefined),
+        count: counts
+          ? formatCount(counts.totalKnown)
+          : countsLoading
+            ? "…"
+            : "—",
+      }}
+      groups={WORK_RECORD_GROUPS.map((group) => ({
+        key: group.id,
+        label: (
+          <>
             {group.domain ? (
               <DomainDot domain={group.domain} className="size-[6px]" />
             ) : null}
             <span>{group.label}</span>
-          </h3>
-          <ul>
-            {group.entities.map((entity) => {
-              const active = selectedType === entity;
-              const usdaUnavailable =
-                entity === "usda-food" &&
-                counts !== undefined &&
-                !counts.usdaLinked.available;
-              const count =
-                entity === "usda-food"
-                  ? counts?.usdaLinked.available
-                    ? counts.usdaLinked.count
-                    : null
-                  : counts?.counts[entity];
-              return (
-                <li key={entity}>
-                  <button
-                    type="button"
-                    aria-current={active ? "true" : undefined}
-                    onClick={() => onSelectType(entity)}
-                    className={cn(
-                      "flex min-h-7 w-full items-center gap-2 rounded-control px-2 py-1 text-left text-sm transition-colors",
-                      active
-                        ? "bg-fill-2 font-semibold text-foreground-strong"
-                        : "text-foreground hover:bg-fill-1",
-                    )}
-                  >
-                    <EntityIcon
-                      entity={entity}
-                      className="size-3.5 shrink-0"
-                      aria-hidden
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {workRecordTypeLabel(entity)}
+          </>
+        ),
+        items: group.entities.map((entity) => {
+          const usdaUnavailable =
+            entity === "usda-food" &&
+            counts !== undefined &&
+            !counts.usdaLinked.available;
+          const count =
+            entity === "usda-food"
+              ? counts?.usdaLinked.available
+                ? counts.usdaLinked.count
+                : null
+              : counts?.counts[entity];
+          return {
+            key: entity,
+            label: workRecordTypeLabel(entity),
+            active: selectedType === entity,
+            onSelect: () => onSelectType(entity),
+            leading: (
+              <EntityIcon
+                entity={entity}
+                className="size-3.5 shrink-0"
+                aria-hidden
+              />
+            ),
+            ...(usdaUnavailable
+              ? {
+                  trailing: (
+                    <span
+                      title={
+                        counts.usdaLinked.error ??
+                        "Linked USDA foods unavailable"
+                      }
+                      className="inline-flex items-center text-warning-ink"
+                    >
+                      <WarningIcon aria-hidden className="size-3.5" />
+                      <span className="sr-only">Unavailable</span>
                     </span>
-                    {usdaUnavailable ? (
-                      <span
-                        title={
-                          counts.usdaLinked.error ??
-                          "Linked USDA foods unavailable"
-                        }
-                        className="inline-flex items-center text-warning-ink"
-                      >
-                        <WarningIcon aria-hidden className="size-3.5" />
-                        <span className="sr-only">Unavailable</span>
-                      </span>
-                    ) : (
-                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                        {count !== undefined && count !== null
-                          ? formatCount(count)
-                          : countsLoading
-                            ? "…"
-                            : "—"}
-                      </span>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
-    </nav>
+                  ),
+                }
+              : {
+                  count:
+                    count !== undefined && count !== null
+                      ? formatCount(count)
+                      : countsLoading
+                        ? "…"
+                        : "—",
+                }),
+          };
+        }),
+      }))}
+    />
   );
 }
 

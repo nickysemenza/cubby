@@ -9,11 +9,15 @@ struct RecipeIdentitySection: View {
 
     @State private var showingVariant = false
     @State private var editingServings = false
+    @State private var undoRefresh = 0
     @State private var savedVariant: RecipeSummaryModel.RelatedRecipe?
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             FoodHistoryButton(subject: .recipe(.init(recipeId: row.id)))
+            FoodEditUndoSection(
+                subject: .recipe(.init(recipeId: row.id)),
+                refreshToken: undoRefresh)
             if let source = RecipeSummaryModel.forkSource(in: row.raw) {
                 LabeledContent("Forked from") { recipeLink(source) }
             }
@@ -36,7 +40,7 @@ struct RecipeIdentitySection: View {
             FoodIdentityEditorSheet(
                 reference: .init(key: .recipe, id: row.id),
                 subject: .recipe(.init(recipeId: row.id)), initialField: "servings",
-                onSave: {})
+                onSave: { undoRefresh += 1 })
         }
         .sheet(isPresented: $showingVariant) {
             SaveRecipeVariantSheet(row: row) { variant in savedVariant = variant }

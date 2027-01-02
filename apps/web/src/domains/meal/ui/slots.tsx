@@ -5,11 +5,11 @@ import {
   MEAL_KIND_LABELS,
 } from "@cubby/schemas/meal-classification";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type {
@@ -18,20 +18,12 @@ import type {
 } from "~/entity/entity-detail/detail-slots";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
-import { formatCount } from "~/lib/number-format";
-import {
-  computeDualCost,
-  useUnitSystemPreference,
-} from "~/lib/quantity-presentation";
-import { toggleInSet } from "~/lib/toggle-in-set";
+import { useUnitSystemPreference } from "~/lib/quantity-presentation";
 import { useHouseholdToday } from "~/lib/use-household-today";
-import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Picker } from "~/ui/forms/picker";
 import { AddIcon } from "~/ui/icons/add.gen";
-import { DecrementIcon } from "~/ui/icons/decrement.gen";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
@@ -48,17 +40,8 @@ import { MealPreparationOverlays } from "./meal-preparation/preparation-overlays
 import { PreparedDishes } from "./meal-preparation/prepared-dishes";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
+import { MealStockPanel } from "./meal-stock-panel";
 import { buildMealDetailTree } from "./meal-tree-model";
-import { ShoppingCard } from "./shopping-card";
-import { ShoppingMatrix } from "./shopping-matrix";
-import {
-  buildShoppingColumns,
-  buildShoppingRows,
-  mealShoppingItems,
-  partitionShoppingRows,
-  shoppingCostInputs,
-} from "./shopping-model";
-import { ShoppingOmissionNote } from "./shopping-omission-note";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 type MealDetail = EntityDetailByEntity["meal"];
@@ -66,15 +49,13 @@ type MealDetail = EntityDetailByEntity["meal"];
 const VIEWS = [
   { value: "dishes", label: "Batches" },
   { value: "ingredients", label: "Ingredients" },
-  { value: "shopping", label: "Shopping" },
+  { value: "stock", label: SHARED_COPY.mealStock.tab },
 ] as const;
 type CompositionView = (typeof VIEWS)[number]["value"];
-const WITHOUT_SHOPPING = [
+const WITHOUT_STOCK = [
   VIEWS[0],
   { value: "ingredients", label: "Recipes" },
 ] as const;
-
-const SCALE_STEP = 0.5;
 
 /** Scale and remove a meal's recipes, shown at once and rolled back on failure. */
 function useMealRecipeEdits(meal: MealDetail) {
@@ -138,110 +119,6 @@ function useMealRecipeEdits(meal: MealDetail) {
   };
 }
 
-/** What this meal alone still needs, with rows ticked "have" left out. */
-function useMealShopping(meal: MealDetail, enabled: boolean) {
-  const [have, setHave] = useState<ReadonlySet<string>>(new Set());
-  const query = useQuery({
-    ...mealOperations.getShoppingList.queryOptions({
-      from: mealAllocationStart(meal.date),
-      to: meal.date,
-      excludedMealIds: [],
-    }),
-    enabled,
-  });
-  const { data } = query;
-  // Other meals in the range hold stock this one can't use; they aren't listed.
-  const others = useMemo(
-    () =>
-      new Set<string>(
-        (data?.meals ?? []).flatMap(({ id }) => (id === meal.id ? [] : [id])),
-      ),
-    [data?.meals, meal.id],
-  );
-  const matrix = useMemo(() => {
-    if (!data) return null;
-    const items = mealShoppingItems(data.items, meal.id);
-    const { buyRows, coveredRows, onHandRows } = partitionShoppingRows(
-      buildShoppingRows(items, have),
-    );
-    const { columns, groups } = buildShoppingColumns(
-      { meals: data.meals, items },
-      others,
-    );
-    if (items.length === 0 || columns.length === 0) return null;
-    const toBuy = buyRows.filter((row) => !row.isChecked);
-    return {
-      rows: [...buyRows, ...coveredRows, ...onHandRows],
-      columns,
-      groups,
-      unexpanded: data.unexpanded.filter(({ mealId }) => mealId === meal.id),
-      toBuy: toBuy.length,
-      onHand: buyRows.length - toBuy.length,
-      staples: onHandRows.length,
-      cost: computeDualCost(shoppingCostInputs(toBuy)),
-    };
-  }, [data, meal.id, others, have]);
-  const unexpanded =
-    data?.unexpanded.filter(({ mealId }) => mealId === meal.id) ?? [];
-  return { query, others, matrix, unexpanded, have, setHave };
-}
-
-function RecipeScales({
-  meal,
-  edits,
-}: {
-  meal: MealDetail;
-  edits: ReturnType<typeof useMealRecipeEdits>;
-}) {
-  return (
-    <ul
-      aria-label="Recipes and scale"
-      className="m-0 flex list-none flex-col divide-y divide-border p-0"
-    >
-      {meal.recipes.map(({ id, recipe, scale }) => (
-        <li
-          key={id}
-          className="flex min-w-0 items-center justify-between gap-3 py-1.5"
-        >
-          <EntityRefLink
-            entity="recipe"
-            id={recipe.id}
-            name={recipe.name}
-            className="min-w-0"
-          />
-          <Row align="center" gap="xs">
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              aria-label={`Scale ${recipe.name} down`}
-              disabled={edits.pending || scale <= SCALE_STEP}
-              onClick={() =>
-                edits.setScale(id, Math.max(SCALE_STEP, scale - SCALE_STEP))
-              }
-            >
-              <DecrementIcon />
-            </Button>
-            <span className="min-w-12 text-center font-mono text-sm tabular-nums">
-              ×{formatCount(scale, 2)}
-            </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              aria-label={`Scale ${recipe.name} up`}
-              disabled={edits.pending}
-              onClick={() => edits.setScale(id, scale + SCALE_STEP)}
-            >
-              <AddIcon />
-            </Button>
-          </Row>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 const noDishesText = (kind: string | null) =>
   kind === null || kind === "cooked"
     ? "No recipes yet. Add food when you’re ready to plan or log this meal."
@@ -252,9 +129,8 @@ const noDishesText = (kind: string | null) =>
 /**
  * The meal's dishes, three ways, one at a time: each batch with its yield and
  * portions; each recipe down to its ingredients, with scale and choices; and
- * what is left to buy. A meal still to cook opens on Shopping. A meal that
- * buys nothing, such as leftovers, has no Shopping, but its recipes can still
- * be scaled, changed and removed.
+ * what is left to buy. A meal still to cook opens on Stock. Leftovers can
+ * still be scaled, changed and removed through their recipes.
  */
 export const MealComposition: DetailSlotComponent<"meal"> = ({
   record: meal,
@@ -265,23 +141,27 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
   const [preference, setPreference] = useUnitSystemPreference();
   const [chosen, setChosen] = useState<CompositionView | null>(null);
   const hasRecipes = meal.recipes.length > 0;
-  const canShop = hasRecipes && contributesToShoppingList(kind ?? "cooked");
-  const views = canShop ? VIEWS : WITHOUT_SHOPPING;
+  const hasStock = hasRecipes && contributesToShoppingList(kind ?? "cooked");
+  const views = hasStock ? VIEWS : WITHOUT_STOCK;
   const toCook =
     today != null &&
     meal.date >= today &&
     !hasMealPhotos(fieldValueOf(meal.fields.displayImages));
-  const wanted = chosen ?? (toCook ? "shopping" : "dishes");
+  const wanted = chosen ?? (toCook ? "stock" : "dishes");
   const view =
     hasRecipes && views.some(({ value }) => value === wanted)
       ? wanted
       : "dishes";
 
   const edits = useMealRecipeEdits(meal);
-  const { query, others, matrix, unexpanded, have, setHave } = useMealShopping(
-    meal,
-    canShop && view !== "dishes",
-  );
+  const ingredientPlan = useQuery({
+    ...mealOperations.getShoppingList.queryOptions({
+      from: mealAllocationStart(meal.date),
+      to: meal.date,
+      excludedMealIds: [],
+    }),
+    enabled: hasStock && view === "ingredients",
+  });
   const preparation = useMealPreparationController({
     mealId: meal.id,
     mealDate: meal.date,
@@ -292,18 +172,18 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
       buildMealDetailTree({
         mealId: meal.id,
         recipes: meal.recipes,
-        shopping: query.data,
+        shopping: ingredientPlan.data,
       }),
-    [meal.id, meal.recipes, query.data],
+    [meal.id, meal.recipes, ingredientPlan.data],
   );
   const units = (
     <UnitSystemSwitch value={preference} onValueChange={setPreference} />
   );
-  const failed = query.error ? (
+  const failed = ingredientPlan.error ? (
     <InlineLoadFailure
       title="what this meal needs"
-      error={query.error}
-      onRetry={() => void query.refetch()}
+      error={ingredientPlan.error}
+      onRetry={() => void ingredientPlan.refetch()}
     />
   ) : null;
 
@@ -336,7 +216,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
           rows={treeRows}
           preference={preference}
           defaultExpanded="roots"
-          isShoppingLoading={canShop && query.isPending}
+          isShoppingLoading={hasStock && ingredientPlan.isPending}
           isPending={edits.pending}
           onUpdateScale={edits.setScale}
           onUpdateDecisions={(mealRecipeId, decisions) => {
@@ -357,78 +237,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
         />
       </>
     ),
-    shopping: () => (
-      <>
-        <RecipeScales meal={meal} edits={edits} />
-        <ShoppingOmissionNote unexpanded={unexpanded} omittedMeals={[]} />
-        {matrix ? (
-          <>
-            <Row align="center" justify="between" gap="sm" wrap>
-              <Row align="baseline" gap="sm" wrap className="text-xs">
-                <span className="font-medium tabular-nums">
-                  {formatCount(matrix.toBuy)} to buy ·{" "}
-                  {formatCount(matrix.onHand)} have
-                  {matrix.staples > 0
-                    ? ` · ${formatCount(matrix.staples)} usually on hand`
-                    : null}
-                </span>
-                {matrix.cost.pricedCount > 0 ? (
-                  <DualCostSummaryInline summary={matrix.cost} />
-                ) : null}
-              </Row>
-              <Row align="center" gap="sm">
-                {have.size > 0 ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setHave(new Set())}
-                  >
-                    Reset have
-                  </Button>
-                ) : null}
-                {units}
-              </Row>
-            </Row>
-            <Stack gap="sm" className="sm:hidden print:hidden">
-              {matrix.rows.map((row) => (
-                <ShoppingCard
-                  key={row.key}
-                  row={row}
-                  excluded={others}
-                  preference={preference}
-                  onToggleCheck={() =>
-                    setHave((previous) => toggleInSet(previous, row.key))
-                  }
-                />
-              ))}
-            </Stack>
-            <ShoppingMatrix
-              rows={matrix.rows}
-              columns={matrix.columns}
-              groups={matrix.groups}
-              unexpanded={matrix.unexpanded}
-              excluded={others}
-              preference={preference}
-              onToggleCheck={(key) =>
-                setHave((previous) => toggleInSet(previous, key))
-              }
-            />
-            <Description size="xs">
-              Tick what you already have to leave it out of the total. Ticks
-              last until you leave this page.
-            </Description>
-          </>
-        ) : query.isPending ? (
-          <LoadingLine label="Loading shopping…" />
-        ) : (
-          (failed ??
-          (unexpanded.length === 0 && (
-            <EmptyState size="inline">Nothing to buy for this meal.</EmptyState>
-          )))
-        )}
-      </>
-    ),
+    stock: () => <MealStockPanel mealId={meal.id} />,
   };
 
   return (

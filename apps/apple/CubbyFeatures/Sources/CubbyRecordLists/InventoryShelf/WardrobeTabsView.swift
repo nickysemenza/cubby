@@ -4,13 +4,13 @@
     import CubbyKit
     import SwiftUI
 
-    package struct WardrobeClosetView: View {
+    package struct WardrobeTabsView: View {
         @Environment(AppModel.self) private var app
-        @State private var tab = Section.closet
+        @State private var tab = Section.wardrobe
         @State private var hasSavedLooks = false
 
         private enum Section: Hashable {
-            case closet, looks, fit
+            case wardrobe, looks, fit
         }
 
         private let onReturn: () -> Void
@@ -23,12 +23,9 @@
 
         package var body: some View {
             TabView(selection: $tab) {
-                Tab("Closet", systemImage: CubbyIcon.apparel.systemName, value: .closet) {
+                Tab("Wardrobe", systemImage: CubbyIcon.apparel.systemName, value: .wardrobe) {
                     navigation {
-                        InventoryShelfView(
-                            savedView: EntityCatalog[.inventory].presentation.savedViews.first {
-                                $0.id == "wardrobe"
-                            },
+                        WardrobeGridView(
                             onReturn: onReturn,
                             onCapture: onCapture)
                     }

@@ -128,7 +128,7 @@
 
     struct WardrobePairingSaveSheet: View {
         @Environment(\.dismiss) private var dismiss
-        @State private var name = "Closet look"
+        @State private var name = "Wardrobe look"
         @State private var includePhoto = false
         @State private var saving = false
         @State private var failure: String?
