@@ -10,9 +10,9 @@ const legacySourcesSearch = z.object({
     .optional()
     .catch(undefined),
   source: z.string().max(100).optional().catch(undefined),
-  vendor: z.string().optional(),
-  mailbox: z.string().optional(),
-  account: z.string().optional(),
+  vendor: z.string().optional().catch(undefined),
+  mailbox: z.string().optional().catch(undefined),
+  account: z.string().optional().catch(undefined),
   mailView: mailCoverageView.optional().catch(undefined),
   historySource: z.string().max(100).optional().catch(undefined),
 });

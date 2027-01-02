@@ -183,7 +183,10 @@ export function RunSystemLog({ runId }: { runId: string }) {
                     />
                   }
                   primary={
-                    <span className="min-w-0 truncate font-mono text-xs">
+                    <span
+                      title={first.event}
+                      className="min-w-0 truncate font-mono text-xs"
+                    >
                       {first.event}
                     </span>
                   }

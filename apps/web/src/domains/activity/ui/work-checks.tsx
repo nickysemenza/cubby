@@ -14,10 +14,17 @@ import { ReconcileWorkRecord } from "~/domains/browser-companion/ui/chrome-actio
 import { useChromeBridgeStatus } from "~/domains/browser-companion/ui/chrome-bridge";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
+import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
-import { Disclosure } from "~/ui/surfaces/disclosure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import {
+  Disclosure,
+  DisclosureBody,
+  DisclosureRoot,
+  DisclosureTrigger,
+} from "~/ui/surfaces/disclosure";
 
 type CheckGroup = WorkCauseQueueOutput["causes"][number];
 
@@ -35,18 +42,15 @@ export function WorkChecks() {
       aria-label="Record checks"
       className="min-w-0 border-t border-hairline-soft"
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        className="flex w-full items-baseline justify-between gap-3 py-3 text-sm font-medium"
-        onClick={() => setOpen(!open)}
-      >
-        Record checks{" "}
-        <span className="text-xs text-link">
-          {open ? "Hide" : "Show open checks"}
-        </span>
-      </button>
-      {open && <CheckGroups />}
+      <DisclosureRoot state={{ open, onOpenChange: setOpen }}>
+        <DisclosureTrigger className="flex w-full items-center justify-between gap-3 py-3 text-sm font-medium pointer-coarse:min-h-11">
+          <span>Record checks</span>
+          <span className="ml-auto text-xs text-link">
+            {open ? "Hide" : "Show open checks"}
+          </span>
+        </DisclosureTrigger>
+        <DisclosureBody>{open ? <CheckGroups /> : null}</DisclosureBody>
+      </DisclosureRoot>
     </section>
   );
 }
@@ -80,13 +84,15 @@ function CheckGroups() {
   const [selected, setSelected] = useState<string>();
   if (summary.isError && !summary.data)
     return <QueryError query={summary} title="Record checks unavailable" />;
-  if (!summary.data) return <output>Checking records…</output>;
+  if (!summary.data) return <LoadingLine label="Checking records…" />;
   const groups = summary.data.pages
     .flatMap((page) => page.causes)
     .filter((cause) => cause.count !== 0);
   return (
     <>
-      {hasNextPage && !isError && <output>Checking more records…</output>}
+      {hasNextPage && !isError && (
+        <LoadingLine label="Checking more records…" />
+      )}
       {isError || summary.data.pages.some((page) => page.partialReason) ? (
         <output className="text-sm text-muted-foreground">
           Some checks are unavailable.{" "}
@@ -108,25 +114,27 @@ function CheckGroups() {
       )}
       {groups.map((group) => (
         <div key={group.key} className="border-t border-hairline-soft">
-          <button
-            className="flex w-full justify-between gap-3 py-2 text-left text-sm"
-            type="button"
-            aria-expanded={selected === group.key}
-            onClick={() =>
-              setSelected(selected === group.key ? undefined : group.key)
-            }
+          <DisclosureRoot
+            state={{
+              open: selected === group.key,
+              onOpenChange: (next) => setSelected(next ? group.key : undefined),
+            }}
           >
-            <span>{group.label}</span>{" "}
-            <span className="text-right text-muted-foreground tabular-nums">
-              {`${checkStatus[group.workClass]} · ${group.count === null ? "Count unavailable" : formatCount(group.count)}`}
-            </span>
-          </button>
-          {selected === group.key && (
-            <CheckRecords
-              group={group}
-              browserAvailable={!!status?.connected && !status.paused}
-            />
-          )}
+            <DisclosureTrigger className="flex w-full items-center justify-between gap-3 py-2 text-left text-sm pointer-coarse:min-h-11">
+              <span>{group.label}</span>{" "}
+              <span className="ml-auto text-right text-muted-foreground tabular-nums">
+                {`${checkStatus[group.workClass]} · ${group.count === null ? "Count unavailable" : formatCount(group.count)}`}
+              </span>
+            </DisclosureTrigger>
+            <DisclosureBody>
+              {selected === group.key ? (
+                <CheckRecords
+                  group={group}
+                  browserAvailable={!!status?.connected && !status.paused}
+                />
+              ) : null}
+            </DisclosureBody>
+          </DisclosureRoot>
         </div>
       ))}
     </>
@@ -203,7 +211,7 @@ function CheckDetails({ checks }: { checks: Assessment[] }) {
                   )}
                 {result.recordedAt && (
                   <time dateTime={result.recordedAt}>
-                    {result.recordedAt.slice(0, 10)}
+                    {formatInstant(result.recordedAt, "dateShort")}
                   </time>
                 )}
               </dd>
@@ -282,7 +290,7 @@ function CheckRecords({
   );
   return (
     <div className="grid gap-2 pb-3 text-sm">
-      {read.isPending && <output>Loading records…</output>}
+      {read.isPending && <LoadingLine label="Loading records…" />}
       {read.isSuccess && partial && (
         <output className="text-muted-foreground">
           Some records could not be checked.

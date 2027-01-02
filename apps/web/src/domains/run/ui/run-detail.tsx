@@ -270,7 +270,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
       ) : null}
       <PageTargetLink
         target="tab:telemetry"
-        className="inline-flex items-center gap-1 text-link hover:underline"
+        className="inline-flex items-center gap-1 rounded-chip text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
       >
         <StackIcon aria-hidden className="size-3" />
         Telemetry & passes

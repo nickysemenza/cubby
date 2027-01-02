@@ -6,8 +6,13 @@ import { useMemo } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatInstant } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { formatCompactAiCost, formatCurrency } from "~/lib/number-format";
+import {
+  formatCompactAiCost,
+  formatCount,
+  formatCurrency,
+} from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -37,23 +42,18 @@ function formatReceiptCostText(item: WorkReceiptItem): string {
 
 function formatReceiptDuration(durationMs: number | null): string {
   if (durationMs === null) return "Running";
-  const seconds = Math.round(durationMs / 1000);
-  if (seconds < 1) return "<1s";
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remSeconds = seconds % 60;
-  if (minutes < 60)
-    return remSeconds > 0 ? `${minutes}m ${remSeconds}s` : `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const remMinutes = minutes % 60;
-  return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`;
+  return formatDuration(durationMs);
 }
 
 function receiptCallsMeta(item: WorkReceiptItem): string | null {
   if (item.aiCalls === 0 && item.retries === 0) return null;
   const parts = [
-    item.aiCalls > 0 ? countLabel(item.aiCalls, "call") : null,
-    item.retries > 0 ? countLabel(item.retries, "retry") : null,
+    item.aiCalls > 0
+      ? countLabel(item.aiCalls, "call", { formatted: true })
+      : null,
+    item.retries > 0
+      ? countLabel(item.retries, "retry", { formatted: true })
+      : null,
   ].filter(Boolean);
   return parts.join(" · ");
 }
@@ -161,10 +161,10 @@ export function WorkReceipts() {
   const { summary, items } = query.data;
   const extras = [
     summary.includedInPlanCount > 0
-      ? `${summary.includedInPlanCount} included in plan`
+      ? `${formatCount(summary.includedInPlanCount)} included in plan`
       : null,
     summary.notReportedCount > 0
-      ? `${summary.notReportedCount} not reported`
+      ? `${formatCount(summary.notReportedCount)} not reported`
       : null,
   ].filter(Boolean);
 
@@ -178,17 +178,18 @@ export function WorkReceipts() {
       ) : (
         <>
           <div className="grid gap-1">
-            <p className="text-sm text-foreground">
+            <p className="text-sm text-foreground tabular-nums">
               <strong className="font-mono font-semibold tabular-nums">
                 {formatReceiptUsd(summary.knownCost)}
               </strong>{" "}
-              known across {countLabel(summary.receiptCount, "receipt")}
+              known across{" "}
+              {countLabel(summary.receiptCount, "receipt", { formatted: true })}
               {extras.length > 0 ? `, plus ${extras.join(", ")}` : ""}.
             </p>
-            <p className="max-w-[72ch] text-xs text-muted-foreground">
+            <p className="max-w-[72ch] text-xs text-muted-foreground tabular-nums">
               {summary.totalRecordUses > 0 &&
               summary.naiveDoubleCountedCost > summary.knownCost
-                ? `These ${summary.receiptCount} receipts appear on ${countLabel(summary.totalRecordUses, "record page")}. Adding up every page would give ${formatReceiptUsd(summary.naiveDoubleCountedCost)}, so the total counts each receipt once. Database time isn’t split between records.`
+                ? `These ${formatCount(summary.receiptCount)} receipts appear on ${countLabel(summary.totalRecordUses, "record page", { formatted: true })}. Adding up every page would give ${formatReceiptUsd(summary.naiveDoubleCountedCost)}, so the total counts each receipt once. Database time isn’t split between records.`
                 : "Shared receipts count once in the household total. Database time isn’t split between records."}
             </p>
           </div>

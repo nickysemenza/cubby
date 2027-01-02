@@ -326,7 +326,7 @@ const SEARCH_GROUP: SearchResultGroup = {
   key: "sample-plant",
   linkedProduct: null,
   primary: {
-    id: "PLT-4K7M",
+    id: "PLANT-4K7M",
     entityKind: "plant",
     title: "Sample basil",
     subtitle: "Herb",

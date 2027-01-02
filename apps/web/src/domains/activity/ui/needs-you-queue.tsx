@@ -154,7 +154,7 @@ export function QueueList({
       {queue.map((item, row) => (
         <Fragment key={item.clusterKey}>
           {(!row || queue[row - 1]?.urgency !== item.urgency) && (
-            <li className="sticky top-0 z-10 border-b border-hairline-soft bg-background px-3 py-2 text-xs font-semibold text-muted-foreground">
+            <li className="sticky top-0 z-10 border-b border-hairline-soft bg-sheet px-3 py-2 text-xs font-semibold text-muted-foreground">
               {isNeedsYouAlert(item) ? "Priority" : "Optional questions"}
             </li>
           )}
@@ -198,8 +198,8 @@ function QueueRow({
         aria-current={active ? "true" : undefined}
         onClick={onSelect}
         className={cn(
-          "grid w-full min-w-0 scroll-mt-10 grid-cols-1 gap-1 px-3 py-2 text-left outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          active && "bg-well",
+          "grid w-full min-w-0 scroll-mt-10 grid-cols-1 gap-1 px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          active ? "bg-row-current" : "hover:bg-row-hover",
         )}
       >
         <span
@@ -284,7 +284,7 @@ export function QueueStepper({
       <span className="text-xs text-muted-foreground tabular-nums">
         {formatCount(index + 1)} of {formatCount(queue.length)}
       </span>
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="ml-auto flex items-center gap-1.5 pointer-coarse:gap-3">
         <Button
           size="xs"
           variant="outline"

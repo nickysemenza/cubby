@@ -485,8 +485,10 @@ it.each([
       }),
     });
     // A Run that stopped early does not look done.
-    expect(screen.getByText(badge).className.includes("warning")).toBe(
-      Boolean(error) || status === "failed",
+    const badgeClass = screen.getByText(badge).className;
+    expect(badgeClass.includes("destructive")).toBe(status === "failed");
+    expect(badgeClass.includes("warning")).toBe(
+      Boolean(error) && status !== "failed",
     );
     const listed = screen.getByRole("list", { name: "Saved and asked" });
     expect(listed.children).toHaveLength(writes.length + asked);

@@ -772,14 +772,15 @@ function TelemetryContent({
             {cursorMs !== null ? (
               <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
                 {formatDuration(Math.max(0, cursorMs - runStartMs))} elapsed
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-xs"
                   aria-label="Clear clock position"
                   onClick={clearClock}
-                  className="text-muted-foreground hover:text-foreground"
                 >
                   ×
-                </button>
+                </Button>
               </span>
             ) : null}
           </div>

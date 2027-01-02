@@ -22,6 +22,7 @@ export const Route = createFileRoute("/")({
       throw redirect({
         to: "/auth/$authView",
         params: { authView: "sign-in" },
+        replace: true,
       });
     }
   },

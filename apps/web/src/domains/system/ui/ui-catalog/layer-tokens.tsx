@@ -390,7 +390,7 @@ function RadiiSpecimen() {
                 chip 4px
               </span>
               <span className="font-mono text-2xs text-muted-foreground">
-                14px → 8px → 6px → 4px
+                12px → 8px → 6px → 4px
               </span>
             </div>
           </div>
@@ -554,8 +554,8 @@ function SpacingSpecimen() {
 
 const TYPE_SCALE = [
   {
-    label: "H1, 22px / 650",
-    className: "font-display text-xl font-[650] tracking-[-0.025em]",
+    label: "Page title, 16px / 20px · 600",
+    className: "heading-page",
   },
   { label: "Large, 16px", className: "text-lg" },
   { label: "Body, 14px", className: "text-base" },

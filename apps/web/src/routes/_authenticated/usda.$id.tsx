@@ -7,7 +7,7 @@ import {
 } from "#web/route-page/usda-food/ui/pages/usda-food-detail-page";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
-import { pageTitle } from "~/lib/page-title";
+import { pageTitle, TITLE_SEPARATOR } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/usda/$id")({
   loader: async ({ params, context }) => {
@@ -35,7 +35,7 @@ export const Route = createFileRoute("/_authenticated/usda/$id")({
       {
         title: pageTitle(
           loaderData?.description
-            ? `USDA: ${loaderData.description}`
+            ? `USDA${TITLE_SEPARATOR}${loaderData.description}`
             : `USDA ${params.id}`,
         ),
       },

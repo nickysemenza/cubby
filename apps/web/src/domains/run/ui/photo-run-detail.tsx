@@ -155,7 +155,7 @@ function PhotoRunProgress({
                     {work.label}
                     {work.optional ? " · optional" : ""}
                   </p>
-                  <p className="font-mono text-xs font-semibold tabular-nums">
+                  <p className="font-mono text-xs font-normal tabular-nums">
                     {work.done} / {imageWork.length}
                   </p>
                 </div>
@@ -345,7 +345,10 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
             {review.data.lifecycle.dispatchError.includes(
               "Connect the Cubby agent",
             ) ? (
-              <a href="/api/import/agent/oauth/start" className="underline">
+              <a
+                href="/api/import/agent/oauth/start"
+                className="text-link underline"
+              >
                 Connect the Cubby agent
               </a>
             ) : null}
@@ -535,7 +538,6 @@ function PhotoRunGroupingControl({
         type="button"
         disabled={!review.isSuccess || !pending || analyzing || start.isPending}
         onClick={() => start.mutate({ runId: run.publicId })}
-        className="min-h-11"
       >
         {start.isPending ? "Starting agent…" : "Start grouping"}
       </Button>

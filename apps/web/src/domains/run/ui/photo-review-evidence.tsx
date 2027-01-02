@@ -16,7 +16,11 @@ import {
 import { formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Image } from "~/ui/domain/image";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { PendingIcon } from "~/ui/icons/pending.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { Button } from "~/ui/primitives/button";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -88,14 +92,16 @@ function ClampedText({ children }: { children: string }) {
     <div>
       <p className={open || !long ? undefined : "line-clamp-3"}>{children}</p>
       {long ? (
-        <button
+        <Button
           type="button"
-          className="text-muted-foreground underline"
+          variant="link"
+          size="xs"
+          className="px-0 text-muted-foreground"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
           {open ? "Less" : "More"}
-        </button>
+        </Button>
       ) : null}
     </div>
   );
@@ -114,7 +120,7 @@ export function LabelPhotoText({
     .flatMap((entry) => imagesById.get(entry.id)?.recognizedText ?? [])
     .join("\n");
   return text.trim() ? (
-    <div className="line-clamp-4">
+    <div title={text} className="line-clamp-4">
       <LabelText text={text} />
     </div>
   ) : null;
@@ -201,11 +207,6 @@ export function GroupEvidence({
   );
 }
 
-const crossCheckMark = {
-  agree: "✓",
-  "disagree-or-missing": "!",
-  unknown: "?",
-} as const;
 const crossCheckMeaning = {
   agree: "Matches the label",
   "disagree-or-missing": "Label differs or adds a term",
@@ -217,21 +218,26 @@ export function FieldMark({ check }: { check: PhotoFieldCrossCheck }) {
     <span
       className={
         check.mark === "agree"
-          ? "text-positive"
+          ? "inline-flex items-center text-positive"
           : check.mark === "disagree-or-missing"
-            ? "text-warning"
-            : "text-muted-foreground"
+            ? "inline-flex items-center text-warning-ink"
+            : "inline-flex items-center text-muted-foreground"
       }
       title={`${crossCheckMeaning[check.mark]}${check.source === "model" ? " (model judgment)" : ""}`}
     >
-      <span aria-hidden>{crossCheckMark[check.mark]}</span>
+      {check.mark === "agree" ? (
+        <CheckIcon aria-hidden className="size-3.5" />
+      ) : check.mark === "disagree-or-missing" ? (
+        <WarningIcon aria-hidden className="size-3.5" />
+      ) : (
+        <PendingIcon aria-hidden className="size-3.5" />
+      )}
       <span className="sr-only">{crossCheckMeaning[check.mark]}</span>
     </span>
   );
 }
 
-const fieldLabel = (field: PhotoFieldCrossCheck["field"]) =>
-  field === "color" ? "colour" : field;
+const fieldLabel = (field: PhotoFieldCrossCheck["field"]) => field;
 
 export function FieldCrossChecks({
   checks,

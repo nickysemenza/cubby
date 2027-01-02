@@ -153,10 +153,13 @@ export function WorkRoutePage() {
             </nav>
           )}
           {piRecord || piRun ? (
-            <output className="mb-3 block text-sm text-muted-foreground">
+            <div
+              role="note"
+              className="mb-3 block text-sm text-muted-foreground"
+            >
               Pi chat has moved to connected apps. You can open the record from
               Work.
-            </output>
+            </div>
           ) : null}
           {isChecklistsTab ? (
             <WorkChecklists />

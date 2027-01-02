@@ -36,30 +36,44 @@ export function AnnunciatorStrip({
         className="flex flex-wrap items-center gap-1.5"
         aria-label="Active run alerts"
       >
-        {lit.map((tile) => (
-          <button
-            key={tile.id}
-            type="button"
-            onClick={() => onSelectTile?.(tile.id)}
-            title={tile.detail ?? `${tile.label}: ${tile.value}`}
-            className={cn(
-              "inline-flex min-w-0 flex-wrap items-center gap-1.5 rounded-chip border px-2 py-0.5 text-left text-2xs font-medium wrap-anywhere tabular-nums transition-colors",
-              TILE_TONE[tile.severity],
-              onSelectTile && "cursor-pointer hover:brightness-95",
-            )}
-          >
-            {tile.firstOut ? (
-              <Badge variant="warning" size="xs">
-                First issue
-              </Badge>
-            ) : null}
-            <span className="text-xs">{tile.label}</span>
-            <span className="font-medium">{tile.value}</span>
-            {tile.detail ? (
-              <span className="min-w-0 opacity-85">· {tile.detail}</span>
-            ) : null}
-          </button>
-        ))}
+        {lit.map((tile) => {
+          const content = (
+            <>
+              {tile.firstOut ? (
+                <Badge variant="warning" size="xs">
+                  First issue
+                </Badge>
+              ) : null}
+              <span className="text-xs">{tile.label}</span>
+              <span className="font-medium">{tile.value}</span>
+              {tile.detail ? (
+                <span className="min-w-0 opacity-85">· {tile.detail}</span>
+              ) : null}
+            </>
+          );
+          const className = cn(
+            "inline-flex min-w-0 flex-wrap items-center gap-1.5 rounded-chip border px-2 py-0.5 text-left text-2xs font-medium wrap-anywhere tabular-nums transition-colors",
+            TILE_TONE[tile.severity],
+            onSelectTile &&
+              "cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:brightness-95",
+          );
+          const title = tile.detail ?? `${tile.label}: ${tile.value}`;
+          return onSelectTile ? (
+            <button
+              key={tile.id}
+              type="button"
+              onClick={() => onSelectTile(tile.id)}
+              title={title}
+              className={className}
+            >
+              {content}
+            </button>
+          ) : (
+            <div key={tile.id} title={title} className={className}>
+              {content}
+            </div>
+          );
+        })}
       </div>
     );
   }
@@ -70,61 +84,78 @@ export function AnnunciatorStrip({
       aria-label="Run health"
       data-testid="run-annunciator-band"
     >
-      {tiles.map((tile) => (
-        <button
-          key={tile.id}
-          type="button"
-          onClick={() => onSelectTile?.(tile.id)}
-          className={cn(
-            "flex min-w-0 flex-col gap-1 border-t border-border px-1 py-2.5 text-left transition-colors",
-            onSelectTile && "cursor-pointer hover:bg-well",
-          )}
-        >
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">
-              {tile.label}
-            </span>
-            {tile.firstOut ? (
-              <Badge variant="warning" size="xs">
-                First issue
-              </Badge>
-            ) : null}
-          </div>
-          <span
-            className={cn(
-              "text-sm font-medium wrap-anywhere tabular-nums",
-              tile.severity === "fault" && "text-destructive",
-              tile.severity === "warning" && "text-warning-ink",
-              tile.severity === "info" && "text-link",
-            )}
-          >
-            {tile.value}
-          </span>
-          {tile.detail ? (
-            <span className="text-xs wrap-anywhere text-muted-foreground">
-              {tile.detail}
-            </span>
-          ) : null}
-          {tile.ratio !== undefined ? (
+      {tiles.map((tile) => {
+        const ratio =
+          tile.ratio !== undefined
+            ? Math.max(0, Math.min(1, tile.ratio))
+            : undefined;
+        const content = (
+          <>
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">
+                {tile.label}
+              </span>
+              {tile.firstOut ? (
+                <Badge variant="warning" size="xs">
+                  First issue
+                </Badge>
+              ) : null}
+            </div>
             <span
-              aria-hidden="true"
-              className="mt-0.5 block h-1 w-full overflow-hidden rounded-full bg-well"
+              className={cn(
+                "text-sm font-medium wrap-anywhere tabular-nums",
+                tile.severity === "fault" && "text-destructive",
+                tile.severity === "warning" && "text-warning-ink",
+                tile.severity === "info" && "text-link",
+              )}
             >
-              <span
-                className={cn(
-                  "block h-full rounded-full transition-[width] duration-300",
-                  tile.severity === "fault"
-                    ? "bg-destructive"
-                    : tile.severity === "warning"
-                      ? "bg-warning"
-                      : "bg-running",
-                )}
-                style={{ width: `${Math.round(tile.ratio * 100)}%` }}
-              />
+              {tile.value}
             </span>
-          ) : null}
-        </button>
-      ))}
+            {tile.detail ? (
+              <span className="text-xs wrap-anywhere text-muted-foreground">
+                {tile.detail}
+              </span>
+            ) : null}
+            {ratio !== undefined ? (
+              <span
+                aria-hidden="true"
+                className="mt-0.5 block h-1 w-full overflow-hidden rounded-full bg-well"
+              >
+                <span
+                  className={cn(
+                    "block h-full w-full origin-left rounded-full transition-transform duration-(--brand-motion-standard) ease-cozy motion-reduce:transition-none",
+                    tile.severity === "fault"
+                      ? "bg-destructive"
+                      : tile.severity === "warning"
+                        ? "bg-warning"
+                        : "bg-running",
+                  )}
+                  style={{ transform: `scaleX(${ratio})` }}
+                />
+              </span>
+            ) : null}
+          </>
+        );
+        const className = cn(
+          "flex min-w-0 flex-col gap-1 border-t border-border px-1 py-2.5 text-left transition-colors",
+          onSelectTile &&
+            "cursor-pointer rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:hover:bg-fill-2",
+        );
+        return onSelectTile ? (
+          <button
+            key={tile.id}
+            type="button"
+            onClick={() => onSelectTile(tile.id)}
+            className={className}
+          >
+            {content}
+          </button>
+        ) : (
+          <div key={tile.id} className={className}>
+            {content}
+          </div>
+        );
+      })}
     </div>
   );
 }

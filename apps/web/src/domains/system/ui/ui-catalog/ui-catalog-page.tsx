@@ -24,6 +24,7 @@ import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 
 import { KitchenSinkExamples } from "../pages/kitchen-sink";
@@ -424,7 +425,16 @@ function SpecimenCard({
   const render = RENDERERS[specimen.id];
   const body = (
     <SpecimenBoundary key={stress ? "worst" : "normal"} title={specimen.title}>
-      <Suspense fallback={<div data-ui-catalog-suspending={specimen.id} />}>
+      <Suspense
+        fallback={
+          <div
+            data-ui-catalog-suspending={specimen.id}
+            className="flex min-h-12 items-center"
+          >
+            <LoadingLine />
+          </div>
+        }
+      >
         {createElement(render)}
       </Suspense>
     </SpecimenBoundary>

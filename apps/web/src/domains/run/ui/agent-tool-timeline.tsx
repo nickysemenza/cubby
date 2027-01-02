@@ -7,6 +7,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import { Button } from "~/ui/primitives/button";
 
 import {
   toolSummary,
@@ -64,29 +65,35 @@ const BUCKET_ORDER: readonly ToolTimelineBucket[] = [
   "error",
 ];
 
+const ERROR_STRIPE_STYLE = {
+  backgroundImage:
+    "repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--background) 38%, transparent) 3px 6px)",
+} as const;
+
 const BUCKET_META: Record<
   ToolTimelineBucket,
-  { label: string; fillClass: string; textClass: string }
+  { label: string; fillClass: string; textClass: string; striped?: boolean }
 > = {
   read_script: {
     label: "Read & script",
-    fillClass: "bg-positive",
-    textClass: "text-positive",
+    fillClass: "bg-chart-1",
+    textClass: "text-chart-1",
   },
   browser: {
     label: "Browser",
-    fillClass: "bg-info",
-    textClass: "text-info",
+    fillClass: "bg-chart-3",
+    textClass: "text-chart-3",
   },
   write: {
     label: "Writes & updates",
-    fillClass: "bg-warning-ink",
-    textClass: "text-warning-ink",
+    fillClass: "bg-chart-2",
+    textClass: "text-chart-2",
   },
   error: {
     label: "Needs attention",
     fillClass: "bg-destructive",
     textClass: "text-destructive",
+    striped: true,
   },
 };
 
@@ -440,6 +447,7 @@ export function AgentToolTimeline({
               >
                 <span
                   aria-hidden="true"
+                  style={meta.striped ? ERROR_STRIPE_STYLE : undefined}
                   className={cn(
                     "inline-block size-2.5 shrink-0 rounded-[2px]",
                     meta.fillClass,
@@ -458,13 +466,15 @@ export function AgentToolTimeline({
           ) : null}
         </div>
         {model.longest ? (
-          <button
+          <Button
             type="button"
+            variant="link"
+            size="xs"
             onClick={() => onSelectEvent?.(model.longest!)}
-            className="ml-auto shrink-0 cursor-pointer text-xs font-medium text-link tabular-nums hover:underline hover:underline-offset-3 focus-visible:rounded-chip focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="ml-auto shrink-0 px-0 tabular-nums"
           >
             Longest call · {formatDuration(model.longest.durationMs)}
-          </button>
+          </Button>
         ) : null}
       </div>
 
@@ -472,7 +482,7 @@ export function AgentToolTimeline({
         role="toolbar"
         aria-label="Tool calls by elapsed run time"
         style={{ height: model.lanes * 24 + 2 }}
-        className="relative max-h-32 min-w-0 overflow-x-hidden overflow-y-auto rounded-[2px] border border-border/70 bg-fill-1"
+        className="relative max-h-32 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-[2px] border border-border/70 bg-fill-1"
       >
         {[25, 50, 75].map((pct) => (
           <span
@@ -524,6 +534,7 @@ export function AgentToolTimeline({
                 top: span.lane * 24,
                 left: `min(${span.leftPct}%, calc(100% - 3px))`,
                 width: `${span.widthPct}%`,
+                ...(meta.striped ? ERROR_STRIPE_STYLE : undefined),
               }}
               className={cn(
                 "absolute h-6 min-w-[3px] cursor-pointer rounded-[1px] transition-opacity focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-foreground [@media(hover:hover)]:hover:z-10 [@media(hover:hover)]:hover:outline-2 [@media(hover:hover)]:hover:outline-offset-[-1px] [@media(hover:hover)]:hover:outline-foreground",
@@ -537,6 +548,13 @@ export function AgentToolTimeline({
           );
         })}
       </div>
+
+      {model.lanes > 5 ? (
+        <p className="text-2xs text-muted-foreground tabular-nums">
+          {formatCount(model.lanes)} concurrent lanes — scroll timeline to see
+          all.
+        </p>
+      ) : null}
 
       <div
         aria-hidden="true"

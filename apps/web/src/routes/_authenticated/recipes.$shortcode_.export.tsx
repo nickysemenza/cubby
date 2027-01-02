@@ -1,15 +1,13 @@
 import { nutritionBasis } from "@cubby/schemas/nutrition";
-import {
-  createFileRoute,
-  notFound,
-  stripSearchParams,
-} from "@tanstack/react-router";
+import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { DetailPagePending, RouteErrorComponent } from "#web/route-chrome";
+import { DetailPagePending } from "#web/route-chrome";
+import { RecipeNotFoundPage } from "#web/route-page/recipe/ui/pages/recipe-detail-page";
 import { RecipeExportPage } from "#web/route-page/recipe/ui/pages/recipe-export-page";
 import { entityDetailFor } from "~/entity/entity-detail";
-import { pageTitle } from "~/lib/page-title";
+import { ensureDetailRecord } from "~/entity/routing/detail-loader";
+import { pageTitle, TITLE_SEPARATOR } from "~/lib/page-title";
 
 const recipeExportSearchSchema = z.object({
   format: z.enum(["prep", "matrix"]).optional().catch(undefined),
@@ -28,17 +26,24 @@ export const Route = createFileRoute(
 )({
   validateSearch: recipeExportSearchSchema,
   search: { middlewares: [stripSearchParams(searchDefaults)] },
-  loader: async ({ params, context }) => {
-    const data = await context.queryClient.ensureQueryData(
+  loader: async ({ params, context, location, abortController }) => {
+    await ensureDetailRecord(
+      context.queryClient,
       entityDetailFor("recipe").queryOptions(params.shortcode),
+      {
+        entity: "recipe",
+        shortcode: params.shortcode,
+        href: location.href,
+        signal: abortController.signal,
+      },
     );
-    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
-    if (!data) throw notFound();
   },
   pendingComponent: DetailPagePending,
-  errorComponent: RouteErrorComponent,
+  pendingMs: 0,
+  pendingMinMs: 0,
+  notFoundComponent: RecipeNotFoundPage,
   head: ({ params }) => ({
-    meta: [{ title: pageTitle(`${params.shortcode} — export`) }],
+    meta: [{ title: pageTitle(`${params.shortcode}${TITLE_SEPARATOR}Export`) }],
   }),
   component: RecipeExportPage,
 });

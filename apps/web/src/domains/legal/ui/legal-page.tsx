@@ -18,10 +18,14 @@ export function LegalPage({
 }) {
   return (
     <Page variant="bare">
-      <article className="mx-auto max-w-prose space-y-4 px-4 py-10 text-sm leading-relaxed [&_a]:underline">
+      <article className="mx-auto max-w-prose space-y-4 px-4 py-8 text-base leading-relaxed [&_a]:text-link [&_a]:underline [&_a]:underline-offset-2">
         <header className="space-y-1">
-          <h1 className="text-2xl font-semibold">{title}</h1>
-          <p className="text-muted-foreground">Last updated {updated}</p>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground-strong">
+            {title}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Last updated {updated}
+          </p>
         </header>
         {children}
       </article>

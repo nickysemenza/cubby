@@ -927,6 +927,7 @@ function ResultRow({
       </span>
       {detail ? (
         <span
+          title={wrap ? undefined : detail}
           className={
             wrap
               ? "min-w-0 text-muted-foreground"

@@ -37,6 +37,7 @@ import {
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { ErrorIcon } from "~/ui/icons/error.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -91,7 +92,8 @@ function PassTimings({ passes }: { passes: ExecutionMetrics["passes"] }) {
             cellClassName: NUM,
             cell: (row) =>
               row.errors ? (
-                <span className="text-destructive">
+                <span className="inline-flex items-center justify-end gap-1 text-destructive">
+                  <ErrorIcon aria-hidden className="size-3 shrink-0" />
                   {formatCount(row.errors)}
                 </span>
               ) : (
@@ -162,7 +164,7 @@ function LaneContention({
               <MeterBar
                 value={row.count}
                 max={max}
-                fillClassName="bg-warning-ink/70"
+                fillClassName="bg-warning-ink"
               />
             ),
           },
@@ -806,7 +808,7 @@ function DerivedRecompute({
 }
 
 /** Funding-paused import Runs and the one action that resumes them. */
-function FundingPaused({ count }: { count: number }) {
+function FundingPausedAction({ count }: { count: number }) {
   const redispatch = useActionMutation({
     mutationFn: () =>
       aiFunding.redispatchFundingPausedImports.mutationOptions(),
@@ -817,8 +819,8 @@ function FundingPaused({ count }: { count: number }) {
     error: "Couldn't resume funding-paused Runs",
   });
   return (
-    <Row gap="sm" align="center">
-      <span>{formatCount(count)}</span>
+    <Row gap="sm" align="center" wrap>
+      <span>AI funding holds</span>
       {count ? (
         <Button
           size="xs"
@@ -906,9 +908,9 @@ export function ExecutionMetricsSection() {
               {
                 id: "funding-paused",
                 label: "Funding-paused Runs",
-                value: <FundingPaused count={data.fundingPausedRuns} />,
+                value: formatCount(data.fundingPausedRuns),
                 tone: data.fundingPausedRuns > 0 ? "warning" : undefined,
-                context: "AI funding holds",
+                context: <FundingPausedAction count={data.fundingPausedRuns} />,
               },
             ]}
           />

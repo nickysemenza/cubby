@@ -5,7 +5,7 @@ function AuthorizeAgentLink() {
   return (
     <a
       href="/api/import/agent/oauth/start"
-      className="text-xs font-medium text-link hover:underline"
+      className="inline-flex items-center rounded-chip text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
     >
       Authorize agent
     </a>

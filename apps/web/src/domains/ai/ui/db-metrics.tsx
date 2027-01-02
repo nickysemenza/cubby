@@ -12,6 +12,7 @@ import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
@@ -42,7 +43,11 @@ const rowKeyOf = (row: DbMetricRow) => `${row.route}::${row.workload}`;
  */
 function StageBarCell({ row }: { row: DbMetricRow }) {
   const bars = dbStages(row);
-  const width = stageWidth(row.durationMsP95, bars, 4);
+  const scale = Math.max(
+    1,
+    row.durationMsP95,
+    ...bars.map((stage) => stage.p95),
+  );
   return (
     <div
       className="flex min-w-32 flex-col gap-0.5 py-0.5"
@@ -53,12 +58,13 @@ function StageBarCell({ row }: { row: DbMetricRow }) {
           <span className="w-8 font-mono text-2xs text-muted-foreground">
             {bar.short}
           </span>
-          <span className="h-1.5 flex-1 overflow-hidden rounded-[1.5px] bg-progress-track">
-            <span
-              className={`block h-full ${bar.compactTone}`}
-              style={{ width: width(bar.p95) }}
-            />
-          </span>
+          <MeterBar
+            value={bar.p95}
+            max={scale}
+            size="xs"
+            className="flex-1"
+            fillClassName={bar.tone}
+          />
           <span className="w-10 text-right font-mono text-2xs text-muted-foreground tabular-nums">
             {formatDuration(bar.p95)}
           </span>
@@ -152,7 +158,13 @@ const dbColumns = createCubbyColumnCollection<DbMetricRow>((add) => {
             );
           }
           return (
-            <span className="font-mono text-xs text-warning-ink tabular-nums">
+            <span
+              className={
+                errors > 0
+                  ? "font-mono text-xs text-destructive tabular-nums"
+                  : "font-mono text-xs text-warning-ink tabular-nums"
+              }
+            >
               {formatCount(errors)} err · {formatCount(throttles)} 429/503
             </span>
           );
@@ -259,8 +271,7 @@ function dbStages(row: DbMetricRow) {
       label: "Pool acquire (checkout wait)",
       p50: row.acquireActiveWallMsP50,
       p95: row.acquireActiveWallMsP95,
-      tone: "bg-warning-ink/70",
-      compactTone: "bg-warning-ink/70",
+      tone: "bg-warning-ink",
     },
     {
       id: "queue",
@@ -269,7 +280,6 @@ function dbStages(row: DbMetricRow) {
       p50: row.clientQueueActiveWallMsP50,
       p95: row.clientQueueActiveWallMsP95,
       tone: "bg-chart-3",
-      compactTone: "bg-warning-ink/45",
     },
     {
       id: "query",
@@ -278,19 +288,8 @@ function dbStages(row: DbMetricRow) {
       p50: row.queryActiveWallMsP50,
       p95: row.queryActiveWallMsP95,
       tone: "bg-chart-1",
-      compactTone: "bg-chart-1",
     },
   ];
-}
-
-function stageWidth(
-  duration: number,
-  stages: readonly { p95: number }[],
-  minimum: number,
-) {
-  const scale = Math.max(1, duration, ...stages.map((stage) => stage.p95));
-  return (ms: number) =>
-    `${Math.max(ms > 0 ? minimum : 0, (ms / scale) * 100)}%`;
 }
 
 function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
@@ -308,7 +307,11 @@ function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
         ]
       : []),
   ];
-  const width = stageWidth(row.durationMsP95, stages, 3);
+  const scale = Math.max(
+    1,
+    row.durationMsP95,
+    ...stages.map((stage) => stage.p95),
+  );
   return (
     <Panel tone="muted" caption="Wait vs SQL work (independent quantiles)">
       <Stack gap="xs">
@@ -322,17 +325,13 @@ function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
                   : `${formatDuration(stage.p50)} / ${formatDuration(stage.p95)}`}
               </span>
             </div>
-            <div
-              aria-hidden
-              className="h-1.5 w-full overflow-hidden rounded-[1.5px] bg-progress-track"
-            >
-              <div
-                className={`h-full ${stage.tone}`}
-                style={{
-                  width: width(stage.p95),
-                }}
-              />
-            </div>
+            <MeterBar
+              value={stage.p95}
+              max={scale}
+              size="xs"
+              className="w-full"
+              fillClassName={stage.tone}
+            />
           </div>
         ))}
         <p className="pt-1 text-2xs text-muted-foreground">
@@ -602,6 +601,7 @@ export function DbMetrics({
             aria-busy="true"
             aria-label="Loading database metrics"
           >
+            <span className="sr-only">Loading database metrics…</span>
             <Skeleton className="h-5.5 w-full" />
             <Skeleton className="h-5.5 w-full" />
             <Skeleton className="h-5.5 w-2/3" />

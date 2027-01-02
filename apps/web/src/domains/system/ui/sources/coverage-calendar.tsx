@@ -10,6 +10,11 @@ import {
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 import { Section } from "~/ui/surfaces/section";
 
 type Month = NonNullable<SourcesOverview["data"]>["coverageCalendar"][number];
@@ -225,16 +230,29 @@ export function CoverageCalendar({
                 `${name} ${row.year}`,
               );
               return (
-                <span title={label} className="inline-flex">
-                  {state ? (
-                    <Mark state={state} />
-                  ) : (
-                    <span aria-hidden className="text-muted-foreground">
-                      ·
-                    </span>
-                  )}
-                  <span className="sr-only">{label}</span>
-                </span>
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={label}
+                        title={label}
+                        className="inline-flex size-6 items-center justify-center rounded-chip outline-none hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                      />
+                    }
+                  >
+                    {state ? (
+                      <Mark state={state} />
+                    ) : (
+                      <span aria-hidden className="text-muted-foreground">
+                        ·
+                      </span>
+                    )}
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto max-w-xs px-3 py-2 text-xs">
+                    <p className="font-medium text-foreground">{label}</p>
+                  </PopoverContent>
+                </Popover>
               );
             },
           })),

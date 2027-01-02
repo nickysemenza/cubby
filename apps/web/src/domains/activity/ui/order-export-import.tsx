@@ -1,30 +1,50 @@
+import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
+import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import {
   ORDER_EXPORT_MAX_BYTES,
   ORDER_EXPORT_MAX_LABEL,
   ORDER_EXPORT_PAGE_SIZE,
   type OrderExportRow,
 } from "@cubby/schemas/order-export";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
+import { formatCalendarDay } from "~/lib/date-format";
+import { formatCount } from "~/lib/number-format";
 import { formatOrderExportAmount } from "~/lib/order-export-amount";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { Button } from "~/ui/primitives/button";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { Checkbox } from "~/ui/primitives/checkbox";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { OrderReadback } from "./order-readback";
 
-const statusLabels: Record<OrderExportRow["status"], string> = {
-  matched: "Matched Purchase",
-  duplicate: "Duplicate",
-  adjustment: "Adjustment",
-  unmatched: "Unmatched",
-  conflict: "Conflict",
-  held: "Review required",
+const statusStates: Record<
+  OrderExportRow["status"],
+  { label: string; stage: KernelStage; phase: EntityPhase }
+> = {
+  matched: { label: "Matched Purchase", stage: "done", phase: "finished" },
+  duplicate: { label: "Duplicate", stage: "ended", phase: "finished" },
+  adjustment: { label: "Adjustment", stage: "waiting", phase: "active" },
+  unmatched: { label: "Unmatched", stage: "waiting", phase: "active" },
+  conflict: { label: "Conflict", stage: "stuck", phase: "needs" },
+  held: { label: "Review required", stage: "needs_you", phase: "needs" },
 };
+
+function formatExportDate(date: string | null | undefined) {
+  if (!date) return null;
+  return /^\d{4}-\d{2}-\d{2}$/u.test(date)
+    ? formatCalendarDay(date, "dateShort")
+    : date;
+}
 
 export function OrderExportImport() {
   const headingId = useId();
@@ -36,7 +56,6 @@ export function OrderExportImport() {
   const commit = useMutation(imports.commitOrderExport.mutationOptions());
   const pending = reading || preview.isPending || commit.isPending;
   const page = preview.data;
-  const error = preview.error ?? commit.error;
 
   function discard() {
     setFile(null);
@@ -145,11 +164,25 @@ export function OrderExportImport() {
         )}
       </div>
       {fileError && (
-        <p role="alert" className="text-sm text-destructive">
-          {fileError}
-        </p>
+        <ActionFailureNotice
+          title="Couldn't read CSV file"
+          messages={[fileError]}
+        />
       )}
-      {error && <InlineLoadFailure error={error} />}
+      {preview.error && (
+        <InlineLoadFailure
+          title="order export preview"
+          error={preview.error}
+          isRetrying={preview.isPending}
+          onRetry={file ? () => inspect(page?.page ?? 0) : undefined}
+        />
+      )}
+      {commit.error && (
+        <ActionFailureNotice
+          title="Couldn't commit selected rows"
+          error={commit.error}
+        />
+      )}
       {page && (
         <div className="grid gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -158,10 +191,12 @@ export function OrderExportImport() {
                 ? "Amazon order history"
                 : "eBay settlement evidence"}
             </h3>
-            <span className="text-sm text-muted-foreground">
-              Rows {page.page * ORDER_EXPORT_PAGE_SIZE + 1}–
-              {page.page * ORDER_EXPORT_PAGE_SIZE + page.rows.length} of{" "}
-              {page.total}
+            <span className="text-sm text-muted-foreground tabular-nums">
+              Rows {formatCount(page.page * ORDER_EXPORT_PAGE_SIZE + 1)}–
+              {formatCount(
+                page.page * ORDER_EXPORT_PAGE_SIZE + page.rows.length,
+              )}{" "}
+              of {formatCount(page.total)}
             </span>
             <Button
               type="button"
@@ -188,81 +223,92 @@ export function OrderExportImport() {
           <fieldset className="min-w-0" disabled={pending || Boolean(receipt)}>
             <legend className="sr-only">Rows to commit</legend>
             <ul className="divide-y divide-border border-y border-border text-sm">
-              {page.rows.map((row) => (
-                <li
-                  key={row.key}
-                  className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 p-2 md:grid-cols-[auto_3fr_2fr_3fr]"
-                >
-                  <input
-                    type="checkbox"
-                    aria-label={`Select CSV row ${row.row}`}
-                    className="mt-1 self-start"
-                    disabled={!row.selectable}
-                    checked={selected.includes(row.key)}
-                    onChange={(event) => {
-                      const checked = event.target.checked;
-                      setSelected((items) =>
-                        checked
-                          ? [...items, row.key]
-                          : items.filter((key) => key !== row.key),
-                      );
-                    }}
-                  />
-                  <div className="min-w-0 break-words">
-                    <p className="font-medium">
-                      {row.reference ?? `Row ${row.row}`}
-                    </p>
-                    <p className="text-muted-foreground">
-                      {[row.date, row.description].filter(Boolean).join(" · ")}
-                    </p>
-                    {row.items.length > 0 && (
-                      <Disclosure summary="Item amounts">
-                        <ul className="grid gap-1">
-                          {row.items.map((item, index) => (
-                            // Ordered CSV occurrences can share an item title and amount.
-                            // oxlint-disable-next-line react/no-array-index-key
-                            <li key={index}>
-                              {item.quantity ? `${item.quantity} × ` : ""}
-                              {item.title}
-                              {item.amount
-                                ? ` · ${formatOrderExportAmount(item.amount)}`
-                                : ""}
-                            </li>
-                          ))}
-                        </ul>
-                      </Disclosure>
-                    )}
-                  </div>
-                  <div className="col-start-2 tabular-nums md:col-start-auto">
-                    {row.amounts.map((amount) => (
-                      <p key={`${amount.label}-${amount.currency}`}>
-                        {amount.label} {formatOrderExportAmount(amount)}
+              {page.rows.map((row) => {
+                const statusState = statusStates[row.status];
+                return (
+                  <li
+                    key={row.key}
+                    className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 p-2 md:grid-cols-[auto_3fr_2fr_3fr]"
+                  >
+                    <Checkbox
+                      aria-label={`Select CSV row ${row.row}`}
+                      className="mt-1 self-start"
+                      disabled={!row.selectable}
+                      checked={selected.includes(row.key)}
+                      onCheckedChange={(checked) => {
+                        setSelected((items) =>
+                          checked
+                            ? [...items, row.key]
+                            : items.filter((key) => key !== row.key),
+                        );
+                      }}
+                    />
+                    <div className="min-w-0 break-words">
+                      <p className="font-medium">
+                        {row.reference ?? `Row ${formatCount(row.row)}`}
                       </p>
-                    ))}
-                  </div>
-                  <div className="col-start-2 md:col-start-auto">
-                    <p className="font-medium">{statusLabels[row.status]}</p>
-                    <p className="text-muted-foreground">{row.detail}</p>
-                    {row.purchaseId && (
-                      <EntityRefLink entity="purchase" id={row.purchaseId} />
-                    )}
-                    {!!row.possibleShipmentCharges?.length && (
-                      <Disclosure summary="Possible shipment charges">
-                        <ul className="grid gap-1">
-                          {row.possibleShipmentCharges.map((id) => (
-                            <li key={id}>
-                              <EntityRefLink
-                                entity="financialTransaction"
-                                id={id}
-                              />
-                            </li>
-                          ))}
-                        </ul>
-                      </Disclosure>
-                    )}
-                  </div>
-                </li>
-              ))}
+                      <p className="text-muted-foreground">
+                        {[formatExportDate(row.date), row.description]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                      {row.items.length > 0 && (
+                        <Disclosure summary="Item amounts">
+                          <ul className="grid gap-1">
+                            {row.items.map((item, index) => (
+                              // Ordered CSV occurrences can share an item title and amount.
+                              // oxlint-disable-next-line react/no-array-index-key
+                              <li key={index}>
+                                {item.quantity
+                                  ? `${formatCount(item.quantity)} × `
+                                  : ""}
+                                {item.title}
+                                {item.amount
+                                  ? ` · ${formatOrderExportAmount(item.amount)}`
+                                  : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        </Disclosure>
+                      )}
+                    </div>
+                    <div className="col-start-2 tabular-nums md:col-start-auto">
+                      {row.amounts.map((amount) => (
+                        <p key={`${amount.label}-${amount.currency}`}>
+                          {amount.label} {formatOrderExportAmount(amount)}
+                        </p>
+                      ))}
+                    </div>
+                    <div className="col-start-2 space-y-1 md:col-start-auto">
+                      <StateBadge
+                        option={{
+                          label: statusState.label,
+                          stage: statusState.stage,
+                        }}
+                        phase={statusState.phase}
+                      />
+                      <p className="text-muted-foreground">{row.detail}</p>
+                      {row.purchaseId && (
+                        <EntityRefLink entity="purchase" id={row.purchaseId} />
+                      )}
+                      {!!row.possibleShipmentCharges?.length && (
+                        <Disclosure summary="Possible shipment charges">
+                          <ul className="grid gap-1">
+                            {row.possibleShipmentCharges.map((id) => (
+                              <li key={id}>
+                                <EntityRefLink
+                                  entity="financialTransaction"
+                                  id={id}
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        </Disclosure>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </fieldset>
           {!receipt && (
@@ -274,23 +320,23 @@ export function OrderExportImport() {
               >
                 {commit.isPending
                   ? "Committing…"
-                  : `Commit selected rows${selected.length ? ` (${selected.length})` : ""}`}
+                  : `Commit selected rows${selected.length ? ` (${formatCount(selected.length)})` : ""}`}
               </Button>
             </div>
           )}
           {receipt && (
-            <output className="grid gap-1">
+            <div role="note" className="grid gap-1">
               <div>
                 <EntityRefLink entity="run" id={receipt.runId} />
               </div>
-              <ul className="text-sm">
+              <ul className="text-sm tabular-nums">
                 {receipt.items.map((item) => (
                   <li key={item.key}>
                     {page.rows.find(({ key }) => key === item.key)?.reference ??
                       item.key}{" "}
                     · {item.outcome}
                     {item.findingCount > 0
-                      ? ` · ${item.findingCount} review findings`
+                      ? ` · ${countLabel(item.findingCount, "review finding", { formatted: true })}`
                       : ""}
                   </li>
                 ))}
@@ -303,7 +349,7 @@ export function OrderExportImport() {
                   changed.
                 </p>
               )}
-            </output>
+            </div>
           )}
         </div>
       )}

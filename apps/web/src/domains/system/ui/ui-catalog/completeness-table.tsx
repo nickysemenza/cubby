@@ -89,7 +89,7 @@ export function CompletenessTable({
       }
       actions={
         <Picker
-          mode="segmented"
+          mode="choose"
           label="Filter completeness by layer"
           options={LAYER_OPTIONS}
           value={folder}

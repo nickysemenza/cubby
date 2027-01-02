@@ -17,7 +17,6 @@ import {
 import { PeriodChart, periodDelta } from "~/ui/data-ink/period-chart";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { EChartBulletBar, SparkStrip } from "~/ui/data-ink/spark-echarts";
-import { Eyebrow } from "~/ui/primitives/eyebrow";
 
 const OUTCOMES = [
   { key: "ok", label: "OK", color: "var(--chart-1)" },
@@ -231,7 +230,9 @@ export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
           aria-label="Browser budget burn"
           className="grid min-w-0 grid-cols-1 content-start gap-3 rounded-sheet border border-border bg-card p-3"
         >
-          <Eyebrow as="h3">Browser budget burn</Eyebrow>
+          <h3 className="text-base font-semibold text-foreground-strong">
+            Browser budget burn
+          </h3>
           <p className="font-mono text-xs text-muted-foreground">
             {budget.day} UTC · partial
           </p>

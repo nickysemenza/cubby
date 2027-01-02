@@ -5,6 +5,8 @@ import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { Button } from "~/ui/primitives/button";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { RunCommands } from "./run-commands";
 
@@ -64,18 +66,20 @@ export function MemberSessionPanel({ code }: { code: string }) {
           ))}
         </ul>
       ) : read.isError ? (
-        <span role="alert" className="text-xs text-destructive">
-          {read.error.message}
-        </span>
+        <QueryError
+          query={read}
+          title="session assignments"
+          className="basis-full"
+        />
       ) : (
-        <span className="text-xs text-muted-foreground">
-          Reading assignments…
-        </span>
+        <LoadingLine label="Reading assignments…" className="basis-full" />
       )}
       {finish.error ? (
-        <span role="alert" className="text-xs text-destructive">
-          {finish.error.message}
-        </span>
+        <ActionFailureNotice
+          title="Couldn't check completion"
+          error={finish.error}
+          className="basis-full"
+        />
       ) : null}
     </div>
   );

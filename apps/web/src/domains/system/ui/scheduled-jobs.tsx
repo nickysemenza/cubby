@@ -44,6 +44,11 @@ import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -464,22 +469,49 @@ function ScheduledJobsTable({
               const job = row.original;
               const state = OUTCOME_STATE[job.outcome];
               return (
-                <span title={job.lastError ?? undefined}>
-                  <StateBadge
-                    option={state.option}
-                    phase={state.phase}
-                    reason={
-                      job.outcome === "waiting"
-                        ? job.waitCause
-                        : job.outcome === "failed" && job.attempts
-                          ? `${job.attempts} attempts`
-                          : null
-                    }
-                  />
+                <div className="flex flex-col items-start gap-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StateBadge
+                      option={state.option}
+                      phase={state.phase}
+                      reason={
+                        job.outcome === "waiting"
+                          ? job.waitCause
+                          : job.outcome === "failed" && job.attempts
+                            ? `${job.attempts} attempts`
+                            : null
+                      }
+                    />
+                    {job.lastError ? (
+                      <Popover>
+                        <PopoverTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="text-destructive"
+                              aria-label={`View error for ${job.label}`}
+                            />
+                          }
+                        >
+                          Details
+                        </PopoverTrigger>
+                        <PopoverContent className="w-80 text-xs">
+                          <p className="font-medium text-destructive">
+                            Last error
+                          </p>
+                          <p className="font-mono break-words whitespace-pre-wrap text-foreground">
+                            {job.lastError}
+                          </p>
+                        </PopoverContent>
+                      </Popover>
+                    ) : null}
+                  </div>
                   {job.progress ? (
                     <JobProgress progress={job.progress} />
                   ) : null}
-                </span>
+                </div>
               );
             },
           }),

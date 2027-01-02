@@ -127,7 +127,7 @@ function PhotoReviewShelfCard({
       data-entity-card
       data-photo-card={proposal.groupKey}
       className={cn(
-        "group/shelf-card relative flex min-w-0 flex-col overflow-hidden rounded-sheet border border-border transition-[border-color,box-shadow] duration-150 hover:border-hairline-strong hover:shadow-sheet",
+        "group/shelf-card relative flex min-w-0 flex-col overflow-hidden rounded-sheet border border-border transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy [@media(hover:hover)]:hover:border-hairline-strong [@media(hover:hover)]:hover:shadow-sheet",
         (checked || active) && "border-primary ring-1 ring-primary",
       )}
     >
@@ -168,7 +168,7 @@ function PhotoReviewShelfCard({
                     : "secondary"
             }
             size="sm"
-            title={classification.issue ?? undefined}
+            title={classification.issue ?? classification.badge}
             className={cn(
               "absolute top-1.5 left-1.5 z-10 max-w-[calc(100%-0.75rem)]",
               (classification.selectable || checked) &&
@@ -181,7 +181,7 @@ function PhotoReviewShelfCard({
         {classification.selectable || checked ? (
           <label
             htmlFor={`photo-select-${proposal.groupKey}`}
-            className="absolute top-1 right-1 z-20 flex size-8 cursor-pointer items-center justify-center rounded-md bg-card/90 backdrop-blur-[2px]"
+            className="absolute top-1 right-1 z-20 flex size-8 cursor-pointer items-center justify-center rounded-control bg-card/90 backdrop-blur-[2px] pointer-coarse:size-11"
           >
             <Checkbox
               id={`photo-select-${proposal.groupKey}`}
@@ -213,11 +213,17 @@ function PhotoReviewShelfCard({
             {classification.issue}
           </span>
         ) : null}
-        <span className="min-w-0 truncate text-xs leading-tight text-muted-foreground">
+        <span
+          title={subtitle}
+          className="min-w-0 truncate text-xs leading-tight text-muted-foreground"
+        >
           {subtitle}
         </span>
         {showStockLine ? (
-          <span className="min-w-0 truncate text-2xs leading-tight text-muted-foreground">
+          <span
+            title={stockLine}
+            className="min-w-0 truncate text-2xs leading-tight text-muted-foreground"
+          >
             {stockLine}
           </span>
         ) : null}
@@ -365,10 +371,10 @@ export function PhotoReviewDetailNav({
                   <span
                     aria-hidden
                     className={cn(
-                      "absolute top-0.5 right-0.5 size-2.5 rounded-full border border-card",
+                      "absolute top-0.5 right-0.5 size-2.5 border border-card",
                       classification?.kind === "failed"
-                        ? "bg-destructive"
-                        : "bg-warning",
+                        ? "rotate-45 rounded-[1px] bg-destructive"
+                        : "rounded-[1px] bg-warning",
                     )}
                   />
                 ) : null}
@@ -476,19 +482,10 @@ export function PhotoApprovalStatus({
             Approval paused. {pauseReason}
           </output>
           <Row gap="xs" wrap>
-            <Button
-              size="sm"
-              className="min-h-11 sm:min-h-0"
-              onClick={onResume}
-            >
+            <Button size="sm" onClick={onResume}>
               Resume approval
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="min-h-11 sm:min-h-0"
-              onClick={onStop}
-            >
+            <Button variant="ghost" size="sm" onClick={onStop}>
               Stop this batch
             </Button>
           </Row>
@@ -554,7 +551,7 @@ export function PhotoReviewActionBar({
         "px-3 py-2.5",
         table
           ? "shrink-0 border-t border-border bg-card"
-          : "z-20 rounded-sheet border border-border bg-card/95 shadow-sheet backdrop-blur-[4px] md:sticky md:bottom-2",
+          : "z-20 rounded-sheet border border-border bg-card/95 shadow-sheet md:sticky md:bottom-2",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

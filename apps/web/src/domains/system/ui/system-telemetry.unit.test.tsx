@@ -40,29 +40,29 @@ describe("System telemetry windows", () => {
     );
 
     const period = screen.getByRole("slider", {
-      name: "Database operation latency · UTC hours period",
+      name: "Database operation latency · PT hours period",
     });
     expect(period).toHaveAttribute("max", "3");
     expect(period).toHaveAttribute(
       "aria-valuetext",
-      "2026-07-30 12:00 · No database operations recorded · partial",
+      "Jul 30, 5:00 AM · No database operations recorded · partial",
     );
     fireEvent.change(period, { target: { value: "0" } });
     expect(period).toHaveAttribute(
       "aria-valuetext",
-      "2026-07-30 09:00 · No database operations recorded · partial, locked",
+      "Jul 30, 2:00 AM · No database operations recorded · partial, locked",
     );
     fireEvent.change(period, { target: { value: "1" } });
     expect(period).toHaveAttribute(
       "aria-valuetext",
-      "2026-07-30 10:00 · Operation p50 50ms, p95 90ms, p99 100ms · SQL active wall p50 5ms, p95 9ms, p99 10ms · 1 errors · 1 HTTP 429, locked",
+      "Jul 30, 3:00 AM · Operation p50 50ms, p95 90ms, p99 100ms · SQL active wall p50 5ms, p95 9ms, p99 10ms · 1 errors · 1 HTTP 429, locked",
     );
     expect(period).toHaveAccessibleDescription(
       period.getAttribute("aria-valuetext")!,
     );
     fireEvent.keyDown(period, { key: "Escape" });
     expect(period).toHaveAccessibleDescription(
-      "2026-07-30 12:00 · No database operations recorded · partial",
+      "Jul 30, 5:00 AM · No database operations recorded · partial",
     );
     expect(
       screen.getByText(/Route totals include HTTP 503 refusals/),
@@ -88,7 +88,7 @@ describe("System telemetry windows", () => {
     expect(period).toHaveAttribute("max", "1");
     expect(period).toHaveAttribute(
       "aria-valuetext",
-      "2026-07-30 11:00 · No database operations recorded",
+      "Jul 30, 4:00 AM · No database operations recorded",
     );
   });
 

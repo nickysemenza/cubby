@@ -1,4 +1,3 @@
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useQuery } from "@tanstack/react-query";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
@@ -14,13 +13,17 @@ import { CopyIcon } from "~/ui/icons/copy.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Spinner } from "~/ui/primitives/spinner";
-import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-export function CalendarFeedInspectorCard() {
+export function CalendarFeedInspectorCard({
+  headingAs = "h3",
+}: {
+  headingAs?: "h2" | "h3" | "h4";
+} = {}) {
   // The Durable Object is read only on request.
   const { data, error, isFetching, isFetched, refetch } = useQuery({
     ...calendar.inspectFeed.queryOptions(),
@@ -42,7 +45,7 @@ export function CalendarFeedInspectorCard() {
   return (
     <Section
       title="Calendar state"
-      headingAs="h4"
+      headingAs={headingAs}
       compact
       caption="Durable Object metadata only. Credentials and calendar contents are omitted; jurisdiction is not the active colo."
       actions={
@@ -78,9 +81,12 @@ export function CalendarFeedInspectorCard() {
       }
     >
       {error ? (
-        <StatusText as="p" tone="destructive" className="text-xs">
-          Calendar state could not be loaded. Try again shortly.
-        </StatusText>
+        <InlineLoadFailure
+          title="calendar state"
+          error={error}
+          isRetrying={isFetching}
+          onRetry={() => void refetch()}
+        />
       ) : json ? (
         <Stack gap="md">
           {data?.caldav?.uncertainWrites.map((write) => (
@@ -111,7 +117,7 @@ export function CalendarFeedInspectorCard() {
               </Button>
             </Stack>
           ))}
-          <pre className="max-h-[32rem] overflow-auto bg-muted/35 p-4 font-mono text-xs">
+          <pre className="max-h-[32rem] overflow-auto rounded-well bg-well p-4 font-mono text-xs">
             {json}
           </pre>
         </Stack>
@@ -128,7 +134,11 @@ export function CalendarFeedInspectorCard() {
   );
 }
 
-export function LatencyProbeCard() {
+export function LatencyProbeCard({
+  headingAs = "h3",
+}: {
+  headingAs?: "h2" | "h3" | "h4";
+} = {}) {
   const { data, error, isFetching, refetch, dataUpdatedAt } =
     useQuery<TimingResponse>({
       // Raw fetch of `/api/debug/timing` (not an operation), so it owns its
@@ -146,7 +156,7 @@ export function LatencyProbeCard() {
   return (
     <Section
       title="Diagnostics"
-      headingAs="h4"
+      headingAs={headingAs}
       compact
       caption="Latency of core infrastructure — database, USDA API, and UPC lookup."
       actions={
@@ -162,9 +172,13 @@ export function LatencyProbeCard() {
     >
       <div className="divide-y divide-border/60">
         {error ? (
-          <StatusText as="p" tone="destructive" className="py-4 text-xs">
-            Timing check failed: {getErrorMessage(error)}
-          </StatusText>
+          <InlineLoadFailure
+            title="timing check"
+            error={error}
+            isRetrying={isFetching}
+            onRetry={() => void refetch()}
+            className="py-4"
+          />
         ) : !data ? (
           <Description as="p" size="xs" className="py-4">
             {isFetching ? "Measuring…" : "Not measured yet."}

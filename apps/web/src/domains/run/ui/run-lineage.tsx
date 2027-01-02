@@ -55,7 +55,7 @@ export function RunLink({
       <span className="text-muted-foreground">{label}</span>
       <Row wrap gap="sm" align="center">
         <a
-          className="inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline"
+          className="inline-flex items-center gap-1 rounded-chip font-mono text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
           href={runHref(publicId)}
           aria-label={`${label} ${publicId}`}
         >

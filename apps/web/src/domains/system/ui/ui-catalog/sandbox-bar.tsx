@@ -16,6 +16,7 @@ import { OptionsIcon } from "~/ui/icons/options.gen";
 import { PauseIcon } from "~/ui/icons/pause.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import { UI_CATALOG_LAYERS } from "./catalog";
 import type { UiCatalogSearch, UiCatalogView } from "./search";
@@ -166,19 +167,20 @@ export function SandboxBar({
           />
         </Labelled>
         <div className="flex items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            aria-pressed={reduced}
-            className="aria-pressed:bg-well"
-            title="Reduce motion"
-            onClick={() =>
-              onSearchChange({ motion: reduced ? undefined : "reduced" })
-            }
-          >
-            <PauseIcon />
-            <span className="md:max-2xl:sr-only">Reduce motion</span>
-          </Button>
+          <LazyTooltip content="Reduce motion">
+            <Button
+              variant="outline"
+              size="sm"
+              aria-pressed={reduced}
+              className="aria-pressed:bg-well"
+              onClick={() =>
+                onSearchChange({ motion: reduced ? undefined : "reduced" })
+              }
+            >
+              <PauseIcon />
+              <span className="md:max-2xl:sr-only">Reduce motion</span>
+            </Button>
+          </LazyTooltip>
           {onToggleTweaker ? (
             <Button
               variant="outline"
@@ -201,15 +203,16 @@ export function SandboxBar({
               ) : null}
             </Button>
           ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            title="Capture: hide the controls for screenshots"
-            onClick={() => onSearchChange({ capture: true })}
-          >
-            <MaximizeIcon />
-            <span className="md:max-2xl:sr-only">Capture</span>
-          </Button>
+          <LazyTooltip content="Capture: hide the controls for screenshots">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onSearchChange({ capture: true })}
+            >
+              <MaximizeIcon />
+              <span className="md:max-2xl:sr-only">Capture</span>
+            </Button>
+          </LazyTooltip>
         </div>
       </div>
     </div>
@@ -275,7 +278,7 @@ export function LayerRail({
                   onSelect(item.id);
                 }}
                 className={cn(
-                  "flex h-7 items-center justify-between gap-3 rounded-control px-2.5 text-sm text-foreground-secondary outline-none hover:bg-menu-focus hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring lg:w-full",
+                  "flex h-7 items-center justify-between gap-3 rounded-control px-2.5 text-sm text-foreground-secondary outline-none hover:bg-menu-focus hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 lg:w-full",
                   current && "bg-menu-focus font-medium text-foreground-strong",
                 )}
               >

@@ -1,6 +1,5 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { RouteErrorComponent, RoutePending } from "#web/route-chrome";
 import { BackgroundWorkRoutePage } from "#web/route-page/system/ui/pages/background-work-page";
 import {
   backgroundSearchSchema,
@@ -61,7 +60,5 @@ export const Route = createFileRoute("/_authenticated/system/background")({
     return undefined;
   },
   component: BackgroundWorkRoutePage,
-  pendingComponent: RoutePending,
-  errorComponent: RouteErrorComponent,
   head: () => ({ meta: [{ title: pageTitle("Background work") }] }),
 });

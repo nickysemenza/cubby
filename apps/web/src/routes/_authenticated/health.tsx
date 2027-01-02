@@ -5,7 +5,10 @@ import { HealthPage } from "#web/route-page/health/ui/pages/health-page";
 import { pageTitle } from "~/lib/page-title";
 
 const healthSearchSchema = z.object({
-  tab: z.enum(["trends", "measurements", "coaching"]).optional(),
+  tab: z
+    .enum(["trends", "measurements", "coaching"])
+    .optional()
+    .catch(undefined),
 });
 
 export const Route = createFileRoute("/_authenticated/health")({

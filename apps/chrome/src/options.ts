@@ -2165,9 +2165,11 @@ function renderRecent(state: ExtensionState, session: SessionState) {
   const [first] = rows;
   const label =
     first && !first.own ? `Last: ${first.outcome} · ${first.title}` : "";
-  byId("latest-activity").replaceChildren(
-    label && first?.href ? link(first.href, label) : label,
-  );
+  const footer = byId("latest-activity");
+  footer.title = label;
+  const child = label && first?.href ? link(first.href, label) : label;
+  if (typeof child !== "string") child.title = label;
+  footer.replaceChildren(child);
 }
 
 byId("open-settings").addEventListener("click", () => showSettings(true));

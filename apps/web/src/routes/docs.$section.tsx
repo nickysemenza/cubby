@@ -11,7 +11,7 @@ export const Route = createFileRoute("/docs/$section")({
   // The loader resolves the section lazily so the markdown glob registry stays
   // out of the initial client entry closure.
   head: ({ loaderData }) => ({
-    meta: [{ title: pageTitle(loaderData?.title, "Docs") }],
+    meta: [{ title: pageTitle(loaderData?.title ?? "Not found", "Docs") }],
   }),
   loader: loadDocsSection,
   notFoundComponent: DocsSectionNotFound,

@@ -341,6 +341,7 @@ test("the local pause or disconnecting stops collection", async () => {
     options.on("request", (request) => {
       if (request.method() === "DELETE") revokes.push(request.url());
     });
+    await options.getByRole("button", { name: "Disable this browser" }).click();
     await options.evaluate(async () => {
       const { config } = (await chrome.storage.local.get("config")) as {
         config: { config: { grant: { id: string } } };
@@ -350,7 +351,7 @@ test("the local pause or disconnecting stops collection", async () => {
       grant.id = crypto.randomUUID();
       // Click before Settings can redraw for the new account.
       void chrome.storage.local.set({ config });
-      document.getElementById("disconnect")!.click();
+      document.getElementById("disconnect-confirm-yes")!.click();
       await new Promise((resolve) => setTimeout(resolve, 500));
       grant.id = shown;
       await chrome.storage.local.set({ config });
@@ -360,6 +361,7 @@ test("the local pause or disconnecting stops collection", async () => {
     );
     expect(revokes).toEqual([]);
     await options.getByRole("button", { name: "Disable this browser" }).click();
+    await options.getByRole("button", { name: "Yes, disable" }).click();
     await expect(options.locator("#connection-status")).toHaveText(
       /Disabled:/u,
     );

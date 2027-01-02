@@ -239,6 +239,7 @@ test("a Run that waits gives one notice, and none once the wait is over", async 
     await shop.options
       .getByRole("button", { name: "Disable this browser" })
       .click();
+    await shop.options.getByRole("button", { name: "Yes, disable" }).click();
     await expect.poll(shop.waits).toEqual([]);
     await expect.poll(shop.open).toEqual([]);
     await saysNothing(shop.shopTab());

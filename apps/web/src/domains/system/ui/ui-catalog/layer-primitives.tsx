@@ -210,7 +210,7 @@ function ButtonSpecimen() {
           </Button>
         ))}
       </Demo>
-      <Demo label="Sizes (xs 24px · sm 26px · default 30px · lg 40px)">
+      <Demo label="Sizes (xs 24px · sm 24px · default 28px · lg 40px)">
         <Button size="xs">Extra small</Button>
         <Button size="sm">Small</Button>
         <Button>Default</Button>

@@ -158,7 +158,10 @@ export function PhotoTable({
                     phase="active"
                   />
                   {groupByImage.get(photo.id) ? (
-                    <span className="max-w-40 truncate font-mono text-2xs text-muted-foreground">
+                    <span
+                      title={groupByImage.get(photo.id)}
+                      className="max-w-40 truncate font-mono text-2xs text-muted-foreground"
+                    >
                       {groupByImage.get(photo.id)}
                     </span>
                   ) : null}

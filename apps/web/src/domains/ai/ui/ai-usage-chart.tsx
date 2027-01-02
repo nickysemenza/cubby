@@ -1,7 +1,6 @@
 import type { AiUsageSummaryRow } from "@cubby/schemas/ai";
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
 import { recordKeys } from "@cubby/schemas/values/record";
-import { cn } from "cn";
 import type { EChartsCoreOption } from "echarts/core";
 import { useCallback, useMemo } from "react";
 
@@ -363,8 +362,12 @@ function UsageLegend({
       ) : null}
       {keys.map((key) => {
         const amount = totalsByKey.get(key) ?? 0;
+        const isDimmed = dimmed(key);
         const swatch = (
-          <ChartSwatch color={colors[key] ?? "var(--chart-neutral)"} />
+          <ChartSwatch
+            color={colors[key] ?? "var(--chart-neutral)"}
+            className={isDimmed ? "opacity-40" : undefined}
+          />
         );
         const valueNode =
           amount > 0 ? (
@@ -381,10 +384,7 @@ function UsageLegend({
                   selection?.dimension === dimension && selection.value === key
                 }
                 onClick={() => onSelectKey(key)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                  dimmed(key) && "opacity-50",
-                )}
+                className="inline-flex items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
                 {swatch}
                 <span>{label(key)}</span>

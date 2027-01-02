@@ -152,7 +152,7 @@ export function RepairOrderReview({
           rowClassName="@max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:py-1"
           rows={rows}
           rowKey={({ code }) => code}
-          columns={(col) => [
+          columns={() => [
             {
               id: "order",
               header: "Order",
@@ -165,27 +165,45 @@ export function RepairOrderReview({
                 />
               ),
             },
-            col.number("Total", ({ order }) => total(order)),
+            {
+              id: "total",
+              header: "Total",
+              numeric: true,
+              cell: ({ order }) => (
+                <>
+                  <span className="mr-1.5 font-sans text-2xs text-muted-foreground @2xl:hidden">
+                    Total
+                  </span>
+                  {total(order)}
+                </>
+              ),
+            },
             {
               id: "settlement",
               header: "Settlement",
-              cell: ({ order }) =>
-                order?.settlementStatus === "match" ? (
-                  <span className="inline-flex items-center gap-1 text-positive">
-                    <CheckIcon aria-hidden="true" />
-                    Matched
+              cell: ({ order }) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-2xs text-muted-foreground @2xl:hidden">
+                    Settlement
                   </span>
-                ) : (
-                  <Badge
-                    variant={
-                      order?.settlementStatus === "mismatch"
-                        ? "warning"
-                        : "secondary"
-                    }
-                  >
-                    {SETTLEMENT_LABELS[order?.settlementStatus ?? "unknown"]}
-                  </Badge>
-                ),
+                  {order?.settlementStatus === "match" ? (
+                    <span className="inline-flex items-center gap-1 text-positive">
+                      <CheckIcon aria-hidden="true" />
+                      Matched
+                    </span>
+                  ) : (
+                    <Badge
+                      variant={
+                        order?.settlementStatus === "mismatch"
+                          ? "warning"
+                          : "secondary"
+                      }
+                    >
+                      {SETTLEMENT_LABELS[order?.settlementStatus ?? "unknown"]}
+                    </Badge>
+                  )}
+                </div>
+              ),
             },
             {
               id: "repair",
@@ -194,6 +212,9 @@ export function RepairOrderReview({
               cell: ({ changes, findings: rowFindings }) =>
                 changes.length || rowFindings.length ? (
                   <div className="space-y-1">
+                    <span className="block text-2xs text-muted-foreground @2xl:hidden">
+                      Repair
+                    </span>
                     {changes.map((action) => (
                       <button
                         type="button"

@@ -17,9 +17,11 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { rereadQueries } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
 import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 type ReviewQuery = Pick<
   UseQueryResult<Review>,
@@ -38,7 +40,7 @@ function ImpactList({
   return (
     <div className="grid gap-1">
       <p className="font-medium">{title}</p>
-      <ul className="grid max-h-56 gap-1 overflow-auto">
+      <ul className="grid max-h-56 gap-1 overflow-auto overscroll-contain">
         {items.map((row) => (
           <li
             key={row.id ?? row.label}
@@ -63,12 +65,14 @@ function ImpactList({
 }
 
 function SourceReview({
+  sourceName,
   review,
   pending,
   resume,
   onApply,
   onCancel,
 }: {
+  sourceName: "Mail" | "Shop";
   review: ReviewQuery;
   pending: boolean;
   resume: boolean;
@@ -76,19 +80,21 @@ function SourceReview({
   onCancel: () => void;
 }) {
   const reasonId = useId();
+  const reasonErrorId = `${reasonId}-error`;
   const [reason, setReason] = useState("");
+  const [reasonError, setReasonError] = useState<string | null>(null);
   const [failure, setFailure] = useState<unknown>();
   const data = review.data;
   const loading = review.isFetching;
-  const canSubmit =
-    data &&
-    !loading &&
-    !review.isError &&
-    !pending &&
-    (resume || reason.trim());
+  const canSubmit = Boolean(data && !loading && !review.isError && !pending);
 
   async function apply() {
     if (!data || !canSubmit) return;
+    if (!resume && !reason.trim()) {
+      setReasonError("Enter a reason before pausing.");
+      return;
+    }
+    setReasonError(null);
     setFailure(undefined);
     try {
       await onApply(data.revision, reason.trim());
@@ -100,13 +106,14 @@ function SourceReview({
 
   return (
     <form
+      noValidate
       className="grid gap-3 rounded-well border border-hairline-soft bg-fill-1 p-3 text-sm"
       onSubmit={(event) => {
         event.preventDefault();
         void apply();
       }}
     >
-      {loading && <output aria-live="polite">Reading source impact…</output>}
+      {loading && <LoadingLine label="Reading source impact…" />}
       {review.isError && (
         <ActionFailureNotice
           error={review.error}
@@ -152,10 +159,24 @@ function SourceReview({
               <Input
                 id={reasonId}
                 value={reason}
-                onChange={(event) => setReason(event.target.value)}
+                aria-invalid={reasonError ? true : undefined}
+                aria-describedby={reasonError ? reasonErrorId : undefined}
+                onChange={(event) => {
+                  setReason(event.target.value);
+                  if (reasonError) setReasonError(null);
+                }}
                 maxLength={280}
                 required
               />
+              {reasonError ? (
+                <p
+                  id={reasonErrorId}
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {reasonError}
+                </p>
+              ) : null}
             </div>
           )}
         </>
@@ -172,7 +193,7 @@ function SourceReview({
           </Button>
         )}
         <Button type="submit" size="sm" disabled={!canSubmit}>
-          {resume ? "Resume source" : "Confirm pause"}
+          {resume ? `Resume ${sourceName}` : `Pause ${sourceName}`}
         </Button>
         <Button
           type="button"
@@ -221,7 +242,8 @@ function MailSourcePause() {
   const pending = mailbox.isPending || history.isPending;
   if (status.isError)
     return <QueryError query={status} title="Mail source settings" />;
-  if (!status.data) return <output>Reading Mail source settings…</output>;
+  if (!status.data)
+    return <LoadingLine label="Reading Mail source settings…" />;
   const scopes: MailScope[] = [
     ...status.data.mailboxes.map((row) => ({ ...row, id: row.mailboxId })),
     {
@@ -274,12 +296,20 @@ function MailSourcePause() {
           <div key={scope.id ?? "history"} className="grid gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <div className="min-w-0">
-                <p>
-                  {scope.label}{" "}
-                  <span className="text-muted-foreground">
-                    · {scope.enabled ? "On" : paused ? "Paused" : "Off"}
-                  </span>
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>{scope.label}</span>
+                  <StateBadge
+                    option={{
+                      label: scope.enabled ? "On" : paused ? "Paused" : "Off",
+                      stage: scope.enabled
+                        ? "done"
+                        : paused
+                          ? "waiting"
+                          : "ended",
+                    }}
+                    phase={scope.enabled || paused ? "active" : "finished"}
+                  />
+                </div>
                 {paused && (
                   <p className="break-words text-muted-foreground">
                     {scope.control?.pauseReason}
@@ -302,6 +332,7 @@ function MailSourcePause() {
             </div>
             {open && (
               <SourceReview
+                sourceName="Mail"
                 review={review}
                 pending={pending || status.isFetching}
                 resume={!scope.enabled}
@@ -325,7 +356,7 @@ function ShopSourcePause() {
   const current = review.data;
   if (review.isError && !current)
     return <QueryError query={review} title="Shop source settings" />;
-  if (!current) return <output>Reading Shop source settings…</output>;
+  if (!current) return <LoadingLine label="Reading Shop source settings…" />;
 
   async function apply(revision: string, reason: string) {
     const updated = await change.mutateAsync(
@@ -343,17 +374,28 @@ function ShopSourcePause() {
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <div className="min-w-0">
-          <p>
-            Shop scheduled scans{" "}
-            <span className="text-muted-foreground">
-              ·{" "}
-              {current.paused
-                ? "Paused"
-                : current.connection === "connected"
-                  ? "On"
-                  : "Disconnected"}
-            </span>
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>Shop scheduled scans</span>
+            <StateBadge
+              option={{
+                label: current.paused
+                  ? "Paused"
+                  : current.connection === "connected"
+                    ? "On"
+                    : "Disconnected",
+                stage: current.paused
+                  ? "waiting"
+                  : current.connection === "connected"
+                    ? "done"
+                    : "ended",
+              }}
+              phase={
+                current.paused || current.connection === "connected"
+                  ? "active"
+                  : "finished"
+              }
+            />
+          </div>
           {current.pauseReason && (
             <p className="break-words text-muted-foreground">
               {current.pauseReason}
@@ -378,6 +420,7 @@ function ShopSourcePause() {
       </div>
       {open && (
         <SourceReview
+          sourceName="Shop"
           review={review}
           pending={change.isPending || !canReview}
           resume={current.paused}

@@ -23,7 +23,7 @@ import { webFetch } from "~/integrations/tanstack-query/generated/domains/webFet
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import {
@@ -67,10 +67,23 @@ const OUTCOME_TONE: Record<WebFetchAttempt["outcome"], BadgeVariant> = {
   error: "destructive",
 };
 
+const OUTCOME_LABEL: Record<WebFetchAttempt["outcome"], string> = {
+  ok: "OK",
+  no_match: "No match",
+  auth_wall: "Auth wall",
+  bot_blocked: "Bot blocked",
+  not_found: "Not found",
+  timeout: "Timeout",
+  budget_exceeded: "Budget exceeded",
+  error: "Error",
+};
+
 const label = (value: string) => value.replaceAll("_", " ");
 
 function OutcomeBadge({ outcome }: { outcome: WebFetchAttempt["outcome"] }) {
-  return <Badge variant={OUTCOME_TONE[outcome]}>{label(outcome)}</Badge>;
+  return (
+    <Badge variant={OUTCOME_TONE[outcome]}>{OUTCOME_LABEL[outcome]}</Badge>
+  );
 }
 
 /** The attempt's record as a canonical shortcode, or null for a legacy id. */
@@ -122,7 +135,7 @@ const CALLER_OPTIONS = webFetchCaller.options.map((value) => ({
 }));
 const OUTCOME_OPTIONS = webFetchOutcome.options.map((value) => ({
   value,
-  label: label(value),
+  label: OUTCOME_LABEL[value],
 }));
 
 const FETCH_FILTER_FIELDS: FilterBarField[] = [
@@ -179,7 +192,7 @@ function SummaryStrip({ summary }: { summary: WebFetchSummary }) {
             id: "browser-time",
             label: "Browser time today",
             value: `${formatDuration(budget.browserMs)} / ${formatDuration(budget.browserMsLimit)}`,
-            context: `${Math.round((budget.browserMs / Math.max(1, budget.browserMsLimit)) * 100)}% of daily cap`,
+            context: `${formatPercent(budget.browserMs / Math.max(1, budget.browserMsLimit))} of daily cap`,
           },
           {
             id: "cooldowns",
@@ -234,7 +247,7 @@ function TestUrlBar({ onDone }: { onDone: (probe: WebFetchProbeOut) => void }) {
       <Toolbar
         label="Probe public URL"
         start={
-          <div className="flex min-w-64 flex-1 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <label
               htmlFor={urlId}
               className="shrink-0 text-xs font-medium text-muted-foreground"
@@ -247,7 +260,7 @@ function TestUrlBar({ onDone }: { onDone: (probe: WebFetchProbeOut) => void }) {
               required
               value={url}
               placeholder="https://shop.example.test/orders/status"
-              className="h-8 min-w-60 flex-1"
+              className="h-8 min-w-0 flex-1"
               onChange={(event) => setUrl(event.target.value)}
             />
           </div>
@@ -321,7 +334,7 @@ function AttemptDetail({
       onClose={onClose}
     >
       {isPending ? (
-        <p className="p-4 text-sm text-muted-foreground">Loading…</p>
+        <LoadingLine className="p-4" />
       ) : attemptQuery.isError ? (
         <div className="p-4">
           <QueryError query={attemptQuery} title="fetch attempt" />

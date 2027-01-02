@@ -16,7 +16,9 @@ import { LIKELY_DUPLICATES_CLUSTER_KEY } from "~/entity/machinery/likely-duplica
 import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDetail.gen";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { at } from "./work-ledger-model";
@@ -51,15 +53,14 @@ export function WorkScheduleHistory({
             key={sample.runId ?? index}
             className="flex flex-wrap items-center gap-x-2"
           >
-            <span
-              className={
+            <StateBadge
+              option={
                 sample.outcome === "failed"
-                  ? "text-warning-ink"
-                  : "text-foreground"
+                  ? { label: "Failed", stage: "stuck" }
+                  : { label: "Completed", stage: "done" }
               }
-            >
-              {sample.outcome === "failed" ? "Failed" : "Completed"}
-            </span>
+              phase={sample.outcome === "failed" ? "needs" : "finished"}
+            />
             {sample.at && (
               <time dateTime={sample.at} className="text-muted-foreground">
                 {at(sample.at)}
@@ -102,11 +103,7 @@ function MaintenanceOutcomes({ runId }: { runId: string }) {
       {read.isError && (
         <QueryError query={read} title="maintenance step outcomes" />
       )}
-      {read.isPending && (
-        <output className="text-sm text-muted-foreground">
-          Reading recorded steps…
-        </output>
-      )}
+      {read.isPending && <LoadingLine label="Reading recorded steps…" />}
       {data &&
         (steps.length ? (
           <RunStepTimeline steps={steps} />
@@ -116,6 +113,38 @@ function MaintenanceOutcomes({ runId }: { runId: string }) {
           </p>
         ))}
     </>
+  );
+}
+
+function MaintenanceRunStatusBadge({
+  status,
+}: {
+  status: NonNullable<ScheduledJobs["maintenance"]>["status"];
+}) {
+  const stage =
+    status === "failed" || status === "dispatch_failed"
+      ? "stuck"
+      : status === "completed"
+        ? "done"
+        : status === "running"
+          ? "working"
+          : status === "cancelled"
+            ? "ended"
+            : "waiting";
+  const phase =
+    status === "failed" ||
+    status === "dispatch_failed" ||
+    status === "paused_auth" ||
+    status === "needs_review"
+      ? "needs"
+      : status === "completed" || status === "cancelled"
+        ? "finished"
+        : "active";
+  return (
+    <StateBadge
+      option={{ label: runStatusLabel(status), stage }}
+      phase={phase}
+    />
   );
 }
 
@@ -136,9 +165,7 @@ export function WorkMaintenanceReceipt({
               name="Daily maintenance"
               shortLabel="Run receipt"
             />
-            <span className="text-muted-foreground">
-              {runStatusLabel(receipt.status)}
-            </span>
+            <MaintenanceRunStatusBadge status={receipt.status} />
             {receiptAt && (
               <time dateTime={receiptAt} className="text-muted-foreground">
                 {receipt.completedAt ? "Ended" : "Started"} {at(receiptAt)}

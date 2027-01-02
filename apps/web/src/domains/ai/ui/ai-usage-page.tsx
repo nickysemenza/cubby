@@ -54,6 +54,7 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { QuerySection } from "~/ui/primitives/query-section";
 import {
   DisclosureBody,
@@ -115,7 +116,7 @@ export function UsageEntityLink({
   row: Pick<AiUsageEntry, "entityKind" | "entityId">;
 }) {
   if (!row.entityKind || !row.entityId) {
-    return <span className="text-muted-foreground">-</span>;
+    return <NoneValue />;
   }
   if (!isSupportedEntityKind(row.entityKind)) {
     return <span className="text-muted-foreground">{row.entityKind}</span>;
@@ -148,12 +149,12 @@ function UsageSection({
   return (
     <section
       aria-labelledby={headingId}
-      className="border border-border bg-card p-4"
+      className="rounded-sheet border border-border bg-card p-4"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h2
           id={headingId}
-          className="text-xs font-semibold text-muted-foreground"
+          className="text-base font-semibold text-foreground-strong"
         >
           {title}
         </h2>
@@ -258,14 +259,14 @@ function addUsageColumns<
 ) {
   const helper = createCubbyColumnHelper<TRow>();
   add(
-    helper.accessor((row) => row.applicationCacheStatus ?? "-", {
+    helper.accessor((row) => row.applicationCacheStatus ?? "—", {
       id: "applicationCacheStatus",
       header: "App cache",
       size: 100,
     }),
   );
   add(
-    helper.accessor((row) => row.cacheStatus ?? "-", {
+    helper.accessor((row) => row.cacheStatus ?? "—", {
       id: "cacheStatus",
       header: "Analysis cache",
       size: 120,
@@ -656,7 +657,7 @@ export function AiUsagePage() {
             <Picker
               mode="segmented"
               compact
-              label="Recent calls"
+              label="Recent calls limit"
               options={RECENT_LIMIT_OPTIONS}
               value={String(recentLimit)}
               onValueChange={(value) => {
@@ -669,7 +670,9 @@ export function AiUsagePage() {
         <Stack gap="sm">
           {filterOptionsQuery.error ? (
             <InlineLoadFailure
+              title="recent call filters"
               error={filterOptionsQuery.error}
+              isRetrying={filterOptionsQuery.isFetching}
               onRetry={async () => {
                 await filterOptionsQuery.refetch();
               }}
@@ -753,7 +756,9 @@ function UsageSummary({
       <UsageSection title="Cost by day">
         {overviewQuery.error ? (
           <InlineLoadFailure
+            title="AI cost summary"
             error={overviewQuery.error}
+            isRetrying={overviewQuery.isFetching}
             onRetry={async () => {
               await overviewQuery.refetch();
             }}
@@ -774,7 +779,7 @@ function UsageSummary({
 
       <section
         aria-label="Usage by feature, model, and day"
-        className="border border-border bg-card p-4"
+        className="rounded-sheet border border-border bg-card p-4"
       >
         <DisclosureRoot
           state={{

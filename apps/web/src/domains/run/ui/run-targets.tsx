@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
+import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   createCubbyColumnCollection,
@@ -306,11 +307,11 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
           </EmptyState>
         }
       />
-      <p className="py-2 text-xs text-muted-foreground">
-        {table.getFilteredRowModel().rows.length} shown · {admitted.length}{" "}
-        recorded targets loaded.{" "}
+      <p className="py-2 text-xs text-muted-foreground tabular-nums">
+        {formatCount(table.getFilteredRowModel().rows.length)} shown ·{" "}
+        {formatCount(admitted.length)} recorded targets loaded.{" "}
         {unlinkedBlockedCount
-          ? `${countLabel(unlinkedBlockedCount, "blocked target")} without record links in Results. `
+          ? `${countLabel(unlinkedBlockedCount, "blocked target", { formatted: true })} without record links in Results. `
           : ""}
         Opening evidence does not change a record.
       </p>

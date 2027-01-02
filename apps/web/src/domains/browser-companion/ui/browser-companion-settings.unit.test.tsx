@@ -191,6 +191,9 @@ describe("BrowserCompanionSettings", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Disable Test Laptop Chrome" }),
     );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Disable browser" }),
+    );
     await waitFor(() =>
       expect(screen.getByText(/Inactive & history/u)).toBeVisible(),
     );

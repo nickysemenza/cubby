@@ -8,7 +8,6 @@ import { formatCount } from "~/lib/number-format";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { PersonAvatar } from "~/ui/domain/person-avatar";
 import {
   RecordDot,
   type RecordDotState,
@@ -19,6 +18,7 @@ import { TrackTimeline } from "~/ui/domain/track-timeline";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { LockIcon } from "~/ui/icons/lock.gen";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
@@ -149,6 +149,7 @@ export function ReasonBreakdown({
                   className="grid min-h-6.5 grid-cols-[minmax(0,1fr)_4.5rem_10rem_7.25rem] items-center gap-3 border-t border-border/60 text-xs max-md:grid-cols-[minmax(0,1fr)_3.75rem_4rem] max-md:gap-2"
                 >
                   <span
+                    title={row.label}
                     className={cn(
                       "truncate",
                       row.depth === 0 && "font-semibold text-foreground-strong",
@@ -176,13 +177,15 @@ export function ReasonBreakdown({
                   </span>
                   <span className="min-w-0 truncate text-right">
                     {row.onShow ? (
-                      <button
+                      <Button
                         type="button"
-                        className="text-link hover:underline max-md:min-h-11"
+                        variant="link"
+                        size="xs"
+                        className="px-0"
                         onClick={row.onShow}
                       >
                         Show ↓
-                      </button>
+                      </Button>
                     ) : null}
                   </span>
                 </div>
@@ -199,7 +202,7 @@ function InputBlock({ step }: { step: RunStepView }) {
   if (step.mode !== "count" || step.total === null) {
     return (
       <p className="flex flex-wrap items-baseline gap-x-3 text-xs">
-        <span className="font-mono text-sm font-semibold text-foreground-strong">
+        <span className="font-mono text-sm font-normal text-foreground-strong tabular-nums">
           {formatCount(step.processed)}
         </span>
         <span className="text-muted-foreground">
@@ -216,11 +219,11 @@ function InputBlock({ step }: { step: RunStepView }) {
     <div className="grid gap-1.5">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
         <span>
-          <span className="font-mono text-sm font-semibold text-foreground-strong">
+          <span className="font-mono text-sm font-normal text-foreground-strong tabular-nums">
             {formatCount(completed)}
           </span>{" "}
           of{" "}
-          <span className="font-mono text-sm font-semibold text-foreground-strong">
+          <span className="font-mono text-sm font-normal text-foreground-strong tabular-nums">
             {formatCount(step.total)}
           </span>{" "}
           {step.unit}
@@ -293,7 +296,9 @@ function PageWork({ page }: { page: NonNullable<RunStepView["page"]> }) {
           key={phase.phase}
           className="grid grid-cols-[minmax(0,8rem)_4.5rem_minmax(0,10rem)_auto] items-center gap-3 text-xs max-md:grid-cols-[minmax(0,1fr)_4rem_4rem]"
         >
-          <span className="truncate">{humanizeKey(phase.phase)}</span>
+          <span className="truncate" title={humanizeKey(phase.phase)}>
+            {humanizeKey(phase.phase)}
+          </span>
           <span className="text-right font-mono tabular-nums">
             {formatDuration(phase.ms)}
           </span>
@@ -340,10 +345,12 @@ function StepBody({
                 key={tally.key}
                 className="inline-flex items-baseline gap-1.5 rounded-full border border-hairline-soft bg-sheet px-2.5 py-0.5 text-xs"
               >
-                <dd className="font-mono font-semibold text-foreground-strong tabular-nums">
+                <dt className="order-last text-muted-foreground">
+                  {tally.label}
+                </dt>
+                <dd className="font-mono font-normal text-foreground-strong tabular-nums">
                   {formatCount(tally.value)}
                 </dd>
-                <dt className="text-muted-foreground">{tally.label}</dt>
               </div>
             ))}
           </dl>
@@ -459,7 +466,10 @@ export function RunStepTimeline({
       lane: PHASE_TO_LANE[step.phase],
       title: (
         <span className="inline-flex min-w-0 items-baseline gap-2">
-          <span className="truncate font-medium text-foreground-strong">
+          <span
+            title={step.label}
+            className="truncate font-medium text-foreground-strong"
+          >
             {step.label}
           </span>
           {snippet ? (
@@ -470,7 +480,6 @@ export function RunStepTimeline({
         </span>
       ),
       timestamp,
-      trailing: <PersonAvatar id={step.key} name={step.label} size="default" />,
       onSelect:
         step.phase !== "not_started" ? () => toggle(step.key) : undefined,
     };
@@ -517,7 +526,7 @@ export function RunStepTimeline({
                         <ChevronRightIcon
                           aria-hidden
                           className={cn(
-                            "size-3.5 text-muted-foreground transition-transform duration-150",
+                            "size-3.5 text-muted-foreground transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
                             expanded && "rotate-90",
                           )}
                         />

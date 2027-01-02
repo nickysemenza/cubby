@@ -102,9 +102,13 @@ export function usePhotoReviewScope({
         : current,
     );
 
+  const showAll = () =>
+    setScope((current) => (current ? { ...current, mode: "all" } : current));
+
   return {
     ...groups,
     setScope,
+    showAll,
     admit,
     mode: scope?.mode ?? "review",
     attention: (scope?.mode ?? "review") !== "all",
@@ -161,14 +165,23 @@ export function PhotoReviewScopeControls({
 export function PhotoReviewEmpty({
   total,
   visible,
+  onShowAll,
 }: {
   total: number;
   visible: number;
+  onShowAll?: () => void;
 }) {
   if (!total || visible) return null;
   return (
-    <Description>
-      No photo groups match this view. Choose To review or All items.
-    </Description>
+    <Row align="center" gap="sm" wrap>
+      <Description>
+        No photo groups match this view. Choose To review or All items.
+      </Description>
+      {onShowAll ? (
+        <Button type="button" variant="outline" size="sm" onClick={onShowAll}>
+          Show all items
+        </Button>
+      ) : null}
+    </Row>
   );
 }

@@ -1,6 +1,8 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 
+import { RouteNotFound } from "#web/route-chrome";
 import { EntitySchemaPage } from "#web/route-page/system/ui/pages/entity-schema-page";
 import { pageTitle } from "~/lib/page-title";
 
@@ -14,8 +16,11 @@ export const Route = createFileRoute("/_authenticated/system/schema_/$entity")({
     },
     stringify: (params) => params,
   },
+  notFoundComponent: RouteNotFound,
   component: EntitySchemaPage,
   head: ({ params }) => ({
-    meta: [{ title: pageTitle(`${params.entity} schema`) }],
+    meta: [
+      { title: pageTitle(`${entityRoster[params.entity].singular} schema`) },
+    ],
   }),
 });

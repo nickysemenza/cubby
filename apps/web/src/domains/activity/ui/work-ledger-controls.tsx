@@ -65,7 +65,7 @@ export function WorkPriorityControls({
   return (
     <div className="grid gap-2">
       {priority && (
-        <output className="grid gap-1 text-sm">
+        <div role="note" className="grid gap-1 text-sm">
           <span className="font-medium">
             {inherited ? "Inherited boost" : WORK_PRIORITY_BOOST_REASON}
           </span>
@@ -79,7 +79,7 @@ export function WorkPriorityControls({
               Applies while the originating purchase check remains open.
             </span>
           )}
-        </output>
+        </div>
       )}
       <div className="flex flex-wrap gap-2">
         {!inherited && (
@@ -87,7 +87,7 @@ export function WorkPriorityControls({
             type="button"
             size="sm"
             variant="outline"
-            aria-disabled={change.isPending}
+            disabled={change.isPending}
             onClick={() => write(priority ? "undo" : "boost")}
           >
             {priority ? "Undo move up" : "Move up"}
