@@ -174,8 +174,9 @@ export async function reportSettlement(
         ...stamp,
         phase: "review",
         detail:
-          reviewDetail ??
-          (outcome.kind === "fail" ? outcome.detail : undefined),
+          outcome.kind === "fail"
+            ? reviewDetail || outcome.detail
+            : reviewDetail,
       });
   } catch (error) {
     // The report failed (a database or network fault); try again.

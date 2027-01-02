@@ -19,6 +19,16 @@ import {
   mailExtraction,
 } from "./mail-attempts";
 
+function memoryStore() {
+  const data = new Map<string, string>();
+  return {
+    read: (key: string) => data.get(key),
+    write: (key: string, value: string) => {
+      data.set(key, value);
+    },
+  };
+}
+
 const PREPARE = {
   name: "mcp__cubby__purchase_import",
   arguments: { action: "prepare", input: { orders: [] } },
@@ -39,13 +49,7 @@ describe("Mail extraction attempts", () => {
   });
 
   it("keeps an open Purchase-link question out of extraction until the next claim", () => {
-    const data = new Map<string, string>();
-    const budget = mailAttempts({
-      read: (key) => data.get(key),
-      write: (key, value) => {
-        data.set(key, value);
-      },
-    });
+    const budget = mailAttempts(memoryStore());
     const claim = {
       kind: "email",
       email: {
@@ -82,13 +86,7 @@ describe("Mail extraction attempts", () => {
   });
 
   it("requires a current checksum-bound claim and clears it when no readable work remains", () => {
-    const data = new Map<string, string>();
-    const store = {
-      read: (key: string) => data.get(key),
-      write: (key: string, value: string) => {
-        data.set(key, value);
-      },
-    };
+    const store = memoryStore();
     const budget = mailAttempts(store);
 
     budget.observeClaim({
@@ -180,13 +178,7 @@ describe("Mail extraction attempts", () => {
       arguments: json.parse({ action, input }),
     });
     const claimed = () => {
-      const data = new Map<string, string>();
-      const budget = mailAttempts({
-        read: (key) => data.get(key),
-        write: (key, value) => {
-          data.set(key, value);
-        },
-      });
+      const budget = mailAttempts(memoryStore());
       budget.observeClaim(claimOf("original"));
       return budget;
     };
@@ -587,13 +579,7 @@ describe("quotes of a complete Email", () => {
 });
 
 function claimedAttempts() {
-  const data = new Map<string, string>();
-  const attempts = mailAttempts({
-    read: (key) => data.get(key),
-    write: (key, value) => {
-      data.set(key, value);
-    },
-  });
+  const attempts = mailAttempts(memoryStore());
   attempts.observeClaim(completeClaim);
   return attempts;
 }

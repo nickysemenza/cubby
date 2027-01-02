@@ -15,7 +15,6 @@ import { MCP_TOOL_PREFIX } from "./tool-protocol";
 
 /** Character weight for one image; base64 length says nothing about tokens. */
 const IMAGE_CHAR_WEIGHT = 4_000;
-/** MCP tools reach the model as `mcp__<server>__<tool>`. */
 const UNKNOWN_TOOL = "unknown";
 const MAX_CALLS = 256;
 const CHARS_PER_ESTIMATED_TOKEN = 4;

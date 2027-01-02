@@ -177,7 +177,6 @@ const claim = z
   .refine((value) => Boolean(value.read?.checksum ?? value.email.checksum));
 /** The latest claimed source; usage attribution reads it too. */
 export const CURRENT_MAIL_SOURCE_KEY = "mail-attempts:current";
-const CURRENT = CURRENT_MAIL_SOURCE_KEY;
 const currentEvidence = z.object({
   source: evidence,
   complete: z.boolean(),
@@ -328,7 +327,7 @@ const isRecordedUncertain = (response: McpCallResult) =>
 /** Semantic attempts belong to source evidence, not a claim, model turn or tool name. */
 export function mailAttempts(store: EscalationStore) {
   function current() {
-    const raw = store.read(CURRENT);
+    const raw = store.read(CURRENT_MAIL_SOURCE_KEY);
     return raw ? currentEvidence.parse(JSON.parse(raw)) : undefined;
   }
 
@@ -514,7 +513,7 @@ export function mailAttempts(store: EscalationStore) {
         complete.success && !purchaseLinkPending && !orderImportHold;
       // A none/stopped/unreadable claim must not reuse the previous original.
       store.write(
-        CURRENT,
+        CURRENT_MAIL_SOURCE_KEY,
         parsed.success
           ? JSON.stringify({
               source: {

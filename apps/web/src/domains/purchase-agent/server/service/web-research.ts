@@ -6,8 +6,7 @@ import {
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
-import { claimedWorkItem, type EscalationStore } from "./escalation";
-import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
+import { emailWorkItemTracker, type EscalationStore } from "./escalation";
 
 type WebResearchRequest = z.infer<typeof photoInventoryToolInputs.research_web>;
 
@@ -85,7 +84,8 @@ export function coordinatorWebResearch(input: {
   ) => Promise<{ text: string } | { refused: string }>;
 }) {
   const { store } = input;
-  const item = () => store.read(KEYS.item) ?? "";
+  const tracker = emailWorkItemTracker(store, KEYS.item);
+  const { item, observeEmail } = tracker;
   const spent = (key: string) => {
     const raw = store.read(KEYS.spent(key));
     return raw ? spentCalls.parse(JSON.parse(raw)) : [];
@@ -125,21 +125,13 @@ export function coordinatorWebResearch(input: {
     return refusal(answer);
   }
 
-  function observeEmail(key: string) {
-    if (item() !== key) store.write(KEYS.item, key);
-  }
-
   return {
     research,
     observeEmail,
     /** A claim changes the Email the budget is counted against. */
-    afterTool(
+    afterTool: (
       call: { id: string; name: string },
       result: ToolExecutionResult,
-    ): undefined {
-      if (call.name !== CLAIM_IMPORT_WORK_TOOL) return undefined;
-      observeEmail(claimedWorkItem(call, result));
-      return undefined;
-    },
+    ): undefined => tracker.afterTool(call, result),
   };
 }

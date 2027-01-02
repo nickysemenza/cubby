@@ -2005,9 +2005,8 @@ it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
           },
           0,
         );
-    expect(flat !== undefined && (grouped?.length ?? 0) > flat.length).toBe(
-      false,
-    );
+    if (flat === undefined) return;
+    expect(grouped?.length ?? 0).toBeLessThanOrEqual(flat.length);
   },
 );
 

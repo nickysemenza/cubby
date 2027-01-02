@@ -7,7 +7,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 export const PAGE_PREVIEW_BYTES = 12_000;
 
 const encoder = new TextEncoder();
-const bytes = (value: unknown) =>
+export const jsonBytes = (value: unknown) =>
   encoder.encode(JSON.stringify(value)).byteLength;
 
 // Measure the actual JSON, including UTF-8 and escaped characters.
@@ -16,7 +16,7 @@ function fit<T>(max: number, render: (n: number) => T, limit: number) {
     hi = max;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (bytes(render(mid)) <= limit) lo = mid;
+    if (jsonBytes(render(mid)) <= limit) lo = mid;
     else hi = mid - 1;
   }
   return render(lo);
@@ -114,7 +114,7 @@ export function summarizeObservationForModel(
   // Reserve room for rendered evidence even if the page supplies many labels.
   const identifierLimit = limit / 4;
   const identifiers =
-    bytes(obs.identifiers) <= identifierLimit
+    jsonBytes(obs.identifiers) <= identifierLimit
       ? obs.identifiers
       : fit(
           identifierEntries.length,
@@ -201,9 +201,13 @@ export function summarizeObservationForModel(
     omittedCollapsedItems: collapsedItems.length - n,
   });
   for (let dropped = 0; dropped < extras.length; dropped++) {
-    if (dropped === 5 && collapsedItems.length && bytes(someItems(1)) <= limit)
+    if (
+      dropped === 5 &&
+      collapsedItems.length &&
+      jsonBytes(someItems(1)) <= limit
+    )
       return fit(collapsedItems.length, someItems, limit);
-    if (bytes(render(dropped)(enough)) <= limit)
+    if (jsonBytes(render(dropped)(enough)) <= limit)
       return fit(chars.length, render(dropped), limit);
   }
   return fit(chars.length, render(extras.length), limit);

@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import { parseJsonAs } from "~/lib/parse-json-as";
 
+import { jsonBytes } from "./browser-preview";
 import { CLAIM_IMPORT_WORK_TOOL, CUBBY_MCP_TOOL_PREFIX } from "./tool-protocol";
 
 const CLAIM: ImportRunAgentToolName = CLAIM_IMPORT_WORK_TOOL;
@@ -576,9 +577,6 @@ function answeredToolExchanges(messages: readonly Message[]) {
     failedReplays,
   };
 }
-
-const jsonBytes = (value: unknown) =>
-  new TextEncoder().encode(JSON.stringify(value)).byteLength;
 
 /**
  * Photo decisions and the pending boundary live in proposals, not accumulated

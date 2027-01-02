@@ -1,7 +1,6 @@
 // Guard the per-Email question budget: one answer per ladder model, kept across
-// re-claims of the same Email and across a recovered call, refused for
-// non-reasoning blockers, and a conversation an
-// earlier coordinator switched to its escalation model returns to the primary.
+// re-claims of the same Email and across a recovered call, and refused for
+// non-reasoning blockers.
 // Web research shares the per-Email shape: two calls, cited answers only.
 import {
   type SupportedChatModel,
@@ -15,17 +14,21 @@ import { describe, expect, it } from "vite-plus/test";
 import { coordinatorEscalation } from "./escalation";
 import { coordinatorWebResearch } from "./web-research";
 
+function memoryStore(state = new Map<string, string>()) {
+  return {
+    read: (key: string) => state.get(key),
+    write: (key: string, value: string) => {
+      state.set(key, value);
+    },
+  };
+}
+
 function harness() {
   const state = new Map<string, string>();
   const asked: SupportedChatModel[] = [];
   const escalation = coordinatorEscalation({
     models: { primary: FAST_MODEL, escalation: STANDARD_MODEL },
-    store: {
-      read: (key) => state.get(key),
-      write: (key, value) => {
-        state.set(key, value);
-      },
-    },
+    store: memoryStore(state),
     ladder: [STANDARD_MODEL, QUALITY_MODEL],
     ask: async (model) => {
       asked.push(model);
@@ -108,7 +111,6 @@ describe("coordinator escalation", () => {
 
 describe("Mail import web research", () => {
   it("caps each Email at two calls and refuses an uncited answer", async () => {
-    const state = new Map<string, string>();
     const replies = [
       "Acme Co is a hardware retailer.",
       JSON.stringify({
@@ -124,12 +126,7 @@ describe("Mail import web research", () => {
     ];
     let asked = 0;
     const web = coordinatorWebResearch({
-      store: {
-        read: (key) => state.get(key),
-        write: (key, value) => {
-          state.set(key, value);
-        },
-      },
+      store: memoryStore(),
       ask: async () => ({ text: replies[asked++] ?? "unexpected" }),
     });
     web.afterTool(
