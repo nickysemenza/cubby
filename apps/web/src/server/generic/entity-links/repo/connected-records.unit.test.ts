@@ -342,28 +342,32 @@ describe("connected-records preview two-bucket split and SQL guardrails", () => 
   const compileSql = (fragment: ReturnType<typeof sql>) =>
     dialect.sqlToQuery(fragment).sql;
 
+  const emptyViewIndexResult = (text: string, values: unknown[]) => {
+    const viewIndices = values.filter(
+      (v, idx) =>
+        typeof v === "number" &&
+        text.includes(`$${idx + 1}::int AS "viewIndex"`),
+    );
+    return {
+      command: "SELECT",
+      rowCount: viewIndices.length,
+      oid: 0,
+      fields: [],
+      rows: viewIndices.map((viewIndex) => ({
+        viewIndex,
+        totalCount: 0,
+        items: [],
+      })),
+    };
+  };
+
   it("batches plain FK views together, isolates candidate views, and skips empty views in SQL", async () => {
     const { db, executed } = makeTracedDb({
       role: "strong",
       originStatementTimeoutMs: 30_000,
       onQuery: async (text, values) => {
         if (text.includes('AS "viewIndex"')) {
-          const viewIndices = values.filter(
-            (v, idx) =>
-              typeof v === "number" &&
-              text.includes(`$${idx + 1}::int AS "viewIndex"`),
-          );
-          return {
-            command: "SELECT",
-            rowCount: viewIndices.length,
-            oid: 0,
-            fields: [],
-            rows: viewIndices.map((viewIndex) => ({
-              viewIndex,
-              totalCount: 0,
-              items: [],
-            })),
-          };
+          return emptyViewIndexResult(text, values);
         }
         return emptyPageResult();
       },
@@ -402,22 +406,7 @@ describe("connected-records preview two-bucket split and SQL guardrails", () => 
       originStatementTimeoutMs: 30_000,
       onQuery: async (text, values) => {
         if (text.includes('AS "viewIndex"')) {
-          const viewIndices = values.filter(
-            (v, idx) =>
-              typeof v === "number" &&
-              text.includes(`$${idx + 1}::int AS "viewIndex"`),
-          );
-          return {
-            command: "SELECT",
-            rowCount: viewIndices.length,
-            oid: 0,
-            fields: [],
-            rows: viewIndices.map((viewIndex) => ({
-              viewIndex,
-              totalCount: 0,
-              items: [],
-            })),
-          };
+          return emptyViewIndexResult(text, values);
         }
         throw Object.assign(
           new Error("canceling statement due to statement timeout"),
@@ -475,22 +464,7 @@ describe("connected-records preview two-bucket split and SQL guardrails", () => 
           await Promise.resolve();
           inFlight -= 1;
           if (text.includes('AS "viewIndex"')) {
-            const viewIndices = values.filter(
-              (v, idx) =>
-                typeof v === "number" &&
-                text.includes(`$${idx + 1}::int AS "viewIndex"`),
-            );
-            return {
-              command: "SELECT",
-              rowCount: viewIndices.length,
-              oid: 0,
-              fields: [],
-              rows: viewIndices.map((viewIndex) => ({
-                viewIndex,
-                totalCount: 0,
-                items: [],
-              })),
-            };
+            return emptyViewIndexResult(text, values);
           }
           return emptyPageResult();
         }

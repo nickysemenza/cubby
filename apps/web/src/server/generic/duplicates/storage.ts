@@ -264,7 +264,7 @@ export function isMemberSettledDuplicateRow(
   );
 }
 
-/** True when the sweep closed this row automatically (reopens only on digest change). */
+/** True when the sweep closed this row automatically (reopens when its pair ranks again). */
 export function isAutoClosedDuplicateRow(
   row: Pick<NeedsYouQuestionRow, "status" | "answeredByUserId" | "answeredAt">,
 ): boolean {

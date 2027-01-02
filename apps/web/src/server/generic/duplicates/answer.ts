@@ -176,7 +176,6 @@ export async function keepSeparateDuplicates(
       );
       if (
         !live ||
-        live.rank === "none" ||
         live.digest !== validated.meta.digest ||
         live.rank !== validated.meta.rank
       ) {

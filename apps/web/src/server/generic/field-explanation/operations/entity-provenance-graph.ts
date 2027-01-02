@@ -364,10 +364,6 @@ function summarizeGraph(
   };
 }
 
-/**
- * The domain adapter that explains an entity's money, ownership and evidence,
- * or null for an entity explained by its field model alone.
- */
 export async function loadEntityProvenanceGraph(
   context: EntityKernelContext,
   rawInput: EntityProvenanceGraphInput,

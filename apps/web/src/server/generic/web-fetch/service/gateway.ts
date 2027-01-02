@@ -479,7 +479,7 @@ async function finish(
     runId: request.runId ?? null,
     host: run.host,
     requestedUrl: redactWebUrl(url),
-    finalUrl: result.finalUrl ? redactWebUrl(result.finalUrl) : null,
+    finalUrl: redactWebUrl(result.finalUrl),
     redirects: result.redirects,
     tiers: result.tiers,
     outcome,
@@ -499,15 +499,23 @@ async function finish(
           ? { kind: "public_url", url }
           : null,
   };
+  result.attempt = await recordWebFetchAttempt(egress, input, run.started);
+  return result;
+}
+
+async function recordWebFetchAttempt(
+  egress: WebFetchEgressClient | null,
+  input: WebFetchAttemptInput,
+  started: number,
+) {
   const stored = egress
     ? await egressCall("recordAttempt", () => egress.recordAttempt(input), null)
     : null;
-  result.attempt = {
+  return {
     ...input,
     id: stored?.id ?? crypto.randomUUID(),
-    createdAt: stored?.createdAt ?? new Date(run.started).toISOString(),
+    createdAt: stored?.createdAt ?? new Date(started).toISOString(),
   };
-  return result;
 }
 
 /** A non-2xx direct answer: blocked statuses escalate, the rest end the ladder. */
@@ -1009,21 +1017,10 @@ export async function traceRedirects(
       errorDetail: trace.failure ? redactPreview(trace.failure, 2_000) : null,
       replayTarget: null,
     };
-    const stored = egress
-      ? await egressCall(
-          "recordAttempt",
-          () => egress.recordAttempt(input),
-          null,
-        )
-      : null;
     return {
       ...trace,
       seen,
-      attempt: {
-        ...input,
-        id: stored?.id ?? crypto.randomUUID(),
-        createdAt: stored?.createdAt ?? new Date(started).toISOString(),
-      },
+      attempt: await recordWebFetchAttempt(egress, input, started),
     };
   };
   for (let hop = 0; hop < request.maxHops; hop += 1) {

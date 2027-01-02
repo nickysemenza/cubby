@@ -4,25 +4,17 @@ import { summarizeDerivedRecompute } from "~/domains/work/server/repo/kernel-dia
 import { mealDecisionTotalsTables } from "~/server/generic/derived/service/catch-up";
 
 import {
-  ANALYTICS_FRESHNESS_WARNING_MS,
   DRAIN_LAG_ERROR_MS,
-  DRAIN_LAG_WARNING_MS,
   evaluateFreshnessHealth,
   evaluateSweepFreshnessHealth,
   freshnessWarningMs,
   isSearchSweepTarget,
   pendingTableFreshnessLane,
-  SEARCH_FRESHNESS_WARNING_MS,
   SWEEP_ERROR_MS,
-  SWEEP_WARNING_MS,
 } from "./recompute-thresholds";
 
 describe("derived recompute freshness thresholds", () => {
   it("calibrates search freshness disclosure at 30s and analytics at 5m", () => {
-    expect(SEARCH_FRESHNESS_WARNING_MS).toBe(30_000);
-    expect(ANALYTICS_FRESHNESS_WARNING_MS).toBe(300_000);
-    expect(DRAIN_LAG_WARNING_MS).toBe(300_000);
-    expect(SWEEP_WARNING_MS).toBe(300_000);
     expect(freshnessWarningMs("search")).toBe(30_000);
     expect(freshnessWarningMs("analytics")).toBe(300_000);
 

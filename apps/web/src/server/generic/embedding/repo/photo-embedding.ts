@@ -93,14 +93,12 @@ export async function selectPendingPhotoEmbeddingBatch(
     )
     .orderBy(desc(image.updatedAt), asc(image.id))
     .limit(limit);
-  return rows
-    .filter(
-      (row): row is typeof row & { sha256: string } => row.sha256 !== null,
-    )
-    .map((row) => ({
-      ...row,
-      id: parseEntityId("image", row.id),
-    }));
+  return rows.map((row) => ({
+    ...row,
+    // Enforced by `isNotNull(image.sha256)` in the WHERE clause above.
+    sha256: row.sha256!,
+    id: parseEntityId("image", row.id),
+  }));
 }
 
 /**

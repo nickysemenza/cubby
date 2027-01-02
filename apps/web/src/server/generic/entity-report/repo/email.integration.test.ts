@@ -47,6 +47,18 @@ import {
 
 import { buildEntityReport } from "./index";
 
+const commandsOf = (
+  report: ReturnType<typeof entityReportOut.parse>["blocks"],
+) =>
+  report.flatMap((block) =>
+    block.kind === "records"
+      ? [
+          ...(block.commands ?? []),
+          ...block.rows.flatMap((row) => row.commands ?? []),
+        ]
+      : [],
+  );
+
 describe("Email review report", () => {
   const ctx = withTestDb();
   // Navigation failures: accepted aliases/attachments or lifecycle evidence vanish;
@@ -484,15 +496,6 @@ describe("Email review report", () => {
     );
     // Every command, including input templates, must survive the wire schema.
     expect(() => entityReportOut.parse({ blocks })).not.toThrow();
-    const commandsOf = (report: typeof blocks) =>
-      report.flatMap((block) =>
-        block.kind === "records"
-          ? [
-              ...(block.commands ?? []),
-              ...block.rows.flatMap((row) => row.commands ?? []),
-            ]
-          : [],
-      );
     expect(commandsOf(blocks).map((command) => command.request)).toContainEqual(
       {
         kind: "operation",
@@ -601,14 +604,7 @@ describe("Email review report", () => {
         expect(text).not.toContain("PRIVATE-");
         return {
           text,
-          commands: blocks.flatMap((block) =>
-            block.kind === "records"
-              ? [
-                  ...(block.commands ?? []),
-                  ...block.rows.flatMap((row) => row.commands ?? []),
-                ]
-              : [],
-          ),
+          commands: commandsOf(blocks),
         };
       });
     };

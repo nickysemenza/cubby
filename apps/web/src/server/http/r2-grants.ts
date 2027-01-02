@@ -42,10 +42,6 @@ const grantPayloadSchema = z.discriminatedUnion("purpose", [
 
 type R2GrantPayload = z.infer<typeof grantPayloadSchema>;
 
-function toBase64Url(bytes: Uint8Array): string {
-  return encodeBase64Url(bytes);
-}
-
 function fromBase64Url(encoded: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) return null;
   try {
@@ -125,7 +121,7 @@ async function signGrantPayload(
   payload: R2GrantPayload,
   secret?: string,
 ): Promise<string> {
-  const payloadB64 = toBase64Url(encoder.encode(JSON.stringify(payload)));
+  const payloadB64 = encodeBase64Url(encoder.encode(JSON.stringify(payload)));
   const key = await importHmacKey(resolveSigningSecret(secret));
   const signature = new Uint8Array(
     await crypto.subtle.sign(
@@ -134,7 +130,7 @@ async function signGrantPayload(
       encoder.encode(`${GRANT_DOMAIN_PREFIX}${payloadB64}`),
     ),
   );
-  return `${payloadB64}.${toBase64Url(signature)}`;
+  return `${payloadB64}.${encodeBase64Url(signature)}`;
 }
 
 type VerifyGrantResult<T extends R2GrantPayload> =

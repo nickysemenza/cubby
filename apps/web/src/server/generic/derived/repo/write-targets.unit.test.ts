@@ -290,15 +290,13 @@ describe("resolveInputTargets path + targetWhere scoping", () => {
     expect(queries).toHaveLength(1);
     expect(queries[0]!.text).toContain('FROM "Project"');
     const targetWhereEntries = Object.entries(targetOnlyInput.targetWhere!);
-    for (const [col] of targetWhereEntries) {
+    for (const [col, val] of targetWhereEntries) {
       expect(queries[0]!.text).toContain(`"target"."${col}"`);
-    }
-    for (const [, val] of targetWhereEntries.filter(([, v]) => v === null)) {
-      expect(val).toBeNull();
-      expect(queries[0]!.text).toContain("IS NULL");
-    }
-    for (const [, val] of targetWhereEntries.filter(([, v]) => v !== null)) {
-      expect(queries[0]!.params).toContain(val);
+      expect(
+        val === null
+          ? queries[0]!.text.includes("IS NULL")
+          : queries[0]!.params.includes(val),
+      ).toBe(true);
     }
     expect(queries[0]!.params).not.toContain(PURCHASE_ID);
   });

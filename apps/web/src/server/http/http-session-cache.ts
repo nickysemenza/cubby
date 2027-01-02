@@ -83,7 +83,9 @@ export const requestScopedSession =
       () => readSession(() => getSession(options)),
     );
 
-const sessionTokenCookie =
+export const sessionDataCookie =
+  /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
+export const sessionTokenCookie =
   /^(?:__Secure-)?better-auth\.session_token(?:\.\d+)?$/u;
 const sessionCookie =
   /^(?:__Secure-)?better-auth\.session_(?:token|data)(?:\.\d+)?$/u;

@@ -37,14 +37,10 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
-const SHORTCODE_ENTITY_SET: ReadonlySet<string> = new Set(shortcodeEntities);
-
 function asShortcodeEntity(
   kind: string | undefined,
 ): ShortcodeEntity | undefined {
-  return kind && SHORTCODE_ENTITY_SET.has(kind)
-    ? (kind as ShortcodeEntity)
-    : undefined;
+  return shortcodeEntities.find((candidate) => candidate === kind);
 }
 
 function parseSubjectCode(

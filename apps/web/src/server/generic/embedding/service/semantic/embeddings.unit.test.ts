@@ -295,33 +295,9 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
       fromPartial<NonNullable<ReturnType<typeof cfEnv.getVectorIndex>>>({}),
     );
     const priorities: Array<string | undefined> = [];
-    const baseEgress = gatewayEgressEnv("test-gateway-key");
-    cfEnv.setCfEnv(
-      fromPartial<Env>({
-        AI_GATEWAY_EGRESS: {
-          getByName: () => {
-            const inner = baseEgress.AI_GATEWAY_EGRESS.getByName();
-            return fromPartial<
-              ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>
-            >({
-              ...inner,
-              fetch: async (request: Request) => {
-                const clone = request.clone();
-                const parsed = z
-                  .object({
-                    controls: z.object({
-                      priority: z.string().optional(),
-                    }),
-                  })
-                  .parse(await clone.json());
-                priorities.push(parsed.controls.priority);
-                return inner.fetch(request);
-              },
-            });
-          },
-        },
-      }),
-    );
+    installPriorityEgress((priority) => {
+      priorities.push(priority);
+    });
     stubEmbeddingGateway(workersAiEmbeddingsResponse(1));
     const db = createDatabase(() => {
       throw new Error("Stubbed direct answer should not hit Postgres");
@@ -344,15 +320,9 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
     expect(priorities).toEqual(["interactive", "background"]);
   });
 
-  it("launches an interactive query embedding instead of waiting behind an in-flight background request", async () => {
-    vi.spyOn(cfEnv, "getVectorIndex").mockReturnValue(
-      fromPartial<NonNullable<ReturnType<typeof cfEnv.getVectorIndex>>>({}),
-    );
-    const priorities: Array<string | undefined> = [];
-    const backgroundStarted = Promise.withResolvers<void>();
-    const backgroundGate = Promise.withResolvers<void>();
-    const interactiveStarted = Promise.withResolvers<void>();
-    const interactiveGate = Promise.withResolvers<void>();
+  function installPriorityEgress(
+    onPriority: (priority: string | undefined) => void | Promise<void>,
+  ) {
     const baseEgress = gatewayEgressEnv("test-gateway-key");
     cfEnv.setCfEnv(
       fromPartial<Env>({
@@ -372,14 +342,7 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
                     }),
                   })
                   .parse(await clone.json());
-                priorities.push(parsed.controls.priority);
-                if (parsed.controls.priority === "background") {
-                  backgroundStarted.resolve();
-                  await backgroundGate.promise;
-                } else if (parsed.controls.priority === "interactive") {
-                  interactiveStarted.resolve();
-                  await interactiveGate.promise;
-                }
+                await onPriority(parsed.controls.priority);
                 return inner.fetch(request);
               },
             });
@@ -387,6 +350,27 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
         },
       }),
     );
+  }
+
+  it("launches an interactive query embedding instead of waiting behind an in-flight background request", async () => {
+    vi.spyOn(cfEnv, "getVectorIndex").mockReturnValue(
+      fromPartial<NonNullable<ReturnType<typeof cfEnv.getVectorIndex>>>({}),
+    );
+    const priorities: Array<string | undefined> = [];
+    const backgroundStarted = Promise.withResolvers<void>();
+    const backgroundGate = Promise.withResolvers<void>();
+    const interactiveStarted = Promise.withResolvers<void>();
+    const interactiveGate = Promise.withResolvers<void>();
+    installPriorityEgress(async (priority) => {
+      priorities.push(priority);
+      if (priority === "background") {
+        backgroundStarted.resolve();
+        await backgroundGate.promise;
+      } else if (priority === "interactive") {
+        interactiveStarted.resolve();
+        await interactiveGate.promise;
+      }
+    });
     stubEmbeddingGateway(workersAiEmbeddingsResponse(1));
     const db = createDatabase(() => {
       throw new Error("Stubbed direct answer should not hit Postgres");

@@ -1009,15 +1009,7 @@ async function acceptSourceCauses(
 const readFingerprint = (input: CauseInput, read: CauseRead) => {
   const { cursor: _cursor, limit: _limit, ...filter } = input;
   return createHash("sha256")
-    .update(
-      JSON.stringify([
-        filter,
-        read.memberOnly,
-        read.memberPartyId,
-        // Preserve cursor fingerprints issued before the unused flag was removed.
-        false,
-      ]),
-    )
+    .update(JSON.stringify([filter, read.memberOnly, read.memberPartyId]))
     .digest("base64url");
 };
 

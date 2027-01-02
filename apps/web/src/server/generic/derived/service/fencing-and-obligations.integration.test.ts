@@ -90,6 +90,31 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     }),
   };
 
+  const makeClaim = () => ({
+    deadline: new Date(Date.now() + 60_000),
+    signal: new AbortController().signal,
+    renew: async () => true,
+    fence: async () => {},
+    fenced: async <T>(work: (tx: typeof ctx.db) => Promise<T>) => work(ctx.db),
+  });
+
+  const makeTotals = (amountCents: number) => ({
+    calculationVersion: 1,
+    ingredients: [],
+    cost: { amountCents, complete: true, missingCount: 0 },
+    nutrition: {
+      calories: amountCents,
+      proteinGrams: 1,
+      carbsGrams: 1,
+      fatGrams: 1,
+      fiberGrams: 0,
+      sugarGrams: 0,
+      sodiumMg: 0,
+      complete: true,
+      missingCount: 0,
+    },
+  });
+
   beforeEach(() => {
     queue = captureBackgroundQueue();
   });
@@ -516,14 +541,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     const rebuildComputed = Promise.withResolvers<void>();
     const rebuildResume = Promise.withResolvers<void>();
 
-    const claim = {
-      deadline: new Date(Date.now() + 60_000),
-      signal: new AbortController().signal,
-      renew: async () => true,
-      fence: async () => {},
-      fenced: async <T>(work: (tx: typeof ctx.db) => Promise<T>) =>
-        work(ctx.db),
-    };
+    const claim = makeClaim();
 
     const rebuildPromise = rebuildSnapshotPage(
       ctx.db,
@@ -1154,26 +1172,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       let publishSucceeded = false;
 
       const recipeId = parseEntityId("recipe", recipe.id);
-      const staleTotals = {
-        calculationVersion: 1,
-        ingredients: [],
-        cost: {
-          amountCents: 111,
-          complete: true,
-          missingCount: 0,
-        },
-        nutrition: {
-          calories: 111,
-          proteinGrams: 1,
-          carbsGrams: 1,
-          fatGrams: 1,
-          fiberGrams: 0,
-          sugarGrams: 0,
-          sodiumMg: 0,
-          complete: true,
-          missingCount: 0,
-        },
-      };
+      const staleTotals = makeTotals(111);
 
       const recipeTotalsRacingSink = derivedSink({
         prepare: async () => {
@@ -1633,14 +1632,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
   });
 
   it("fences stale catchUpDerivedPage search and recipe.totals publishes after a newer drain commits", async () => {
-    const claim = {
-      deadline: new Date(Date.now() + 60_000),
-      signal: new AbortController().signal,
-      renew: async () => true,
-      fence: async () => {},
-      fenced: async <T>(work: (tx: typeof ctx.db) => Promise<T>) =>
-        work(ctx.db),
-    };
+    const claim = makeClaim();
 
     // 1. Search catch-up (dirtySearchRefs): prepare V1, drain V2 before publish -> V1 must NOT overwrite V2.
     const item = await project("CatchUp V1");
@@ -1688,23 +1680,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       sql`UPDATE "Recipe" SET "totalsComputedAt" = NULL, totals = NULL WHERE id = ${recipe.id}::uuid`,
     );
     await drainAll();
-
-    const makeTotals = (amountCents: number) => ({
-      calculationVersion: 1,
-      ingredients: [],
-      cost: { amountCents, complete: true, missingCount: 0 },
-      nutrition: {
-        calories: amountCents,
-        proteinGrams: 1,
-        carbsGrams: 1,
-        fatGrams: 1,
-        fiberGrams: 0,
-        sugarGrams: 0,
-        sodiumMg: 0,
-        complete: true,
-        missingCount: 0,
-      },
-    });
 
     const totalsSinkFor = (amount: number) =>
       derivedSink({
@@ -2043,14 +2018,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     await unwrapDb(ctx.db).execute(
       sql`UPDATE "Recipe" SET "totalsComputedAt" = NULL, totals = NULL WHERE id = ${recipe.id}::uuid`,
     );
-    const claim = {
-      deadline: new Date(Date.now() + 60_000),
-      signal: new AbortController().signal,
-      renew: async () => true,
-      fence: async () => {},
-      fenced: async <T>(work: (tx: typeof ctx.db) => Promise<T>) =>
-        work(ctx.db),
-    };
+    const claim = makeClaim();
     const endOfSearch = await catchUpDerivedPage(
       ctx.db,
       testComputes,

@@ -685,10 +685,7 @@ async function loadCurrentQualityControls(
   const row = (await loadPublishedQuality(db, scored.data, [internalId]))[0];
   if (!row) return undefined;
   const recorded = evaluateRow(scored.data, row).exceptions;
-  const entries = Object.entries(row.checks).flatMap(([check, state]) => {
-    const parsed = dataCheck.safeParse(check);
-    return parsed.success ? ([[parsed.data, state]] as const) : [];
-  });
+  const entries = parseQualityCheckEntries(row.checks);
   return buildQualityBreakdown(
     [
       ...new Set([
@@ -725,6 +722,13 @@ async function loadCurrentQualityValues(
   return qualityCheckValues(input.entityKind, detail, (value) =>
     boundEvidenceValue(value, { remaining: MAX_EVIDENCE_NODES }),
   );
+}
+
+function parseQualityCheckEntries(checks: Record<string, string>) {
+  return Object.entries(checks).flatMap(([check, state]) => {
+    const parsed = dataCheck.safeParse(check);
+    return parsed.success ? ([[parsed.data, state]] as const) : [];
+  });
 }
 
 /** Resolve the publication owner inside the explanation's existing MVCC snapshot. */
@@ -1025,10 +1029,7 @@ export function explainInterpretation(
 ) {
   const boundedSources = boundExplanationSources(sources);
   const interpretation = interpretFieldValue(field, value, resolution);
-  const resultLabel = interpretation.result;
   const caveats = [...interpretation.caveats];
-  const nextSteps = interpretation.nextSteps;
-  const summary = interpretation.summary;
   if (resolution?.mode === "inherit") {
     caveats.push(
       "This value follows its source and may change when that source changes.",
@@ -1040,10 +1041,10 @@ export function explainInterpretation(
     );
   return {
     interpretation: {
-      result: resultLabel,
-      summary,
+      result: interpretation.result,
+      summary: interpretation.summary,
       caveats,
-      nextSteps,
+      nextSteps: interpretation.nextSteps,
     },
     finalSources: boundedSources,
   };
@@ -1158,12 +1159,7 @@ function explainPublication({
       storedEntryFor(scoredEntity.data).rulesVersion;
   const checkEntries =
     publishedQualityVersionMatches && parsedPublishedQuality?.success
-      ? Object.entries(parsedPublishedQuality.data.checks).flatMap(
-          ([check, state]) => {
-            const parsed = dataCheck.safeParse(check);
-            return parsed.success ? ([[parsed.data, state]] as const) : [];
-          },
-        )
+      ? parseQualityCheckEntries(parsedPublishedQuality.data.checks)
       : null;
   const qualityBreakdown =
     liveQualityBreakdown ??

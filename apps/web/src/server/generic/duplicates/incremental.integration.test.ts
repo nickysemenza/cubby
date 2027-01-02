@@ -103,6 +103,18 @@ describe("Incremental Likely duplicates differential parity (Postgres integratio
     return { opened, reopened, updated, closed };
   }
 
+  async function assertFreshSweepParity(
+    registry: DuplicateTypeRegistry,
+    incrementalSnapshot: Awaited<ReturnType<typeof readOpenDuplicateSnapshot>>,
+  ) {
+    await getDb(ctx.db)
+      .delete(needsYouQuestion)
+      .where(eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY));
+    await runFullSweep(registry);
+    expect(await readOpenDuplicateSnapshot()).toEqual(incrementalSnapshot);
+    return incrementalSnapshot;
+  }
+
   /**
    * Assert that incremental state matches the full sweep in two ways:
    * 1. Running `sweepRegisteredDuplicatesPage` immediately after incremental
@@ -119,18 +131,9 @@ describe("Incremental Likely duplicates differential parity (Postgres integratio
     expect(diff).toEqual({ opened: 0, reopened: 0, updated: 0, closed: 0 });
     expect(await readOpenDuplicateSnapshot()).toEqual(incrementalSnapshot);
 
-    const freshSnapshot = options?.checkFreshSweep
-      ? await (async () => {
-          await getDb(ctx.db)
-            .delete(needsYouQuestion)
-            .where(
-              eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
-            );
-          await runFullSweep(registry);
-          return readOpenDuplicateSnapshot();
-        })()
-      : incrementalSnapshot;
-    expect(freshSnapshot).toEqual(incrementalSnapshot);
+    if (options?.checkFreshSweep) {
+      return assertFreshSweepParity(registry, incrementalSnapshot);
+    }
     return incrementalSnapshot;
   }
 
@@ -576,7 +579,6 @@ describe("Incremental Likely duplicates differential parity (Postgres integratio
           row.dedupeKey.includes(shipPurA.id),
       ),
     ).toBe(true);
-    expect(shipA!.id).toBeTruthy();
   });
 
   it("handles Purchase edit (moved vendor/orderId), Purchase soft-delete partner re-evaluation, and split-charge group dissolution with exact sweep parity", async () => {

@@ -99,16 +99,29 @@ const workersAiEmbeddingsPayloadSchema = z.object({
     .optional(),
 });
 
-function parseEmbeddingsResponse(json: unknown) {
-  const inner =
-    json &&
+export function unwrapWorkersAiResult(json: unknown): unknown {
+  return json &&
     typeof json === "object" &&
     "result" in json &&
     json.result &&
     typeof json.result === "object"
-      ? json.result
-      : json;
-  const body = workersAiEmbeddingsPayloadSchema.parse(inner);
+    ? json.result
+    : json;
+}
+
+async function parseWorkersAiEmbeddingsJson(response: Response) {
+  if (!response.ok) {
+    const body = await response.text();
+    throw new AiUpstreamError(response.status, body);
+  }
+  const json: unknown = await response.json();
+  return parseEmbeddingsResponse(json);
+}
+
+function parseEmbeddingsResponse(json: unknown) {
+  const body = workersAiEmbeddingsPayloadSchema.parse(
+    unwrapWorkersAiResult(json),
+  );
   const embeddings = body.data.map((item, index) =>
     Array.isArray(item)
       ? { index, vector: item }
@@ -247,12 +260,7 @@ export async function embedTexts(
               dimensions: config.dimensions,
             }),
           });
-          if (!response.ok) {
-            const body = await response.text();
-            throw new AiUpstreamError(response.status, body);
-          }
-          const json: unknown = await response.json();
-          return parseEmbeddingsResponse(json);
+          return parseWorkersAiEmbeddingsJson(response);
         },
       },
       {
@@ -602,12 +610,7 @@ export async function embedImages(
           dimensions: config.dimensions,
         }),
       });
-      if (!response.ok) {
-        const body = await response.text();
-        throw new AiUpstreamError(response.status, body);
-      }
-      const json: unknown = await response.json();
-      const parsed = parseEmbeddingsResponse(json);
+      const parsed = await parseWorkersAiEmbeddingsJson(response);
       const ordered = orderEmbeddingVectors(
         parsed.embeddings,
         images.length,

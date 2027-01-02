@@ -399,6 +399,21 @@ export async function getEntityGraphExplore(
   input: EntityGraphExploreInput,
 ): Promise<EntityGraphExploreOutput> {
   const requestedDepth = input.depth ?? 1;
+  const readOrTruncate = async (
+    work: () => ReturnType<typeof readEntityGraph>,
+  ) => {
+    try {
+      return await work();
+    } catch (error) {
+      if (!isGraphDeadlineError(error)) throw error;
+      return {
+        nodes: [],
+        edges: [],
+        branches: [],
+        truncated: true,
+      };
+    }
+  };
   try {
     return await withGraphDeadlineTransaction(
       db,
@@ -406,9 +421,9 @@ export async function getEntityGraphExplore(
         exploreEntityGraph(
           input.root,
           requestedDepth,
-          async (roots, pageSize) => {
-            try {
-              return await readEntityGraph(
+          (roots, pageSize) =>
+            readOrTruncate(() =>
+              readEntityGraph(
                 tx,
                 { roots: [...roots], offset: 0, limit: pageSize },
                 {
@@ -416,36 +431,18 @@ export async function getEntityGraphExplore(
                   beforeQuery,
                   isImageHydrationDeadline: isGraphDeadlineError,
                 },
-              );
-            } catch (error) {
-              if (!isGraphDeadlineError(error)) throw error;
-              return {
-                nodes: [],
-                edges: [],
-                branches: [],
-                truncated: true,
-              };
-            }
-          },
+              ),
+            ),
           {
             limits: { deadlineMs: remainingMs() },
-            readCounts: async (roots) => {
-              try {
-                return await readEntityGraph(
+            readCounts: (roots) =>
+              readOrTruncate(() =>
+                readEntityGraph(
                   tx,
                   { roots: [...roots], offset: 0, limit: 0 },
                   { includeImages: false, beforeQuery },
-                );
-              } catch (error) {
-                if (!isGraphDeadlineError(error)) throw error;
-                return {
-                  nodes: [],
-                  edges: [],
-                  branches: [],
-                  truncated: true,
-                };
-              }
-            },
+                ),
+              ),
           },
         ),
     );

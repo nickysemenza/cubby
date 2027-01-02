@@ -18,6 +18,7 @@ import {
 import {
   authenticateHttpSession,
   type HttpSessionReader,
+  sessionDataCookie,
 } from "~/server/http/http-session-cache";
 import {
   type AuthenticatedRequestContext,
@@ -321,15 +322,11 @@ function clientBuild(headers: Headers): ClientBuild | null {
   };
 }
 
-const sessionDataCookieName =
-  /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
-
 const sessionDataCookiesFrom = (headers: Headers): string[] =>
   headers.getSetCookie().filter((cookie) => {
     const separator = cookie.indexOf("=");
     return (
-      separator > 0 &&
-      sessionDataCookieName.test(cookie.slice(0, separator).trim())
+      separator > 0 && sessionDataCookie.test(cookie.slice(0, separator).trim())
     );
   });
 

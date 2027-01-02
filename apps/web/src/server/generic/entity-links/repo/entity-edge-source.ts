@@ -387,7 +387,6 @@ const readEdges = async (
 
 const countedEdgeRow = edgeRow.extend({ count: z.number().int().positive() });
 
-/** Connections opt in independently of the physical graph and lifecycle policy. */
 /** Each entity's list scaffold, from the kernel bindings the caller holds. */
 type ScaffoldOf = (
   entity: ShortcodeEntity,

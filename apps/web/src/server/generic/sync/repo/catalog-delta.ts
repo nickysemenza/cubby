@@ -12,6 +12,7 @@ import {
   type CatalogDeltaOutput,
   type CatalogSyncEntity,
 } from "@cubby/schemas/sync";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -110,13 +111,10 @@ async function computeCatalogEnvFingerprint(
   appOrigin: string,
   epochId: string,
 ): Promise<string> {
-  const payload = new TextEncoder().encode(
-    `cubby-catalog-delta:${appOrigin}:${epochId}`,
+  return (await sha256Hex(`cubby-catalog-delta:${appOrigin}:${epochId}`)).slice(
+    0,
+    16,
   );
-  const digest = await crypto.subtle.digest("SHA-256", payload);
-  return Array.from(new Uint8Array(digest).subarray(0, 8), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 /** Encode a structured cursor string bound to schema, member, and environment. */
@@ -702,13 +700,10 @@ export async function readCatalogDelta(
         revision: lastRev,
       });
     } else {
-      const retainedRevision =
-        parsedCursor?.mode === "incremental"
-          ? maxBigInt(
-              parsedCursor.retainedRevision,
-              snapshot.minRetainedRevision,
-            )
-          : snapshot.minRetainedRevision;
+      const retainedRevision = maxBigInt(
+        parsedCursor.retainedRevision,
+        snapshot.minRetainedRevision,
+      );
       nextCursor = encodeCatalogDeltaCursor({
         mode: "incremental",
         schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
