@@ -1,7 +1,7 @@
 import type { MailCoverage } from "@cubby/schemas/mail-coverage";
 import { mailCoverageLabel } from "@cubby/schemas/mail-coverage";
 import type { SourcesOverview } from "@cubby/schemas/observability";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo } from "react";
 
@@ -17,6 +17,7 @@ import {
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { firstNameOf } from "~/entity/components/member-full-name";
+import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";

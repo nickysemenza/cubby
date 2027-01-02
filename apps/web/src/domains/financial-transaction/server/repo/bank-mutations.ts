@@ -105,24 +105,39 @@ async function insertDirectBankTransaction(
     ),
   );
 
-  const after = {
-    accountId: created.accountId,
-    kind: created.kind,
-    status: created.status,
-    amount: created.amount.toString(),
-    transactionDate: created.transactionDate,
-    postedDate: created.postedDate,
-    merchant: created.merchant,
-    rawDescription: created.rawDescription,
-    sourceCategory: created.sourceCategory,
-    notes: created.notes,
-    itemizationExpectation: created.itemizationExpectation,
-  };
   await logAuditEntry(tx, actor, {
     entityKind: "financialTransaction",
     entityId: created.id,
     action: "create",
-    changes: computeChanges({}, after, Object.keys(after)),
+    changes: computeChanges(
+      {},
+      {
+        accountId: created.accountId,
+        kind: created.kind,
+        status: created.status,
+        amount: created.amount.toString(),
+        transactionDate: created.transactionDate,
+        postedDate: created.postedDate,
+        merchant: created.merchant,
+        rawDescription: created.rawDescription,
+        sourceCategory: created.sourceCategory,
+        notes: created.notes,
+        itemizationExpectation: created.itemizationExpectation,
+      },
+      [
+        "accountId",
+        "kind",
+        "status",
+        "amount",
+        "transactionDate",
+        "postedDate",
+        "merchant",
+        "rawDescription",
+        "sourceCategory",
+        "notes",
+        "itemizationExpectation",
+      ],
+    ),
   });
 
   return created;
@@ -200,7 +215,7 @@ export async function createBankTransactions(
         const actorKind =
           actor.channel === "system" || actor.runId ? "system" : "member";
         await insertMoneyAssignments(
-          q,
+          tx,
           Object.entries(assignmentValues).map(([field, value]) => ({
             channel: "assignment",
             subject: `bank:${occurrence.eventId}`,

@@ -25,6 +25,10 @@ import { installFeatures } from "~/domains/registry";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import type {
+  OperationResult,
+  OperationWireValue,
+} from "~/lib/operation-result";
 import { mock } from "~/lib/test/mock-schema";
 
 installFeatures();
@@ -101,8 +105,8 @@ let harness: ReturnType<typeof createEditorBrowserTestHarness>;
 let restoreDispatch: (() => void) | undefined;
 
 function installConflictDispatch(options: {
-  stateReads: (input: unknown) => Promise<unknown>;
-  writes: (input: unknown) => Promise<unknown>;
+  stateReads: (input: unknown) => Promise<OperationResult<OperationWireValue>>;
+  writes: (input: unknown) => Promise<OperationResult<OperationWireValue>>;
   includePurchaseList?: boolean;
 }) {
   return overrideOperationDispatch(async (operation, input) => {

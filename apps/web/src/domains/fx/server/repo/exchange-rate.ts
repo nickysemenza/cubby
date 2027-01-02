@@ -62,11 +62,6 @@ async function cachedRate(
   return row ?? null;
 }
 
-/**
- * DB-only cached exchange rate lookup (never performs network I/O, safe under
- * `withMoneyLock`). Reads the exact date (or prior business day on weekends)
- * and falls back to the nearest prior cached rate within `HISTORICAL_FALLBACK_DAYS`.
- */
 function normalizeRateRequest(
   params: {
     baseCurrency: string;
@@ -112,6 +107,11 @@ function cachedRateWithFallback(
   );
 }
 
+/**
+ * DB-only cached exchange rate lookup (never performs network I/O, safe under
+ * `withMoneyLock`). Reads the exact date (or prior business day on weekends)
+ * and falls back to the nearest prior cached rate within `HISTORICAL_FALLBACK_DAYS`.
+ */
 export async function getCachedExchangeRate(
   db: Database,
   params: {
@@ -163,7 +163,7 @@ export async function getOrFetchExchangeRate(
   if (cached) return cached;
 
   const fetched = await fetchFrankfurterRate(
-    { baseCurrency, quoteCurrency, date: historical },
+    { ...pair, date: historical },
     { ...options, today },
   );
   if (fetched) {
@@ -172,8 +172,7 @@ export async function getOrFetchExchangeRate(
       .insert(exchangeRate)
       .values({
         rateDate: fetched.rateDate,
-        baseCurrency,
-        quoteCurrency,
+        ...pair,
         rate: fetched.rate,
         source: fetched.source,
       })

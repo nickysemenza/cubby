@@ -195,7 +195,8 @@ export function GoogleCalendarPicker({
     calendarAccess ||
     memberConnections.some(
       (connection) =>
-        canEditConnection(connection) && connection.calendarScopeGranted,
+        canEditCalendarConnection(connection, member) &&
+        connection.calendarScopeGranted,
     );
   const accessReady =
     (memberName ? true : accounts.isSuccess) && query.isSuccess;

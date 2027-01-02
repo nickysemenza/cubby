@@ -5,7 +5,11 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, inArray } from "drizzle-orm";
 
@@ -178,7 +182,7 @@ export function findSolePaymentAccount(
 
 export async function loadLedgerPartiesById(
   client: ReturnType<typeof unwrapDb>,
-  ids: readonly string[],
+  ids: readonly LedgerPartyId[],
 ): Promise<Map<string, PartyInfo>> {
   const uniqueIds = [...new Set(ids)];
   const rows =

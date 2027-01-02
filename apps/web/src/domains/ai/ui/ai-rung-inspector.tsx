@@ -457,6 +457,7 @@ export function AiRungInspector({
     leaf.totals,
   );
 
+  const { liveStatus } = leaf;
   const ProviderIcon = PROVIDER_ICONS[leaf.provider];
   const refusalAction = (
     <RungRefusalAction

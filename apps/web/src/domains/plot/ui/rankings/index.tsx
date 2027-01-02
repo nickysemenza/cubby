@@ -31,7 +31,7 @@ interface RankingReportDescriptor {
   subtitle: string;
 }
 
-export const RANKING_REPORTS = [
+const RANKING_REPORTS = [
   {
     id: "ranking-evolution",
     title: "Ranking evolution",

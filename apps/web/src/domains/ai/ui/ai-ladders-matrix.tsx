@@ -6,6 +6,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
+import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import {
   formatAiCost,
@@ -26,6 +27,7 @@ import { AiIcon } from "~/ui/icons/ai.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
+import { PendingIcon } from "~/ui/icons/pending.gen";
 import { ProductCategoryIcon } from "~/ui/icons/product-category.gen";
 import { ProviderCloudflareIcon } from "~/ui/icons/provider-cloudflare.gen";
 import { TrendIcon } from "~/ui/icons/trend.gen";

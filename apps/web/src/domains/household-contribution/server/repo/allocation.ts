@@ -6,7 +6,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import {
-  DELETED_PARTY_ALLOCATION_PREFIX,
   expenseAllocationSeedsSql,
   type ExpenseAllocationRow,
   type ExpenseAllocationScope,
@@ -21,11 +20,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, purchase } from "~/server/db/schema";
 
-export {
-  DELETED_PARTY_ALLOCATION_PREFIX,
-  type ExpenseAllocationRow,
-  type ExpenseAllocationScope,
-};
+export { type ExpenseAllocationRow, type ExpenseAllocationScope };
 
 type RawAllocationRow = Omit<ExpenseAllocationRow, "cents"> & {
   cents: string | number;

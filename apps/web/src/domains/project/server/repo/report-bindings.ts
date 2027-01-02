@@ -39,7 +39,7 @@ export const reportBindings = {
       (context.tree.childrenByParent.get(context.id)?.length ?? 0) > 0;
     if (!hasSubProjects)
       return withBudgetFigure(
-        await projectBudgetReport(
+        projectBudgetReport(
           context,
           await execution.read(projectSpend),
           undefined,
@@ -48,7 +48,7 @@ export const reportBindings = {
       );
     const analytics = await execution.read(projectAnalytics);
     return withBudgetFigure(
-      await projectBudgetReport(
+      projectBudgetReport(
         context,
         analytics.summary,
         analytics.byProject,
@@ -66,9 +66,7 @@ export const reportBindings = {
     ),
   })),
   "project.analytics": reportDependency(async (execution) => ({
-    blocks: await projectAnalyticsReport(
-      await execution.read(projectAnalytics),
-    ),
+    blocks: projectAnalyticsReport(await execution.read(projectAnalytics)),
   })),
   "project.schedule": reportDependency(async (execution) => ({
     blocks: await projectScheduleReport(

@@ -15,7 +15,7 @@ export function pngChunk(
   type: string,
   data: Uint8Array,
   options?: { crc?: number; zeroCrc?: boolean },
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const body = new Uint8Array([...new TextEncoder().encode(type), ...data]);
   const view = new DataView(new ArrayBuffer(body.length + 8));
   view.setUint32(0, data.length);
@@ -33,7 +33,7 @@ export function buildPng(
   colorType: 2 | 6,
   rows: Uint8Array,
   options?: { extraChunks?: Uint8Array[]; zeroCrc?: boolean },
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const header = new DataView(new ArrayBuffer(13));
   header.setUint32(0, width);
   header.setUint32(4, height);

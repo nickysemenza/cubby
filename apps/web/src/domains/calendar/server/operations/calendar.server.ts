@@ -1,4 +1,4 @@
-import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type { LedgerPartyShortcode, UserId } from "@cubby/schemas/identifiers";
 import type { OrderScope } from "@cubby/schemas/values/filter";
 
 import { calendarContract } from "~/domains/calendar/calendar.contract";
@@ -44,10 +44,10 @@ const ordersMember = async (
 
 const targetUserId = async (
   context: Parameters<typeof resolveTargetMemberLogin>[0] & {
-    actorContext: { userId: string };
+    actorContext: { userId: UserId };
   },
   input?: { member?: LedgerPartyShortcode },
-): Promise<string> =>
+): Promise<UserId> =>
   input?.member
     ? (await resolveTargetMemberLogin(context, input.member)).userId
     : context.actorContext.userId;

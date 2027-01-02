@@ -291,11 +291,6 @@ function rowLookupBarcode(row: IdentifierRow) {
   return code === row.baseline?.externalId ? displayGtin(code) : code;
 }
 
-/**
- * Product identifiers as two groups over one `externalIds` draft: barcodes,
- * which a provider can look up, and the store and maker codes. Each source and
- * kind has its own primary.
- */
 export function UpcLookupPreviewImage({ src }: { src: string }) {
   return (
     <Image
@@ -309,6 +304,11 @@ export function UpcLookupPreviewImage({ src }: { src: string }) {
   );
 }
 
+/**
+ * Product identifiers as two groups over one `externalIds` draft: barcodes,
+ * which a provider can look up, and the store and maker codes. Each source and
+ * kind has its own primary.
+ */
 export function ProductIdentifierEditor({
   form,
   name,

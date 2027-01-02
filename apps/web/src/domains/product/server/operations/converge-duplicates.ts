@@ -1,5 +1,9 @@
 import { systemActor } from "@cubby/schemas/context";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type ProductId,
+} from "@cubby/schemas/identifiers";
 
 import {
   existingNeedsYouDedupeKeys,

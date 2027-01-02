@@ -24,7 +24,7 @@ import {
   compactStatementMerchantKey,
   statementMerchantKey,
 } from "@cubby/schemas/statement-answers";
-import { countLabel, pluralize } from "@cubby/schemas/values/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   WORK_GOAL_LABEL,
   type WorkGoalId,
@@ -256,7 +256,7 @@ export async function readVendorAccountOverview(
       : []),
     ...(purchaseStats.missingAccountForVendorCount > 0
       ? [
-          `${purchaseStats.missingAccountForVendorCount} ${identity.vendorName} ${pluralize(purchaseStats.missingAccountForVendorCount, "purchase")} still have no confirmed account`,
+          `${purchaseStats.missingAccountForVendorCount} ${identity.vendorName} purchase${purchaseStats.missingAccountForVendorCount === 1 ? "" : "s"} still have no confirmed account`,
         ]
       : []),
   ];
@@ -310,7 +310,9 @@ export async function readVendorAccountOverview(
   };
   const paymentsProgress = countProgress(
     paymentStats.unmatchedChargeCount,
-    pluralize(paymentStats.unmatchedChargeCount, "unmatched charge"),
+    paymentStats.unmatchedChargeCount === 1
+      ? "unmatched charge"
+      : "unmatched charges",
     {
       detail:
         paymentStats.unmatchedChargeCount > 0
@@ -634,7 +636,7 @@ function buildAccountMailGoals(
     accountGoal("sort_retained_mail", {
       progress: countProgress(
         mail.undecidedCount,
-        pluralize(mail.undecidedCount, "undecided email"),
+        mail.undecidedCount === 1 ? "undecided email" : "undecided emails",
         { shared: mail.shared },
       ),
       state: sortState,
@@ -648,7 +650,9 @@ function buildAccountMailGoals(
     accountGoal("import_order_email", {
       progress: countProgress(
         mail.unlinkedRelatedCount,
-        pluralize(mail.unlinkedRelatedCount, "unlinked order email"),
+        mail.unlinkedRelatedCount === 1
+          ? "unlinked order email"
+          : "unlinked order emails",
         {
           shared: mail.shared,
           detail: `${countLabel(mail.linkedOrderCount, "linked order")}${mail.shared ? " · shared across sibling brands" : ""}`,

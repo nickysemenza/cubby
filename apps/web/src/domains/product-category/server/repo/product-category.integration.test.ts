@@ -118,7 +118,7 @@ describe("product category hierarchy", () => {
       [" Check   seams ", "Check seams"],
       ["Needs tailoring", "Seasonal care"],
     );
-    const leaf = await createCategory(
+    const leaf = await createCategoryWithTags(
       "Synthetic stock tag leaf",
       group.output.id,
       ["Needs tailoring", "For donation"],

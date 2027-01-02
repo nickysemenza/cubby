@@ -65,9 +65,9 @@ export interface PlotReadoutSource {
   compareValues: readonly (number | null)[] | null;
 }
 
-export function sumSeriesAt(
-  series: readonly PlotSeriesOut[],
-  pick: (s: PlotSeriesOut) => number | null | undefined,
+export function sumSeriesAt<T>(
+  series: readonly T[],
+  pick: (s: T) => number | null | undefined,
 ): number | null {
   let sum: number | null = null;
   for (const s of series) {

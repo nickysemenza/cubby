@@ -431,7 +431,7 @@ function ControlledImportActions({
         disabled={!canPreview || control.isPending}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!canStart || !datesValid || control.isPending) return;
+          if (!canPreview || !datesValid || control.isPending) return;
           control.mutate({
             mailboxId: row.mailboxId,
             vendorId: row.vendorId,

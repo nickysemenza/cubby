@@ -638,34 +638,36 @@ function UnifiedCategoryTreeSheet() {
           }}
           renderRowDetail={(row) => {
             if (!drawer) return null;
-            const isUnmapped = row.data.kind === "unmapped-bucket";
-            const title = isUnmapped ? (
-              <span className="text-xs font-medium text-foreground-strong">
-                Unmapped or blocked item categories
-              </span>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <EntityRefLink
-                  entity={
-                    row.data.kind === "product"
-                      ? "productCategory"
-                      : "spendingCategory"
-                  }
-                  id={row.data.record.id}
-                  name={row.data.record.name}
-                />
-                {row.data.hasDivergence && (
-                  <Badge variant="warning" size="xs">
-                    Spend splits across multiple Spending categories
-                  </Badge>
-                )}
-              </div>
-            );
-            const target = isUnmapped
-              ? { exactProductCategoryIds: row.data.categoryIds }
-              : row.data.kind === "product"
-                ? { productCategoryId: row.data.record.id }
-                : { spendingCategoryId: row.data.record.id };
+            const { data } = row;
+            const title =
+              data.kind === "unmapped-bucket" ? (
+                <span className="text-xs font-medium text-foreground-strong">
+                  Unmapped or blocked item categories
+                </span>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <EntityRefLink
+                    entity={
+                      data.kind === "product"
+                        ? "productCategory"
+                        : "spendingCategory"
+                    }
+                    id={data.record.id}
+                    name={data.record.name}
+                  />
+                  {data.hasDivergence && (
+                    <Badge variant="warning" size="xs">
+                      Spend splits across multiple Spending categories
+                    </Badge>
+                  )}
+                </div>
+              );
+            const target =
+              data.kind === "unmapped-bucket"
+                ? { exactProductCategoryIds: data.categoryIds }
+                : data.kind === "product"
+                  ? { productCategoryId: data.record.id }
+                  : { spendingCategoryId: data.record.id };
             return (
               <Stack gap="sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">

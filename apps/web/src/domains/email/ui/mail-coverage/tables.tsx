@@ -1,3 +1,4 @@
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type {
   MailCoverageRow,
   MailCoverageView,
@@ -10,7 +11,11 @@ import {
   mailCoverageStatePresentation,
 } from "@cubby/schemas/mail-coverage";
 import { CONTROLLED_MAIL_MAX_VENDORS } from "@cubby/schemas/mail-coverage-control";
-import type { OnChangeFn, RowSelectionState } from "@tanstack/react-table";
+import type {
+  OnChangeFn,
+  RowData,
+  RowSelectionState,
+} from "@tanstack/react-table";
 import { cn } from "cn";
 import {
   createContext,
@@ -75,10 +80,10 @@ type InspectorConfig = {
   onClose: () => void;
 };
 
-function createWhoseColumn<TData>(
+function createWhoseColumn<TData extends RowData>(
   helper: ReturnType<typeof createCubbyColumnHelper<TData>>,
   members: readonly MemberTarget[],
-  getMemberId: (row: TData) => string | undefined,
+  getMemberId: (row: TData) => LedgerPartyShortcode | null | undefined,
 ) {
   return helper.accessor(
     (row) =>
@@ -96,7 +101,7 @@ function createWhoseColumn<TData>(
   );
 }
 
-function createChargesGapColumn<TData>(
+function createChargesGapColumn<TData extends RowData>(
   helper: ReturnType<typeof createCubbyColumnHelper<TData>>,
   {
     hint,
@@ -135,7 +140,7 @@ function createChargesGapColumn<TData>(
   });
 }
 
-function createOrderMailGapColumn<TData>(
+function createOrderMailGapColumn<TData extends RowData>(
   helper: ReturnType<typeof createCubbyColumnHelper<TData>>,
   {
     hint,

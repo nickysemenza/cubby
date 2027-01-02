@@ -1807,7 +1807,7 @@ export const deleteUnconsumedPendingBrowserImages = async (
           inArray(image.id, candidateIds),
           eq(image.status, "PENDING"),
           notDeleted(image),
-          not(anyForeignKeyImageReferenceCondition(image)),
+          not(imageReferenceCondition(image, "any-fk")),
           eq(browserMediaReservation.userId, owner.userId),
           eq(browserMediaReservation.ledgerPartyId, owner.ledgerPartyId),
           eq(browserMediaReservation.grantId, owner.grantId),
@@ -3280,7 +3280,7 @@ async function discardLockedPendingImages(
           image.id,
           locked.map(({ id }) => id),
         ),
-        not(anyForeignKeyImageReferenceCondition(image)),
+        not(imageReferenceCondition(image, "any-fk")),
       ),
     );
   const removed: ImageId[] = [];
@@ -3346,7 +3346,7 @@ export const discardStagedUploads = async (
           inArray(image.id, [...expectedKeys.keys()]),
           eq(image.status, "PENDING"),
           notDeleted(image),
-          not(anyForeignKeyImageReferenceCondition(image)),
+          not(imageReferenceCondition(image, "any-fk")),
         ),
       )
       .orderBy(asc(image.id))

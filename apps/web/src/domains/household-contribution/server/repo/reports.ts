@@ -171,6 +171,25 @@ async function loadExpenseFacts(
   return result.rows;
 }
 
+function assertDateWindow(since: string | undefined, asOf: string): void {
+  if (since && since > asOf) {
+    throw createAppError(
+      "INVALID_INPUT",
+      "Start date must be on or before as-of date.",
+    );
+  }
+}
+
+function unpricedExpenseGaps(facts: readonly ExpenseFact[]): Gap[] {
+  return facts
+    .filter((row) => row.costCents === null && !row.unpricedAccountedFor)
+    .map((row) => ({
+      code: "unpriced_expense",
+      targetIds: [parseShortcodeFor("expense", row.shortcode)],
+      date: row.date ?? undefined,
+    }));
+}
+
 /**
  * Turn allocation rows into user-facing gaps.
  *
@@ -184,32 +203,6 @@ async function loadExpenseFacts(
  * `unowned_account` keeps its targets, because there the specific expense (and
  * the account behind it) is worth opening.
  */
-function assertDateWindow(since: string | undefined, asOf: string): void {
-  if (since && since > asOf) {
-    throw createAppError(
-      "INVALID_INPUT",
-      "Start date must be on or before as-of date.",
-    );
-  }
-}
-
-function unpricedExpenseGaps(
-  facts: readonly {
-    costCents: bigint | null;
-    unpricedAccountedFor: boolean;
-    shortcode: string;
-    date: string | null;
-  }[],
-): Gap[] {
-  return facts
-    .filter((row) => row.costCents === null && !row.unpricedAccountedFor)
-    .map((row) => ({
-      code: "unpriced_expense",
-      targetIds: [parseShortcodeFor("expense", row.shortcode)],
-      date: row.date ?? undefined,
-    }));
-}
-
 function attributionGaps(
   rows: ExpenseAllocationRow[],
   dates: ReadonlyMap<string, string>,

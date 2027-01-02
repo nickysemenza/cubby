@@ -908,7 +908,7 @@ function assertPhotoContextRun(run: LoadedRun) {
 /** Hydrate rows in batches until `limit` live images are collected or `rows` is exhausted. */
 async function backfillContextImages(
   db: Database,
-  rows: readonly RunImageRow[],
+  rows: readonly RunImage[],
   options: {
     start: number;
     limit: number;

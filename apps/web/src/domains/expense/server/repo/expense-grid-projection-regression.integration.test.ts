@@ -116,4 +116,87 @@ describe("Expense allocation projections", () => {
     await db.delete(derivedDirtyTarget);
     expect(await read(true)).toEqual(live);
   });
+
+  it("projects vendor columns and reports unattributed vendor causes", async () => {
+    const project = await insert(ctx.db, "project", {
+      name: "Synthetic patio",
+    });
+    const vendorA = await insert(ctx.db, "vendor", {
+      name: "Synthetic Lumber",
+    });
+    const vendorB = await insert(ctx.db, "vendor", {
+      name: "Synthetic Hardware",
+    });
+    const orderA = await insert(ctx.db, "purchase", { vendorId: vendorA.id });
+    const orderB = await insert(ctx.db, "purchase", { vendorId: vendorB.id });
+    const entries = await Promise.all([
+      insert(ctx.db, "expense", {
+        projectId: project.id,
+        purchaseId: orderA.id,
+        name: "Synthetic boards",
+        costType: "materials",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        date: "2026-02-01",
+        cost: 10_000n,
+      }),
+      insert(ctx.db, "expense", {
+        projectId: project.id,
+        purchaseId: orderB.id,
+        name: "Synthetic fasteners",
+        costType: "materials",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        date: "2026-02-02",
+        cost: 5_000n,
+      }),
+      insert(ctx.db, "expense", {
+        projectId: project.id,
+        name: "Synthetic unattributed cash spend",
+        costType: "materials",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        date: "2026-02-03",
+        cost: 3_000n,
+      }),
+    ]);
+
+    const where = inArray(
+      expense.id,
+      entries.map((row) => row.id),
+    );
+    const period = await loadExpenseAnalysisPeriod(
+      ctx.db,
+      where,
+      "project",
+      "vendor",
+    );
+
+    expect(period.columns.map(({ key }) => key).toSorted()).toEqual(
+      [vendorA.shortcode, vendorB.shortcode].toSorted(),
+    );
+    expect(period.cells).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rowKey: project.shortcode,
+          columnKey: vendorA.shortcode,
+          net: 100,
+          count: 1,
+        }),
+        expect.objectContaining({
+          rowKey: project.shortcode,
+          columnKey: vendorB.shortcode,
+          net: 50,
+          count: 1,
+        }),
+      ]),
+    );
+    expect(period.cells).toHaveLength(2);
+    expect(period.gridCount).toBe(2);
+    expect(period.scope).toMatchObject({ net: 180, count: 3 });
+    expect(period.causes.unattributedVendor).toMatchObject({
+      net: 30,
+      count: 1,
+    });
+  });
 });

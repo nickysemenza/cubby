@@ -90,7 +90,7 @@ export async function validateLiveInheritedPolicies(
   scope: InheritanceScope,
 ): Promise<void> {
   await validateLiveEffectiveTrades(tx, scope);
-  await validateLiveProductPolicy(tx, { inherited: scope });
+  await validateProductPolicy(tx, { inherited: scope });
 }
 
 /**

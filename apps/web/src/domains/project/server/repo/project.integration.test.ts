@@ -137,7 +137,7 @@ describe("project repository — sub-projects (parentProjectId)", () => {
       projectsInScope: 3,
     });
 
-    const report = await projectBudgetReport(
+    const report = projectBudgetReport(
       {
         code: budget.output.id,
         id: budget.entityId,

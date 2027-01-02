@@ -40,10 +40,6 @@ function hasAuthorizedHealthMetrics(
   );
 }
 
-/**
- * Filter shipped starters by domain, search query, health authorization, and
- * the caller's authorized metric catalog.
- */
 function isHealthAuthorized(
   metrics: readonly PlotMetricDescriptor[] | undefined,
   healthAuthorized: boolean | undefined,
@@ -54,7 +50,8 @@ function isHealthAuthorized(
 }
 
 /**
- * Filter plot formula starters by authorization, domain, and search query.
+ * Filter shipped starters by domain, search query, health authorization, and
+ * the caller's authorized metric catalog.
  */
 export function filterAuthorizedPlotStarters(params: {
   readonly metrics?: readonly PlotMetricDescriptor[];

@@ -2,6 +2,7 @@ import {
   imageIngressRouteById,
   isGalleryEntity,
   shortcodeEntities,
+  type GalleryEntity,
   type ImageIngressBinding,
   type ImageIngressRoute,
 } from "@cubby/schemas/entity-manifest";
@@ -210,10 +211,13 @@ const materializePhotoImportCreateBody = (
 
 type Route = ImageIngressRoute;
 
+const isRouteId = (
+  routeId: string,
+): routeId is keyof typeof imageIngressRouteById =>
+  Object.hasOwn(imageIngressRouteById, routeId);
+
 const routeEntry = (routeId: string): Route | undefined =>
-  Object.hasOwn(imageIngressRouteById, routeId)
-    ? imageIngressRouteById[routeId]
-    : undefined;
+  isRouteId(routeId) ? imageIngressRouteById[routeId] : undefined;
 
 const shortcodeEntity = z.enum(shortcodeEntities);
 const kernelEntity = z.enum(ENTITY_KERNEL_ENTITIES);

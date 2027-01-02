@@ -832,7 +832,7 @@ function ExpenseAnalyzeCrossTab({
   const showColumnCountTotal =
     metric !== "count" || !hasAllocatedBuckets(data.rowDimension);
   const marginalDrilldownFilter = (
-    otherAxis: ExpenseAnalyzeReadyOut["rowDimension"],
+    otherAxis: ExpenseAnalyzeRowDimension | null,
     axisFilter: Record<string, string>,
   ) =>
     hasExcludedBuckets(otherAxis) || (otherAxis === "month" && !exactGridFilter)

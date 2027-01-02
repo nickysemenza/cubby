@@ -92,18 +92,6 @@ function parseExpenseFilters<TSearch extends object>(
   );
 }
 
-/**
- * `view=analytics` — chart-first read over `expense.analytics`'s
- * server-side aggregates (see packages/schemas/src/project.ts's
- * `expenseAnalyticsOut`).
- *
- * Filters are read straight off the route's URL search params through the
- * expense filter manifest — the SAME specs the ledger table syncs its column
- * filters through — and a Trade × Cost Type matrix click here writes back to
- * those same params (switching to Ledger afterwards shows the matching rows).
- * The Ledger's opening Mine filter is not in the URL, so without a filter
- * these totals stay household-wide.
- */
 function exactBucketSubtreeOverrides(
   filter: Record<string, string>,
   fallback?: {
@@ -123,6 +111,18 @@ function exactBucketSubtreeOverrides(
   };
 }
 
+/**
+ * `view=analytics` — chart-first read over `expense.analytics`'s
+ * server-side aggregates (see packages/schemas/src/project.ts's
+ * `expenseAnalyticsOut`).
+ *
+ * Filters are read straight off the route's URL search params through the
+ * expense filter manifest — the SAME specs the ledger table syncs its column
+ * filters through — and a Trade × Cost Type matrix click here writes back to
+ * those same params (switching to Ledger afterwards shows the matching rows).
+ * The Ledger's opening Mine filter is not in the URL, so without a filter
+ * these totals stay household-wide.
+ */
 export function ExpenseAnalyticsView() {
   const queryClient = useQueryClient();
   useEntityMetadata("expense");

@@ -26,6 +26,14 @@ import {
   type StoredDerivedRead,
 } from "~/server/generic/derived/repo/read-context";
 
+const rowPricingAverage = z.object({
+  pricing: z
+    .object({
+      averagePrices: z.array(productAveragePrice).nullish(),
+    })
+    .nullish(),
+});
+
 function readStoredOrRowPricingList<T>(
   row: Record<string, unknown>,
   stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
@@ -62,7 +70,9 @@ function readStoredOrRowPricingList<T>(
   if (readFacts?.resultExists) {
     const parsed = productReadFacts.safeParse(readFacts.value);
     if (parsed.success) {
-      return (parsed.data.pricing[key] as T[] | null | undefined) ?? fallback;
+      const value = parsed.data.pricing[key] as T[] | null | undefined;
+      if (value != null) return value;
+      if (key === "measuredPrices") return fallback;
     }
   }
   const fromRow = rowSchema.safeParse(row);

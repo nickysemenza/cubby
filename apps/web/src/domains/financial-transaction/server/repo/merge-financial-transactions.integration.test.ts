@@ -1,4 +1,6 @@
 import {
+  type FinancialAccountId,
+  type FinancialTransactionId,
   type FinancialTransactionShortcode,
   type PurchaseId,
   type PurchaseShortcode,
@@ -58,13 +60,13 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
     importFingerprint: string;
     identityScope: string;
     providerIdentity: string;
-    accountId: string;
+    accountId: FinancialAccountId;
     accountDescriptor: string;
     statementDate: string;
     amountDollars: number;
     rawDescription: string;
     factFingerprint: string;
-    acceptedTransactionId: string;
+    acceptedTransactionId: FinancialTransactionId;
   }) {
     await unwrapDb(ctx.db)
       .insert(externalSource)

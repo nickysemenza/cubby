@@ -484,15 +484,9 @@ function buildGroup(
   };
 }
 
-/**
- * Partition `overview.summary` and `overview.health` into a zero-double-count
- * pivot table grouped by `mode` (`ladder`, `provider`, or `channel`).
- * Every recorded call lands in exactly one leaf rung (or `historical`), so
- * group subtotals always sum to the exact Grand Total.
- */
 export function estimateDecisionCost(
   rate: AiModelPricingItem,
-  decisions: AiLadderOverview["decisions"],
+  decisions: DecisionBaseline | null,
 ): number | null {
   if (!decisions || (rate.role !== "decision" && rate.role !== "chat")) {
     return null;
@@ -528,6 +522,12 @@ export function estimateRunBenchmarkCost(
   );
 }
 
+/**
+ * Partition `overview.summary` and `overview.health` into a zero-double-count
+ * pivot table grouped by `mode` (`ladder`, `provider`, or `channel`).
+ * Every recorded call lands in exactly one leaf rung (or `historical`), so
+ * group subtotals always sum to the exact Grand Total.
+ */
 export function buildLadderPivot(
   overview: AiLadderOverview,
   mode: PivotGroupMode,
