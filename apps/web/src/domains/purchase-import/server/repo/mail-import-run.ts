@@ -1561,6 +1561,32 @@ async function preflightEvidenceWriteAdmission(
   return true;
 }
 
+function hasFreshMailKeys(
+  row: {
+    orderKeys: readonly string[] | null;
+    trackingKeys: readonly unknown[] | null;
+    sender: string | null;
+    subject: string | null;
+    structuredSignals: unknown;
+  },
+  keysChecksum: string | null,
+  expectedChecksum: string | null,
+): boolean {
+  if (!row.orderKeys || !row.trackingKeys || keysChecksum !== expectedChecksum)
+    return false;
+  const signals = emailStructuredSignals.safeParse(row.structuredSignals);
+  return (
+    signals.success &&
+    signals.data.trackingIndexVersion === 2 &&
+    !needsAmazonOrderKeyRefresh({
+      sender: row.sender,
+      subject: row.subject,
+      orderKeys: row.orderKeys,
+      structuredSignals: signals.data,
+    })
+  );
+}
+
 async function preloadStaleFirstAutomaticSources(
   db: Database,
   input: MailImportAdmission,
@@ -1586,16 +1612,7 @@ async function preloadStaleFirstAutomaticSources(
       ),
     );
   const staleIds = stored
-    .filter((row) => {
-      if (!row.orderKeys || !row.trackingKeys) return true;
-      if (row.mailKeysChecksum !== row.checksum) return true;
-      const signals = emailStructuredSignals.safeParse(row.structuredSignals);
-      return (
-        !signals.success ||
-        signals.data.trackingIndexVersion !== 2 ||
-        needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
-      );
-    })
+    .filter((row) => !hasFreshMailKeys(row, row.mailKeysChecksum, row.checksum))
     .flatMap((row) => (row.orderMailId ? [row.orderMailId] : []));
   if (!staleIds.length) return;
   const hydrated = await readRetainedMail(db, {
@@ -2531,17 +2548,9 @@ async function orderKeyAdmission<
   claim: PassDeadline | undefined,
 ) {
   const partyId = parseEntityId("ledgerParty", ledgerPartyId);
-  const stale = pending.filter((row) => {
-    const signals = emailStructuredSignals.safeParse(row.structuredSignals);
-    return (
-      !row.orderKeys ||
-      !row.trackingKeys ||
-      row.keysChecksum !== row.checksum ||
-      !signals.success ||
-      signals.data.trackingIndexVersion !== 2 ||
-      needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
-    );
-  });
+  const stale = pending.filter(
+    (row) => !hasFreshMailKeys(row, row.keysChecksum, row.checksum),
+  );
   const staleIds = new Set(stale.map((row) => row.id));
   const derived = new Map<string, readonly string[]>();
   const unreadable = new Set<string>();
@@ -2695,14 +2704,9 @@ async function withoutHeldOrders(
   const stale: RetainedMailRow[] = [];
   for (const source of sources) {
     const row = stored.get(source.id);
-    const signals = emailStructuredSignals.safeParse(row?.structuredSignals);
     if (
       row?.orderKeys &&
-      row.trackingKeys &&
-      signals.success &&
-      signals.data.trackingIndexVersion === 2 &&
-      row.checksum === source.rawChecksum &&
-      !needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
+      hasFreshMailKeys(row, row.checksum, source.rawChecksum)
     ) {
       keysById.set(source.id, row.orderKeys);
     } else {
@@ -2802,15 +2806,6 @@ export const firstAdmissionEligibleSql = (options?: {
     sql`NOT ${importAttemptsExhaustedSql}`,
     sql`NOT ${recentlyUnreadable}`,
   );
-
-/**
- * A live, never-imported related Email whose retained content first admission
- * can take now (mailbox switches aside). Needs `orderMail` joined by
- * `readyOrderMailJoin` and `run` left-joined on `Email.runId`; a
- * classification stamp holds nothing. `storedSince` leaves out older Emails.
- */
-export const readyForMailImport = (storedSince?: Date) =>
-  firstAdmissionEligibleSql({ storedSince, pendingOnly: true });
 
 /** Stage 1 predicate: retained bytes changed after an untouched unresolved outcome. */
 const changedEvidenceRecheckWhereSql = () =>
@@ -3529,19 +3524,11 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
   const rowByEmailId = new Map<string, PreparedRow>();
   for (const row of senderRows) {
     if (!row.outcomeAt) continue;
-    const signals = emailStructuredSignals.safeParse(row.structuredSignals);
-    const hasFreshKeys =
-      Boolean(row.orderKeys) &&
-      Boolean(row.trackingKeys) &&
-      signals.success &&
-      signals.data.trackingIndexVersion === 2 &&
-      row.mailKeysChecksum === row.checksum &&
-      !needsAmazonOrderKeyRefresh({
-        sender: row.sender,
-        subject: row.subject,
-        orderKeys: row.orderKeys,
-        structuredSignals: signals.data,
-      });
+    const hasFreshKeys = hasFreshMailKeys(
+      row,
+      row.mailKeysChecksum,
+      row.checksum,
+    );
 
     // Mail not indexed yet counts as tried until it is: a page load must not
     // read stored originals in bulk.
@@ -3790,7 +3777,7 @@ export async function hasEmailReadyForMailImport(
     .from(emailTable)
     .innerJoin(orderMail, readyOrderMailJoin)
     .leftJoin(run, eq(run.id, emailTable.runId))
-    .where(readyForMailImport(storedSince))
+    .where(firstAdmissionEligibleSql({ storedSince, pendingOnly: true }))
     .limit(1);
   return row !== undefined;
 }
@@ -4044,7 +4031,7 @@ export async function readMailImportQueue(db: Database) {
     .innerJoin(orderMail, readyOrderMailJoin)
     .innerJoin(ledgerParty, eq(ledgerParty.id, emailTable.ledgerPartyId))
     .leftJoin(run, eq(run.id, emailTable.runId))
-    .where(readyForMailImport())
+    .where(firstAdmissionEligibleSql({ pendingOnly: true }))
     .groupBy(ledgerParty.shortcode);
   const activeRows = await getDb(db)
     .select({
@@ -4303,7 +4290,7 @@ async function admitNewestPendingEmails(
         .where(
           and(
             sql`(${emailTable.ledgerPartyId}::text || ':' || ${emailTable.mailboxId}) = ANY(${textArrayParam(targets.map(mailboxKey))})`,
-            readyForMailImport(),
+            firstAdmissionEligibleSql({ pendingOnly: true }),
             afterPendingPosition(position),
             skipped.size
               ? sql`NOT (${emailTable.id} = ANY(${uuidArrayParam([...skipped])}))`
@@ -4529,7 +4516,6 @@ async function admitPrioritySenderRechecks(
         MAIL_IMPORT_SOURCE_CAP,
         PRIORITY_SENDER_SKIP_LIMIT - skipped.size,
       );
-      if (batchLimit <= 0) return { cursor: capReached(), stopped: null };
       const rows = await withPassPageTransaction(
         db,
         (tx) =>
@@ -4607,11 +4593,7 @@ async function admitPrioritySenderRechecks(
         return { cursor: capReached(), stopped: null };
       if (rows.length < batchLimit) break;
     }
-    return {
-      cursor:
-        skipped.size >= PRIORITY_SENDER_SKIP_LIMIT ? capReached() : drained,
-      stopped: null,
-    };
+    return { cursor: drained, stopped: null };
   } catch (error) {
     const interrupted = error instanceof PassPageBudgetError;
     if (!interrupted && !(error instanceof MailImportCapacityReachedError)) {

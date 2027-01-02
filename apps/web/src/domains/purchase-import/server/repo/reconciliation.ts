@@ -213,10 +213,6 @@ const originalReviewReceipt = z.object({
 
 class ItemCorrespondenceMismatch extends Error {}
 
-// ---------------------------------------------------------------------------
-// Shared reconciliation helpers
-// ---------------------------------------------------------------------------
-
 type ReconciliationDecisionInput =
   | {
       channel: "assignment";
@@ -477,10 +473,6 @@ function partyShortcode(
   if (!party) throw new Error("A reviewed attribution party is not live.");
   return party.shortcode;
 }
-
-// ---------------------------------------------------------------------------
-// Finding-backed source order reconciliation
-// ---------------------------------------------------------------------------
 
 function matchesRecordedPayments(
   state: ReconciliationState,
@@ -1558,18 +1550,6 @@ async function applySourceOrderReconciliation(
     });
   const lineExpenses = new Map<number, string>();
   const reused = new Set<typeof expense.$inferSelect.id>();
-  const valuesFor = (
-    fields: NonNullable<ReturnType<typeof planReconciliationLine>["fields"]>,
-  ) => {
-    if (!("cost" in fields)) return fields;
-    const cost = fields.cost;
-    if (cost !== null && typeof cost !== "number")
-      throw new Error("The reviewed Expense cost is invalid");
-    return {
-      ...fields,
-      cost: nullableWholeCentToMinor(cost)?.toString() ?? null,
-    };
-  };
   const preferredReuseLine = new Map<string, number>();
   for (const entry of plan.lines) {
     if (!entry.existing) continue;
@@ -1621,16 +1601,22 @@ async function applySourceOrderReconciliation(
   }> = [];
   const toExpenseColumns = (
     fields: NonNullable<ReturnType<typeof planReconciliationLine>["fields"]>,
-  ): Partial<typeof expense.$inferInsert> => {
+  ): {
+    typedFields: Partial<typeof expense.$inferInsert>;
+    decisionFields: Record<string, unknown>;
+  } => {
     const out: Record<string, unknown> = { ...fields };
+    const decisionFields: Record<string, unknown> = { ...fields };
     if ("cost" in fields) {
       const cost = fields.cost;
       if (cost !== null && typeof cost !== "number")
         throw new Error("The reviewed Expense cost is invalid");
-      out.cost = nullableWholeCentToMinor(cost);
+      const costMinor = nullableWholeCentToMinor(cost);
+      out.cost = costMinor;
+      decisionFields.cost = costMinor?.toString() ?? null;
     }
     // SAFETY: `fields` comes from `planReconciliationLine` with Expense column names and `cost` converted to `bigint | null`.
-    return out;
+    return { typedFields: out, decisionFields };
   };
   for (const entry of orderedLines) {
     const action = planReconciliationLine(
@@ -1660,8 +1646,9 @@ async function applySourceOrderReconciliation(
       productId ? { kind: "existing", productId } : { kind: "expense_only" },
     );
     if (action.fields) {
-      const fields = valuesFor(action.fields);
-      const typedFields = toExpenseColumns(action.fields);
+      const { typedFields, decisionFields: fields } = toExpenseColumns(
+        action.fields,
+      );
       if (existing) {
         for (const [field, value] of Object.entries(fields))
           assign(`expense:${existing.id}`, field, value);
@@ -1942,10 +1929,6 @@ export async function readHistoricalReconciliation(
     { accessMode: "read only", isolationLevel: "repeatable read" },
   );
 }
-
-// ---------------------------------------------------------------------------
-// Accepted source order Product reconciliation (money-preserving)
-// ---------------------------------------------------------------------------
 
 /** Resolve current facts and retained aliases under their actual member and canonical family. */
 async function acceptedObservation(

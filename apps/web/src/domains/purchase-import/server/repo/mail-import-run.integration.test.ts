@@ -3360,6 +3360,40 @@ describe("newest-first pending admission", () => {
   const ctx = withTestDb();
   const mailbox = "synthetic-pending-mailbox";
 
+  const unlinkedStates = [
+    emailLinkState.enum.none,
+    emailLinkState.enum.suggested,
+    emailLinkState.enum.dismissed,
+    emailLinkState.enum.distinct,
+  ] as const;
+  const readBuckets = async (
+    targetIds: readonly (typeof emailTable.$inferSelect.id)[],
+  ) => {
+    const bucketContext = await loadMailImportBucketContext(
+      ctx.db,
+      unlinkedStates,
+    );
+    const rows = await getDb(ctx.db)
+      .select({
+        id: emailTable.id,
+        bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
+      })
+      .from(emailTable)
+      .leftJoin(orderMail, readyOrderMailJoin)
+      .leftJoin(run, eq(run.id, emailTable.runId))
+      .where(inArray(emailTable.id, [...targetIds]));
+    return new Map(rows.map((row) => [row.id, row.bucket]));
+  };
+  const readBucket = async (targetEmailId: typeof emailTable.$inferSelect.id) =>
+    (await readBuckets([targetEmailId])).get(targetEmailId) ?? null;
+  const holderRunId = async (orderMailId: typeof orderMail.$inferSelect.id) =>
+    (
+      await getDb(ctx.db)
+        .select({ runId: emailTable.runId })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, orderMailId))
+    )[0]?.runId ?? null;
+
   async function member() {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Pending admission member",
@@ -4210,7 +4244,7 @@ describe("newest-first pending admission", () => {
           crypto.randomUUID(),
         );
 
-        // Case 1: two failing candidates followed by deadline expiry.
+        // Case 1: one failing candidate hits the 500 skip cap and exits early.
         let attempts = 0;
         let expired = false;
         const deadline = new Date();
@@ -4719,37 +4753,6 @@ describe("newest-first pending admission", () => {
   });
 
   it("keeps mailEmailImportBucketSql in parity with importPendingEmails for mailbox gate, member-protected capability rechecks, standing purchaser proof, and purchase-evidence retries", async () => {
-    const unlinkedStates = [
-      emailLinkState.enum.none,
-      emailLinkState.enum.suggested,
-      emailLinkState.enum.dismissed,
-      emailLinkState.enum.distinct,
-    ] as const;
-    const readBucket = async (
-      targetEmailId: typeof emailTable.$inferSelect.id,
-    ) => {
-      const bucketContext = await loadMailImportBucketContext(
-        ctx.db,
-        unlinkedStates,
-      );
-      const [row] = await getDb(ctx.db)
-        .select({
-          bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
-        })
-        .from(emailTable)
-        .leftJoin(orderMail, readyOrderMailJoin)
-        .leftJoin(run, eq(run.id, emailTable.runId))
-        .where(eq(emailTable.id, targetEmailId));
-      return row?.bucket ?? null;
-    };
-    const holderRunId = async (orderMailId: typeof orderMail.$inferSelect.id) =>
-      (
-        await getDb(ctx.db)
-          .select({ runId: emailTable.runId })
-          .from(emailTable)
-          .where(eq(emailTable.orderMailId, orderMailId))
-      )[0]?.runId ?? null;
-
     const party = await member();
     const mailboxId = "synthetic-parity-mailbox";
     const mail = await retainedMailFixture(ctx.db, {
@@ -5099,31 +5102,6 @@ describe("newest-first pending admission", () => {
   });
 
   it("omits unreadable stored originals from standing-purchaser waits without crashing bucket loads", async () => {
-    const unlinkedStates = [
-      emailLinkState.enum.none,
-      emailLinkState.enum.suggested,
-      emailLinkState.enum.dismissed,
-      emailLinkState.enum.distinct,
-    ] as const;
-    const readBuckets = async (
-      targetIds: readonly (typeof emailTable.$inferSelect.id)[],
-    ) => {
-      const bucketContext = await loadMailImportBucketContext(
-        ctx.db,
-        unlinkedStates,
-      );
-      const rows = await getDb(ctx.db)
-        .select({
-          id: emailTable.id,
-          bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
-        })
-        .from(emailTable)
-        .leftJoin(orderMail, readyOrderMailJoin)
-        .leftJoin(run, eq(run.id, emailTable.runId))
-        .where(inArray(emailTable.id, [...targetIds]));
-      return new Map(rows.map((row) => [row.id, row.bucket]));
-    };
-
     const party = await member();
     const mailboxId = "synthetic-unreadable-mailbox";
     await getDb(ctx.db).insert(account).values({
@@ -5284,40 +5262,6 @@ describe("newest-first pending admission", () => {
   it.each(["attempted", "new"] as const)(
     "excludes purchase-evidence waits overridden to another member and matches importPendingEmails (%s sender mapping)",
     async (mapping) => {
-      const unlinkedStates = [
-        emailLinkState.enum.none,
-        emailLinkState.enum.suggested,
-        emailLinkState.enum.dismissed,
-        emailLinkState.enum.distinct,
-      ] as const;
-      const readBucket = async (
-        targetEmailId: typeof emailTable.$inferSelect.id,
-      ) => {
-        const bucketContext = await loadMailImportBucketContext(
-          ctx.db,
-          unlinkedStates,
-        );
-        const [row] = await getDb(ctx.db)
-          .select({
-            bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
-          })
-          .from(emailTable)
-          .leftJoin(orderMail, readyOrderMailJoin)
-          .leftJoin(run, eq(run.id, emailTable.runId))
-          .where(eq(emailTable.id, targetEmailId));
-        return row?.bucket ?? null;
-      };
-
-      const holderRunId = async (
-        orderMailId: typeof orderMail.$inferSelect.id,
-      ) =>
-        (
-          await getDb(ctx.db)
-            .select({ runId: emailTable.runId })
-            .from(emailTable)
-            .where(eq(emailTable.orderMailId, orderMailId))
-        )[0]?.runId ?? null;
-
       const party = await member();
       const otherMember = await insertWithShortcode(ctx.db, "ledgerParty", {
         name: "Synthetic Other Household Member",
@@ -5521,38 +5465,6 @@ describe("newest-first pending admission", () => {
   );
 
   it("counts an unheld unsettled email with a file_import purchaser question, exhausted attempts, and a new answer as Waiting and admits it", async () => {
-    const unlinkedStates = [
-      emailLinkState.enum.none,
-      emailLinkState.enum.suggested,
-      emailLinkState.enum.dismissed,
-      emailLinkState.enum.distinct,
-    ] as const;
-    const readBucket = async (
-      targetEmailId: typeof emailTable.$inferSelect.id,
-    ) => {
-      const bucketContext = await loadMailImportBucketContext(
-        ctx.db,
-        unlinkedStates,
-      );
-      const [row] = await getDb(ctx.db)
-        .select({
-          bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
-        })
-        .from(emailTable)
-        .leftJoin(orderMail, readyOrderMailJoin)
-        .leftJoin(run, eq(run.id, emailTable.runId))
-        .where(eq(emailTable.id, targetEmailId));
-      return row?.bucket ?? null;
-    };
-
-    const holderRunId = async (orderMailId: typeof orderMail.$inferSelect.id) =>
-      (
-        await getDb(ctx.db)
-          .select({ runId: emailTable.runId })
-          .from(emailTable)
-          .where(eq(emailTable.orderMailId, orderMailId))
-      )[0]?.runId ?? null;
-
     const party = await member();
     const mailboxId = "synthetic-exhausted-purchaser-mailbox";
     await getDb(ctx.db).insert(account).values({

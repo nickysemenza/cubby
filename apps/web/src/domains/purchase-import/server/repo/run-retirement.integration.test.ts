@@ -12,13 +12,11 @@ import {
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
-import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 
 import {
   executeAtomicOperation,
@@ -36,6 +34,7 @@ import {
 import { readWorkQueueFixture } from "~/server/testing/work-queue.fixtures";
 
 import { startAgentRunFixture } from "../service/import-run.fixtures";
+import { collectPlanNodes } from "./mail-plan.fixtures";
 import {
   assertRetirableLegacySession,
   assertRetirableRun,
@@ -731,37 +730,6 @@ describe("retired coordinator operation fence", () => {
     await db.execute(sql`VACUUM ANALYZE "Run"`);
     await db.execute(sql`VACUUM ANALYZE "Email"`);
 
-    const planNodeSchema: ParseableSchema<{
-      "Node Type": string;
-      "Relation Name"?: string;
-      "Index Name"?: string;
-      "Shared Hit Blocks"?: number;
-      "Shared Read Blocks"?: number;
-      Plans?: unknown[];
-    }> = z.object({
-      "Node Type": z.string(),
-      "Relation Name": z.string().optional(),
-      "Index Name": z.string().optional(),
-      "Shared Hit Blocks": z.number().optional(),
-      "Shared Read Blocks": z.number().optional(),
-      Plans: z.array(z.unknown()).optional(),
-    });
-    const collectNodes = (raw: unknown) => {
-      const nodes: Array<z.infer<typeof planNodeSchema>> = [];
-      const visit = (value: unknown) => {
-        const node = planNodeSchema.parse(value);
-        nodes.push(node);
-        node.Plans?.forEach(visit);
-      };
-      const top = z
-        .array(
-          z.object({ "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })) }),
-        )
-        .parse(raw);
-      visit(top[0]!["QUERY PLAN"][0]!.Plan);
-      return nodes;
-    };
-
     // Verify under force_generic_plan so prepared/parameterized statements match the partial index.
     const terminalStatuses = [
       runStatus.enum.completed,
@@ -791,7 +759,7 @@ describe("retired coordinator operation fence", () => {
         const explained = await tx.execute<{ "QUERY PLAN": unknown }>(
           sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE retire_page_probe('2026-11-01 00:00:00'::timestamp)`,
         );
-        return collectNodes(explained.rows);
+        return collectPlanNodes(explained.rows);
       } finally {
         await tx.execute(sql`DEALLOCATE retire_page_probe`);
       }

@@ -237,12 +237,8 @@ type ReceiptLookupConnectionsOptions = {
 export async function receiptLookupConnections(
   db: RepositoryQueryInput,
   mailboxId?: string,
-  lockOrOptions: boolean | ReceiptLookupConnectionsOptions = false,
+  options: ReceiptLookupConnectionsOptions = {},
 ) {
-  const options =
-    typeof lockOrOptions === "boolean"
-      ? { lock: lockOrOptions }
-      : lockOrOptions;
   const lock = options.lock ?? false;
   const lockParty = options.lockParty ?? true;
   const query = getDb(db)

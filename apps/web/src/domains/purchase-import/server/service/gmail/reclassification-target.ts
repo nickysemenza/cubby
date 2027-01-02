@@ -47,6 +47,15 @@ export async function executeReclassificationTarget(
       conflict: observed?.conflict?.kind === "member_review",
       error: null,
     });
+  const changedResult = () =>
+    emailReclassifyResult.parse({
+      id: current!.shortcode,
+      outcome: "changed",
+      classification: null,
+      stage: null,
+      conflict: false,
+      error: null,
+    });
   if (!current || current.deletedAt) return result("removed");
   if (
     current.ledgerPartyId !== owner.ledgerPartyId ||
@@ -111,14 +120,7 @@ export async function executeReclassificationTarget(
   );
   if (declined)
     return declined.reason === "changed"
-      ? emailReclassifyResult.parse({
-          id: current.shortcode,
-          outcome: "changed",
-          classification: null,
-          stage: null,
-          conflict: false,
-          error: null,
-        })
+      ? changedResult()
       : result(declined.reason, after, observed);
   const kept = ingested.kept.find(
     (entry) => entry.messageId === current.messageId,
@@ -139,15 +141,7 @@ export async function executeReclassificationTarget(
     ingested.confirmed.includes(current.messageId) ||
     ingested.unrelated.includes(current.messageId) ||
     ingested.unretained.includes(current.messageId);
-  if (!applied)
-    return emailReclassifyResult.parse({
-      id: current.shortcode,
-      outcome: "changed",
-      classification: null,
-      stage: null,
-      conflict: false,
-      error: null,
-    });
+  if (!applied) return changedResult();
   return result(
     after.classification === current.classification ? "confirmed" : "replaced",
     after,

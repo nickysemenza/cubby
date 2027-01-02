@@ -1014,20 +1014,10 @@ async function classifyAcquiredOriginal(
         ),
       { providerFree: preparingWithoutProviders() },
     );
-  const acquisitionRule =
-    deferred && !prior
-      ? mailRelevanceRule(
-          normalized.mail,
-          gmailOriginalComplete(message, normalized) &&
-            !gmailHasDroppedBodyParts(message) &&
-            normalized.attachments.length === 0,
-        )
-      : null;
   const pending = deferred
     ? ({
-        classification: acquisitionRule?.classification ?? "uncertain",
+        ...deferredAcquisitionVerdict(message, normalized),
         stage: "rule",
-        reason: acquisitionRule?.reason ?? BROAD_MAIL_DEFERRED_REASON,
       } as const)
     : null;
   const selected = session?.decision ?? pending;
@@ -1041,6 +1031,22 @@ async function classifyAcquiredOriginal(
     triageCall,
     relevanceCall,
     isolated: Boolean(classifyOriginal),
+  };
+}
+
+function deferredAcquisitionVerdict(
+  message: GmailMessage,
+  normalized: GmailNormalizedMessage,
+): { classification: "unrelated" | "uncertain"; reason: string } {
+  const verdict = mailRelevanceRule(
+    normalized.mail,
+    gmailOriginalComplete(message, normalized) &&
+      !gmailHasDroppedBodyParts(message) &&
+      normalized.attachments.length === 0,
+  );
+  return {
+    classification: verdict?.classification ?? "uncertain",
+    reason: verdict?.reason ?? BROAD_MAIL_DEFERRED_REASON,
   };
 }
 
@@ -1717,15 +1723,10 @@ async function ingestHistoryAcquisitionBatches(
       }
       const normalized = normalizeMessage(identity.mailboxId, message);
       const checksum = await originalChecksum(normalized);
-      const acquisitionRule = mailRelevanceRule(
-        normalized.mail,
-        gmailOriginalComplete(message, normalized) &&
-          !gmailHasDroppedBodyParts(message) &&
-          normalized.attachments.length === 0,
+      const { classification, reason } = deferredAcquisitionVerdict(
+        message,
+        normalized,
       );
-      const classification: "unrelated" | "uncertain" =
-        acquisitionRule?.classification ?? "uncertain";
-      const reason = acquisitionRule?.reason ?? BROAD_MAIL_DEFERRED_REASON;
       const originalCapture = await captureGmailOriginal({
         ledgerPartyId: ownerPartyId,
         mailboxId: identity.mailboxId,

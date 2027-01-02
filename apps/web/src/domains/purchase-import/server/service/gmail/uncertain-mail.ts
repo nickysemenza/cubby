@@ -190,16 +190,22 @@ function classificationEvidence(
     oversizedHtml ||
     Buffer.byteLength(text) > textBudget ||
     filenames.length > 0 ||
-    Boolean(
-      html &&
-      (html.truncated ||
-        unreadableMailImages(html, plain) ||
-        html.cue_links_omitted ||
-        html.cue_images_omitted ||
-        html.cues_omitted ||
-        html.structured_data_omitted),
-    );
+    Boolean(html && htmlEvidenceIncomplete(html, plain));
   return { text: body, unavailableEvidence };
+}
+
+export function htmlEvidenceIncomplete(
+  html: Parameters<typeof unreadableMailImages>[0],
+  plain: string,
+): boolean {
+  return Boolean(
+    html.truncated ||
+    unreadableMailImages(html, plain) ||
+    html.cue_links_omitted ||
+    html.cue_images_omitted ||
+    html.cues_omitted ||
+    html.structured_data_omitted,
+  );
 }
 
 export const uncertainMailAsk = {

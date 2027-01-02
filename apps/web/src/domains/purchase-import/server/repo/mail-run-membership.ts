@@ -723,12 +723,6 @@ export async function transferMailRunSources(
 }
 
 /**
- * A member's cancel stops the Run's work without handing it back to
- * discovery, which would readmit what the member stopped: its researching
- * Emails stay with it as `unsettled`, for its retry or restart, or a new
- * evidence revision.
- */
-/**
  * Release a Run's own targetless hold or transient retry within its admission
  * budget. A Run that ended transiently (see {@link mailRunEndedTransiently})
  * also releases the unsettled Emails it never judged: nothing about them
@@ -821,6 +815,12 @@ async function restoreMailOutcomeStatuses(
   ).rows;
 }
 
+/**
+ * A member's cancel stops the Run's work without handing it back to
+ * discovery, which would readmit what the member stopped: its researching
+ * Emails stay with it as `unsettled`, for its retry or restart, or a new
+ * evidence revision.
+ */
 export async function holdCancelledMailRunSources(
   tx: DrizzleTransaction,
   runId: RunId,

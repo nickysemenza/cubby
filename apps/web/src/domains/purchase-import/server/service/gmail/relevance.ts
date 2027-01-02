@@ -26,6 +26,7 @@ import {
 import { htmlWasm } from "~/server/wasm-html";
 
 import { unreadableMailImages } from "./triage";
+import { htmlEvidenceIncomplete } from "./uncertain-mail";
 
 export type MailRelevance = (
   request: AiChatRequest,
@@ -158,15 +159,10 @@ function readableMailView({
       suppliedSources: ReadonlySet<string>,
     ) =>
       !html ||
-      (!html.truncated &&
-        html.cue_links_omitted === 0 &&
-        html.cue_images_omitted === 0 &&
-        html.structured_data_omitted === 0 &&
-        html.cues_omitted === 0 &&
-        !unreadableMailImages(
-          resolvedHtml(availableContentIds, suppliedSources)!,
-          mail.bodyText ?? "",
-        )),
+      !htmlEvidenceIncomplete(
+        resolvedHtml(availableContentIds, suppliedSources)!,
+        mail.bodyText ?? "",
+      ),
   };
 }
 

@@ -131,7 +131,6 @@ const RULES: readonly RelevanceRule[] = [
   {
     reason:
       "Monarch transaction alerts echo bank data Cubby imports from the account itself",
-    senderAddresses: ["email@email.monarch.com"],
     senderDomains: ["email.monarch.com"],
   },
   {
