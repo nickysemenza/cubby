@@ -15,13 +15,17 @@ import {
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { formatUnitPrice } from "~/lib/unit-price-format";
 import {
   useSeriesCursor,
   type SeriesCursor,
 } from "~/ui/data-ink/series-cursor";
 import { EChartRangePill, SparkLine } from "~/ui/data-ink/spark-echarts";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { SearchField } from "~/ui/forms/search-field";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
@@ -263,7 +267,7 @@ export function PaidPriceCell({ id }: { id: string }) {
           trigger={
             <button
               type="button"
-              className="inline-flex min-h-6 items-center justify-end gap-1.5 text-link pointer-coarse:min-h-10"
+              className="inline-flex min-h-6 items-center justify-end gap-1.5 text-link pointer-coarse:min-h-11"
               aria-label={
                 "Inspect purchases on " +
                 date +
@@ -291,7 +295,7 @@ export function PaidPriceCell({ id }: { id: string }) {
                     id={line.expenseId}
                     name={line.expenseName}
                   />
-                  <span className="font-mono">
+                  <span className="font-mono tabular-nums">
                     {formatCurrency(line.costMinor / 100)} ÷ {line.quantity}
                   </span>
                 </div>
@@ -378,6 +382,71 @@ function CompareLoadedProducts() {
         (a.unit ?? Infinity) - (b.unit ?? Infinity) ||
         a.row.name.localeCompare(b.row.name),
     );
+  const items = [anchor, ...matches].filter(
+    (item): item is NonNullable<typeof item> => item != null,
+  );
+  const unitHeader = basis ? "Per " + basis : "Unit price";
+
+  const renderPaid = (item: (typeof items)[number]) =>
+    item.paid ? (
+      <>
+        {formatUnitPrice(item.paid.price)}
+        <span className="block text-muted-foreground">{item.paid.date}</span>
+      </>
+    ) : context.pending ? (
+      <LoadingLine />
+    ) : context.failedIds.has(item.row.id) ? (
+      "Unavailable"
+    ) : (
+      <NoneValue />
+    );
+
+  const columns: StaticTableColumn<(typeof items)[number]>[] = [
+    {
+      id: "reference",
+      header: `Reference + ${formatCount(matches.length)}`,
+      cellClassName: "whitespace-normal",
+      cell: (item) => (
+        <button
+          type="button"
+          onClick={() => setBase(item.row.id)}
+          aria-pressed={item === anchor}
+          className="w-full text-left wrap-anywhere hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {item === anchor ? "✓ " : ""}
+          {item.row.name}
+        </button>
+      ),
+    },
+    {
+      id: "unit",
+      header: unitHeader,
+      align: "right",
+      cellClassName: "tabular-nums",
+      cell: (item) =>
+        item.unit === null ? item.reason : formatUnitPrice(item.unit),
+    },
+    {
+      id: "valuation",
+      header: "Valuation",
+      align: "right",
+      cellClassName: "tabular-nums",
+      cell: (item) =>
+        item.valuation == null ? (
+          <NoneValue />
+        ) : (
+          formatUnitPrice(item.valuation)
+        ),
+    },
+    {
+      id: "paid",
+      header: "Paid",
+      align: "right",
+      cellClassName: "tabular-nums",
+      cell: (item) => renderPaid(item),
+    },
+  ];
+
   return (
     <div className="grid gap-2 text-sm">
       <PopoverTitle>Compare loaded products</PopoverTitle>
@@ -392,56 +461,67 @@ function CompareLoadedProducts() {
         Paid is the latest receipt per stock unit (a pack for packaged items).{" "}
         {basis === "each" && "Pack sizes may differ."}
       </p>
-      <div className="max-h-[50vh] overflow-auto text-xs tabular-nums">
-        <div className="sticky top-0 grid grid-cols-[minmax(0,1.4fr)_1fr_1fr_1fr] gap-1 border-b border-border bg-sheet py-1 text-right font-medium">
-          <span className="text-left">Reference + {matches.length}</span>
-          <span>{basis ? "Per " + basis : "Unit price"}</span>
-          <span>Valuation</span>
-          <span>Paid</span>
+      <div className="max-h-[50dvh] overflow-auto overscroll-contain text-xs tabular-nums">
+        <div className="hidden sm:block">
+          <StaticTable
+            aria-label="Compare loaded products"
+            rows={items}
+            columns={columns}
+            rowKey={(item) => item.row.id}
+            rowClassName={(item) =>
+              item === anchor
+                ? "cursor-pointer bg-well hover:bg-well"
+                : "cursor-pointer hover:bg-row-hover"
+            }
+          />
         </div>
-        {[anchor, ...matches].map(
-          (item) =>
-            item && (
+        <ul className="divide-y divide-border sm:hidden">
+          {items.map((item) => (
+            <li key={item.row.id}>
               <button
                 type="button"
-                key={item.row.id}
+                aria-label={item.row.name}
                 onClick={() => setBase(item.row.id)}
                 aria-pressed={item === anchor}
-                className="grid w-full grid-cols-[minmax(0,1.4fr)_1fr_1fr_1fr] items-baseline gap-1 border-b border-border py-2 text-right wrap-anywhere hover:bg-row-hover aria-pressed:bg-well pointer-coarse:min-h-11"
+                className="flex min-h-11 w-full flex-col gap-1 px-1 py-2 text-left hover:bg-row-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:bg-well"
               >
-                <span className="text-left">
-                  {item === anchor ? "✓ " : ""}
-                  {item.row.name}
-                </span>
-                <span>
-                  {item.unit === null
-                    ? item.reason
-                    : formatUnitPrice(item.unit)}
-                </span>
-                <span>
-                  {item.valuation == null
-                    ? "—"
-                    : formatUnitPrice(item.valuation)}
-                </span>
-                <span>
-                  {item.paid ? (
-                    <>
-                      {formatUnitPrice(item.paid.price)}
-                      <span className="block text-muted-foreground">
-                        {item.paid.date}
-                      </span>
-                    </>
-                  ) : context.pending ? (
-                    <LoadingLine />
-                  ) : context.failedIds.has(item.row.id) ? (
-                    "Unavailable"
-                  ) : (
-                    <NoneValue />
-                  )}
-                </span>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="min-w-0 font-medium break-words text-foreground">
+                    {item === anchor ? "✓ " : ""}
+                    {item.row.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-foreground">
+                    {item.unit === null
+                      ? item.reason
+                      : formatUnitPrice(item.unit)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-muted-foreground">
+                  <span>
+                    Valuation:{" "}
+                    {item.valuation == null
+                      ? "—"
+                      : formatUnitPrice(item.valuation)}
+                  </span>
+                  <span>
+                    Paid:{" "}
+                    {item.paid ? (
+                      <>
+                        {formatUnitPrice(item.paid.price)} ({item.paid.date})
+                      </>
+                    ) : context.pending ? (
+                      "Loading…"
+                    ) : context.failedIds.has(item.row.id) ? (
+                      "Unavailable"
+                    ) : (
+                      "—"
+                    )}
+                  </span>
+                </div>
               </button>
-            ),
-        )}
+            </li>
+          ))}
+        </ul>
       </div>
     </div>
   );

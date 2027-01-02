@@ -253,7 +253,6 @@ function LocationBrowser({ data }: { data: LocationTreeNode[] }) {
             {["Here", "Total", "Value", "Quality"].map((label) => (
               <span
                 key={label}
-                aria-hidden
                 className="text-2xs text-muted-foreground not-last:text-end max-md:hidden"
               >
                 {label}
@@ -263,7 +262,7 @@ function LocationBrowser({ data }: { data: LocationTreeNode[] }) {
           <section
             ref={overviewRef}
             aria-label="Location overview"
-            className="relative h-[min(70vh,48rem)] min-h-80 min-w-0 [scrollbar-gutter:stable] overflow-y-auto overscroll-contain md:h-auto md:min-h-0 md:flex-1"
+            className="relative h-[min(70dvh,48rem)] min-h-80 min-w-0 [scrollbar-gutter:stable] overflow-y-auto overscroll-contain md:h-auto md:min-h-0 md:flex-1"
           >
             {filtered.locations.length === 0 ? (
               <div className="px-3 py-6 text-xs text-muted-foreground">
@@ -275,7 +274,7 @@ function LocationBrowser({ data }: { data: LocationTreeNode[] }) {
                 </p>
               </div>
             ) : (
-              <div className="pb-[var(--gallery-height,70vh)]">
+              <div className="pb-[var(--gallery-height,70dvh)]">
                 {entries.map(({ location, depth }) => (
                   <section
                     key={location.id}
@@ -301,6 +300,64 @@ function LocationBrowser({ data }: { data: LocationTreeNode[] }) {
         </div>
       </div>
     </section>
+  );
+}
+
+function LocationContentsToggle({
+  locationName,
+  here,
+  photosCount,
+  matched,
+  matchingCount,
+  open,
+  preview,
+  onToggle,
+}: {
+  locationName: string;
+  here: number;
+  photosCount: number;
+  matched: boolean;
+  matchingCount: number;
+  open: boolean;
+  preview: string;
+  onToggle: () => void;
+}) {
+  if (here === 0 && photosCount === 0)
+    return <span className="max-md:hidden" />;
+  const summaryText =
+    preview ||
+    (photosCount > 0 ? `${photosCount} photos` : "No matching contents");
+  if (matched) {
+    return (
+      <div className="flex h-6 min-w-0 items-center gap-1 px-1 text-xs text-muted-foreground max-md:order-last max-md:col-span-full">
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3 shrink-0 rotate-90 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none"
+        />
+        <span className="truncate">
+          {`${matchingCount} of ${here} · ${summaryText}`}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-expanded={open}
+      aria-label={`${open ? "Hide" : "Show"} contents of ${locationName}`}
+      onClick={onToggle}
+      className="h-6 min-w-0 justify-start gap-1 px-1 text-xs font-normal text-muted-foreground max-md:order-last max-md:col-span-full"
+    >
+      <ChevronRightIcon
+        aria-hidden
+        className={cn(
+          "size-3 shrink-0 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
+          open && "rotate-90",
+        )}
+      />
+      <span className="truncate">{summaryText}</span>
+    </Button>
   );
 }
 
@@ -373,31 +430,16 @@ const LocationOverview = memo(function LocationOverview({
             />
           </h2>
         </div>
-        {here > 0 || photos.length > 0 ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-expanded={open}
-            aria-label={`${open ? "Hide" : "Show"} contents of ${location.name}`}
-            disabled={matched}
-            onClick={() => setShowContents(!showContents)}
-            className="h-6 min-w-0 justify-start gap-1 px-1 text-xs font-normal text-muted-foreground max-md:order-last max-md:col-span-full"
-          >
-            <ChevronRightIcon
-              aria-hidden
-              className={cn("size-3 shrink-0", open && "rotate-90")}
-            />
-            <span className="truncate">
-              {matched && `${matchingItems.length} of ${here} · `}
-              {preview ||
-                (photos.length > 0
-                  ? `${photos.length} photos`
-                  : "No matching contents")}
-            </span>
-          </Button>
-        ) : (
-          <span className="max-md:hidden" />
-        )}
+        <LocationContentsToggle
+          locationName={location.name}
+          here={here}
+          photosCount={photos.length}
+          matched={matched}
+          matchingCount={matchingItems.length}
+          open={open}
+          preview={preview}
+          onToggle={() => setShowContents(!showContents)}
+        />
         <span className={cn(COUNT_CELL, "max-md:hidden")}>{here}</span>
         <span className={cn(COUNT_CELL, "text-foreground")}>
           <span className="text-muted-foreground md:hidden">
@@ -422,13 +464,13 @@ const LocationOverview = memo(function LocationOverview({
         <div className="px-3 pb-2 md:ps-14">
           {photos.length > 0 && (
             <div className="flex flex-wrap gap-2 py-1">
-              {photos.map((image) => {
+              {photos.map((image, index) => {
                 const url = publicImageUrl(image);
                 return url ? (
                   <Image
                     key={image.id}
                     src={url}
-                    alt={`${location.name} photo`}
+                    alt={`${location.name} photo ${index + 1}`}
                     to="/images/$shortcode"
                     params={{ shortcode: image.id }}
                     size={64}
@@ -486,7 +528,7 @@ function InventoryContentsRow({ item }: { item: InventoryItemForTree }) {
       {image ? (
         <Image
           src={image.url}
-          alt={item.productName}
+          alt={`Product ${item.productName}`}
           to="/products/$shortcode"
           params={{ shortcode: item.productId }}
           size={24}

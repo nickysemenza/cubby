@@ -65,9 +65,10 @@ export function ProductColorField({
   /** The color text on the record, shown until the shade loads. */
   name: string | null;
 }) {
-  const [editing, setEditing] = useState<"closed" | "open" | "closing">(
-    "closed",
-  );
+  const [editing, setEditing] = useState<{
+    state: "closed" | "open" | "closing";
+    turn: number;
+  }>({ state: "closed", turn: 0 });
   const query = useQuery(
     colorOperations.productColor.queryOptions({ productId }),
   );
@@ -104,7 +105,12 @@ export function ProductColorField({
           size="xs"
           mobileSize="touch"
           aria-haspopup="dialog"
-          onClick={() => setEditing("open")}
+          onClick={() =>
+            setEditing((current) => ({
+              state: "open",
+              turn: current.turn + 1,
+            }))
+          }
         >
           Edit shade
         </Button>
@@ -112,10 +118,16 @@ export function ProductColorField({
       <span className="text-xs text-muted-foreground">
         {familiesText(color.families)} · {productShadeText(query.data)}
       </span>
-      {editing === "closed" ? null : (
+      {editing.state === "closed" ? null : (
         <ProductColorEditor
-          open={editing === "open"}
-          onOpenChange={(open) => setEditing(open ? "open" : "closing")}
+          key={editing.turn}
+          open={editing.state === "open"}
+          onOpenChange={(open) =>
+            setEditing((current) => ({
+              state: open ? "open" : "closing",
+              turn: open ? current.turn + 1 : current.turn,
+            }))
+          }
           product={query.data}
           productName={productName}
         />
@@ -282,7 +294,10 @@ function ProductColorEditor({
                 name={scopeName}
                 value={value}
                 checked={scope === value}
-                onChange={() => setScope(value)}
+                onChange={() => {
+                  setScope(value);
+                  setEdited(undefined);
+                }}
                 className="mt-0.5 size-4 shrink-0 accent-primary outline-none"
               />
               <span className="min-w-0 break-words">

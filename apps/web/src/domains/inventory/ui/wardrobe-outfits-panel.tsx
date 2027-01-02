@@ -4,7 +4,7 @@ import type {
   WardrobeOutfitsOut,
 } from "@cubby/schemas/wardrobe";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
@@ -13,8 +13,11 @@ import { Image } from "~/ui/domain/image";
 import { ApparelIcon } from "~/ui/icons/apparel.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { Label } from "~/ui/primitives/label";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 type PieceLinkRenderer = (
   piece: WardrobeOutfitPiece,
@@ -45,6 +48,8 @@ function OutfitPieceCard({
   renderPieceLink: PieceLinkRenderer;
 }) {
   const [swapping, setSwapping] = useState(false);
+  const swapListId = useId();
+  const subtitle = [piece.color, piece.type].filter(Boolean).join(" · ");
   const fallback = (
     <span className="flex size-full flex-col items-center justify-center gap-1 bg-well px-1 text-center text-xs text-muted-foreground">
       <ApparelIcon aria-hidden className="size-4" />
@@ -52,9 +57,9 @@ function OutfitPieceCard({
     </span>
   );
   return (
-    <div className="bg-surface flex min-w-0 flex-col gap-1.5 rounded-well border border-border p-2">
+    <div className="flex min-w-0 flex-col gap-1.5 rounded-well bg-sheet p-2">
       <div className="min-w-0">
-        <span className="block aspect-square overflow-hidden rounded-sm bg-[var(--orchard-image-well)]">
+        <span className="block aspect-square overflow-hidden rounded-chip bg-[var(--orchard-image-well)]">
           {piece.photoUrl ? (
             <Image
               alt=""
@@ -70,9 +75,12 @@ function OutfitPieceCard({
           )}
         </span>
         {renderPieceLink(piece, piece.title)}
-        {(piece.type || piece.color) && (
-          <span className="block truncate text-xs text-muted-foreground">
-            {[piece.color, piece.type].filter(Boolean).join(" · ")}
+        {subtitle && (
+          <span
+            title={subtitle}
+            className="block truncate text-xs text-muted-foreground"
+          >
+            {subtitle}
           </span>
         )}
       </div>
@@ -82,6 +90,8 @@ function OutfitPieceCard({
             type="button"
             variant="ghost"
             size="xs"
+            aria-expanded={swapping}
+            aria-controls={swapListId}
             onClick={() => setSwapping((open) => !open)}
           >
             {swapping ? "Close swaps" : `Swap (${alternatives.length})`}
@@ -92,15 +102,16 @@ function OutfitPieceCard({
           variant="ghost"
           size="xs"
           onClick={onExclude}
-          aria-label={`Exclude ${piece.title}`}
+          aria-label={`Skip ${piece.title}`}
         >
           Skip
         </Button>
       </div>
       {swapping && alternatives.length > 0 && (
         <ul
+          id={swapListId}
           aria-label={`Alternatives for ${piece.title}`}
-          className="grid max-h-36 gap-1 overflow-y-auto border-t border-border pt-1.5"
+          className="grid max-h-36 gap-1 overflow-y-auto overscroll-contain border-t border-border pt-1.5"
         >
           {alternatives.map((alt) => (
             <li key={alt.productId}>
@@ -108,7 +119,8 @@ function OutfitPieceCard({
                 type="button"
                 variant="outline"
                 size="xs"
-                className="w-full justify-start truncate text-left"
+                title={alt.title}
+                className="h-auto w-full justify-start py-1 text-left break-words whitespace-normal"
                 onClick={() => {
                   onSwap(alt);
                   setSwapping(false);
@@ -146,7 +158,7 @@ function OutfitCard({
   const displayedIds = new Set(displayedPieces.map((piece) => piece.productId));
 
   return (
-    <article className="grid gap-2.5 rounded-card border border-border bg-well/40 p-3">
+    <article className="grid gap-2.5 rounded-sheet border border-border bg-well/40 p-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold text-foreground-strong">
           Option {index + 1}
@@ -209,6 +221,7 @@ export function WardrobeOutfitsView({
   onExclude: (productId: WardrobeOutfitPiece["productId"]) => void;
   renderPieceLink?: PieceLinkRenderer;
 }) {
+  const promptId = useId();
   const [promptDraft, setPromptDraft] = useState("");
 
   const handleSubmit = (event: React.FormEvent) => {
@@ -255,12 +268,15 @@ export function WardrobeOutfitsView({
         onSubmit={handleSubmit}
         className="mt-2.5 flex flex-wrap items-center gap-2"
       >
+        <Label htmlFor={promptId} className="sr-only">
+          Outfit prompt
+        </Label>
         <Input
+          id={promptId}
           type="text"
           value={promptDraft}
           onChange={(event) => setPromptDraft(event.target.value)}
           placeholder="Occasion or cues (e.g. casual warm weather, no heels)"
-          aria-label="Outfit prompt"
           className="min-w-0 flex-1 basis-56"
         />
         <Button type="submit" size="sm" variant="secondary">
@@ -270,9 +286,7 @@ export function WardrobeOutfitsView({
 
       <div className="mt-3" aria-busy={isPending}>
         {isPending && (
-          <p className="text-xs text-muted-foreground">
-            Matching outfits from your wardrobe…
-          </p>
+          <LoadingLine label="Matching outfits from your wardrobe…" />
         )}
         {Boolean(error) && (
           <InlineLoadFailure
@@ -282,9 +296,23 @@ export function WardrobeOutfitsView({
           />
         )}
         {data && data.outfits.length === 0 && (
-          <p className="text-xs text-muted-foreground">
+          <EmptyState
+            size="inline"
+            action={
+              hasActiveFilters ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={reset}
+                >
+                  Reset filters
+                </Button>
+              ) : undefined
+            }
+          >
             No complete outfit pairings matched your current wardrobe and cues.
-          </p>
+          </EmptyState>
         )}
         {data && data.outfits.length > 0 && (
           <div className="grid gap-3">

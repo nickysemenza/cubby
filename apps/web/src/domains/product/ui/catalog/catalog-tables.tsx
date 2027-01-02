@@ -2,11 +2,11 @@ import type {
   CatalogRowOut,
   CatalogTableSectionOut,
 } from "@cubby/schemas/catalog-table";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import {
   type ComponentProps,
   type Dispatch,
-  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type SetStateAction,
@@ -39,6 +39,7 @@ import {
 import { FilterChipGroup } from "~/ui/domain/chip-cluster";
 import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { Picker } from "~/ui/forms/picker";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { ClearIcon } from "~/ui/icons/clear.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -97,11 +98,11 @@ function UnknownCell() {
 }
 
 function rowCountText(matching: number, total: number, filtered: boolean) {
-  const noun = total === 1 ? "item" : "items";
+  const totalLabel = countLabel(total, "item", { formatted: true });
   if (filtered) {
-    return `${formatCount(matching)} of ${formatCount(total)} ${noun}`;
+    return `${formatCount(matching)} of ${totalLabel}`;
   }
-  return `${formatCount(total)} ${noun}`;
+  return totalLabel;
 }
 
 /** A catalog entry at phone width: what it is, whose, how many, last paid or unit price. */
@@ -313,7 +314,6 @@ function buildCatalogTableColumns(params: {
     hasUnitPrice,
   } = params;
   const cellPadding = photoSize === "large" ? "py-1.5" : "py-1";
-  const interactive = onOpen != null;
 
   const rowCellClick = (row: CatalogRowOut) =>
     onOpen
@@ -327,16 +327,6 @@ function buildCatalogTableColumns(params: {
           onOpen(row);
         }
       : undefined;
-
-  const rowNameKeyDown = onOpen
-    ? (row: CatalogRowOut) => (event: KeyboardEvent<HTMLTableCellElement>) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen(row);
-        }
-      }
-    : undefined;
 
   const plainRowCellProps =
     (className?: string) => (entry: CatalogDisplayEntry) =>
@@ -417,31 +407,41 @@ function buildCatalogTableColumns(params: {
           "data-catalog-row-name": entry.row.id,
           "data-catalog-group-member": entry.inGroup ? "true" : undefined,
           "data-catalog-group-end": entry.isLastInGroup ? "true" : undefined,
-          tabIndex: interactive ? 0 : undefined,
           onClick: rowCellClick(entry.row),
-          onKeyDown: rowNameKeyDown?.(entry.row),
           className: cn(
             PINNED_NAME_CELL_BASE_CLASS,
             entry.inGroup ? GROUP_MEMBER_SURFACE_CLASS : "bg-card",
             cellPadding,
             selected &&
               "bg-[var(--row-selected)] group-hover/row:bg-[var(--row-selected)]",
-            interactive &&
-              "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
           ),
         } as ComponentProps<"td">;
       },
       cell: (entry) =>
         entry.kind === "group" ? null : (
-          <span className="block min-w-0" title={entry.row.name}>
-            <EntityRefLink
-              entity="product"
-              id={entry.row.id}
-              name={entry.row.name}
-              bare
-              className="whitespace-normal [&>span]:line-clamp-2 [&>span]:whitespace-normal"
-            />
-          </span>
+          <div className="flex min-w-0 items-center justify-between gap-1">
+            <span className="block min-w-0" title={entry.row.name}>
+              <EntityRefLink
+                entity="product"
+                id={entry.row.id}
+                name={entry.row.name}
+                bare
+                className="whitespace-normal [&>span]:line-clamp-2 [&>span]:whitespace-normal"
+              />
+            </span>
+            {onOpen ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Inspect ${entry.row.name}`}
+                onClick={() => onOpen(entry.row)}
+                className="shrink-0 opacity-0 transition-opacity duration-(--brand-motion-fast) ease-cozy group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+              >
+                <ChevronRightIcon aria-hidden className="size-3.5" />
+              </Button>
+            ) : null}
+          </div>
         ),
     },
     {

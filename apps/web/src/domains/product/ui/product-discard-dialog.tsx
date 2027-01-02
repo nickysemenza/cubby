@@ -37,6 +37,7 @@ import { product as productOperations } from "~/integrations/tanstack-query/gene
 import { householdLocalDate } from "~/lib/household-date";
 import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { NullableNumericField } from "~/ui/forms/form-utils";
+import { Alert } from "~/ui/primitives/alert";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -121,6 +122,17 @@ function useDiscardPreview(input: {
     warning: preview?.warning ?? null,
     defaultQuantity: preview?.defaultQuantity ?? null,
   };
+}
+
+function discardActionLabel(
+  quantity: number,
+  measured: boolean,
+  quantityUnit: string | null,
+) {
+  if (quantity <= 0) return "Discard product";
+  return measured
+    ? `Discard ${quantity} ${quantityUnit}`
+    : `Discard ${countLabel(quantity, "unit", { formatted: true })}`;
 }
 
 export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
@@ -225,6 +237,8 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
     });
   });
 
+  const discardLabel = discardActionLabel(quantity, measured, quantityUnit);
+
   return (
     <Overlay
       open={open}
@@ -232,7 +246,8 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
       title="Discard"
       description={`Record that units of "${product.name}" were thrown away, broken, or given away. Logs a $0 expense with a negative quantity — no vendor, no order.`}
       primary={{
-        label: "Discard",
+        label: discardLabel,
+        variant: "destructive",
         pending: discard.isPending,
         disabled: needsEntryChoice,
         onClick: submit,
@@ -339,15 +354,11 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
           }
         />
         {warning ? (
-          <div
-            className={
-              warning.tone === "destructive"
-                ? "rounded border-2 border-destructive bg-destructive/10 p-2 text-xs text-destructive"
-                : "rounded border-2 border-warning bg-warning/10 p-2 text-xs text-warning-ink"
-            }
+          <Alert
+            variant={warning.tone === "destructive" ? "destructive" : "warning"}
           >
             {warning.message}
-          </div>
+          </Alert>
         ) : null}
       </Stack>
     </Overlay>

@@ -37,7 +37,12 @@ export function GalleryHeader({
 }) {
   const filtered = Boolean(query.trim() || type || status !== "all");
   return (
-    <Row align="center" gap="sm" wrap className="border-b border-border py-1">
+    <Row
+      align="center"
+      gap="sm"
+      wrap
+      className="border-b border-border px-3 py-1"
+    >
       <SearchField
         label="Find a location or item"
         value={query}

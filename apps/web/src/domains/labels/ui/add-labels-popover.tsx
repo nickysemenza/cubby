@@ -13,11 +13,13 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { Picker } from "~/entity/picker/picker";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { typeSupportsQrCode } from "~/entity/presentation/location-type-theme";
+import { formatCount } from "~/lib/number-format";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { AddIcon } from "~/ui/icons/add.gen";
-import { PeopleIcon } from "~/ui/icons/people.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   Popover,
   PopoverContent,
@@ -62,8 +64,12 @@ export function AddLabelsPopover({
   }
 
   function addSingle(id: string, name: string) {
-    if (mergeCodes([id]) > 0) toast.success(`Added ${name}`);
-    else toast.info(`${name} is already selected.`);
+    if (mergeCodes([id]) > 0) {
+      toast.success(`Added ${name}`);
+      setSelected(null);
+    } else {
+      toast.info(`${name} is already selected.`);
+    }
   }
 
   const readLocation = useMutation({
@@ -106,10 +112,13 @@ export function AddLabelsPopover({
         return;
       }
       const skipped = children.length - eligible.length;
+      const labelText = countLabel(added, "label", { formatted: true });
       toast.success(
-        `Added ${countLabel(added, "label")} from ${name}` +
-          (skipped ? ` (skipped ${skipped} without QR support)` : ""),
+        skipped > 0
+          ? `Added ${labelText} from ${name} (skipped ${formatCount(skipped)} without QR support)`
+          : `Added ${labelText} from ${name}`,
       );
+      setSelected(null);
     },
   });
   const failedRequest = readLocation.isError
@@ -139,7 +148,9 @@ export function AddLabelsPopover({
       >
         <Stack gap="sm">
           {open && (
-            <Suspense fallback={<span>Loading locations and products…</span>}>
+            <Suspense
+              fallback={<LoadingLine label="Loading locations and products…" />}
+            >
               <LabelPicker selected={selected} setSelected={setSelected} />
             </Suspense>
           )}
@@ -156,7 +167,7 @@ export function AddLabelsPopover({
             />
           ) : null}
           {selected && (
-            <Row gap="sm" justify="end">
+            <Row gap="sm" justify="end" wrap className="min-w-0">
               {location && (
                 <Button
                   type="button"
@@ -167,13 +178,15 @@ export function AddLabelsPopover({
                     readLocation.mutate({ ...location, children: true })
                   }
                 >
-                  <PeopleIcon className="size-4" />
+                  <HierarchyIcon className="size-4" />
                   Add children
                 </Button>
               )}
               <Button
                 type="button"
                 size="sm"
+                className="max-w-full min-w-0"
+                title={`Add ${selected.name}`}
                 disabled={
                   readLocation.isPending || (!location && !product.success)
                 }
@@ -184,7 +197,7 @@ export function AddLabelsPopover({
                     addSingle(product.data, selected.name);
                 }}
               >
-                Add {selected.name}
+                <span className="truncate">Add {selected.name}</span>
               </Button>
             </Row>
           )}

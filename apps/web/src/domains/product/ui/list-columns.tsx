@@ -327,7 +327,7 @@ export const productListOverride = defineListOverride<
             createBooleanColumn(columnHelper, "stockTracked", {
               header: "Stock tracking",
               className: "w-28",
-              placeholder: "Filter stock tracking...",
+              placeholder: "Filter stock tracking…",
               trueFalseOptions: STOCK_TRACKED_OPTIONS,
               undecided: { label: "Undecided" },
               // The header control stays the manifest's presence filter
@@ -610,7 +610,7 @@ export const productListOverride = defineListOverride<
         nameEditable,
         namePrefix: (row: ProductTreeRow) =>
           row.foldedMemberDiff ? (
-            <span className="shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 text-2xs font-medium text-foreground">
+            <span className="shrink-0 rounded-chip border border-border bg-well px-1.5 py-0.5 text-2xs font-medium text-foreground">
               {row.foldedMemberDiff}
             </span>
           ) : null,

@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { getRouteApi, useRouter } from "@tanstack/react-router";
 import { uniq } from "es-toolkit";
 import { useMemo, useState } from "react";
@@ -34,6 +35,117 @@ const route = getRouteApi("/_authenticated/labels");
 const MAX_LABEL_COPIES = 20;
 const NO_ITEMS: LabelItem[] = [];
 
+function HiddenLabelsBar({
+  hiddenItems,
+  onRestore,
+  onRestoreAll,
+}: {
+  hiddenItems: readonly LabelItem[];
+  onRestore: (shortcode: string) => void;
+  onRestoreAll: () => void;
+}) {
+  if (hiddenItems.length === 0) return null;
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-2">
+      <Description as="span" size="xs">
+        Hidden:
+      </Description>
+      {hiddenItems.map((item) => (
+        <Button
+          key={item.shortcode}
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`Restore ${item.name} label (${item.shortcode})`}
+          onClick={() => onRestore(item.shortcode)}
+        >
+          Restore {item.name}
+        </Button>
+      ))}
+      {hiddenItems.length > 1 && (
+        <Button type="button" variant="ghost" size="sm" onClick={onRestoreAll}>
+          Restore all
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function LabelsPreviewContent({
+  format,
+  copies,
+  effectiveSkip,
+  visibleItemsCount,
+  hiddenItemsCount,
+  visibleLabelItems,
+  qrError,
+  onRetryQr,
+  onToggleHidden,
+  onRestoreAll,
+}: {
+  format: "pls134" | "pls763" | "ptouch";
+  copies: number;
+  effectiveSkip: number;
+  visibleItemsCount: number;
+  hiddenItemsCount: number;
+  visibleLabelItems: (LabelItem & { qrUrl?: string; copyKey?: string })[];
+  qrError: unknown;
+  onRetryQr: () => void;
+  onToggleHidden: (shortcode: string) => void;
+  onRestoreAll: () => void;
+}) {
+  if (visibleItemsCount === 0 && hiddenItemsCount > 0) {
+    return (
+      <EmptyState
+        size="page"
+        icon={PrintIcon}
+        action={
+          <Button variant="outline" size="sm" onClick={onRestoreAll}>
+            Restore all labels
+          </Button>
+        }
+      >
+        All labels are hidden.
+      </EmptyState>
+    );
+  }
+  if (!isSheetFormat(format)) {
+    return <PtouchPreview items={visibleLabelItems} />;
+  }
+  return (
+    <>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <LabelSummary
+          labelCount={visibleLabelItems.length}
+          skip={effectiveSkip}
+          labelsPerSheet={SHEET_LAYOUTS[format].labelsPerSheet}
+        />
+        {visibleLabelItems.length > 0 && (
+          <Description size="xs">
+            {copies > 1
+              ? "Select any copy to hide all copies of that item from printing."
+              : "Select a label to hide it from printing."}
+          </Description>
+        )}
+      </div>
+      <LabelSheet
+        items={visibleLabelItems}
+        layout={SHEET_LAYOUTS[format]}
+        skip={effectiveSkip}
+        onToggle={onToggleHidden}
+      />
+      {qrError ? (
+        <InlineLoadFailure
+          title="generating label QR codes"
+          error={qrError}
+          live="alert"
+          onRetry={onRetryQr}
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function LabelsPage() {
   const {
     codes,
@@ -65,7 +177,8 @@ export function LabelsPage() {
     return uniq(list);
   }, [codes]);
 
-  const { items, isLoading, error, refetch } = useShortcodeLookups(shortcodes);
+  const { items, isLoading, isFetching, error, refetch } =
+    useShortcodeLookups(shortcodes);
   const unresolvedCount = useMemo(() => {
     const resolved = new Set(items.map((item) => item.shortcode));
     return shortcodes.filter((shortcode) => !resolved.has(shortcode)).length;
@@ -107,7 +220,7 @@ export function LabelsPage() {
     a.href = url;
     a.download = "labels.csv";
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   if (shortcodes.length === 0) {
@@ -115,6 +228,7 @@ export function LabelsPage() {
       <Page variant="list" title="Print labels">
         <EmptyState
           size="page"
+          icon={PrintIcon}
           description="Select items from the locations or products table, or add them here."
           action={
             <AddLabelsPopover codes={codes} onCodesChange={handleCodesChange} />
@@ -132,7 +246,7 @@ export function LabelsPage() {
         variant="list"
         title="Print labels"
         actions={
-          <div className="flex items-center gap-2 max-md:w-full max-md:flex-wrap">
+          <div className="flex flex-wrap items-center justify-end gap-2 max-md:w-full max-md:justify-start">
             <Button variant="outline" onClick={() => router.history.back()}>
               <BackIcon className="mr-2 size-4" />
               Back
@@ -180,7 +294,7 @@ export function LabelsPage() {
                       },
                     })
                   }
-                  className="h-11 w-14 text-center text-sm md:h-7.5"
+                  className="w-14 text-center text-sm"
                 />
               </label>
             )}
@@ -207,7 +321,7 @@ export function LabelsPage() {
                     },
                   })
                 }
-                className="h-11 w-14 text-center text-sm md:h-7.5"
+                className="w-14 text-center text-sm"
               />
             </label>
             {format !== "ptouch" ? (
@@ -227,68 +341,44 @@ export function LabelsPage() {
         {isLoading ? (
           <LoadingLine align="center" label="Loading labels…" />
         ) : error ? (
-          <div className="space-y-3 py-6">
-            <InlineLoadFailure error={error} />
-            <Button variant="outline" onClick={() => void refetch()}>
-              Retry label lookup
-            </Button>
+          <div className="py-6">
+            <InlineLoadFailure
+              title="labels"
+              error={error}
+              isRetrying={isFetching}
+              onRetry={() => void refetch()}
+            />
           </div>
         ) : (
           <>
             {unresolvedCount > 0 && (
               <StatusText tone="warning">
-                {unresolvedCount} selected code
-                {unresolvedCount === 1 ? " wasn't" : "s weren't"} found and
-                won't be {isSheetFormat(format) ? "printed" : "exported"}.
+                {countLabel(unresolvedCount, "selected code", {
+                  formatted: true,
+                })}{" "}
+                {unresolvedCount === 1 ? "wasn't" : "weren't"} found and won't
+                be {isSheetFormat(format) ? "printed" : "exported"}.
               </StatusText>
             )}
-            {isSheetFormat(format) ? (
-              <>
-                <LabelSummary
-                  labelCount={visibleLabelItems.length}
-                  skip={effectiveSkip}
-                  labelsPerSheet={SHEET_LAYOUTS[format].labelsPerSheet}
-                />
-                <LabelSheet
-                  items={visibleLabelItems}
-                  layout={SHEET_LAYOUTS[format]}
-                  skip={effectiveSkip}
-                  onToggle={toggleHidden}
-                />
-                {qr.error ? (
-                  <InlineLoadFailure
-                    title="generating label QR codes"
-                    error={qr.error}
-                    live="alert"
-                    onRetry={qr.retry}
-                  />
-                ) : null}
-              </>
-            ) : (
-              <PtouchPreview items={visibleLabelItems} />
-            )}
+            <LabelsPreviewContent
+              format={format}
+              copies={copies}
+              effectiveSkip={effectiveSkip}
+              visibleItemsCount={visibleItems.length}
+              hiddenItemsCount={hiddenItems.length}
+              visibleLabelItems={visibleLabelItems}
+              qrError={qr.error}
+              onRetryQr={qr.retry}
+              onToggleHidden={toggleHidden}
+              onRestoreAll={() => setHidden(new Set())}
+            />
           </>
         )}
-        {hiddenItems.length > 0 && (
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Description as="span" size="xs">
-              Hidden:
-            </Description>
-            {hiddenItems.map((item) => (
-              <Button
-                key={item.shortcode}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="font-mono"
-                aria-label={`Restore ${item.name} label (${item.shortcode})`}
-                onClick={() => toggleHidden(item.shortcode)}
-              >
-                Restore {item.name}
-              </Button>
-            ))}
-          </div>
-        )}
+        <HiddenLabelsBar
+          hiddenItems={hiddenItems}
+          onRestore={toggleHidden}
+          onRestoreAll={() => setHidden(new Set())}
+        />
       </Page>
       {/* Portal to body so print CSS can hide everything else */}
       {sheetLayout &&

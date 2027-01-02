@@ -63,7 +63,7 @@ export function PrefillFromUrl({ form }: { form: UseFormReturn<FieldValues> }) {
         <Input
           aria-label="Product page URL"
           inputMode="url"
-          placeholder="Product page URL"
+          placeholder="https://example.com/product"
           value={url}
           disabled={busy}
           onChange={(event) => {

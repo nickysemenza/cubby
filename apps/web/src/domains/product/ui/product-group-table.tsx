@@ -68,6 +68,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -158,7 +159,7 @@ function MemberThumbnail({
 }) {
   if (!member.imageUrl) {
     return (
-      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-chip border border-border/60 bg-well text-muted-foreground">
+      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-chip bg-well text-muted-foreground outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)">
         <EntityIcon entity="product" className="size-4" aria-hidden />
       </span>
     );
@@ -175,7 +176,7 @@ function MemberThumbnail({
         title: member.name,
         subtitle: factSummary,
       }}
-      className="rounded-chip border border-border/60 bg-well"
+      className="rounded-chip border-0 bg-logo-plate outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)"
     />
   );
 }
@@ -233,7 +234,7 @@ export function SameBrandProductPicker({
     <Picker
       entity="product"
       label="Same-brand product"
-      placeholder="Search same-brand products..."
+      placeholder="Search same-brand products…"
       disabled={disabled}
       items={items}
       value={null}
@@ -400,17 +401,55 @@ export function ProductGroupSection({
     onError: (error) => showErrorToast(error),
   });
 
-  const handleRemoveMember = useCallback(
+  const [pendingDissolve, setPendingDissolve] =
+    useState<ProductGroupMember | null>(null);
+
+  const commitRemoveMember = useCallback(
     (member: ProductGroupMember) => {
       const input = removeMemberCorrection(productId, member.id, members);
       if (!input) return;
+      const peerId =
+        member.id === productId
+          ? members.find((candidate) => candidate.id !== member.id)?.id
+          : productId;
       correctMutation.mutate(input, {
         onSuccess: () => {
-          toast.success(`Removed ${member.name} from this group`);
+          setPendingDissolve(null);
+          toast.success(`Removed ${member.name} from this group`, {
+            action: peerId
+              ? {
+                  label: "Undo",
+                  onClick: () => {
+                    correctMutation.mutate(
+                      {
+                        id: member.id,
+                        correction: { kind: "with", productId: peerId },
+                      },
+                      {
+                        onSuccess: () => {
+                          toast.success(`Restored ${member.name} to group`);
+                        },
+                      },
+                    );
+                  },
+                }
+              : undefined,
+          });
         },
       });
     },
     [correctMutation, members, productId],
+  );
+
+  const handleRemoveMember = useCallback(
+    (member: ProductGroupMember) => {
+      if (members.length <= 2) {
+        setPendingDissolve(member);
+        return;
+      }
+      commitRemoveMember(member);
+    },
+    [commitRemoveMember, members.length],
   );
 
   const handleAddMember = useCallback(
@@ -591,7 +630,7 @@ export function ProductGroupSection({
           rowClassName={(member) =>
             cn(
               "border-b border-hairline-soft last:border-b-0",
-              member.id === productId && "bg-accent/35",
+              member.id === productId && "bg-[var(--row-selected)]",
             )
           }
         />
@@ -614,7 +653,7 @@ export function ProductGroupSection({
               data-current-member={isCurrent ? "true" : undefined}
               className={cn(
                 "flex items-start gap-2.5 px-3 py-2.5",
-                isCurrent && "bg-accent/35",
+                isCurrent && "bg-[var(--row-selected)]",
               )}
             >
               <MemberThumbnail member={member} factSummary={summary} />
@@ -676,6 +715,25 @@ export function ProductGroupSection({
           );
         })}
       </ul>
+      <ConfirmDialog
+        open={pendingDissolve !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDissolve(null);
+        }}
+        irreversible={false}
+        title="Dissolve this product group?"
+        description={
+          pendingDissolve
+            ? `Removing ${pendingDissolve.name} leaves only one product, which dissolves this group. You can group them again at any time.`
+            : ""
+        }
+        action="Remove from group"
+        pendingAction="Removing…"
+        pending={correctMutation.isPending}
+        onConfirm={() => {
+          if (pendingDissolve) commitRemoveMember(pendingDissolve);
+        }}
+      />
     </section>
   );
 }
@@ -712,7 +770,7 @@ export function SameItemAsDialog({
     <Overlay
       open={open}
       onOpenChange={onOpenChange}
-      title="Same item as..."
+      title="Same item as…"
       description={`Pick another product of the same brand to group with ${productName}.`}
       size="sm"
       pending={groupMutation.isPending}

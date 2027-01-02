@@ -21,7 +21,7 @@ function InventoryInsights() {
       <Grid cols="pair" gap="md">
         <Section
           headingAs="h2"
-          className="rounded-sheet border border-border bg-sheet px-3 pt-3"
+          className="rounded-sheet border border-border bg-sheet px-3 py-3"
           title="Products by category"
           caption="Includes products in subcategories."
         >
@@ -38,11 +38,18 @@ function InventoryInsights() {
         </Section>
         <Section
           headingAs="h2"
-          className="rounded-sheet border border-border bg-sheet px-3 pt-3"
+          className="rounded-sheet border border-border bg-sheet px-3 py-3"
           title="Inventory by location"
           caption="Includes items stored in nested locations."
         >
-          <HierarchySunburst entity="location" />
+          <QuerySection
+            title="locations"
+            fallback={
+              <Visualization state={{ status: "loading" }} height={240} />
+            }
+          >
+            <HierarchySunburst entity="location" />
+          </QuerySection>
         </Section>
       </Grid>
       <LocationCategoryMatrix />

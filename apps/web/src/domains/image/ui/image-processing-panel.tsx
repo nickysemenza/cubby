@@ -8,7 +8,8 @@ import {
 } from "@cubby/schemas/image-processing";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useId, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -21,12 +22,15 @@ import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-o
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { imageProcessing } from "~/integrations/tanstack-query/generated/domains/imageProcessing.gen";
 import { formatInstant } from "~/lib/date-format";
+import { formatCount } from "~/lib/number-format";
 import { Image } from "~/ui/domain/image";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
+import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -71,9 +75,16 @@ function ImageAnalysisHistory({
               {analysis.preferred ? " · Preferred description" : ""}
             </p>
             <Disclosure trace summary="Technical details" className="mt-2">
-              <pre className="max-h-48 overflow-auto text-xs whitespace-pre-wrap">
-                {JSON.stringify(analysis, null, 2)}
-              </pre>
+              <section
+                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Scrollable technical analysis output must be keyboard-reachable.
+                tabIndex={0}
+                aria-label="Technical analysis details"
+                className="max-h-48 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <pre className="text-xs whitespace-pre-wrap">
+                  {JSON.stringify(analysis, null, 2)}
+                </pre>
+              </section>
             </Disclosure>
           </Disclosure>
         ))}
@@ -91,9 +102,16 @@ function ImageAnalysisHistory({
             className="border-b border-border py-2 text-sm"
           >
             <Disclosure trace summary="Technical details">
-              <pre className="max-h-48 overflow-auto text-xs whitespace-pre-wrap">
-                {analysis.rawResultJson}
-              </pre>
+              <section
+                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Scrollable unparsed analysis output must be keyboard-reachable.
+                tabIndex={0}
+                aria-label="Unparsed analysis details"
+                className="max-h-48 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <pre className="text-xs whitespace-pre-wrap">
+                  {analysis.rawResultJson}
+                </pre>
+              </section>
             </Disclosure>
           </Disclosure>
         ))}
@@ -279,6 +297,7 @@ function IdentificationSummary({ image }: { image: ImageWithEntity }) {
 
 export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
   const id = imageShortcode.parse(image.id);
+  const correctionId = useId();
   const status = useImageProcessingStatus(id);
   const transparent = status.data
     ? fieldValueOf(status.data.fields.representations)?.transparent
@@ -341,8 +360,14 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
       )}
       {editingCorrection ? (
         <div className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <Label htmlFor={correctionId}>Corrected image description</Label>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {formatCount(correction.length)} / 4,000
+            </span>
+          </div>
           <Textarea
-            aria-label="Corrected image description"
+            id={correctionId}
             value={correction}
             onChange={(event) => setCorrection(event.target.value)}
             placeholder="Confirm a description or correct a model claim"
@@ -413,12 +438,13 @@ function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
     mutationFn: imageProcessing.schedule.mutationOptions,
     success: (result) =>
       result.submissionId ? (
-        <a
+        <Link
           className="underline"
-          href={`/image-jobs?submissionId=${encodeURIComponent(result.submissionId)}`}
+          to="/image-jobs"
+          search={{ submissionId: result.submissionId }}
         >
           Image processing queued — view submission
-        </a>
+        </Link>
       ) : (
         "Image processing queued"
       ),
@@ -436,17 +462,26 @@ function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
     success: "Image preference saved",
   });
   if (image.status !== "UPLOADED") return null;
+  const originalUrl = fieldValueOf(image.fields.url);
   return (
     <>
       <div className="flex flex-wrap gap-2 text-sm">
-        <a
-          className={buttonVariants({ variant: "outline", size: "sm" })}
-          href={fieldValueOf(image.fields.url) ?? undefined}
-          target="_blank"
-          rel="noreferrer"
-        >
-          View original
-        </a>
+        {originalUrl ? (
+          <a
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+            href={originalUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            View original
+            <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        ) : (
+          <Button type="button" size="sm" variant="outline" disabled>
+            View original
+          </Button>
+        )}
         {transparent ? (
           <a
             className={buttonVariants({ variant: "outline", size: "sm" })}
@@ -455,6 +490,8 @@ function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
             rel="noreferrer"
           >
             View transparent PNG
+            <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+            <span className="sr-only"> (opens in a new tab)</span>
           </a>
         ) : null}
         {transparent ? (
@@ -483,46 +520,44 @@ function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
         >
           {image.useOriginal ? "Prefer transparent image" : "Use original"}
         </Button>
+        {status.data &&
+        (status.data.status.description === "failed" ||
+          status.data.status.cutout === "failed") ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={retry.isPending}
+            onClick={() => retry.mutate({ id })}
+          >
+            Retry failed processing
+          </Button>
+        ) : null}
+        <Link
+          className={buttonVariants({ variant: "outline", size: "sm" })}
+          to="/image-jobs"
+          search={{ imageId: id }}
+        >
+          View processing jobs
+        </Link>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={schedule.isPending}
+          onClick={() =>
+            schedule.mutate(scheduleImageProcessingInput.parse({ id }))
+          }
+        >
+          Queue missing processing
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={evaluate.isPending}
+          onClick={() => evaluate.mutate({ id })}
+        >
+          Queue Apple description
+        </Button>
       </div>
-      {status.data ? (
-        <>
-          {status.data.status.description === "failed" ||
-          status.data.status.cutout === "failed" ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={retry.isPending}
-              onClick={() => retry.mutate({ id })}
-            >
-              Retry failed processing
-            </Button>
-          ) : null}
-        </>
-      ) : null}
-      <a
-        className={buttonVariants({ variant: "outline", size: "sm" })}
-        href={`/image-jobs?imageId=${encodeURIComponent(id)}`}
-      >
-        View processing jobs
-      </a>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={schedule.isPending}
-        onClick={() =>
-          schedule.mutate(scheduleImageProcessingInput.parse({ id }))
-        }
-      >
-        Queue missing processing
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={evaluate.isPending}
-        onClick={() => evaluate.mutate({ id })}
-      >
-        Queue Apple description
-      </Button>
       <Overlay
         open={compareOpen}
         onOpenChange={setCompareOpen}
@@ -534,17 +569,14 @@ function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
             <figcaption className="mb-2 text-sm font-medium">
               Original
             </figcaption>
-            <a
-              href={fieldValueOf(image.fields.url) ?? undefined}
-              target="_blank"
-              rel="noreferrer"
-            >
+            <a href={originalUrl ?? undefined} target="_blank" rel="noreferrer">
               <Image
-                src={fieldValueOf(image.fields.url) ?? undefined}
-                alt="Original image"
+                src={originalUrl ?? undefined}
+                alt={`Original ${image.filename}`}
                 displayWidth={640}
-                className="max-h-[60vh] w-full object-contain"
+                className="max-h-[60dvh] w-full object-contain"
               />
+              <span className="sr-only"> (opens in a new tab)</span>
             </a>
           </figure>
           <figure>
@@ -552,17 +584,18 @@ function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
               Transparent result
             </figcaption>
             <a
-              href={transparent ?? fieldValueOf(image.fields.url) ?? undefined}
+              href={transparent ?? originalUrl ?? undefined}
               target="_blank"
               rel="noreferrer"
             >
               <Image
-                src={transparent ?? fieldValueOf(image.fields.url) ?? undefined}
-                alt="Processed image"
+                src={transparent ?? originalUrl ?? undefined}
+                alt={`Processed ${image.filename}`}
                 displayWidth={640}
-                className="max-h-[60vh] w-full object-contain"
+                className="max-h-[60dvh] w-full object-contain"
                 style={TRANSPARENCY_CHECKERBOARD_STYLE}
               />
+              <span className="sr-only"> (opens in a new tab)</span>
             </a>
           </figure>
         </div>

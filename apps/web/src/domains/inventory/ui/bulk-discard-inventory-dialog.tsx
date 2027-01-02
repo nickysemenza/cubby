@@ -200,7 +200,7 @@ export const BulkDiscardInventoryDialog: FC<
       action="Discard"
       outcome="remove"
       actionLabel="Discard"
-      pendingLabel="Discarding..."
+      pendingLabel="Discarding…"
       itemNoun="Entry"
       description={`Writes one $0 ledger line per row — no vendor, no order — and takes the units off ${items.length === 1 ? "that shelf" : "each shelf"}.`}
       variant="destructive"
@@ -211,7 +211,7 @@ export const BulkDiscardInventoryDialog: FC<
             name={`quantities.${item.id}`}
             render={({ field }) => (
               <QuantityInput
-                className="h-7 w-16 shrink-0"
+                className="w-20 shrink-0 sm:w-24"
                 aria-label={`Units of ${item.product.name} to discard from ${item.location.name}`}
                 value={field.value ?? null}
                 onChange={field.onChange}

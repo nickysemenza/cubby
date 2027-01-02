@@ -15,7 +15,6 @@ import { PickerField } from "~/entity/forms/picker-field";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { requiredLocationCode } from "~/ui/forms/form-fields";
-import { StatusText } from "~/ui/primitives/status-text";
 import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -76,12 +75,16 @@ export function BulkReparentLocationsDialog({
     }
 
     setError(null);
-    await reparent.mutateAsync({
-      action: "bulkUpdate",
-      entity: "location",
-      ids: [...selectedIds],
-      data: { parentId: targetParent },
-    });
+    try {
+      await reparent.mutateAsync({
+        action: "bulkUpdate",
+        entity: "location",
+        ids: [...selectedIds],
+        data: { parentId: targetParent },
+      });
+    } catch {
+      // SILENT: mutation onError surfaces the error in BulkActionDialog.
+    }
   });
 
   return (
@@ -95,7 +98,7 @@ export function BulkReparentLocationsDialog({
         action="Move"
         outcome="change"
         actionLabel="Move locations"
-        pendingLabel="Moving..."
+        pendingLabel="Moving…"
         itemNoun="Location"
         description="Select the new parent location for the selected locations."
         renderItem={(location) => location.name}
@@ -118,6 +121,7 @@ export function BulkReparentLocationsDialog({
         unchangedLabel="already under this parent"
         onSubmit={handleSubmit}
         isPending={reparent.isPending}
+        error={error}
       >
         <Stack gap="md">
           <PickerField
@@ -130,12 +134,6 @@ export function BulkReparentLocationsDialog({
             clearable
             onSelect={(item) => setTargetParentName(item?.name ?? null)}
           />
-
-          {error && (
-            <StatusText as="div" tone="destructive" className="text-sm">
-              {error}
-            </StatusText>
-          )}
         </Stack>
       </BulkActionDialog>
     </FormProvider>

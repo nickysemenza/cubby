@@ -354,7 +354,7 @@ export const ProductBulkAddToInventoryDialog: FC<
                   // Stacks on narrow: side by side, the name compresses to
                   // "Akro-Mils 3…" — which cannot tell two bin sizes apart —
                   // and the remove control runs off the sheet.
-                  className="min-w-0 flex-col items-stretch rounded border p-1 sm:flex-row sm:items-end"
+                  className="min-w-0 flex-col items-stretch rounded-sheet border border-border p-2 sm:flex-row sm:items-end"
                 >
                   <Stack gap="tight" className="min-w-0 flex-1">
                     {/* The full name stays reachable on hover — a truncated

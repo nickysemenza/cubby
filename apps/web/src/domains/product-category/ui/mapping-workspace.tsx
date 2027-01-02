@@ -1,9 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ExpenseAnalyzeReadyOut } from "@cubby/schemas/project";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 
+import { unpricedExpensesText } from "~/domains/expense/ui/expense-summary-metrics";
 import { ProductCategoryClassification } from "~/domains/finance/ui/spending-classification-review";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-labels";
@@ -12,11 +14,12 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { compileEntityListInput } from "~/entity/entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -60,14 +63,26 @@ function netSpendingColumn(
     cellClassName: "text-right tabular-nums",
     cell: (row: ExpenseAnalyzeReadyOut["rows"][number]) => {
       const current = byRowKey.get(row.key);
+      const unpricedNote = current?.unpricedCount
+        ? unpricedExpensesText({
+            actual: 0,
+            committed: 0,
+            credits: 0,
+            net: current.net,
+            unpricedCount: current.unpricedCount,
+          })
+        : null;
       return (
         <Link
           className="underline underline-offset-4"
           to="/finance/expenses"
           search={searchFor(row)}
+          title={unpricedNote ?? undefined}
         >
           {formatCurrency(current?.net ?? 0, 2, { fixedCents: true })}
-          {current?.unpricedCount ? " + unknown" : ""}
+          {current?.unpricedCount
+            ? ` (${countLabel(current.unpricedCount, "unpriced expense", { formatted: true })})`
+            : ""}
         </Link>
       );
     },
@@ -92,7 +107,7 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
   const mapping = record.data?.spendingCategoryMapping;
   return (
     <Stack gap="md">
-      {record.isPending && <Description>Loading category mapping…</Description>}
+      {record.isPending && <LoadingLine label="Loading category mapping…" />}
       {record.data && (
         <Section title="Configured mapping" headingAs="h3">
           <dl className="space-y-2 text-sm">
@@ -130,7 +145,9 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
                   to="/products"
                   search={{ category: id, includeSubProductCategories: "true" }}
                 >
-                  {fieldValueOf(record.data.fields.productCount)}
+                  {formatCount(
+                    fieldValueOf(record.data.fields.productCount) ?? 0,
+                  )}
                 </Link>
               </dd>
             </div>
@@ -144,7 +161,7 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
       >
         {analysis.error && <QueryError query={analysis} />}
         {analysis.isPending && (
-          <Description>Loading spending allocations…</Description>
+          <LoadingLine label="Loading spending allocations…" />
         )}
         {analysis.data?.status === "too_large" && (
           <Description>
@@ -157,7 +174,11 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
             rowKey={(row) => row.key}
             columns={(col) => [
               col.text("Spending category", (row) => (
-                <Button variant="ghost" onClick={() => setDestination(row)}>
+                <Button
+                  variant="link"
+                  className="h-auto justify-start px-0 py-0.5 text-start font-normal whitespace-normal"
+                  onClick={() => setDestination(row)}
+                >
                   {row.label}
                 </Button>
               )),
@@ -207,7 +228,7 @@ export function ContributingCategories({
     >
       {query.error && <QueryError query={query} />}
       {query.isPending && (
-        <Description>Loading contributing branches…</Description>
+        <LoadingLine label="Loading contributing branches…" />
       )}
       {query.data?.status === "too_large" && (
         <Description>
@@ -225,7 +246,7 @@ export function ContributingCategories({
       {data?.rows.length === 0 && (
         <Description>No booked spending in this scope.</Description>
       )}
-      {data && (
+      {data && data.rows.length > 0 && (
         <StaticTable
           rows={data.rows}
           rowKey={(row) => row.key}

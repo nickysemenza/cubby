@@ -1,4 +1,5 @@
 import type { ProductPurchased } from "@cubby/schemas/product-purchased";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -32,10 +33,9 @@ function PaidLineList({ paid }: { paid: PaidLines }) {
   return (
     <>
       {unknownQuantityCount > 0 && (
-        <p className="text-xs text-muted-foreground">
-          {formatCount(unknownQuantityCount)}{" "}
-          {unknownQuantityCount === 1 ? "line has" : "lines have"} unknown
-          quantities.
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {countLabel(unknownQuantityCount, "line", { formatted: true })}{" "}
+          {unknownQuantityCount === 1 ? "has" : "have"} unknown quantities.
         </p>
       )}
       <ul className="mt-2 divide-y divide-border">
@@ -91,8 +91,11 @@ export function ProductPurchasedCell({
     ? `${purchased.unknownQuantityCount > 0 ? "≥" : ""}${purchased.quantityLabel}`
     : `${own.text} ${own.noun}`;
   const inKits = paidQuantity(viaKits);
-  const via = viaKits.length > 1 ? `via ${viaKits.length} kits` : "via kit";
-  const orders = `${formatCount(purchased.orderCount)} ${purchased.orderCount === 1 ? "order" : "orders"}`;
+  const via =
+    viaKits.length > 1
+      ? `via ${countLabel(viaKits.length, "kit", { formatted: true })}`
+      : "via kit";
+  const orders = countLabel(purchased.orderCount, "order", { formatted: true });
 
   return (
     <LazyPopover

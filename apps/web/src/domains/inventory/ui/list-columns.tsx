@@ -254,7 +254,7 @@ export const inventoryListOverride = defineListOverride<
                   "reference",
                 ),
                 className: "min-w-0 w-64",
-                filterConfig: { placeholder: "Filter product..." },
+                filterConfig: { placeholder: "Filter product…" },
               },
               cell: (info) => (
                 <InventoryProductCell product={info.getValue()} />
@@ -274,7 +274,7 @@ export const inventoryListOverride = defineListOverride<
                   "product",
                 ),
                 className: "w-28",
-                filterConfig: { placeholder: "Filter by size..." },
+                filterConfig: { placeholder: "Filter by size…" },
               },
               cell: (info) => {
                 const size = info.getValue()?.trim();
@@ -299,7 +299,7 @@ export const inventoryListOverride = defineListOverride<
                   "product",
                 ),
                 className: "min-w-0 w-36 truncate",
-                filterConfig: { placeholder: "Filter by color..." },
+                filterConfig: { placeholder: "Filter by color…" },
               },
               cell: (info) => {
                 const colorFact = inventoryColorFactFor(
@@ -330,7 +330,7 @@ export const inventoryListOverride = defineListOverride<
                   ),
                   className: "w-28",
                   filterConfig: {
-                    placeholder: "Filter by type...",
+                    placeholder: "Filter by type…",
                     filterType: "multiselect",
                   },
                 },
@@ -354,7 +354,7 @@ export const inventoryListOverride = defineListOverride<
                     "product",
                   ),
                   className: "min-w-0 w-40 truncate",
-                  filterConfig: { placeholder: "Filter by manufacturer..." },
+                  filterConfig: { placeholder: "Filter by manufacturer…" },
                 },
                 cell: (info) => info.getValue() || <NoneValue />,
               },
@@ -375,7 +375,7 @@ export const inventoryListOverride = defineListOverride<
                 ),
                 className: "w-32",
                 filterConfig: {
-                  placeholder: "Filter by category...",
+                  placeholder: "Filter by category…",
                   filterType: "multiselect",
                 },
               },
@@ -391,7 +391,7 @@ export const inventoryListOverride = defineListOverride<
               {
                 columnGroup: "Stock",
                 className: "min-w-0 w-40 max-w-56",
-                filterConfig: { placeholder: "Filter location..." },
+                filterConfig: { placeholder: "Filter location…" },
                 provenance: relationshipFieldProvenance(
                   queryClient,
                   "inventory",

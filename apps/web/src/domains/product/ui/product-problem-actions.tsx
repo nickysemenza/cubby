@@ -1,8 +1,11 @@
+import { useState } from "react";
+
 import { ProblemItemsAction } from "~/domains/work-queue/ui/problem-items-action";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { Button } from "~/ui/primitives/button";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Stack } from "~/ui/surfaces/stack";
 
 const deleteProduct = entityMutationOptionsFactory("product", "delete");
@@ -20,10 +23,14 @@ export function OrphanedDeleteFix({
   name: string;
   close: () => void;
 }) {
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const remove = useActionMutation({
     mutationFn: deleteProduct,
     success: "Product deleted",
-    onSuccess: close,
+    onSuccess: () => {
+      setConfirmOpen(false);
+      close();
+    },
   });
 
   return (
@@ -35,11 +42,22 @@ export function OrphanedDeleteFix({
       <Button
         size="sm"
         variant="destructive"
-        onClick={() => remove.mutate({ ids: [id] })}
+        onClick={() => setConfirmOpen(true)}
         disabled={remove.isPending}
       >
         Delete product
       </Button>
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        irreversible
+        title={`Delete ${name}?`}
+        description="This permanently deletes the product. It has no inventory, no expenses, and isn't linked to an ingredient."
+        action="Delete product"
+        pendingAction="Deleting…"
+        pending={remove.isPending}
+        onConfirm={() => remove.mutate({ ids: [id] })}
+      />
     </Stack>
   );
 }

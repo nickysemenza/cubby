@@ -101,7 +101,7 @@ export function InventoryEntriesQuickEditDialog({
                     <NoneValue />
                   )}
                 </FieldRecordValue>
-                <span className="text-muted-foreground/50">@</span>
+                <span className="text-xs text-muted-foreground">in</span>
                 <EditableEntityCell
                   value={buildRecordComboboxItem(
                     queryClient,

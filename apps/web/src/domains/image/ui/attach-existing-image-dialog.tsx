@@ -14,7 +14,7 @@ import {
   useInfiniteQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 
 import { entityLabel } from "~/entity/entities";
@@ -48,6 +48,8 @@ export function AttachExistingImageDialog({
   image: ImageWithEntity;
   onClose: () => void;
 }) {
+  const targetInputId = useId();
+  const purposeInputId = useId();
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<ComboboxItem | null>(null);
   const [purpose, setPurpose] = useState<ProductImagePurpose>("item");
@@ -122,33 +124,35 @@ export function AttachExistingImageDialog({
         },
       }}
     >
-      <div className="space-y-2">
-        <Label htmlFor="existing-image-target">Record</Label>
-        <Picker
-          inputId="existing-image-target"
-          label="Record"
-          placeholder="Search by name, GDE-3FX7, PRJ-…"
-          items={targetItems}
-          value={target}
-          setValue={setTarget}
-          onSearchChange={setQuery}
-          {...pickerQueryState(targetSearch)}
-          clearable
-        />
+      <div className="space-y-3">
+        <div className="space-y-2">
+          <Label htmlFor={targetInputId}>Record</Label>
+          <Picker
+            inputId={targetInputId}
+            label="Record"
+            placeholder="Search by name, GDE-3FX7, PRJ-…"
+            items={targetItems}
+            value={target}
+            setValue={setTarget}
+            onSearchChange={setQuery}
+            {...pickerQueryState(targetSearch)}
+            clearable
+          />
+        </div>
         {isProduct && (
-          <>
-            <Label htmlFor="existing-image-purpose">Product image use</Label>
+          <div className="space-y-2">
+            <Label htmlFor={purposeInputId}>Product image use</Label>
             <Picker
               mode="choose"
               label="Product image use"
-              inputId="existing-image-purpose"
+              inputId={purposeInputId}
               options={PURPOSE_OPTIONS}
               value={purpose}
               onValueChange={(value) =>
                 setPurpose(productImagePurpose.catch("item").parse(value))
               }
             />
-          </>
+          </div>
         )}
       </div>
     </Overlay>

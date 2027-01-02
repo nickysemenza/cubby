@@ -34,11 +34,7 @@ function ImageAssociationLink({
       />
     );
 
-  return (
-    <div className="flex min-w-0 items-baseline justify-between gap-2">
-      {link}
-    </div>
-  );
+  return <div className="flex min-w-0 items-baseline gap-2">{link}</div>;
 }
 
 export function ImageAssociationLinks({

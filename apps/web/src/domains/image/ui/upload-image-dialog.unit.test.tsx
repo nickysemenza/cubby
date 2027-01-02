@@ -82,7 +82,9 @@ describe("UploadImageDialog", () => {
     expect(puts).toBe(1);
     expect(finalizations).toBe(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry uploading lemon.jpg" }),
+    );
     await waitFor(() => expect(finalizations).toBe(2));
     await waitFor(() =>
       expect(screen.queryByText("Upload failed")).not.toBeInTheDocument(),
@@ -140,7 +142,9 @@ describe("UploadImageDialog", () => {
     expect(puts).toBe(1);
     expect(finalizations).toBe(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry uploading lemon.jpg" }),
+    );
     await waitFor(() =>
       expect(screen.queryByText("Upload failed")).not.toBeInTheDocument(),
     );
@@ -174,8 +178,10 @@ describe("UploadImageDialog", () => {
 
     await waitFor(() =>
       expect(errorSpy).toHaveBeenCalledWith(
-        "import unavailable",
-        expect.objectContaining({ id: expect.any(String) }),
+        expect.objectContaining({
+          props: expect.objectContaining({ children: "import unavailable" }),
+        }),
+        expect.objectContaining({ id: "error-toast::import unavailable" }),
       ),
     );
     expect(errorSpy).toHaveBeenCalledTimes(1);

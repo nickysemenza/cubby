@@ -37,7 +37,9 @@ export const ImageSuggestionsSummary: DetailSlotComponent<"image"> = ({
     ? imageSuggestionSummary(image.suggestionSnapshot)
     : null;
   return summary ? (
-    <span className="text-xs text-muted-foreground">{summary}</span>
+    <span className="text-xs text-muted-foreground tabular-nums">
+      {summary}
+    </span>
   ) : null;
 };
 

@@ -24,7 +24,8 @@
 .ct-card {
   width: 100%;
   min-height: 52px;
-  padding: 5px 9px;
+  border: 1px solid transparent;
+  padding: 4px 8px;
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--border);
 }
@@ -171,19 +172,38 @@ button.ct-card {
 }
 
 /* A node lights the way back to its family and out to its products. */
-.ct-item:has(.ct-hit:hover, .ct-hit:focus-visible) > .ct-card,
-.ct-item:has(> .ct-hit:hover, > .ct-hit:focus-visible) .ct-card {
+.ct-item:has(.ct-hit:focus-visible) > .ct-card,
+.ct-item:has(> .ct-hit:focus-visible) .ct-card {
   box-shadow: inset 0 0 0 2px var(--primary);
 }
 
-.ct-item:has(.ct-hit:hover, .ct-hit:focus-visible) > .ct-line,
-.ct-item:has(> .ct-hit:hover, > .ct-hit:focus-visible) .ct-line {
+.ct-item:has(.ct-hit:focus-visible) > .ct-line,
+.ct-item:has(> .ct-hit:focus-visible) .ct-line {
   z-index: 1;
   stroke: var(--primary);
   stroke-width: 2;
 }
 
-.ct-item:has(.ct-hit:hover, .ct-hit:focus-visible) > .ct-products::before,
-.ct-item:has(> .ct-hit:hover, > .ct-hit:focus-visible) .ct-products::before {
+.ct-item:has(.ct-hit:focus-visible) > .ct-products::before,
+.ct-item:has(> .ct-hit:focus-visible) .ct-products::before {
   background: var(--primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ct-item:has(.ct-hit:hover) > .ct-card,
+  .ct-item:has(> .ct-hit:hover) .ct-card {
+    box-shadow: inset 0 0 0 2px var(--primary);
+  }
+
+  .ct-item:has(.ct-hit:hover) > .ct-line,
+  .ct-item:has(> .ct-hit:hover) .ct-line {
+    z-index: 1;
+    stroke: var(--primary);
+    stroke-width: 2;
+  }
+
+  .ct-item:has(.ct-hit:hover) > .ct-products::before,
+  .ct-item:has(> .ct-hit:hover) .ct-products::before {
+    background: var(--primary);
+  }
 }

@@ -55,7 +55,7 @@ function SourceLink({
         to="/products/$shortcode"
         params={{ shortcode: product.id }}
         aria-label={`Open product ${product.name}`}
-        className="block size-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+        className="block size-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring focus-visible:ring-inset"
       >
         {children}
       </Link>
@@ -73,7 +73,7 @@ function SourceLink({
         to="/images/$shortcode"
         params={{ shortcode: ownPhoto.id }}
         aria-label={`Open photo of ${location.name}`}
-        className="block size-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+        className="block size-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring focus-visible:ring-inset"
       >
         {children}
       </Link>
@@ -137,7 +137,7 @@ function ChildContactSheet({
             to="/locations/$shortcode"
             params={{ shortcode: child.id }}
             aria-label={`Open ${child.name}`}
-            className="min-h-0 overflow-hidden focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset"
+            className="min-h-0 overflow-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring focus-visible:ring-inset"
           >
             {image}
           </Link>
@@ -200,8 +200,11 @@ function LocationVisualMedia({
           )}
           {interactive && ownImageCount > 1 && (
             <Link
-              to="/images"
-              className="absolute bottom-1 left-1 bg-foreground px-1 font-mono text-2xs text-background focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+              to="/locations/$shortcode"
+              params={{ shortcode: location.id }}
+              hash="photos"
+              aria-label={`View ${ownImageCount - 1} more photos of ${location.name}`}
+              className="absolute bottom-1 left-1 inline-flex min-h-6 items-center rounded-chip bg-foreground px-1.5 font-mono text-2xs text-background transition-colors hover:bg-foreground/85 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring focus-visible:ring-inset pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
             >
               +{ownImageCount - 1} photos
             </Link>
@@ -277,7 +280,10 @@ export function LocationVisual({
       <div className={cn("relative aspect-square overflow-hidden", className)}>
         {media}
         {visual.primarySource === "product" && (
-          <Badge className="absolute top-1 left-1" variant="secondary">
+          <Badge
+            className="absolute top-1 left-1 border-border"
+            variant="secondary"
+          >
             Product
           </Badge>
         )}

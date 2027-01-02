@@ -1,4 +1,5 @@
 import { CATALOG_HOME_MAX_COVERS } from "@cubby/schemas/catalog-table";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
@@ -19,10 +20,10 @@ import {
 const TILE_IMAGE_WIDTH = 256;
 
 const TILE_CARD_CLASS =
-  "group flex h-full w-full min-w-0 flex-col overflow-hidden rounded-sheet border border-border bg-card text-left transition-colors hover:border-hairline-strong hover:bg-row-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+  "group flex h-full w-full min-w-0 flex-col overflow-hidden rounded-sheet border border-border bg-card text-left transition-[color,background-color,border-color,opacity] duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong hover:bg-row-hover active:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 function productCountLabel(count: number): string {
-  return `${formatCount(count)} ${count === 1 ? "product" : "products"}`;
+  return countLabel(count, "product", { formatted: true });
 }
 
 function tileSubtitle(category: CatalogHomeNode): string | null {
