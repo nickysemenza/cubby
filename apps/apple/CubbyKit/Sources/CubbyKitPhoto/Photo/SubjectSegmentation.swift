@@ -49,24 +49,27 @@ enum SubjectSegmentation {
         let inside = vision.boxMinimum(radius: max(2, subjectShortSide(vision) * 3 / 100))
         let outside = vision.boxMaximum(radius: max(2, Int((maskCell * 4).rounded(.up))))
         let empty = MattePlane(width: width, height: height)
+        async let firstItem = perform(on: frame, seededFrom: vision) { inside.values[$0] > 0.9 }
+        async let firstSurroundings = perform(on: frame, seededFrom: vision) {
+            outside.values[$0] < 0.02
+        }
         let first = Masks(
-            item: try await perform(on: frame, seededFrom: vision) { inside.values[$0] > 0.9 }
-                ?? empty,
-            surroundings: try await perform(on: frame, seededFrom: vision) {
-                outside.values[$0] < 0.02
-            } ?? empty)
+            item: try await firstItem ?? empty,
+            surroundings: try await firstSurroundings ?? empty)
         let nearby = vision.boxMaximum(radius: max(2, Int((maskCell * 2.5).rounded(.up))))
         // Seeding again from what each found reaches parts that lie apart from the main shape.
         // Whatever Vision kept and the surface does not claim at all is still item.
+        async let coarseItem = perform(on: frame, seededFrom: vision) {
+            first.item.values[$0] > 0.8
+                || (vision.values[$0] > 0.9 && first.surroundings.values[$0] < 0.1)
+        }
+        async let coarseSurroundings = perform(on: frame, seededFrom: vision) {
+            (first.surroundings.values[$0] > 0.6 && first.item.values[$0] < 0.2)
+                || nearby.values[$0] < 0.02
+        }
         let coarse = Masks(
-            item: try await perform(on: frame, seededFrom: vision) {
-                first.item.values[$0] > 0.8
-                    || (vision.values[$0] > 0.9 && first.surroundings.values[$0] < 0.1)
-            } ?? first.item,
-            surroundings: try await perform(on: frame, seededFrom: vision) {
-                (first.surroundings.values[$0] > 0.6 && first.item.values[$0] < 0.2)
-                    || nearby.values[$0] < 0.02
-            } ?? first.surroundings)
+            item: try await coarseItem ?? first.item,
+            surroundings: try await coarseSurroundings ?? first.surroundings)
 
         var item = MattePlane(width: width, height: height)
         var surroundings = item
@@ -134,15 +137,16 @@ enum SubjectSegmentation {
             item: item.scaled(width: inputWidth, height: inputHeight),
             surroundings: surroundings.scaled(width: inputWidth, height: inputHeight)
         )
-        let sharpItem = try await perform(on: input, seededFrom: seeds.item) {
+        async let sharpItem = perform(on: input, seededFrom: seeds.item) {
             seeds.item.values[$0] > 0.8 && seeds.surroundings.values[$0] < 0.25
         }
-        let sharpSurroundings = try await perform(on: input, seededFrom: seeds.surroundings) {
+        async let sharpSurroundings = perform(on: input, seededFrom: seeds.surroundings) {
             seeds.surroundings.values[$0] > 0.9 && seeds.item.values[$0] < 0.1
         }
         return Masks(
-            item: sharpItem?.scaled(width: width, height: height) ?? item,
-            surroundings: sharpSurroundings?.scaled(width: width, height: height) ?? surroundings)
+            item: try await sharpItem?.scaled(width: width, height: height) ?? item,
+            surroundings: try await sharpSurroundings?.scaled(width: width, height: height)
+                ?? surroundings)
     }
 
     /// Evenly spaced tile positions that overlap by at least a fifth of a tile.

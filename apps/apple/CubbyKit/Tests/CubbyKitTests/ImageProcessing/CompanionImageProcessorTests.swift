@@ -227,7 +227,7 @@ struct CompanionImageProcessorTests {
     @Test("Uploads a transparent PNG derived from an unchanged source", .requiresSubjectLiftModels)
     func uploadsTransparentPNGFromUnchangedSource() async throws {
         let sourceBytes = try ImageEncoding.encode(
-            TestImages.canvas(width: 600, height: 600, subject: true), as: .png)
+            TestImages.canvas(width: 320, height: 320, subject: true), as: .png)
         let fixtureURL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "\(UUID().uuidString).png")
         try sourceBytes.write(to: fixtureURL, options: .atomic)
@@ -292,11 +292,11 @@ struct CompanionImageProcessorTests {
 
     @Test("Caps the uploaded cutout's longer side", .requiresSubjectLiftModels)
     func capsCutoutPixelSize() async throws {
-        // An oversized 300px subject on a 400px canvas with a 256px cap exercises the exact same
+        // An oversized 240px subject on a 320px canvas with a 192px cap exercises the exact same
         // downscale-after-crop path as a 48 MP photo against `SubjectLift.maximumPixelSize`.
-        let cap = 256
+        let cap = 192
         let sourceBytes = try ImageEncoding.encode(
-            TestImages.canvas(width: 400, height: 400, subject: true, subjectDiameter: 300), as: .png)
+            TestImages.canvas(width: 320, height: 320, subject: true, subjectDiameter: 240), as: .png)
         let upload = UploadProbe()
         var processor = CompanionImageProcessor(
             download: { _ in sourceBytes },
@@ -412,7 +412,7 @@ struct CompanionImageProcessorTests {
     @Test("Lifts the subject of a photo padded onto a transparent canvas", .requiresSubjectLiftModels)
     func liftsPaddedOriginal() async throws {
         let sourceBytes = try ImageEncoding.encode(
-            Self.padded(TestImages.canvas(width: 600, height: 400, subject: true)), as: .png)
+            Self.padded(TestImages.canvas(width: 300, height: 200, subject: true)), as: .png)
         let upload = UploadProbe()
         let processor = CompanionImageProcessor(
             download: { _ in sourceBytes },
