@@ -1938,6 +1938,7 @@ interface LiveMonthReadingRow {
   start: Date | null;
   startIso: string;
   end: Date | null;
+  endIso: string;
   value: number | null;
   originId: number | null;
   source: string | null;
@@ -1966,6 +1967,7 @@ async function* iterateMonthHotSamples(
         start: healthReading.start,
         startIso: sql<string>`to_char(${healthReading.start}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         end: healthReading.end,
+        endIso: sql<string>`to_char(${healthReading.end}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         value: healthReading.value,
         originId: healthReading.originId,
         source: healthOrigin.source,
@@ -2066,8 +2068,8 @@ async function* iterateMonthHotSamples(
       }
       yield {
         uuid,
-        start: row.start!.toISOString(),
-        end: row.end!.toISOString(),
+        start: row.startIso,
+        end: row.endIso,
         value: row.value,
         source: row.source,
         unit: row.unit,
@@ -2430,7 +2432,7 @@ export async function archiveHealthStreamMonth(
         // full sample array in memory). Any mismatch rolls back without mutating
         // Postgres while the pre-committed HealthArchiveDeletion reservation
         // guarantees durable cleanup until `reservationExpiresAt`.
-        const { verification } = await verifyArchiveObject(
+        const { verification, isSortedDesc } = await verifyArchiveObject(
           bucket,
           {
             segmentId,
@@ -2449,6 +2451,11 @@ export async function archiveHealthStreamMonth(
         if (!verification.ok) {
           throw new Error(
             `Archived segment ${segmentId} failed verification: ${verification.errors.join("; ")}`,
+          );
+        }
+        if (!isSortedDesc) {
+          throw new Error(
+            `Archived segment ${segmentId} failed sort-order verification: records are not in descending (start, uuid) order`,
           );
         }
 
@@ -2939,8 +2946,8 @@ export async function verifyAndRestoreHealthSegment(
             u.parts, u.flags, u.label, u.extra
           FROM unnest(
             ${orderedArrayLiteral(chunk.map((s) => s.uuid))}::uuid[],
-            ${orderedArrayLiteral(chunk.map((s) => new Date(s.start)))}::timestamp[],
-            ${orderedArrayLiteral(chunk.map((s) => new Date(s.end)))}::timestamp[],
+            ${orderedArrayLiteral(chunk.map((s) => padIsoMicros(s.start).replace("Z", "")))}::timestamp[],
+            ${orderedArrayLiteral(chunk.map((s) => padIsoMicros(s.end).replace("Z", "")))}::timestamp[],
             ${orderedArrayLiteral(chunk.map((s) => s.value))}::double precision[],
             ${orderedArrayLiteral(chunk.map((s) => originIds.get(hashByUuid.get(s.uuid)!)!))}::integer[],
             ${orderedArrayLiteral(chunk.map((s) => s.parts))}::smallint[],

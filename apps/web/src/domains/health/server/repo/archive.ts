@@ -2889,9 +2889,9 @@ async function readHealthPage(
       if (!matchesArchivedFilter(rec, filterOpts)) continue;
       byUuid.set(normalizedUuid, {
         uuid: normalizedUuid,
-        start: rec.start,
+        start: new Date(rec.start).toISOString(),
         sortStart: padIsoMicros(rec.start),
-        end: rec.end,
+        end: new Date(rec.end).toISOString(),
         source: rec.source,
         label: rec.label,
         value: rec.value,

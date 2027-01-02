@@ -2029,7 +2029,7 @@ export async function retryImageProcessingNow(
         ),
       )
       .orderBy(asc(imageProcessingJob.id))
-      .for("no key update", { skipLocked: true });
+      .for("no key update", { of: [imageProcessingJob], skipLocked: true });
     if (!rows.length) return [];
     const replaced = await replaceOutdatedSubjectLifts(tx, {
       jobIds: rows.filter(isOutdatedSubjectLift).map((row) => row.id),
