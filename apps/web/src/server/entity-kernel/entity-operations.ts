@@ -951,16 +951,8 @@ const buildEntityOperations = <
       );
       const page = {
         ...rawPage,
-        data: withGroupFolds(
-          withDisplayImages(
-            withChildCounts(
-              rawPage.data.map((row) =>
-                binding.schemas.repositoryList.parse(row),
-              ),
-              rawPage.data,
-            ),
-            rawPage.data,
-          ),
+        data: withDisplayImages(
+          rawPage.data.map((row) => binding.schemas.repositoryList.parse(row)),
           rawPage.data,
         ),
       };
@@ -981,8 +973,8 @@ const buildEntityOperations = <
         ...buildPaginatedResponse(
           pagination,
           withGroupFolds(
-            withChildCounts(enveloped, mediaPage.data),
-            mediaPage.data,
+            withChildCounts(enveloped, rawPage.data),
+            rawPage.data,
           ),
           mediaPage.count,
           listPageMeta(binding.entity, mediaPage),

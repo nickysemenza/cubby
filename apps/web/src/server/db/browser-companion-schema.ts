@@ -22,11 +22,10 @@ import type {
   VendorAccountId,
   VendorId,
 } from "@cubby/schemas/identifiers";
-import { getTableName, isNotNull, sql } from "drizzle-orm";
+import { isNotNull, sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   check,
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -38,7 +37,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { user } from "~/server/db/auth.schema";
-import { pkUuid } from "~/server/db/schema-primitives";
+import { namedFk, pkUuid } from "~/server/db/schema-primitives";
 import { sqlEnumList } from "~/server/db/sql-enum";
 import {
   ledgerParty,
@@ -50,9 +49,6 @@ import {
   product,
   vendor,
 } from "~/server/generated/identity-storage-tables.gen";
-
-const fk = (table: string, column: string, target: string) =>
-  [table, column, target, "id", "fk"].join("_").slice(0, 63);
 
 /**
  * One revocable Browser Companion registration per member Chrome installation.
@@ -81,20 +77,8 @@ export const browserCompanionGrant = pgTable(
     captureCount: integer("captureCount").notNull().default(0),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk("BrowserCompanionGrant", "userId", getTableName(user)),
-      columns: [table.userId],
-      foreignColumns: [user.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk(
-        "BrowserCompanionGrant",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.userId, user.id).onDelete("cascade"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
     uniqueIndex("BrowserCompanionGrant_member_installation_key")
       .on(table.userId, table.ledgerPartyId, table.installationId)
       .where(isNotNull(table.installationId)),
@@ -128,25 +112,9 @@ export const browserMediaReservation = pgTable(
     consumedAt: timestamp("consumedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk("BrowserMediaReservation", "userId", getTableName(user)),
-      columns: [table.userId],
-      foreignColumns: [user.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk(
-        "BrowserMediaReservation",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: fk("BrowserMediaReservation", "grantId", "BrowserCompanionGrant"),
-      columns: [table.grantId],
-      foreignColumns: [browserCompanionGrant.id],
-    }).onDelete("cascade"),
+    namedFk(table.userId, user.id).onDelete("cascade"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.grantId, browserCompanionGrant.id).onDelete("cascade"),
     uniqueIndex("BrowserMediaReservation_imageId_key").on(table.imageId),
     index("BrowserMediaReservation_grantId_idx").on(table.grantId),
     index("BrowserMediaReservation_ledgerPartyId_idx").on(table.ledgerPartyId),
@@ -193,25 +161,9 @@ export const browserOrderLocator = pgTable(
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk(
-        "BrowserOrderLocator",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: fk("BrowserOrderLocator", "vendorId", getTableName(vendor)),
-      columns: [table.vendorId],
-      foreignColumns: [vendor.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk("BrowserOrderLocator", "purchaseId", getTableName(purchase)),
-      columns: [table.purchaseId],
-      foreignColumns: [purchase.id],
-    }).onDelete("set null"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.vendorId, vendor.id).onDelete("cascade"),
+    namedFk(table.purchaseId, purchase.id).onDelete("set null"),
     uniqueIndex("BrowserOrderLocator_order_key").on(
       table.ledgerPartyId,
       table.vendorId,
@@ -253,25 +205,9 @@ export const browserProductEvidence = pgTable(
       .defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk(
-        "BrowserProductEvidence",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: fk("BrowserProductEvidence", "vendorId", getTableName(vendor)),
-      columns: [table.vendorId],
-      foreignColumns: [vendor.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk("BrowserProductEvidence", "productId", getTableName(product)),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }).onDelete("cascade"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.vendorId, vendor.id).onDelete("cascade"),
+    namedFk(table.productId, product.id).onDelete("cascade"),
     uniqueIndex("BrowserProductEvidence_member_product_url_key").on(
       table.ledgerPartyId,
       table.productId,
@@ -331,39 +267,13 @@ export const browserAgentCommand = pgTable(
     completedAt: timestamp("completedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk("BrowserAgentCommand", "runId", getTableName(run)),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk(
-        "BrowserAgentCommand",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: fk("BrowserAgentCommand", "userId", getTableName(user)),
-      columns: [table.userId],
-      foreignColumns: [user.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk("BrowserAgentCommand", "targetGrantId", "BrowserCompanionGrant"),
-      columns: [table.targetGrantId],
-      foreignColumns: [browserCompanionGrant.id],
-    }).onDelete("set null"),
-    foreignKey({
-      name: fk(
-        "BrowserAgentCommand",
-        "claimedByGrantId",
-        "BrowserCompanionGrant",
-      ),
-      columns: [table.claimedByGrantId],
-      foreignColumns: [browserCompanionGrant.id],
-    }).onDelete("set null"),
+    namedFk(table.runId, run.id).onDelete("cascade"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.userId, user.id).onDelete("cascade"),
+    namedFk(table.targetGrantId, browserCompanionGrant.id).onDelete("set null"),
+    namedFk(table.claimedByGrantId, browserCompanionGrant.id).onDelete(
+      "set null",
+    ),
     index("BrowserAgentCommand_member_status_idx").on(
       table.ledgerPartyId,
       table.status,
@@ -416,44 +326,12 @@ export const browserRepairProposal = pgTable(
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk("BrowserRepairProposal", "runId", getTableName(run)),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk("BrowserRepairProposal", "purchaseId", getTableName(purchase)),
-      columns: [table.purchaseId],
-      foreignColumns: [purchase.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk(
-        "BrowserRepairProposal",
-        "vendorAccountId",
-        getTableName(vendorAccount),
-      ),
-      columns: [table.vendorAccountId],
-      foreignColumns: [vendorAccount.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk("BrowserRepairProposal", "productId", getTableName(product)),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk(
-        "BrowserRepairProposal",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-      ),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: fk("BrowserRepairProposal", "userId", getTableName(user)),
-      columns: [table.userId],
-      foreignColumns: [user.id],
-    }).onDelete("cascade"),
+    namedFk(table.runId, run.id).onDelete("cascade"),
+    namedFk(table.purchaseId, purchase.id).onDelete("cascade"),
+    namedFk(table.vendorAccountId, vendorAccount.id).onDelete("cascade"),
+    namedFk(table.productId, product.id).onDelete("cascade"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.userId, user.id).onDelete("cascade"),
     index("BrowserRepairProposal_runId_idx").on(table.runId),
     index("BrowserRepairProposal_purchaseId_idx").on(table.purchaseId),
     index("BrowserRepairProposal_vendorAccountId_idx").on(

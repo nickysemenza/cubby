@@ -1246,7 +1246,8 @@ async function resolveRankedDisplayMedia(
                  raw_candidates."purposeRank",
                  raw_candidates."sortOrder", raw_candidates."createdAt"
   `;
-  const isPinnedExpr = sql`(COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "pinned")} AND pref."coverImageId" = candidates."imageId" AND hidden."imageId" IS NULL)`;
+  const coverPinnedExpr = sql`(COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "pinned")} AND pref."coverImageId" = candidates."imageId")`;
+  const isPinnedExpr = sql`(${coverPinnedExpr} AND hidden."imageId" IS NULL)`;
   const order = sql`CASE WHEN ${isPinnedExpr} THEN 0 ELSE 1 END,
                     CASE WHEN candidates."galleryEligible" THEN 0 ELSE 1 END,
                     candidates.priority, ${displayGroupOrder("candidates")},
@@ -1255,7 +1256,10 @@ async function resolveRankedDisplayMedia(
                     candidates."sortOrder", candidates."createdAt", candidates."imageId"`;
   const hiddenFilter =
     mode === "chain" ? sql`TRUE` : sql`hidden."imageId" IS NULL`;
-  const imageJson = sql`json_build_object(
+  const buildImageJson = (
+    pinnedExpr: SQL,
+    hiddenExpr: SQL,
+  ) => sql`json_build_object(
             'id', candidates.shortcode,
             'key', candidates.key,
             'useOriginal', selected_image."useOriginal",
@@ -1275,8 +1279,8 @@ async function resolveRankedDisplayMedia(
             'observedAt', candidates."observedAt",
             'caption', candidates.caption,
             'captureDeviceLabel', selected_image."captureDeviceLabel",
-            'pinned', ${isPinnedExpr},
-            'hidden', (hidden."imageId" IS NOT NULL)
+            'pinned', ${pinnedExpr},
+            'hidden', ${hiddenExpr}
           )`;
   const joins = sql`      JOIN "Image" selected_image ON selected_image.id = candidates."imageId"
       LEFT JOIN "Entity" owner_identity ON owner_identity.id = candidates."ownerId"
@@ -1297,7 +1301,7 @@ async function resolveRankedDisplayMedia(
       ? sql`COALESCE((
         SELECT json_build_object(
           ${"image"}::text,
-          CASE WHEN COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "none")} THEN NULL ELSE ${imageJson} END,
+          CASE WHEN COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "none")} THEN NULL ELSE ${buildImageJson(coverPinnedExpr, sql`false`)} END,
           ${"count"}::text,
           candidates.gallery_total
         )
@@ -1312,13 +1316,10 @@ async function resolveRankedDisplayMedia(
           ORDER BY ${order}
           LIMIT 1
         ) candidates
-        LEFT JOIN "EntityHiddenImage" hidden
-          ON hidden."entityId" = refs."entityId"
-         AND hidden."imageId" = candidates."imageId"
         ${joins}
       ), json_build_object(${"image"}::text, NULL, ${"count"}::text, 0)) AS cover`
       : sql`(
-        SELECT COALESCE(json_agg(${imageJson} ORDER BY ${order}), '[]'::json)
+        SELECT COALESCE(json_agg(${buildImageJson(isPinnedExpr, sql`(hidden."imageId" IS NOT NULL)`)} ORDER BY ${order}), '[]'::json)
         FROM (${candidates}) candidates
         LEFT JOIN "EntityHiddenImage" hidden
           ON hidden."entityId" = refs."entityId"

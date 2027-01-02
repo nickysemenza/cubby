@@ -5,12 +5,11 @@ import type {
   GoogleCalendarSyncTrigger,
 } from "@cubby/schemas/calendar";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import { getTableName, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   bigint,
   boolean,
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -23,11 +22,8 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { account } from "~/server/db/auth.schema";
-import { pkUuid } from "~/server/db/schema-primitives";
+import { namedFk, pkUuid } from "~/server/db/schema-primitives";
 import { ledgerParty } from "~/server/generated/entity-table-definitions.gen";
-
-const fk = (table: string, column: string, target: string) =>
-  [table, column, target, "id", "fk"].join("_").slice(0, 63);
 
 const utc = (name: string) => timestamp(name, { withTimezone: true });
 
@@ -57,16 +53,8 @@ export const googleCalendarSource = pgTable(
     updatedAt: utc("updatedAt").notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk("GoogleCalendarSource", "accountId", getTableName(account)),
-      columns: [table.accountId],
-      foreignColumns: [account.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: fk("GoogleCalendarSource", "memberId", getTableName(ledgerParty)),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }).onDelete("set null"),
+    namedFk(table.accountId, account.id).onDelete("cascade"),
+    namedFk(table.memberId, ledgerParty.id).onDelete("set null"),
     uniqueIndex("GoogleCalendarSource_account_remote_key").on(
       table.accountId,
       table.remoteCalendarId,
@@ -123,15 +111,7 @@ export const googleCalendarSync = pgTable(
     updatedAt: utc("updatedAt").notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk(
-        "GoogleCalendarSync",
-        "sourceId",
-        getTableName(googleCalendarSource),
-      ),
-      columns: [table.sourceId],
-      foreignColumns: [googleCalendarSource.id],
-    }).onDelete("cascade"),
+    namedFk(table.sourceId, googleCalendarSource.id).onDelete("cascade"),
     index("GoogleCalendarSync_due_idx").on(
       table.nextAttemptAt,
       table.leaseUntil,
@@ -182,15 +162,7 @@ export const googleCalendarEvent = pgTable(
       name: "GoogleCalendarEvent_pkey",
       columns: [table.sourceId, table.generation, table.remoteEventId],
     }),
-    foreignKey({
-      name: fk(
-        "GoogleCalendarEvent",
-        "sourceId",
-        getTableName(googleCalendarSource),
-      ),
-      columns: [table.sourceId],
-      foreignColumns: [googleCalendarSource.id],
-    }).onDelete("cascade"),
+    namedFk(table.sourceId, googleCalendarSource.id).onDelete("cascade"),
     index("GoogleCalendarEvent_iCalUid_idx").on(
       table.sourceId,
       table.generation,
@@ -248,15 +220,7 @@ export const googleCalendarOccurrence = pgTable(
       name: "GoogleCalendarOccurrence_pkey",
       columns: [table.sourceId, table.generation, table.occurrenceId],
     }),
-    foreignKey({
-      name: fk(
-        "GoogleCalendarOccurrence",
-        "sourceId",
-        getTableName(googleCalendarSource),
-      ),
-      columns: [table.sourceId],
-      foreignColumns: [googleCalendarSource.id],
-    }).onDelete("cascade"),
+    namedFk(table.sourceId, googleCalendarSource.id).onDelete("cascade"),
     index("GoogleCalendarOccurrence_overlap_idx").on(
       table.sourceId,
       table.generation,
@@ -288,20 +252,8 @@ export const googleCalendarSyncReceipt = pgTable(
     createdAt: utc("createdAt").notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: fk("GoogleCalendarSyncReceipt", "accountId", getTableName(account)),
-      columns: [table.accountId],
-      foreignColumns: [account.id],
-    }).onDelete("set null"),
-    foreignKey({
-      name: fk(
-        "GoogleCalendarSyncReceipt",
-        "sourceId",
-        getTableName(googleCalendarSource),
-      ),
-      columns: [table.sourceId],
-      foreignColumns: [googleCalendarSource.id],
-    }).onDelete("set null"),
+    namedFk(table.accountId, account.id).onDelete("set null"),
+    namedFk(table.sourceId, googleCalendarSource.id).onDelete("set null"),
     index("GoogleCalendarSyncReceipt_createdAt_idx").on(table.createdAt),
     index("GoogleCalendarSyncReceipt_sourceId_idx").on(
       table.sourceId,

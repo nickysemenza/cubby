@@ -371,4 +371,46 @@ describe("lock contention", () => {
     expect(isTransientConnectionError(droppedWrapped)).toBe(true);
     expect(isTransactionTimeout(txTimeoutWrapped)).toBe(true);
   });
+
+  it("classifies wrapped WorkRetryableError, budget expiry, lock contention, and non-transient failures", () => {
+    const wrappedRetryable = new Error("outer wrapper", {
+      cause: new WorkRetryableError("retry later"),
+    });
+    expect(isTransientWorkFailure(wrappedRetryable)).toBe(true);
+
+    const wrappedLockTimeout = new Error("outer wrapper", {
+      cause: lockTimeout,
+    });
+    expect(isTransientWorkFailure(wrappedLockTimeout)).toBe(true);
+
+    const statementTimeout = pgFailure(
+      "57014",
+      "canceling statement due to statement timeout",
+    );
+    expect(isTransientWorkFailure(statementTimeout)).toBe(true);
+    expect(
+      isTransientWorkFailure(new Error("outer", { cause: statementTimeout })),
+    ).toBe(true);
+
+    const txTimeout = pgFailure(
+      "25P04",
+      "terminating connection due to transaction timeout",
+    );
+    expect(isTransientWorkFailure(txTimeout)).toBe(true);
+
+    const droppedConnection = pgFailure("08006", "connection failure");
+    expect(isTransientWorkFailure(droppedConnection)).toBe(true);
+
+    expect(isTransientWorkFailure(pgFailure("23505", "duplicate key"))).toBe(
+      false,
+    );
+    expect(isTransientWorkFailure(new Error("plain error"))).toBe(false);
+    expect(isTransientWorkFailure(null)).toBe(false);
+    expect(isTransientWorkFailure(undefined)).toBe(false);
+
+    // Circular cause chain must terminate without looping.
+    const cyclic = new Error("cyclic");
+    Object.assign(cyclic, { cause: cyclic });
+    expect(isTransientWorkFailure(cyclic)).toBe(false);
+  });
 });

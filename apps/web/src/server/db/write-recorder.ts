@@ -33,8 +33,11 @@ import {
   checkDecisionUndoPlan,
   computeSealedDecisionSlots,
   loadDecisionUndoPlan,
+  sqlJsonColumnDiffPredicate,
+  sqlJsonRestoreValueExpr,
   type UndoneMergePair,
   verifyRestoredDecisions,
+  writeRecorderActorFields,
 } from "~/server/db/write-recorder-decisions";
 import {
   COLUMN_TRIGGERED_DEPENDENTS,
@@ -397,15 +400,6 @@ export function currentWriteReceiptId(tx?: WriteRecorderTx): string | null {
   return activeReceiptAls.getStore()?.frame.receiptId ?? null;
 }
 
-function actorHeaderFields(actor?: ActorContext) {
-  if (!actor) return { actorKind: null, actorId: null };
-  if (actor.channel === "system")
-    return { actorKind: "system", actorId: actor.agentId ?? null };
-  return actor.agentId
-    ? { actorKind: "agent", actorId: actor.agentId }
-    : { actorKind: "member", actorId: actor.userId };
-}
-
 export async function withWriteReceipt<T>(
   tx: WriteRecorderTx,
   run: (receiptId: string) => Promise<T>,
@@ -478,7 +472,7 @@ export async function withWriteReceipt<T>(
   let succeeded = false;
   let gucSet = false;
   try {
-    const { actorKind, actorId } = actorHeaderFields(options.actor);
+    const { actorKind, actorId } = writeRecorderActorFields(options.actor);
     await boundTx.execute(sql`
       INSERT INTO "WriteReceipt" (
         id, "recorderVersion", "parentReceiptId", section, "entityKind", "survivorId", "donorIds", "actorKind", "actorId"
@@ -699,18 +693,14 @@ function sqlColumnDiffPredicate(
   const meta = spec.columnsByName.get(col);
   const jsonExpr = sql.raw(jsonCol);
   if (meta?.isJsonb || meta?.isJson) {
-    const tVal = meta.isJson
-      ? sql`${sql.raw(t)}.${sql.identifier(col)}::jsonb`
-      : sql`${sql.raw(t)}.${sql.identifier(col)}`;
-    const isJnullExpr =
-      jnullsCol === "c.before_jnulls"
-        ? sql`(${col}::text = ANY(c.before_jnulls))`
-        : sql`(${col}::text = ANY(c.after_jnulls))`;
-    return sql`(CASE
-      WHEN ${isJnullExpr} THEN ${tVal} IS DISTINCT FROM 'null'::jsonb
-      WHEN (${jsonExpr} -> ${col}::text) = 'null'::jsonb THEN ${sql.raw(t)}.${sql.identifier(col)} IS NOT NULL
-      ELSE ${tVal} IS DISTINCT FROM (${jsonExpr} -> ${col}::text)
-    END)`;
+    const rawColumn = sql`${sql.raw(t)}.${sql.identifier(col)}`;
+    return sqlJsonColumnDiffPredicate({
+      columnValue: meta.isJson ? sql`${rawColumn}::jsonb` : rawColumn,
+      rawColumn,
+      columnKey: sql`${col}::text`,
+      jsonCol,
+      jnullsCol,
+    });
   }
   return sql`((to_jsonb(${sql.raw(t)}) -> ${col}::text) IS DISTINCT FROM (${jsonExpr} -> ${col}::text))`;
 }
@@ -740,19 +730,24 @@ function sqlRestoreValueExpr(
   popAlias: string,
 ): SQL {
   const meta = spec.columnsByName.get(col);
-  if (meta?.isJsonb) {
-    return sql`CASE
-      WHEN ${col} = ANY(c.before_jnulls) THEN 'null'::jsonb
-      WHEN (c.first_before -> ${col}) = 'null'::jsonb THEN NULL::jsonb
-      ELSE (c.first_before -> ${col}) END`;
-  }
-  if (meta?.isJson) {
-    return sql`CASE
-      WHEN ${col} = ANY(c.before_jnulls) THEN 'null'::json
-      WHEN (c.first_before -> ${col}) = 'null'::jsonb THEN NULL::json
-      ELSE (c.first_before -> ${col})::text::json END`;
+  if (meta?.isJsonb || meta?.isJson) {
+    return sqlJsonRestoreValueExpr({
+      columnKey: sql`${col}`,
+      collapseAlias: "c",
+      type: meta.isJsonb ? "jsonb" : "json",
+    });
   }
   return sql`${sql.raw(popAlias)}.${sql.identifier(col)}`;
+}
+
+function sqlSoftDeleteTransitionPredicates(alias?: "c") {
+  const prefix = alias ? `${alias}.` : "";
+  const beforeDeleted = sql.raw(`(${prefix}first_before ->> 'deletedAt')`);
+  const afterDeleted = sql.raw(`(${prefix}last_after ->> 'deletedAt')`);
+  return {
+    vacate: sql`${beforeDeleted} IS NOT NULL AND ${afterDeleted} IS NULL`,
+    revive: sql`${beforeDeleted} IS NULL AND ${afterDeleted} IS NOT NULL`,
+  };
 }
 
 // --- Header lookup, inspection, and planning ---
@@ -1071,11 +1066,12 @@ async function loadRecordedCollapsePlans(
     }
     const opUpdate = "update";
     const phaseNone = "none";
+    const softDeletePhase = sqlSoftDeleteTransitionPredicates();
     const phaseExpr = spec.hasDeletedAt
       ? sql`CASE
           WHEN net_op <> ${opUpdate} THEN ${phaseNone}
-          WHEN (first_before ->> 'deletedAt') IS NOT NULL AND (last_after ->> 'deletedAt') IS NULL THEN 'vacate_soft_delete'
-          WHEN (first_before ->> 'deletedAt') IS NULL AND (last_after ->> 'deletedAt') IS NOT NULL THEN 'revive_soft_delete'
+          WHEN ${softDeletePhase.vacate} THEN 'vacate_soft_delete'
+          WHEN ${softDeletePhase.revive} THEN 'revive_soft_delete'
           ELSE 'live_update' END`
       : sql`CASE WHEN net_op = ${opUpdate} THEN 'live_update' ELSE ${phaseNone} END`;
 
@@ -1540,14 +1536,14 @@ async function applyUpdateGroup(
     ),
     sql`, `,
   );
+  const softDeletePhase = sqlSoftDeleteTransitionPredicates("c");
   const phaseSql = !spec.hasDeletedAt
     ? sql`TRUE`
     : group.phase === "vacate_soft_delete"
-      ? sql`(c.first_before ->> 'deletedAt') IS NOT NULL AND (c.last_after ->> 'deletedAt') IS NULL`
+      ? softDeletePhase.vacate
       : group.phase === "revive_soft_delete"
-        ? sql`(c.first_before ->> 'deletedAt') IS NULL AND (c.last_after ->> 'deletedAt') IS NOT NULL`
-        : sql`NOT ((c.first_before ->> 'deletedAt') IS NOT NULL AND (c.last_after ->> 'deletedAt') IS NULL)
-              AND NOT ((c.first_before ->> 'deletedAt') IS NULL AND (c.last_after ->> 'deletedAt') IS NOT NULL)`;
+        ? softDeletePhase.revive
+        : sql`NOT (${softDeletePhase.vacate}) AND NOT (${softDeletePhase.revive})`;
 
   const opUpdate = "update";
   const res = await tx.execute(sql`
