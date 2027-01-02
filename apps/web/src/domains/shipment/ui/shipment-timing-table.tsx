@@ -498,15 +498,24 @@ export function CarrierBreakdownTable({
             return (
               <TableRow
                 key={row.key}
+                tabIndex={0}
+                aria-selected={isHighlighted}
                 data-selected={isHighlighted || undefined}
                 className={cn(
-                  "cursor-pointer transition-opacity focus-within:bg-fill-1/60",
+                  "cursor-pointer transition-opacity focus-within:bg-fill-1/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
                   isHighlighted && "bg-fill-1",
                   isDimmed && "opacity-55 hover:opacity-100",
                 )}
                 onClick={(e) => {
                   if ((e.target as HTMLElement).closest("a, button")) return;
                   onSelectCarrier(row);
+                }}
+                onKeyDown={(e) => {
+                  if ((e.target as HTMLElement).closest("a, button")) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectCarrier(row);
+                  }
                 }}
               >
                 <TableCell

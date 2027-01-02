@@ -399,6 +399,7 @@ function ClassificationReview({
           <Picker
             mode="choose"
             inputId={mappingId}
+            label="Item category mapping"
             options={MAPPING_MODE_OPTIONS}
             value={request.spendingCategoryMode}
             disabled={busy}
@@ -425,6 +426,7 @@ function ClassificationReview({
                 {...search}
                 entity="productCategory"
                 inputId={parentId}
+                label="Parent category"
                 items={items}
                 value={parent}
                 disabled={busy}
@@ -499,6 +501,7 @@ function ClassificationReview({
             <EntityReferencePicker
               entity="spendingCategory"
               inputId={categoryId}
+              label="Spending category"
               value={category}
               disabled={busy}
               placeholder="Choose spending category"

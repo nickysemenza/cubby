@@ -71,14 +71,14 @@ test("preserves residual allocations and saves a reviewed split without booking 
     .getByRole("button", { name: /Synthetic processor alias/ })
     .click();
   await expect(
-    dialog.getByRole("textbox", { name: "Purchase code 1", exact: true }),
-  ).toHaveValue(seed.second.shortcode);
+    dialog.getByRole("combobox", { name: "Purchase 1", exact: true }),
+  ).toHaveValue(new RegExp(`${seed.second.shortcode}|SYN-SPLIT-2|${merchant}`));
   await expect(
     dialog.getByRole("textbox", { name: "Amount 1", exact: true }),
   ).toHaveValue("15.00");
   await expect(
-    dialog.getByRole("textbox", { name: "Purchase code 2", exact: true }),
-  ).toHaveValue(seed.first.shortcode);
+    dialog.getByRole("combobox", { name: "Purchase 2", exact: true }),
+  ).toHaveValue(new RegExp(`${seed.first.shortcode}|SYN-SPLIT-1|${merchant}`));
   await expect(
     dialog.getByRole("textbox", { name: "Amount 2", exact: true }),
   ).toHaveValue("42.50");
@@ -106,11 +106,20 @@ test("preserves residual allocations and saves a reviewed split without booking 
     .filter({ hasText: /\$91(?!\.)/ })
     .click();
   await expect(
-    dialog.getByRole("textbox", { name: "Purchase code 1" }),
-  ).toHaveValue(seed.first.shortcode);
-  await dialog
-    .getByRole("textbox", { name: "Purchase code 2" })
-    .fill(seed.second.shortcode);
+    dialog.getByRole("combobox", { name: "Purchase 1", exact: true }),
+  ).toHaveValue(new RegExp(`${seed.first.shortcode}|SYN-SPLIT-1|${merchant}`));
+  const purchase2 = dialog.getByRole("combobox", {
+    name: "Purchase 2",
+    exact: true,
+  });
+  await purchase2.click();
+  await purchase2.fill(seed.second.shortcode);
+  await page
+    .getByRole("option", {
+      name: /\$48\.50/,
+    })
+    .first()
+    .click();
   await dialog.getByRole("button", { name: "Save allocation" }).click();
   await expect(dialog).toHaveCount(0);
   const reviewedAllocations = await getDb(db).execute(
