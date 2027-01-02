@@ -57,7 +57,11 @@ import {
   TurnBoundaryReached,
 } from "./coordinator-turn-boundary";
 import { repairSignalKey } from "./repair-signal";
-import { runServiceStub, withRemoteRunServices } from "./run-service-client";
+import {
+  callPlacedRunService,
+  runServiceStub,
+  withRemoteRunServices,
+} from "./run-service-client";
 import type { RunServiceCall } from "./run-service-rpc";
 
 type AgentServicesModule = typeof import("./agent-services");
@@ -433,7 +437,9 @@ class PurchaseImportRunAgentHost
   private remoteServices(local: RunServices) {
     const claim = () => {
       const { claimToken: token, claimGeneration: generation } = this;
-      return token && generation ? { token, generation } : undefined;
+      return !this.retiring && token && generation
+        ? { token, generation }
+        : undefined;
     };
     const placedFor = (sent: NonNullable<ReturnType<typeof claim>>) => {
       const placed = this.placedService;
@@ -445,17 +451,27 @@ class PurchaseImportRunAgentHost
     };
     return withRemoteRunServices(
       local,
-      {
-        call: async (...args) => {
-          const placed = placedFor(args[0]);
-          if (placed) {
-            const answer = await placed.call(...args);
-            if (answer !== null) return answer;
-            // Never started, and this route has no calls left.
-            this.clearPlacedService(placed);
-          }
-          return runServiceStub(this.ctx).call(...args);
-        },
+      async (args, signal) => {
+        const [turn, method, input] = args;
+        const placed = placedFor(turn);
+        if (placed) {
+          const answer = await placed.call(...args);
+          if (answer !== null) return answer;
+          // Never started, and this route has no calls left.
+          this.clearPlacedService(placed);
+        }
+        const agentId = this.ctx.id.name;
+        // runId() below already requires a named coordinator.
+        if (!agentId) throw new Error("Purchase agent object has no name");
+        const answer = await callPlacedRunService(
+          this.env,
+          agentId,
+          turn,
+          method,
+          input,
+          signal,
+        );
+        return answer ?? runServiceStub(this.ctx).call(...args);
       },
       this.runId(),
       claim,
@@ -465,6 +481,14 @@ class PurchaseImportRunAgentHost
         const placed = placedFor(sent);
         if (placed) return () => this.clearPlacedService(placed);
       },
+    );
+  }
+
+  async holdsClaim(token: string, generation: string): Promise<boolean> {
+    return (
+      !this.retiring &&
+      this.claimToken === token &&
+      this.claimGeneration === generation
     );
   }
 

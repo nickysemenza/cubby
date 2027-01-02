@@ -160,4 +160,15 @@ it("forwards the wire format, claim probe, and cancellation through the placed l
       ).resolves.toEqual({ accepted: true });
     },
   );
+  await expect(stub.holdsClaim(turn.token, turn.generation)).resolves.toBe(
+    true,
+  );
+  await expect(stub.holdsClaim("other", turn.generation)).resolves.toBe(false);
+  await expect(stub.holdsClaim(turn.token, "other")).resolves.toBe(false);
+  await runInDurableObject(stub, (instance) => {
+    (instance as unknown as { retiring: boolean }).retiring = true;
+  });
+  await expect(stub.holdsClaim(turn.token, turn.generation)).resolves.toBe(
+    false,
+  );
 });

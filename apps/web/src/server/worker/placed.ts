@@ -31,6 +31,8 @@ export function withPlacedInvocation<T>(run: () => Promise<T>): Promise<T> {
  * binding, so they run placed next to Postgres in the shared warm isolate pool.
  */
 export const PLACED_PATH = "/__internal/background";
+// A separate path lets an older Worker refuse it with 404.
+export const PLACED_RUN_SERVICE_PATH = `${PLACED_PATH}/run-service`;
 // Sentry collects request headers; it always filters names containing "key".
 const KEY_HEADER = "x-cubby-background-key";
 // Cloudflare documents `cf-placement` on the callee's request; the callee echoes it.
@@ -46,6 +48,41 @@ const forwardKey = (env: Env) =>
   createHmac("sha256", env.BETTER_AUTH_SECRET)
     .update("cubby.background-forward.3")
     .digest("hex");
+
+function placedHeaders(env: Env, forwardId: string) {
+  return {
+    "content-type": "application/json",
+    [KEY_HEADER]: forwardKey(env),
+    [FORWARD_ID_HEADER]: forwardId,
+  };
+}
+
+/** A Run call may originate in an unplaced coordinator even during a placed step. */
+export async function fetchPlacedRunService(
+  env: Env,
+  payload: unknown,
+  signal?: AbortSignal,
+): Promise<Response | null> {
+  if (!env.BACKGROUND_WORKER) return null;
+  const response = await env.BACKGROUND_WORKER.fetch(
+    `https://internal${PLACED_RUN_SERVICE_PATH}`,
+    {
+      method: "POST",
+      headers: placedHeaders(env, crypto.randomUUID()),
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
+  if (response.status === 404) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Placed Run service failed: ${response.status}`);
+  }
+  return response;
+}
 
 const placedQueueMessageSchema = z.object({
   id: z.string().optional(),
@@ -180,11 +217,7 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
       `https://internal${PLACED_PATH}`,
       {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          [KEY_HEADER]: forwardKey(env),
-          [FORWARD_ID_HEADER]: forwardId,
-        },
+        headers: placedHeaders(env, forwardId),
         body: JSON.stringify(event),
       },
     );

@@ -85,6 +85,8 @@ export type RunServiceCall =
 
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {
+  /** Whether this coordinator still holds the turn that sent a service call. */
+  holdsClaim(token: string, generation: string): Promise<boolean>;
   /** Forward a repair start under the Durable Object's lifetime. */
   startNow(): Promise<void>;
   dispatch(

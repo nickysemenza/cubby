@@ -976,6 +976,102 @@ describe("coordinator idle settlement", () => {
     });
   });
 
+  it.each(["no callback", "spent callback", "old Worker"] as const)(
+    "routes Run writes once per call with %s",
+    async (route) => {
+      const runId = crypto.randomUUID();
+      const agentId = importRunAgentIdentity(runId, "mail_import");
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(agentId);
+      const result = { status: "unverified", reason: "stale_target" } as const;
+      const reserved = { kind: "settled", result } as const;
+      const answer = (method: string) => ({
+        ok: true,
+        value: method === "productResearchReserve" ? reserved : result,
+      });
+      const loopback = vi.fn(async (_turn: unknown, method: string) =>
+        answer(method),
+      );
+      const fetch = vi.fn(async (url: string, init: RequestInit) => {
+        expect(new URL(url).pathname).toBe(
+          "/__internal/background/run-service",
+        );
+        expect(init.signal).toBeInstanceOf(AbortSignal);
+        const body = JSON.parse(String(init.body)) as {
+          turn: {
+            agentId: string;
+            runId: string;
+            token: string;
+            generation: string;
+          };
+          method: string;
+        };
+        expect(body.turn).toMatchObject({ agentId, runId, ...live });
+        return route === "old Worker"
+          ? new Response(null, { status: 404 })
+          : Response.json(answer(body.method));
+      });
+      const live = { token: "synthetic", generation: GENERATION };
+      const unstarted = vi.fn(async () => null);
+      await runInDurableObject(stub, async (instance, state) => {
+        const host = instance as unknown as HostInternals & {
+          placedService?: { claim: typeof live; call: RunServiceCall };
+        };
+        Object.defineProperty(instance, "env", {
+          value: {
+            ...env,
+            BETTER_AUTH_SECRET: "synthetic-background-key",
+            BACKGROUND_WORKER: { fetch },
+          },
+        });
+        Object.defineProperty(state, "exports", {
+          value: { PurchaseRunServices: { call: loopback } },
+        });
+        host.claimToken = live.token;
+        host.claimGeneration = live.generation;
+        if (route === "spent callback") {
+          host.placedService = fromPartial({
+            claim: live,
+            call: unstarted,
+          });
+        }
+        const localWrite = vi.fn(async () => result);
+        const services = host.remoteServices(
+          fromPartial({ writeRepair: localWrite, productResearch: {} }),
+        );
+        const input = {
+          callId: "synthetic",
+          generation: live.generation,
+          focus: "listing" as const,
+        };
+        const write = () =>
+          services.writeRepair({}, "synthetic", new AbortController().signal);
+        await expect(write()).resolves.toEqual(result);
+        await expect(services.productResearch?.reserve(input)).resolves.toEqual(
+          reserved,
+        );
+        await expect(
+          services.productResearch?.verify({
+            ...input,
+            revision: "synthetic",
+            sources: [],
+          }),
+        ).resolves.toEqual(result);
+        expect(host.pageCalls).toBe(3);
+        expect(unstarted).toHaveBeenCalledTimes(
+          route === "spent callback" ? 1 : 0,
+        );
+        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(loopback).toHaveBeenCalledTimes(route === "old Worker" ? 3 : 0);
+
+        host.pageCalls = 22;
+        await write();
+        await write();
+        expect(fetch).toHaveBeenCalledTimes(4);
+        expect(localWrite).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
   it("keeps the running RPC callback through a busy reply and drops it only for the next call after a lost answer", async () => {
     const runId = crypto.randomUUID();
     const getStub = () =>

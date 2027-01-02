@@ -3,6 +3,12 @@ import * as Sentry from "@sentry/tanstackstart-react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { RunServices } from "~/domains/purchase-agent/server/service/environment";
+import * as agentServices from "~/domains/purchase-import/server/operations/agent-services";
+import {
+  callPlacedRunService,
+  withRemoteRunServices,
+} from "~/domains/purchase-import/server/operations/run-service-client";
 import { getAppOrigin, getAuthBindings, withCfEnv } from "~/server/cf-env";
 import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 import { sessionTokenHash } from "~/server/http/doorbell-session-cache";
@@ -15,6 +21,7 @@ import {
   FORWARD_ID_HEADER,
   forwardToPlaced,
   isInPlacedInvocation,
+  PLACED_RUN_SERVICE_PATH,
   withPlacedInvocation,
 } from "./placed";
 import { handleQueueInvocation } from "./queue";
@@ -57,6 +64,20 @@ const version = {
 const context = { waitUntil: (_task: Promise<unknown>) => {} };
 
 describe("Worker direct routes", () => {
+  it("refuses an unsigned placed Run service call before reading its body", async () => {
+    const request = new Request(
+      `https://fixture.example${PLACED_RUN_SERVICE_PATH}`,
+      { method: "POST", body: "not JSON" },
+    );
+    const response = await handleHttpRequest(
+      request,
+      fromPartial({ BETTER_AUTH_SECRET: "fixture-background-secret" }),
+      context,
+    );
+    expect(response.status).toBe(404);
+    expect(request.bodyUsed).toBe(false);
+  });
+
   it.each([
     ["/.well-known/apple-app-site-association", appleAssociation.GET],
     ["/.well-known/oauth-protected-resource", oauthResource.GET],
@@ -109,6 +130,201 @@ describe("Worker direct routes", () => {
       headers: userAgent ? { "user-agent": userAgent } : undefined,
     });
     expect(dispatchDirectRoute(request, url)).toBeUndefined();
+  });
+});
+
+describe("placed Run services", () => {
+  it("executes the wire call in the fetch invocation under the coordinator and database fences", async () => {
+    const db = fromPartial<
+      Parameters<typeof agentServices.fenceDispatchOnDb>[0]
+    >({});
+    const turn = {
+      runId: crypto.randomUUID(),
+      token: "synthetic-token",
+      generation: crypto.randomUUID(),
+    };
+    const agentId = `purchase-repair:${turn.runId}`;
+    const holdsClaim = vi.fn().mockResolvedValue(true);
+    const getByName = vi.fn(() => ({ holdsClaim }));
+    const dbFence = vi
+      .spyOn(agentServices, "fenceDispatchOnDb")
+      .mockResolvedValue(undefined);
+    const wrote = vi.fn(() => ({ operationId: "synthetic-operation" }));
+    const waiting = Promise.withResolvers<void>();
+    const canceled = Promise.withResolvers<unknown>();
+    const executor = vi
+      .spyOn(agentServices, "runServicesFor")
+      .mockImplementation((_env, ctx, _runId, options) => {
+        expect(ctx).toBe(context);
+        expect(isInPlacedInvocation()).toBe(true);
+        const fence = () => options?.fence?.(db);
+        return fromPartial<RunServices>({
+          writeRepair: async (args, _model, signal) => {
+            await fence();
+            if ((args as { requestKey: string }).requestKey === "cancel") {
+              waiting.resolve();
+              await new Promise<void>((resolve) =>
+                signal.addEventListener("abort", () => resolve(), {
+                  once: true,
+                }),
+              );
+              canceled.resolve(signal.reason);
+              signal.throwIfAborted();
+            }
+            return wrote();
+          },
+          productResearch: {
+            reserve: async () => {
+              await fence();
+              return {
+                kind: "reserved",
+                revision: "synthetic",
+                gtin: "00012345600012",
+              };
+            },
+            verify: async ({ fundingRefused }) => {
+              await fence();
+              return {
+                status: "unverified",
+                reason: fundingRefused ? "funding_unavailable" : "stale_target",
+              };
+            },
+          },
+          mcpFetch: async (incoming, model) => {
+            await fence();
+            expect(model).toBe("synthetic");
+            expect(incoming.headers.get("x-synthetic")).toBe("request");
+            return new Response(await incoming.arrayBuffer(), {
+              status: 201,
+              statusText: "Synthetic",
+              headers: { "x-synthetic": "response" },
+            });
+          },
+        } satisfies Partial<RunServices>);
+      });
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      const response = await handleHttpRequest(
+        new Request(url, init),
+        env,
+        context,
+      );
+      expect(response.headers.get(FORWARD_ID_HEADER)).toBeTruthy();
+      return response;
+    });
+    const env = fromPartial<Env>({
+      BETTER_AUTH_SECRET: "fixture-background-secret",
+      PURCHASE_IMPORT_RUN: { getByName },
+      BACKGROUND_WORKER: { fetch },
+    });
+    const services = withRemoteRunServices(
+      fromPartial({ productResearch: {} }),
+      async ([sent, method, args], signal) => {
+        const answer = await callPlacedRunService(
+          env,
+          agentId,
+          sent,
+          method,
+          args,
+          signal,
+        );
+        if (!answer) throw new Error("The fixture Worker refused the route");
+        return answer;
+      },
+      turn.runId,
+      () => turn,
+      () => true,
+    );
+    try {
+      const write = (
+        requestKey: string,
+        signal = new AbortController().signal,
+      ) => services.writeRepair({ requestKey }, "synthetic", signal);
+      await expect(write("held")).resolves.toEqual({
+        operationId: "synthetic-operation",
+      });
+      const research = {
+        callId: "synthetic",
+        generation: turn.generation,
+        focus: "listing" as const,
+      };
+      await expect(
+        services.productResearch?.reserve(research),
+      ).resolves.toEqual({
+        kind: "reserved",
+        revision: "synthetic",
+        gtin: "00012345600012",
+      });
+      await expect(
+        services.productResearch?.verify({
+          ...research,
+          revision: "synthetic",
+          sources: [],
+          fundingRefused: true,
+        }),
+      ).resolves.toEqual({
+        status: "unverified",
+        reason: "funding_unavailable",
+      });
+      const bytes = Uint8Array.of(0, 128, 255);
+      const response = await services.mcpFetch(
+        new Request("https://fixture.example/api/mcp", {
+          method: "POST",
+          body: bytes,
+          headers: { "x-synthetic": "request" },
+        }),
+        "synthetic",
+      );
+      expect(response.status).toBe(201);
+      expect(response.statusText).toBe("Synthetic");
+      expect(response.headers.get("x-synthetic")).toBe("response");
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+
+      holdsClaim.mockResolvedValueOnce(false);
+      await expect(write("lost")).rejects.toThrow(
+        "Coordinator has no Pass claim",
+      );
+      expect(wrote).toHaveBeenCalledOnce();
+      expect(dbFence).toHaveBeenCalledTimes(4);
+      expect(dbFence).toHaveBeenCalledWith(
+        db,
+        turn.runId,
+        turn.token,
+        turn.generation,
+      );
+      expect(getByName).toHaveBeenCalledWith(agentId);
+      expect(holdsClaim).toHaveBeenCalledWith(turn.token, turn.generation);
+
+      const abort = new AbortController();
+      const pending = write("cancel", abort.signal).catch(
+        (error: unknown) => error,
+      );
+      const started = await Promise.race([
+        waiting.promise.then(() => true),
+        pending.then((answer) => {
+          throw new Error("The write ended before cancellation", {
+            cause: answer,
+          });
+        }),
+      ]);
+      expect(started).toBe(true);
+      const fetchSignal = fetch.mock.calls.at(-1)?.[1].signal;
+      expect(fetchSignal?.aborted).toBe(false);
+      abort.abort(new DOMException("Synthetic stop", "AbortError"));
+      expect(fetchSignal?.aborted).toBe(true);
+      expect(await pending).toMatchObject({
+        name: "AbortError",
+        message: "Synthetic stop",
+      });
+      await expect(canceled.promise).resolves.toMatchObject({
+        name: "AbortError",
+        message: "Synthetic stop",
+      });
+      expect(wrote).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledTimes(6);
+    } finally {
+      executor.mockRestore();
+      dbFence.mockRestore();
+    }
   });
 });
 

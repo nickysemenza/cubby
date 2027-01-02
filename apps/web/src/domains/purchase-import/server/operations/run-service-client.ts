@@ -3,13 +3,17 @@
  * repair commands and proposals, claims and review. Each loads the executor's
  * module graph, which beside Pi's own heap crosses the 128 MB isolate limit
  * (docs/guide/pi-acceptance.md#coordinator-service-calls). They run in
- * `PurchaseRunServices` (`run-service-entrypoint.ts`) over the loopback binding.
+ * the placed Worker or the `PurchaseRunServices` loopback entrypoint.
  */
+import { Buffer } from "node:buffer";
+
 import type { RunServices } from "~/domains/purchase-agent/server/service/environment";
 import { sleep } from "~/lib/retry";
 import { WorkRetryableError } from "~/server/errors/work-errors";
 import { currentIsolateId } from "~/server/observability/isolate-activity";
 import { createLogger } from "~/server/observability/log";
+import { withStoreSecrets } from "~/server/store-secrets";
+import { fetchPlacedRunService } from "~/server/worker/placed";
 
 import {
   REMOTE_RUN_SERVICES,
@@ -18,6 +22,7 @@ import {
   type RunServiceCaller,
   type RunServiceFailure,
   type RunServiceRpc,
+  type RunServiceTurn,
 } from "./run-service-rpc";
 
 const log = createLogger("run-service");
@@ -74,10 +79,64 @@ export function runServiceStub(ctx: {
     .PurchaseRunServices;
 }
 
+type RunServiceArgs = Parameters<RunServiceRpc["call"]>;
+type RunServiceTransport = (
+  args: RunServiceArgs,
+  signal: AbortSignal,
+) => Promise<RunServiceAnswer>;
+
+export async function callPlacedRunService(
+  env: Env,
+  agentId: string,
+  turn: RunServiceTurn,
+  method: RemoteRunService,
+  args: unknown[],
+  signal: AbortSignal,
+): Promise<RunServiceAnswer | null> {
+  if (!env.BACKGROUND_WORKER) return null;
+  const resolvedEnv = await withStoreSecrets(env);
+  signal.throwIfAborted();
+  let wireArgs = args;
+  if (method === "mcpFetch") {
+    // The client builds this argument from a Request below.
+    const input = args[0] as { body?: ArrayBuffer };
+    wireArgs = [
+      {
+        ...input,
+        body:
+          input.body === undefined
+            ? undefined
+            : Buffer.from(input.body).toString("base64"),
+      },
+      args[1],
+    ];
+  }
+  const response = await fetchPlacedRunService(
+    resolvedEnv,
+    { turn: { ...turn, agentId }, method, args: wireArgs },
+    signal,
+  );
+  if (!response) return null;
+  const answer = (await response.json()) as RunServiceAnswer;
+  if (typeof answer?.ok !== "boolean" || (!answer.ok && !answer.error))
+    throw new Error("Invalid placed Run service answer");
+  if (method !== "mcpFetch" || !answer.ok) return answer;
+  const { body, ...init } = answer.value as ResponseInit & {
+    body: string | null;
+  };
+  return {
+    ok: true,
+    value: new Response(
+      body === null ? null : Buffer.from(body, "base64"),
+      init,
+    ),
+  };
+}
+
 /** `local`, with its executor calls sent to the stateless entrypoint. */
 export function withRemoteRunServices(
   local: RunServices,
-  stub: Pick<RunServiceRpc, "call">,
+  transport: Pick<RunServiceRpc, "call"> | RunServiceTransport,
   runId: string,
   /** The claim held right now, if any. */
   claim: () => { token: string; generation: string } | undefined,
@@ -97,6 +156,7 @@ export function withRemoteRunServices(
     signal?.throwIfAborted();
     const sent = claim();
     if (!sent) throw new Error("Coordinator has no Pass claim");
+    const lifetime = new AbortController();
     let open = true;
     const ended =
       Promise.withResolvers<
@@ -112,48 +172,78 @@ export function withRemoteRunServices(
     signal?.addEventListener("abort", abort, { once: true });
     try {
       const lost = onLost?.(sent);
+      const payload: RunServiceArgs = [
+        { runId, ...sent, callerIsolateId: currentIsolateId() },
+        method,
+        args,
+        {
+          holds: async () => {
+            const now = claim();
+            return (
+              open &&
+              now?.token === sent.token &&
+              now.generation === sent.generation
+            );
+          },
+          // The callback carries cancellation across RPC without serializing an AbortSignal.
+          canceled: () => ended.promise,
+        },
+      ];
       return await answered(
         runId,
         method,
-        stub.call(
-          { runId, ...sent, callerIsolateId: currentIsolateId() },
-          method,
-          args,
-          {
-            holds: async () => {
-              const now = claim();
-              return (
-                open &&
-                now?.token === sent.token &&
-                now.generation === sent.generation
-              );
-            },
-            // AbortSignal needs a compatibility flag to cross RPC; a callback does not.
-            canceled: () => ended.promise,
-          },
-        ),
+        typeof transport === "function"
+          ? transport(
+              payload,
+              signal
+                ? AbortSignal.any([signal, lifetime.signal])
+                : lifetime.signal,
+            )
+          : transport.call(...payload),
         lost,
       );
     } finally {
       open = false;
+      lifetime.abort();
       signal?.removeEventListener("abort", abort);
       ended.resolve(null);
     }
   };
   // SAFETY: each method keeps its own signature; the entrypoint applies the
   // same arguments to the same method of the same build's services.
+  const directMethods = REMOTE_RUN_SERVICES.filter(
+    (method) =>
+      method !== "productResearchReserve" && method !== "productResearchVerify",
+  );
   const remote = Object.fromEntries(
-    REMOTE_RUN_SERVICES.map((method) => [
+    directMethods.map((method) => [
       method,
       (input: unknown) =>
         sendsOut()
           ? call(method, [input])
           : (local[method] as (input: unknown) => Promise<unknown>)(input),
     ]),
-  ) as unknown as Pick<RunServices, RemoteRunService>;
+  ) as unknown as Pick<RunServices, (typeof directMethods)[number]>;
+  const { productResearch } = local;
   return {
     ...local,
     ...remote,
+    ...(productResearch && {
+      productResearch: {
+        reserve: (input) =>
+          sendsOut()
+            ? (call("productResearchReserve", [input]) as ReturnType<
+                typeof productResearch.reserve
+              >)
+            : productResearch.reserve(input),
+        verify: (input) =>
+          sendsOut()
+            ? (call("productResearchVerify", [input]) as ReturnType<
+                typeof productResearch.verify
+              >)
+            : productResearch.verify(input),
+      },
+    }),
     readRepair: (args, model, signal) =>
       sendsOut()
         ? call("readRepair", [args, model], signal)

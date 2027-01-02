@@ -1,5 +1,8 @@
+import { Buffer } from "node:buffer";
+
 import { z } from "zod";
 
+import type { ProductResearchService } from "~/domains/purchase-agent/server/service/product-research";
 import { sleep } from "~/lib/retry";
 import { toPublicErrorPayload } from "~/server/errors/app-error";
 import { unreportedReason } from "~/server/errors/unreported-error";
@@ -12,6 +15,7 @@ import {
 import {
   REMOTE_RUN_SERVICES,
   type RunServiceAnswer,
+  type RunServiceCaller,
   type RunServiceFailure,
   type RunServiceRpc,
 } from "./run-service-rpc";
@@ -44,6 +48,78 @@ const requestSchema = z.strictObject({
   headers: z.array(z.tuple([z.string(), z.string()])),
   body: z.instanceof(ArrayBuffer).optional(),
 });
+const placedCallSchema = z.strictObject({
+  turn: turnSchema.extend({ agentId: z.string().min(1) }),
+  method: z.enum(REMOTE_RUN_SERVICES),
+  args: z.array(z.unknown()),
+});
+const placedMcpRequestSchema = requestSchema.extend({
+  body: z.base64().optional(),
+});
+
+/** Executes in the fetch invocation so placement applies to the database work. */
+export async function executePlacedRunService(
+  request: Request,
+  env: Env,
+  ctx: { waitUntil(promise: Promise<unknown>): void },
+): Promise<Response> {
+  const {
+    turn: { agentId, ...turn },
+    method,
+    args,
+  } = placedCallSchema.parse(await request.json());
+  if (method === "mcpFetch") {
+    const { body, ...input } = placedMcpRequestSchema.parse(args[0]);
+    args[0] = {
+      ...input,
+      body:
+        body === undefined
+          ? undefined
+          : Uint8Array.from(Buffer.from(body, "base64")).buffer,
+    };
+  }
+  const canceled =
+    Promise.withResolvers<Awaited<ReturnType<RunServiceCaller["canceled"]>>>();
+  const { signal } = request;
+  const abort = () => {
+    const reason = signal.reason;
+    const { name, message } =
+      reason instanceof Error
+        ? reason
+        : new DOMException("The call was canceled.", "AbortError");
+    canceled.resolve({ name, message });
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  try {
+    const answer = await executeRunServiceCall(env, ctx, turn, method, args, {
+      holds: async () =>
+        env.PURCHASE_IMPORT_RUN.getByName(agentId).holdsClaim(
+          turn.token,
+          turn.generation,
+        ),
+      canceled: () => canceled.promise,
+    });
+    if (!answer.ok || !(answer.value instanceof Response))
+      return Response.json(answer);
+    const { value } = answer;
+    return Response.json({
+      ok: true,
+      value: {
+        status: value.status,
+        statusText: value.statusText,
+        headers: [...value.headers],
+        body:
+          value.body === null
+            ? null
+            : Buffer.from(await value.arrayBuffer()).toString("base64"),
+      },
+    });
+  } finally {
+    signal.removeEventListener("abort", abort);
+    canceled.resolve(null);
+  }
+}
 
 function failure(thrown: unknown): RunServiceFailure {
   const error = thrown instanceof Error ? thrown : new Error(String(thrown));
@@ -100,12 +176,26 @@ export async function executeRunServiceCall(
           ).then(() => false),
         ]).finally(() => probe.abort());
         if (!held) throw new Error("Coordinator has no Pass claim");
+        abort.signal.throwIfAborted();
         await fenceDispatchOnDb(db, runId, token, generation);
       },
       claimToken: () => token,
     });
     const [input, model] = args;
     switch (method.data) {
+      case "productResearchReserve":
+      case "productResearchVerify": {
+        const research = services.productResearch;
+        if (!research) throw new Error("Product research is unavailable.");
+        // SAFETY: the client sends the corresponding ProductResearchService input.
+        return method.data === "productResearchReserve"
+          ? research.reserve(
+              input as Parameters<ProductResearchService["reserve"]>[0],
+            )
+          : research.verify(
+              input as Parameters<ProductResearchService["verify"]>[0],
+            );
+      }
       case "mcpFetch": {
         const { url, ...init } = requestSchema.parse(input);
         return services.mcpFetch(
