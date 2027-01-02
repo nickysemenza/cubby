@@ -40,6 +40,30 @@ package struct ChoiceStrip<Value: Hashable>: View {
         #endif
     }
 
+    private func optionStrip<Label: View>(
+        @ViewBuilder label: @escaping (String, Bool) -> Label
+    ) -> some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            ForEach(options, id: \.value) { option in
+                let isOn = option.value == selection
+                Button {
+                    selection = option.value
+                } label: {
+                    label(option.label, isOn)
+                        .lineLimit(1)
+                        .foregroundStyle(
+                            isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
     #if os(macOS)
         private var fittingStrip: some View {
             ViewThatFits(in: .horizontal) {
@@ -52,28 +76,16 @@ package struct ChoiceStrip<Value: Hashable>: View {
         }
 
         private var strip: some View {
-            HStack(spacing: CubbyTokens.Space.xs) {
-                ForEach(options, id: \.value) { option in
-                    let isOn = option.value == selection
-                    Button {
-                        selection = option.value
-                    } label: {
-                        Text(option.label)
-                            .lineLimit(1)
-                            .padding(.horizontal, CubbyTokens.Space.sm)
-                            .frame(minHeight: CubbyTokens.controlHeight - 4)
-                            .foregroundStyle(
-                                isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
-                            )
-                            .background(
-                                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
-                                    .fill(isOn ? CubbyTokens.surface : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                }
+            optionStrip { text, isOn in
+                Text(text)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .frame(minHeight: CubbyTokens.controlHeight - 4)
+                    .background(
+                        RoundedRectangle(
+                            cornerRadius: CubbyTokens.Radius.control, style: .continuous
+                        )
+                        .fill(isOn ? CubbyTokens.surface : Color.clear)
+                    )
             }
             .padding(CubbyTokens.Space.xs)
             .background(
@@ -81,8 +93,6 @@ package struct ChoiceStrip<Value: Hashable>: View {
                     .fill(CubbyTokens.well)
             )
             .fixedSize()
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(title)
         }
     #else
         private var segmentedPicker: some View {
@@ -96,34 +106,18 @@ package struct ChoiceStrip<Value: Hashable>: View {
         }
 
         private var compactStrip: some View {
-            HStack(spacing: CubbyTokens.Space.xs) {
-                ForEach(options, id: \.value) { option in
-                    let isOn = option.value == selection
-                    Button {
-                        selection = option.value
-                    } label: {
-                        Text(option.label)
-                            .font(.subheadline.weight(isOn ? .semibold : .regular))
-                            .lineLimit(1)
-                            .padding(.horizontal, CubbyTokens.Space.md)
-                            .frame(minHeight: 32)
-                            .foregroundStyle(
-                                isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
-                            )
-                            .background(
-                                Capsule().fill(isOn ? CubbyTokens.surface : Color.clear)
-                            )
-                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                }
+            optionStrip { text, isOn in
+                Text(text)
+                    .font(.subheadline.weight(isOn ? .semibold : .regular))
+                    .padding(.horizontal, CubbyTokens.Space.md)
+                    .frame(minHeight: 32)
+                    .background(
+                        Capsule().fill(isOn ? CubbyTokens.surface : Color.clear)
+                    )
+                    .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
             }
             .padding(.horizontal, CubbyTokens.Space.xs)
             .background(Capsule().fill(CubbyTokens.well))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(title)
         }
     #endif
 }
