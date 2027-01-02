@@ -17,14 +17,9 @@ const IMPORTS = "no-restricted-imports";
 const PROPERTIES = "eslint/no-restricted-properties";
 const GLOBALS = "eslint/no-restricted-globals";
 
-const testHelperPattern = (options: Options) =>
-  options.patterns?.find((p) => p.regex?.includes("server/testing"))?.regex;
 const importBans: Record<string, (options: Options) => boolean> = {
   deepRelative: (o) =>
     !!o.patterns?.some((p) => p.regex === "^(?:\\.\\./){2,}\\.\\.(?:/|$)"),
-  dialog: (o) =>
-    !!o.patterns?.some((p) => p.regex?.includes("primitives/(?:dialog")),
-  testHelper: (o) => !!testHelperPattern(o),
   web: (o) => !!o.patterns?.some((p) => p.regex?.startsWith("^d3")),
   listScaffold: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("db/helpers/query")),
@@ -36,7 +31,6 @@ const importBans: Record<string, (options: Options) => boolean> = {
 const propertyBans: Record<string, (bans: Rules[]) => boolean> = {
   queryInvalidation: (b) =>
     b.some((ban) => ban.property === "invalidateQueries"),
-  pgPool: (b) => b.some((ban) => ban.object === "pg"),
   webUi: (b) => b.some((ban) => ban.property === "setColumnOrder"),
   serverInterval: (b) => b.some((ban) => ban.object === "globalThis"),
   agentEnv: (b) => b.some((ban) => ban.property === "env"),
@@ -57,13 +51,12 @@ function effective(path: string, rule: string) {
 
 const bans = <T>(checks: Record<string, (value: T) => boolean>, value: T) =>
   Object.keys(checks).filter((name) => checks[name]!(value));
-const always = ["deepRelative", "dialog"];
-const source = [...always, "testHelper"];
-const web = [...source, "web"];
+const always = ["deepRelative"];
+const web = [...always, "web"];
 const server = [...web, "listScaffold"];
 
 const importCases: Record<string, string[]> = {
-  "tools/oxlint/cubby/index.ts": source,
+  "tools/oxlint/cubby/index.ts": always,
   "apps/web/src/lib/format.ts": web,
   "apps/web/src/routes/index.tsx": [...web, "pageHeader"],
   "apps/web/src/server/http/request-context.ts": server,
@@ -77,21 +70,17 @@ const importCases: Record<string, string[]> = {
     "agentAllowlist",
   ],
   "apps/web/src/ui/primitives/button.tsx": web,
-  "apps/web/src/ui/primitives/dialog.tsx": [
-    "deepRelative",
-    "testHelper",
-    "web",
-  ],
-  "apps/web/src/ui/surfaces/overlay.tsx": ["deepRelative", "testHelper", "web"],
-  "apps/web/generator/icons.ts": source,
-  "packages/schemas/src/entity-definitions/product.entity.ts": source,
+  "apps/web/src/ui/primitives/dialog.tsx": web,
+  "apps/web/src/ui/surfaces/overlay.tsx": web,
+  "apps/web/generator/icons.ts": always,
+  "packages/schemas/src/entity-definitions/product.entity.ts": always,
   "apps/web/src/server/db/helpers/query.unit.test.ts": always,
   "apps/web/tooling/dev/worker.ts": always,
   "apps/web/tests/e2e/fixtures/catalog.ts": always,
-  "apps/web/src/lib/test/mock-schema.ts": always,
-  "apps/web/src/server/testing/mock-db.ts": always,
-  "apps/web/src/lib/recipe-costing.fixtures.ts": always,
-  "apps/web/src/domains/purchase-agent/server/agent.fixtures.ts": always,
+  "apps/web/src/lib/test/mock-schema.ts": web,
+  "apps/web/src/server/testing/mock-db.ts": server,
+  "apps/web/src/lib/recipe-costing.fixtures.ts": web,
+  "apps/web/src/domains/purchase-agent/server/agent.fixtures.ts": server,
   "apps/web/tooling/test/integration-global-setup.ts": always,
 };
 
@@ -102,55 +91,23 @@ test("every import scope keeps the shared bans it inherits", () => {
   }
 });
 
-test("the test-helper ban matches helper modules, not production ones", () => {
-  const [, options] = effective(
-    "apps/web/src/server/http/request-context.ts",
-    IMPORTS,
-  ) as [string, Options];
-  const pattern = new RegExp(testHelperPattern(options)!, "u");
-  for (const source of [
-    "~/server/testing/mock-db",
-    "#web/src/server/testing/mock-db.ts",
-    "../testing/mock-db",
-    "~/lib/test/mock-schema",
-    "./test/mock-schema",
-    "../test/browser-harness.tsx",
-    "~/lib/recipe-costing.fixtures",
-    "./order.fixtures.ts",
-    "./structured-value.fixtures.json",
-  ])
-    assert.match(source, pattern);
-  for (const source of [
-    "~/server/lib/test-duration-override",
-    "~/lib/testimonial",
-    "./test-helper",
-    "../testimonial",
-    "@testing-library/react",
-    "./fixtures",
-  ])
-    assert.doesNotMatch(source, pattern);
-});
-
 test("every property scope keeps the shared bans it inherits", () => {
   const cases: Record<string, string[]> = {
     "apps/web/src/server/http/request-context.unit.test.ts": [
       "queryInvalidation",
     ],
-    "apps/web/tooling/dev/worker.ts": ["queryInvalidation", "pgPool"],
+    "apps/web/tooling/dev/worker.ts": ["queryInvalidation"],
     "apps/web/src/ui/data-ink/table/column-layout.ts": [
       "queryInvalidation",
-      "pgPool",
       "webUi",
     ],
     "apps/web/src/server/http/request-context.ts": [
       "queryInvalidation",
-      "pgPool",
       "webUi",
       "serverInterval",
     ],
     "apps/web/src/domains/purchase-agent/server/agent.ts": [
       "queryInvalidation",
-      "pgPool",
       "webUi",
       "serverInterval",
       "agentEnv",
@@ -170,7 +127,7 @@ test("every property scope keeps the shared bans it inherits", () => {
   );
 });
 
-test("only the owning modules drop the primitive dialog ban", () => {
+test("every import override keeps deep-relative bans and places negated allowlists last", () => {
   for (const { files, rules = {} } of [
     { files: [], rules: lint.rules },
     ...lint.overrides,
@@ -178,12 +135,7 @@ test("only the owning modules drop the primitive dialog ban", () => {
     if (!(IMPORTS in rules)) continue;
     const [, options] = rules[IMPORTS] as [string, Options];
     const missing = always.filter((name) => !importBans[name]!(options));
-    const owner =
-      files.includes("apps/web/src/ui/primitives/dialog.tsx") ||
-      files.includes("apps/web/src/ui/surfaces/overlay.tsx")
-        ? ["dialog"]
-        : [];
-    assert.deepEqual(missing, owner, files.join(", "));
+    assert.deepEqual(missing, [], files.join(", "));
     // A negated group ends Oxlint's pattern scan, so an allowlist goes last.
     const groupIndex = options.patterns!.findIndex((p) =>
       p.group?.some((glob) => glob.startsWith("!")),

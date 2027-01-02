@@ -147,9 +147,11 @@ pub fn recipe_factor(
         return Err(WUnavailableReason::NoData);
     }
 
-    if let Some(weight) =
-        convert_measure_with_graph(&normalized.to_measure(), MeasureKind::Weight, &make_graph(&[]))
-    {
+    if let Some(weight) = convert_measure_with_graph(
+        &normalized.to_measure(),
+        MeasureKind::Weight,
+        &make_graph(&[]),
+    ) {
         let Some((lower, upper)) =
             effective_weight_bounds(yield_basis, recipe_yield, recipe_yield_equivalents, scale)
         else {
@@ -243,7 +245,14 @@ mod tests {
 
         // Without servings metadata, "portion" is not aliased into a serving ratio.
         assert_eq!(
-            recipe_factor(&amt(2.0, "portion", None), &missing_yield(), None, &[], None, 1.0),
+            recipe_factor(
+                &amt(2.0, "portion", None),
+                &missing_yield(),
+                None,
+                &[],
+                None,
+                1.0
+            ),
             Err(WUnavailableReason::YieldMissing)
         );
     }

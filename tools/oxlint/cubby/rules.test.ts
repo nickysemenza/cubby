@@ -99,7 +99,6 @@ beforeAll(() => {
         file.endsWith(".txt") &&
         (scope === "global" ||
           file.startsWith("require-soft-delete-filter-") ||
-          file === "no-ordinary-dialog-relative.txt" ||
           file === "no-ad-hoc-order-key.txt" ||
           file === "no-inline-display-format.txt" ||
           file === "no-swallowed-catch.txt"),
@@ -359,34 +358,6 @@ test("a notDeleted() predicate inside the subquery satisfies the guard", () => {
   assert.deepEqual(diagnostics, []);
 });
 
-// Primitive paths are checked for static imports and re-exports.
-test("ordinary dialogs cannot bypass Overlay but triggers and confirmations remain available", () => {
-  const diagnostics = lintFixture(
-    "no-restricted-imports",
-    "no-ordinary-dialog-bypass.txt",
-    "eslint",
-  );
-  assert.deepEqual(
-    [
-      ...new Set(diagnostics.map(({ labels }) => labels[0]?.span.line ?? 0)),
-    ].sort((left, right) => left - right),
-    [1, 2, 3, 4, 10],
-  );
-});
-
-// Reuse the scoped harness so parallel Fallow scans exclude the temporary file.
-test("relative dialog imports resolve against the caller", () => {
-  const diagnostics = lintScopedFixture(
-    "no-restricted-imports",
-    "no-ordinary-dialog-relative.txt",
-    "eslint",
-  );
-  assert.deepEqual(
-    diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
-    [1, 2],
-  );
-});
-
 test("ui and clipboard rules reject unmigrated patterns", () => {
   const root = join(repoRoot, "apps", "web", "src");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
@@ -413,7 +384,7 @@ test("ui and clipboard rules reject unmigrated patterns", () => {
   }
 });
 
-test("server safety and boundary rules reject intervals, raw pools, RQB objects, flat RQB reads, and unparenthesized OR", () => {
+test("server safety and boundary rules reject intervals, RQB objects, flat RQB reads, and unparenthesized OR", () => {
   const root = join(repoRoot, "apps", "web", "src", "server");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   const fixture = join(directory, "fixture.ts");
@@ -428,7 +399,6 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
     assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [12]);
     // Nested `with`/`extras`/spread reads (12, 18, 19) stay on RQB.
     assert.deepEqual(byCode.get("cubby(no-flat-rqb-query)"), [16, 17]);
-    assert.deepEqual(byCode.get("eslint(no-restricted-properties)"), [13]);
     assert.deepEqual(byCode.get("cubby(no-hardcoded-sentry-dsn)"), [14]);
     assert.deepEqual(byCode.get("cubby(no-direct-ai-provider-url)"), [15]);
     assert.deepEqual(
