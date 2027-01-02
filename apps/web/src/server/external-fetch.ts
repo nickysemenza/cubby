@@ -308,9 +308,7 @@ export async function readResponseWithLimit(
     assertAdvertisedSize(response, maxBytes);
   } catch (error) {
     // SILENT: cancellation must release the deadline without replacing the original size diagnostic.
-    await response.body?.cancel(error).catch(() => {
-      // SILENT: the stream reports the original abort reason below.
-    });
+    await response.body?.cancel(error).catch(() => {});
     throw error;
   }
   if (!response.body) return new Uint8Array();

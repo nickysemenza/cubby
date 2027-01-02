@@ -1,8 +1,8 @@
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import {
-  findPgError,
   isLockContention,
+  isStatementTimeout,
   isTransactionTimeout,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
@@ -10,11 +10,7 @@ import { WorkRetryableError } from "~/server/errors/work-errors";
 
 /** PostgreSQL terminated a statement or transaction at its configured budget. */
 export function databaseBudgetExpired(error: UnparsedError): boolean {
-  const pg = findPgError(error);
-  return (
-    isTransactionTimeout(error) ||
-    (pg?.code === "57014" && !!pg.message?.includes("statement timeout"))
-  );
+  return isTransactionTimeout(error) || isStatementTimeout(error);
 }
 
 /**

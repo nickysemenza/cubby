@@ -68,6 +68,17 @@ export async function writeRecordEmoji(
  * Live records' emoji by shortcode in one batched read. Codes that name no
  * live record (bucket sentinels such as `uncategorized`) are absent.
  */
+function resolveEmojiColumn(
+  entity: keyof typeof SHORTCODE_TABLE,
+  field: string,
+) {
+  const table = SHORTCODE_TABLE[entity];
+  const columns: Record<string, PgColumn> = getTableColumns(table);
+  const column = columns[field];
+  if (!column) throw new Error(`Missing declared emoji column for ${entity}`);
+  return { table, column };
+}
+
 export async function recordEmojiByCode(
   db: Database | DrizzleTransaction,
   entity: keyof typeof SHORTCODE_TABLE,
@@ -76,10 +87,7 @@ export async function recordEmojiByCode(
   const field = entityKernelFacts[entity].recordEmojiField;
   const unique = [...new Set(codes)];
   if (!field || !unique.length) return new Map();
-  const table = SHORTCODE_TABLE[entity];
-  const columns: Record<string, PgColumn> = getTableColumns(table);
-  const column = columns[field];
-  if (!column) throw new Error(`Missing declared emoji column for ${entity}`);
+  const { table, column } = resolveEmojiColumn(entity, field);
   const values = await unwrapDb(db)
     .select({ code: table.shortcode, emoji: sql<string | null>`${column}` })
     .from(table)
@@ -154,9 +162,7 @@ export async function normalizeSavedRecordEmoji(
   if (!field || !Object.hasOwn(data, field)) return data;
   const value = recordEmojiInput.safeParse(data[field]);
   if (value.success) return { ...data, [field]: value.data };
-  const previous = await recordEmojiBeforeUpdate(db, entity, code, {
-    [field]: data[field],
-  });
+  const previous = (await recordEmojiByCode(db, entity, [code])).get(code);
   if (previous === data[field]) {
     delete data[field];
     return data;
@@ -182,11 +188,7 @@ export async function loadRecordEmojiReferences(
     [...idsByKind].map(async ([entity, ids]) => {
       const field = entityKernelFacts[entity].recordEmojiField;
       if (!field) return [];
-      const table = SHORTCODE_TABLE[entity];
-      const columns: Record<string, PgColumn> = getTableColumns(table);
-      const column = columns[field];
-      if (!column)
-        throw new Error(`Missing declared emoji column for ${entity}`);
+      const { table, column } = resolveEmojiColumn(entity, field);
       const rows = await unwrapDb(db)
         .select({
           id: sql<string>`${table.id}::text`,

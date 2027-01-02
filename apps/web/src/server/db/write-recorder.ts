@@ -29,6 +29,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { readMoneyLockParent } from "~/server/db/money-lock-state";
 import {
+  affectedRows,
   applyDecisionUndo,
   checkDecisionUndoPlan,
   computeSealedDecisionSlots,
@@ -1495,11 +1496,6 @@ function extractPgConstraintError(error: unknown) {
     constraint: pg.constraint,
   };
 }
-
-const affectedRows = (res: unknown): number =>
-  res && typeof res === "object" && "rowCount" in res
-    ? Number((res as { rowCount: number | null }).rowCount ?? 0)
-    : 0;
 
 function assertAffectedRows(
   res: unknown,

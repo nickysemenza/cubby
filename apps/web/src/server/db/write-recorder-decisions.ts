@@ -85,7 +85,7 @@ export function writeRecorderActorFields(
     : { actorKind: "member", actorId: actor.userId };
 }
 
-const affectedRows = (res: unknown): number =>
+export const affectedRows = (res: unknown): number =>
   res && typeof res === "object" && "rowCount" in res
     ? Number((res as { rowCount: number | null }).rowCount ?? 0)
     : 0;

@@ -141,9 +141,9 @@ describe("entity kernel update patch", () => {
         const item = await read();
         expect(item).toMatchObject({ ...seed, ...patch });
         // A case that keeps `updatedAt` must report the changing write's time.
-        expect(
-          noopKeepsUpdatedAt ? item.updatedAt : changedItem.updatedAt,
-        ).toEqual(changedItem.updatedAt);
+        expect(noopKeepsUpdatedAt ? item.updatedAt : null).toEqual(
+          noopKeepsUpdatedAt ? changedItem.updatedAt : null,
+        );
       }
     },
   );

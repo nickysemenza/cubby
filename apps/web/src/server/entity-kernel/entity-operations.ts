@@ -105,6 +105,34 @@ import {
   writesRecordEmoji,
 } from "./update-rows";
 
+const projectResponseFields = (
+  item: Record<string, unknown>,
+  responseFields: readonly string[] | undefined,
+): Record<string, unknown> =>
+  responseFields
+    ? {
+        id: item.id,
+        ...Object.fromEntries(
+          Object.entries(item).filter(
+            ([key]) => key !== "id" && responseFields.includes(key),
+          ),
+        ),
+      }
+    : item;
+
+const normalizeRepositoryInput = <S extends ParseableSchema>(
+  entity: EntityKernelEntity,
+  schema: S,
+  input: unknown,
+): z.output<S> =>
+  parseSchema(
+    schema,
+    repositoryRecordInput(
+      entity,
+      parseSchema(schema, normalizeRecordEmoji(entity, input)),
+    ),
+  );
+
 type EntityListInput<TFilters = unknown> = {
   filters: TFilters;
   sort?: { orderBy: string; direction: "asc" | "desc" }[];
@@ -475,16 +503,7 @@ const buildUpdateOperation =
             saved: { id: shortcode, columns: savedColumns },
           },
         );
-        const output = responseFields
-          ? {
-              id: afterReceipt.item.id,
-              ...Object.fromEntries(
-                Object.entries(afterReceipt.item).filter(
-                  ([key]) => key !== "id" && responseFields.includes(key),
-                ),
-              ),
-            }
-          : afterReceipt.item;
+        const output = projectResponseFields(afterReceipt.item, responseFields);
         return { output };
       };
       try {
@@ -603,9 +622,6 @@ const buildUpdateOperation =
                   previousEmoji,
                   writtenEmoji,
                 );
-                const requestedFields = submittedFields.filter(
-                  (key) => key !== "id",
-                );
                 const afterReceipt = await readMutationReceiptFields(
                   writeContext.db,
                   binding.entity,
@@ -647,17 +663,10 @@ const buildUpdateOperation =
                       afterReceipt.item,
                     )
                   : [];
-                const output = responseFields
-                  ? {
-                      id: afterReceipt.item.id,
-                      ...Object.fromEntries(
-                        Object.entries(afterReceipt.item).filter(
-                          ([key]) =>
-                            key !== "id" && responseFields.includes(key),
-                        ),
-                      ),
-                    }
-                  : afterReceipt.item;
+                const output = projectResponseFields(
+                  afterReceipt.item,
+                  responseFields,
+                );
                 return {
                   ...result,
                   unapplied,
@@ -796,16 +805,7 @@ const buildEntityOperations = <
       kernelOwned: false as const,
       id: parsedId,
       patch: merged,
-      data: parseSchema(
-        updateSchema,
-        repositoryRecordInput(
-          binding.entity,
-          parseSchema(
-            updateSchema,
-            normalizeRecordEmoji(binding.entity, merged),
-          ),
-        ),
-      ),
+      data: normalizeRepositoryInput(binding.entity, updateSchema, merged),
     };
   };
   type RepositoryUpdate = Extract<
@@ -1039,16 +1039,10 @@ const buildEntityOperations = <
                 },
               },
             );
-            const output = responseFields
-              ? {
-                  id: afterReceipt.item.id,
-                  ...Object.fromEntries(
-                    Object.entries(afterReceipt.item).filter(
-                      ([key]) => key !== "id" && responseFields.includes(key),
-                    ),
-                  ),
-                }
-              : afterReceipt.item;
+            const output = projectResponseFields(
+              afterReceipt.item,
+              responseFields,
+            );
             return {
               ...result,
               unapplied: unappliedFields(
@@ -1299,16 +1293,7 @@ const buildEntityOperations = <
             id,
             submitted,
             patch: record.parse(
-              parseSchema(
-                updateSchema,
-                repositoryRecordInput(
-                  binding.entity,
-                  parseSchema(
-                    updateSchema,
-                    normalizeRecordEmoji(binding.entity, submitted),
-                  ),
-                ),
-              ),
+              normalizeRepositoryInput(binding.entity, updateSchema, submitted),
             ),
           });
         } catch (error) {

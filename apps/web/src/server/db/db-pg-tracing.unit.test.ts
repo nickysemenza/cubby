@@ -32,6 +32,53 @@ const queryResult = (): pg.QueryResult => ({
   rows: [{ id: "row-1" }],
 });
 
+const spyDbSpanAttributes = (
+  target: Record<string, string | number | boolean | undefined>[],
+) => {
+  const original = tracing.withTrace;
+  return vi.spyOn(tracing, "withTrace").mockImplementation((name, fn, attrs) =>
+    original(
+      name,
+      async (span) => {
+        if (!name.startsWith("db.")) return fn(span);
+        const values: Record<string, string | number | boolean | undefined> =
+          {};
+        target.push(values);
+        const recording = {
+          ...span,
+          isRecording: true,
+          setAttribute: (
+            key: string,
+            value: string | number | boolean | undefined,
+          ) => {
+            values[key] = value;
+          },
+          setAttributes: (entries: typeof values) =>
+            Object.assign(values, entries),
+        };
+        return fn(recording);
+      },
+      attrs,
+    ),
+  );
+};
+
+const createStrongPool = (
+  client: pg.PoolClient,
+  options?: {
+    query?: pg.Pool["query"];
+    originStatementTimeoutMs?: number;
+  },
+) =>
+  tracePool(
+    fromPartial<pg.Pool>({
+      query: options?.query ?? vi.fn(async () => queryResult()),
+      connect: vi.fn(async () => client),
+    }),
+    "strong",
+    options?.originStatementTimeoutMs,
+  );
+
 // Failures: queued work can look like database execution, a rejected query can
 // poison the client tail, or reused leases can inherit the wrong role/owner.
 describe("node-postgres tracing adapters", () => {
@@ -42,13 +89,7 @@ describe("node-postgres tracing adapters", () => {
       query: vi.fn(async () => queryResult()),
       release: vi.fn(),
     });
-    const pool = tracePool(
-      fromPartial<pg.Pool>({
-        query: vi.fn(async () => queryResult()),
-        connect: vi.fn(async () => client),
-      }),
-      "strong",
-    );
+    const pool = createStrongPool(client);
     try {
       await withCfEnv(
         fromPartial<Env>({ BACKGROUND_QUEUE: { send } }),
@@ -97,42 +138,13 @@ describe("node-postgres tracing adapters", () => {
   it("attributes queued queries to isolated callers through enrichment spans", async () => {
     const attributes: Record<string, string | number | boolean | undefined>[] =
       [];
-    const original = tracing.withTrace;
-    const spy = vi
-      .spyOn(tracing, "withTrace")
-      .mockImplementation((name, fn, attrs) =>
-        original(
-          name,
-          async (span) => {
-            if (!name.startsWith("db.")) return fn(span);
-            const values: Record<
-              string,
-              string | number | boolean | undefined
-            > = {};
-            attributes.push(values);
-            const recording = {
-              ...span,
-              isRecording: true,
-              setAttributes: (entries: typeof values) =>
-                Object.assign(values, entries),
-            };
-            return fn(recording);
-          },
-          attrs,
-        ),
-      );
+    const spy = spyDbSpanAttributes(attributes);
     try {
       const client = fromPartial<pg.PoolClient>({
         query: vi.fn(async () => queryResult()),
         release: vi.fn(),
       });
-      const pool = tracePool(
-        fromPartial<pg.Pool>({
-          query: vi.fn(async () => queryResult()),
-          connect: vi.fn(async () => client),
-        }),
-        "strong",
-      );
+      const pool = createStrongPool(client);
       const connection = await pool.connect();
       attributes.length = 0;
       await Promise.all([
@@ -183,13 +195,7 @@ describe("node-postgres tracing adapters", () => {
       query: rawQuery,
       release: vi.fn(),
     });
-    const pool = tracePool(
-      fromPartial<pg.Pool>({
-        query: vi.fn(async () => queryResult()),
-        connect: vi.fn(async () => rawClient),
-      }),
-      "strong",
-    );
+    const pool = createStrongPool(rawClient);
     const client = await pool.connect();
     await withDatabaseOperationMetrics(async (metrics) => {
       const first = client.query("select first");
@@ -276,13 +282,7 @@ describe("node-postgres tracing adapters", () => {
       query: executed,
       release: vi.fn(),
     });
-    const pool = tracePool(
-      fromPartial<pg.Pool>({
-        query: executed,
-        connect: vi.fn(async () => client),
-      }),
-      "strong",
-    );
+    const pool = createStrongPool(client, { query: executed });
 
     // Default production path: no owned-write guard installed.
     await pool.query('UPDATE "Email" SET classification = $1', ["related"]);
@@ -314,14 +314,10 @@ describe("node-postgres tracing adapters", () => {
       release,
       getTransactionStatus: () => "I",
     });
-    const pool = tracePool(
-      fromPartial<pg.Pool>({
-        query: executed,
-        connect: vi.fn(async () => client),
-      }),
-      "strong",
-      30_000,
-    );
+    const pool = createStrongPool(client, {
+      query: executed,
+      originStatementTimeoutMs: 30_000,
+    });
 
     await withOperationReadBudget(true, 2_000, () => pool.query("SELECT 1"));
     expect(executed).toHaveBeenCalledTimes(1);
@@ -546,36 +542,7 @@ describe("node-postgres tracing adapters", () => {
 
     const spanAttrs: Record<string, string | number | boolean | undefined>[] =
       [];
-    const original = tracing.withTrace;
-    const spy = vi
-      .spyOn(tracing, "withTrace")
-      .mockImplementation((name, fn, attrs) =>
-        original(
-          name,
-          async (span) => {
-            if (!name.startsWith("db.")) return fn(span);
-            const values: Record<
-              string,
-              string | number | boolean | undefined
-            > = {};
-            spanAttrs.push(values);
-            const recording = {
-              ...span,
-              isRecording: true,
-              setAttribute: (
-                key: string,
-                value: string | number | boolean | undefined,
-              ) => {
-                values[key] = value;
-              },
-              setAttributes: (entries: typeof values) =>
-                Object.assign(values, entries),
-            };
-            return fn(recording);
-          },
-          attrs,
-        ),
-      );
+    const spy = spyDbSpanAttributes(spanAttrs);
 
     try {
       const pool = tracePool(
@@ -750,13 +717,7 @@ describe("node-postgres tracing adapters", () => {
       query: vi.fn(async () => queryResult()),
       release: vi.fn(),
     });
-    const pool = tracePool(
-      fromPartial<pg.Pool>({
-        query: vi.fn(async () => queryResult()),
-        connect: vi.fn(async () => client),
-      }),
-      "strong",
-    );
+    const pool = createStrongPool(client);
     await withCfEnv(
       fromPartial<Env>({ BACKGROUND_QUEUE: { send } }),
       async () => {

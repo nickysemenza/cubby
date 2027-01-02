@@ -93,38 +93,29 @@ const inputSchema = z.object({
 
 const listReadRowsSchema = z.array(listReadRowSchema);
 type SelectedEnvelopeSchema = ReturnType<typeof selectedFieldEnvelopeSchema>;
-const extendChildCount = (schema: SelectedEnvelopeSchema) =>
-  schema.extend({ childCount: listChildCountSchema });
-const nestedSchemas = new WeakMap<
-  SelectedEnvelopeSchema,
-  ReturnType<typeof extendChildCount>
->();
-/** Tree pages add their structural child count to the memoized selection. */
-const withChildCount = (schema: SelectedEnvelopeSchema) => {
-  let nested = nestedSchemas.get(schema);
-  if (!nested) {
-    nested = extendChildCount(schema);
-    nestedSchemas.set(schema, nested);
-  }
-  return nested;
+const memoizeSchemaExtension = <T>(
+  extend: (schema: SelectedEnvelopeSchema) => T,
+) => {
+  const cache = new WeakMap<SelectedEnvelopeSchema, T>();
+  return (schema: SelectedEnvelopeSchema): T => {
+    let extended = cache.get(schema);
+    if (!extended) {
+      extended = extend(schema);
+      cache.set(schema, extended);
+    }
+    return extended;
+  };
 };
-const extendGroupFold = (schema: SelectedEnvelopeSchema) =>
+/** Tree pages add their structural child count to the memoized selection. */
+const withChildCount = memoizeSchemaExtension((schema) =>
+  schema.extend({ childCount: listChildCountSchema }),
+);
+const withGroupFoldSchema = memoizeSchemaExtension((schema) =>
   schema.extend({
     groupFold: listGroupFoldSchema,
     groupDiff: listGroupDiffSchema,
-  });
-const foldedSchemas = new WeakMap<
-  SelectedEnvelopeSchema,
-  ReturnType<typeof extendGroupFold>
->();
-const withGroupFoldSchema = (schema: SelectedEnvelopeSchema) => {
-  let folded = foldedSchemas.get(schema);
-  if (!folded) {
-    folded = extendGroupFold(schema);
-    foldedSchemas.set(schema, folded);
-  }
-  return folded;
-};
+  }),
+);
 export function defineListOperations<
   E extends ListEntity,
   S extends EntityBindingSchemas,

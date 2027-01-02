@@ -295,7 +295,7 @@ export function canRetryTransientDatabaseRead(
   );
 }
 
-function isGateRefusal(value: unknown): value is Error {
+export function isGateRefusal(value: unknown): value is Error {
   return (
     value instanceof Error &&
     (value.name === "HouseholdWriteBusyError" ||

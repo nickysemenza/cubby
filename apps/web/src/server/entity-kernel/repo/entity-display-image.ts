@@ -861,6 +861,34 @@ const supplementalDisplayCtes = (
     sql``,
   );
 
+const imageSelfBranchSql = (guard?: SQL): SQL => sql`
+    SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0::integer AS "subjectMatchRank", 0::integer AS "purposeRank", 0 AS "sortOrder", i."createdAt", i.id AS "imageId",
+           ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
+           NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
+           ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
+           i."capturedAt"::text AS "observedAt", NULL::text AS caption
+    FROM "Image" i
+    WHERE ${guard ? sql`${guard} AND ` : sql``}i.id = refs."entityId" AND ${notDeleted("i")}
+      AND ${displayableImageSql("i")}`;
+
+const derivativeLateralJoinSql = (
+  imageAlias: string,
+  lateralAlias: string,
+  transparentDerivative: SQL,
+  readyDerivative: SQL,
+  compatibleRevisionsSql: SQL,
+): SQL => sql`LEFT JOIN LATERAL (
+        SELECT d.key
+        FROM "ImageDerivative" d
+        WHERE d."imageId" = ${sql.raw(imageAlias)}.id
+          AND d.purpose = ${transparentDerivative}
+          AND d."sourceContentHash" = ${sql.raw(imageAlias)}.sha256
+          AND d."processorRevision" IN (${compatibleRevisionsSql})
+          AND d.status = ${readyDerivative}
+        ORDER BY d."processorRevision" DESC, d."createdAt" DESC
+        LIMIT 1
+      ) ${sql.raw(lateralAlias)} ON true`;
+
 /** Filter/order mixed lists by the same direct and borrowed media as thumbnails. */
 export const entityDisplayImagePresenceSql = async (
   entity: Entity,
@@ -882,15 +910,7 @@ export const entityDisplayImagePresenceSql = async (
     : sql``;
   const inheritedRelations = inheritedRelationsSql(selected);
   const branches = selected.map(({ branch }) => branch);
-  if (entity === "image")
-    branches.push(sql`
-    SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0::integer AS "subjectMatchRank", 0::integer AS "purposeRank", 0 AS "sortOrder", i."createdAt", i.id AS "imageId",
-           ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
-           NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
-           ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
-           i."capturedAt"::text AS "observedAt", NULL::text AS caption
-    FROM "Image" i WHERE i.id = refs."entityId" AND ${notDeleted("i")}
-      AND ${displayableImageSql("i")}`);
+  if (entity === "image") branches.push(imageSelfBranchSql());
   if (branches.length === 0) return sql`false`;
   return sql`EXISTS (
     WITH refs AS (SELECT ${entity}::text AS "entityKind", ${id} AS "entityId")
@@ -1227,17 +1247,7 @@ async function resolveRankedDisplayMedia(
   const candidates = sql`
         SELECT DISTINCT ON (raw_candidates."imageId") raw_candidates.*
         FROM (
-        SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])},
-               0::integer AS "subjectMatchRank",
-               0::integer AS "purposeRank",
-               0 AS "sortOrder", i."createdAt", i.id AS "imageId",
-               ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
-               NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
-               ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
-               i."capturedAt"::text AS "observedAt", NULL::text AS caption
-        FROM "Image" i
-        WHERE refs."entityKind" = ${imageEntity} AND i.id = refs."entityId"
-          AND ${notDeleted("i")} AND ${displayableImageSql("i")}
+        ${imageSelfBranchSql(sql`refs."entityKind" = ${imageEntity}`)}
         ${borrowedImages}
         ) raw_candidates
         ORDER BY raw_candidates."imageId", raw_candidates.priority,
@@ -1285,17 +1295,7 @@ async function resolveRankedDisplayMedia(
   const joins = sql`      JOIN "Image" selected_image ON selected_image.id = candidates."imageId"
       LEFT JOIN "Entity" owner_identity ON owner_identity.id = candidates."ownerId"
       LEFT JOIN "Entity" via_identity ON via_identity.id = candidates."viaId"
-      LEFT JOIN LATERAL (
-        SELECT d.key
-        FROM "ImageDerivative" d
-        WHERE d."imageId" = selected_image.id
-          AND d.purpose = ${transparentDerivative}
-          AND d."sourceContentHash" = selected_image.sha256
-          AND d."processorRevision" IN (${compatibleRevisionsSql})
-          AND d.status = ${readyDerivative}
-        ORDER BY d."processorRevision" DESC, d."createdAt" DESC
-        LIMIT 1
-      ) derivative ON true`;
+      ${derivativeLateralJoinSql("selected_image", "derivative", transparentDerivative, readyDerivative, compatibleRevisionsSql)}`;
   const selectedMedia =
     mode === "cover"
       ? sql`COALESCE((
@@ -1380,17 +1380,7 @@ async function resolveRankedDisplayMedia(
       FROM "EntityAttachment" ea
       JOIN "Image" att_image
         ON att_image.id = ea."imageId" AND ${notDeleted("att_image")}
-      LEFT JOIN LATERAL (
-        SELECT d.key
-        FROM "ImageDerivative" d
-        WHERE d."imageId" = att_image.id
-          AND d.purpose = ${transparentDerivative}
-          AND d."sourceContentHash" = att_image.sha256
-          AND d."processorRevision" IN (${compatibleRevisionsSql})
-          AND d.status = ${readyDerivative}
-        ORDER BY d."processorRevision" DESC, d."createdAt" DESC
-        LIMIT 1
-      ) att_derivative ON true
+      ${derivativeLateralJoinSql("att_image", "att_derivative", transparentDerivative, readyDerivative, compatibleRevisionsSql)}
       WHERE ea."entityId" = refs."entityId"
         AND ${notDeleted("ea")}
     ) AS "attachmentRows"`

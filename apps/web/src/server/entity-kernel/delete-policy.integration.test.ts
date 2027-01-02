@@ -1148,18 +1148,23 @@ async function seedCookbookExpenseAttributionInventory(
     });
 }
 
+async function resolveByPrefix<E extends ShortcodeEntity>(
+  db: Database,
+  shortcodeByPrefix: ReadonlyMap<string, string>,
+  entity: E,
+  prefix: string,
+) {
+  const code = shortcodeByPrefix.get(prefix);
+  return code ? resolveOrThrow(db, entity, code) : null;
+}
+
 async function seedOutingAndRankingRows(
   db: Database,
   shortcodeByPrefix: ReadonlyMap<string, string>,
   ids: StagingIds,
 ) {
-  const resolve = async <E extends ShortcodeEntity>(
-    entity: E,
-    prefix: string,
-  ) => {
-    const code = shortcodeByPrefix.get(prefix);
-    return code ? resolveOrThrow(db, entity, code) : null;
-  };
+  const resolve = <E extends ShortcodeEntity>(entity: E, prefix: string) =>
+    resolveByPrefix(db, shortcodeByPrefix, entity, prefix);
   const artistId =
     (await resolve("artist", "ART-")) ??
     (
@@ -1527,19 +1532,6 @@ async function seedImageProcessingRows(db: Database, ids: StagingIds) {
   }
 }
 
-/**
- * Direct inserts into staging/child tables the kernel never creates
- * (import/photo/statement/ledger-evidence rows), covering the remaining
- * incoming edges `UNCOVERED_EDGES` used to list: meal food entries and recipe
- * portions, the import-run staging tables (`ImportPreparedOrder`,
- * `RunOperation`, `PhotoRunImage`, `PhotoGroupProposal`, `OrderMailAttachment`),
- * settlement metadata (`LedgerSourceClaim`,
- * `SourceTransactionRecord`), `Cookbook`, `ExpenseAttribution`, a second `InventoryEntry`,
- * and image processing rows (`ImageProcessingJob`, `ImageDerivative`). Each
- * write targets real seeded rows resolved through `shortcodeByPrefix`, so a
- * subsequent delete of one of those rows exercises the edge's real
- * disposition.
- */
 async function seedShipmentReferences(
   db: Database,
   codes: ReadonlyMap<string, string>,
@@ -1719,13 +1711,8 @@ async function seedDeletePolicyStagingRows(
   shortcodeByPrefix: ReadonlyMap<string, string>,
   runId: RunId | null,
 ) {
-  const resolve = async <E extends ShortcodeEntity>(
-    entity: E,
-    prefix: string,
-  ) => {
-    const code = shortcodeByPrefix.get(prefix);
-    return code ? resolveOrThrow(db, entity, code) : null;
-  };
+  const resolve = <E extends ShortcodeEntity>(entity: E, prefix: string) =>
+    resolveByPrefix(db, shortcodeByPrefix, entity, prefix);
 
   const ids: StagingIds = {
     mealId: await resolve("meal", "MEL-"),

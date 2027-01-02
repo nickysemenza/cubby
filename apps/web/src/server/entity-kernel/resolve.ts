@@ -941,12 +941,7 @@ export async function resolveNames<E extends ResolvableEntity>(
   const rowsByKey = new Map<string, MatchRow[]>();
   for (const row of rows) {
     const keys = new Set<string>();
-    if (entity === "vendor") {
-      for (const value of row.matchValues) keys.add(normalize(value));
-    } else {
-      keys.add(row.name.toLowerCase());
-      for (const value of row.matchValues) keys.add(value.toLowerCase());
-    }
+    for (const value of row.matchValues) keys.add(normalize(value));
     for (const matchKey of keys) {
       const list = rowsByKey.get(matchKey);
       if (list) list.push(row);

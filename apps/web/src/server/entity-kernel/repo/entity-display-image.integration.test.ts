@@ -113,6 +113,12 @@ import {
 describe("entity display image resolver", () => {
   const ctx = withTestDb();
 
+  const plantingEntityId = async (shortcode: string) =>
+    parseEntityId(
+      "planting",
+      (await resolveLiveShortcode(ctx.db, shortcode, "planting"))!,
+    );
+
   it("borrows source logos through live transactions and retained historical evidence", async () => {
     const { record } = await createFinancialEvidenceFixture(ctx.db);
     const ref = {
@@ -1559,15 +1565,6 @@ describe("entity display image resolver", () => {
   });
 
   describe("planting", () => {
-    // `createPlanting` returns the public shortcode as `id`; `withDisplayImages`
-    // needs the private uuid, resolved the same way `garden.integration.test.ts`
-    // does for repo-level assertions.
-    const plantingEntityId = async (shortcode: string) =>
-      parseEntityId(
-        "planting",
-        (await resolveLiveShortcode(ctx.db, shortcode, "planting"))!,
-      );
-
     // Planting carries no gallery of its own (decision: journal entries are
     // the only photo surface) — its cover borrows the latest journal entry's
     // first photo, falling back to the seed/source product's.
@@ -2020,12 +2017,6 @@ describe("entity display image resolver", () => {
   });
 
   describe("non-transitive policy, domain ordering, scoping, and curation", () => {
-    const plantingEntityId = async (shortcode: string) =>
-      parseEntityId(
-        "planting",
-        (await resolveLiveShortcode(ctx.db, shortcode, "planting"))!,
-      );
-
     it("prevents sibling leakage across two plantings sharing a bed and orders backdated entries by observedOn", async () => {
       const bed = await createLocationFixture(
         ctx.db,

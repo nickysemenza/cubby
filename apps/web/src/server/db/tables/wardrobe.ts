@@ -25,6 +25,7 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 
 import { user } from "../auth.schema";
+import { sqlEnumList } from "../sql-enum";
 
 const wardrobeHistoryColumns = () => ({
   id: uuid().primaryKey().defaultRandom(),
@@ -61,10 +62,7 @@ export const productFit = pgTable(
     index("ProductFit_author_idx").on(table.authorUserId),
     check(
       "ProductFit_verdict_check",
-      sql`${table.verdict} IN (${sql.join(
-        productFitVerdict.options.map((verdict) => sql.raw(`'${verdict}'`)),
-        sql`, `,
-      )})`,
+      sql`${table.verdict} IN (${sqlEnumList(productFitVerdict)})`,
     ),
   ],
 );

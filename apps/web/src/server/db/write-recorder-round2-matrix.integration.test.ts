@@ -480,15 +480,9 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
     ).rejects.toThrow(/Refusing to seal merge receipt/iu);
 
     // 2d. session_replication_role = 'replica' disables origin triggers -> MUST refuse!
-    let replicaRoleSupported = true;
     await expect(
       withTransaction(ctx.db, async (tx) => {
-        try {
-          await tx.execute(sql`SET LOCAL session_replication_role = 'replica'`);
-        } catch {
-          replicaRoleSupported = false;
-          throw new Error("session_replication_role skipped (non-superuser)");
-        }
+        await tx.execute(sql`SET LOCAL session_replication_role = 'replica'`);
         await withWriteReceipt(tx, async () => {
           await tx
             .update(vendor)
@@ -496,11 +490,7 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
             .where(eq(vendor.id, keep.entityId));
         });
       }),
-    ).rejects.toThrow(
-      replicaRoleSupported
-        ? /session_replication_role/iu
-        : /session_replication_role/iu,
-    );
+    ).rejects.toThrow(/session_replication_role/iu);
   });
 
   it("B3: folding Purchases inside a Store merge restores EmailPurchaseLink and PurchaseReadSnapshot on undo", async () => {
@@ -883,7 +873,6 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
         aliases: ["Synthetic Alias B"],
       }),
     );
-    // Seed a shared Decision slot touched by both merges (simulating merge decision compensation).
     const beforeA = await snapshotAllPublicTables(ctx.db);
 
     await mergeProducts(
@@ -978,7 +967,6 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
     );
     expect(undoA.status).toBe("undone");
     const afterA = await snapshotAllPublicTables(ctx.db);
-    // Only the manual brand decision above was added; remove that slot check via separate clean stacked Product test in matrix.
     expect(
       afterA.tables.get("Product")?.some((r) => r.includes(donorA.shortcode)),
     ).toBe(true);
@@ -1308,7 +1296,6 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
         ),
       );
 
-    await refreshOracleReadSnapshots(ctx.db);
     await refreshOracleReadSnapshots(ctx.db);
     const before = await snapshotAllPublicTables(ctx.db);
 

@@ -1,9 +1,5 @@
 import { amount, amountFromColumns } from "@cubby/schemas/codec";
 import type { ImageRawOut as RawImageOutput } from "@cubby/schemas/entity-contracts/image";
-/**
- * Data transformation helper functions.
- * Extract, map, and transform database records.
- */
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";

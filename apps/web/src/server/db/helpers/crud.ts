@@ -43,11 +43,6 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { columnArrayParam } from "./query";
 
-/**
- * Insert a single record and return it.
- * Cleaner than manually destructuring the returning() array.
- * Accepts both Database and RepositoryQueryTransaction.
- */
 export const insertAndReturn = async <T extends PgTable>(
   db: Database | RepositoryQueryTransaction,
   table: T,
@@ -70,11 +65,6 @@ export const insertAndReturn = async <T extends PgTable>(
   });
 };
 
-/**
- * Update a single record and return it.
- * Cleaner than manually destructuring the returning() array.
- * Accepts both Database and RepositoryQueryTransaction.
- */
 export const updateAndReturn = async <T extends PgTable>(
   db: Database | RepositoryQueryTransaction,
   table: T,

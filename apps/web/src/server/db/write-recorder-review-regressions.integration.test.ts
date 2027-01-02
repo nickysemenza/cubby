@@ -1237,7 +1237,6 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
     });
   });
 
-  // Ensure mergeFinancialTransactionsCore import stays exercised with non-ID booking codes too.
   it("refuses mergeFinancialTransactionsCore undo when a new Expense targets survivor by bookingTransactionCode", async () => {
     const account = await seedEntity(
       ctx.db,

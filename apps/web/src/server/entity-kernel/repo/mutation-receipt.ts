@@ -57,6 +57,26 @@ const DIRECT_CARRIABLE_COLUMN_TYPES = new Set([
  * True when every receipt-readable key in `requested` is a direct scalar column
  * that can be carried from pre/post row columns without issuing SQL.
  */
+export function isDirectCarriableColumn(
+  key: string,
+  emojiField: string | null | undefined,
+  stored: EntityFieldModel["storage"][number] | undefined,
+  field: EntityFieldModel["fields"][number],
+  column: AnyColumn | undefined,
+): boolean {
+  return (
+    key !== emojiField &&
+    Boolean(stored) &&
+    !stored?.specialized &&
+    !field.reference &&
+    Boolean(column) &&
+    DIRECT_CARRIABLE_COLUMN_TYPES.has(column!.columnType)
+  );
+}
+
+/**
+ * Check if all requested fields are directly carriable from RETURNING.
+ */
 export function canCarryReceiptFields(
   entity: ShortcodeEntity,
   requested: Iterable<string>,
@@ -72,14 +92,7 @@ export function canCarryReceiptFields(
     if (!field || field.collection) continue;
     const stored = model.storage.find((column) => column.key === key);
     const column = columns[key];
-    if (
-      key === emojiField ||
-      !stored ||
-      stored.specialized ||
-      field.reference ||
-      !column ||
-      !DIRECT_CARRIABLE_COLUMN_TYPES.has(column.columnType)
-    ) {
+    if (!isDirectCarriableColumn(key, emojiField, stored, field, column)) {
       return false;
     }
   }
@@ -134,12 +147,13 @@ function receiptSelection(
     // Other columns may require SQL conversion (money, timestamps, references)
     // or have been applied by a field decision after the authored write.
     if (
-      key !== entityKernelFacts[entity].recordEmojiField &&
-      stored &&
-      !stored.specialized &&
-      !field.reference &&
-      column &&
-      DIRECT_CARRIABLE_COLUMN_TYPES.has(column.columnType) &&
+      isDirectCarriableColumn(
+        key,
+        entityKernelFacts[entity].recordEmojiField,
+        stored,
+        field,
+        column,
+      ) &&
       (saved === null ||
         typeof saved === "string" ||
         typeof saved === "number" ||

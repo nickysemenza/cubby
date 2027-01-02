@@ -153,22 +153,20 @@ export const expenseAcquisitionSql = (alias: string): string =>
  * expense notes say so. Without the COALESCE they would render blank while
  * their eBay disposal supplied a "purchase date".
  *
+ * WHERE-clause form for the shared filter builder.
  */
-const acquisitionDateBody = (productRef: SQL): SQL<string | null> => sql`(
+export const productAcquisitionDateFilterSql = (
+  productId: AnyColumn,
+): SQL<string | null> => sql`(
   SELECT max(COALESCE(pad_p."date", pad_e."date"))
     FROM "Expense" pad_e
     LEFT JOIN "Purchase" pad_p
       ON pad_p."id" = pad_e."purchaseId" AND ${notDeleted("pad_p")}
-   WHERE pad_e."productId" = ${productRef}
+   WHERE pad_e."productId" = ${sql`${productId}`}
      AND ${notDeleted("pad_e")}
      AND (pad_p."id" IS NULL OR pad_p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled})
      AND ${sql.raw(actualExpenseSql("pad_e"))}
      AND ${sql.raw(expenseAcquisitionSql("pad_e"))})`;
-
-/** WHERE-clause form for the shared filter builder. See the body's doc. */
-export const productAcquisitionDateFilterSql = (
-  productId: AnyColumn,
-): SQL<string | null> => acquisitionDateBody(sql`${productId}`);
 
 /**
  * A product's live-expense rollups: how many lines point at it, and their net
@@ -180,23 +178,19 @@ export const productAcquisitionDateFilterSql = (
  * `SUM(Expense.cost)` with no sign filter; `COALESCE` matters because a product
  * with no expenses nets $0, not null.
  *
+ * WHERE-clause form for the shared filter builder.
  */
-const expenseCountBody = (productRef: SQL): SQL<number> =>
-  sql`(SELECT count(*) FROM "Expense" pec_e
-        WHERE pec_e."productId" = ${productRef}
-          AND ${notDeleted("pec_e")})`;
-
-const expenseTotalBody = (productRef: SQL): SQL<number> =>
-  sql`(SELECT (COALESCE(sum(pet_e."costMinor"), 0) / 100.0)::double precision FROM "Expense" pet_e
-        WHERE pet_e."productId" = ${productRef}
-          AND ${notDeleted("pet_e")})`;
-
-/** WHERE-clause form for the shared filter builder. */
 export const productExpenseCountFilterSql = (
   productId: AnyColumn,
-): SQL<number> => expenseCountBody(sql`${productId}`);
+): SQL<number> =>
+  sql`(SELECT count(*) FROM "Expense" pec_e
+        WHERE pec_e."productId" = ${sql`${productId}`}
+          AND ${notDeleted("pec_e")})`;
 
 /** WHERE-clause form for the shared filter builder. */
 export const productExpenseTotalFilterSql = (
   productId: AnyColumn,
-): SQL<number> => expenseTotalBody(sql`${productId}`);
+): SQL<number> =>
+  sql`(SELECT (COALESCE(sum(pet_e."costMinor"), 0) / 100.0)::double precision FROM "Expense" pet_e
+        WHERE pet_e."productId" = ${sql`${productId}`}
+          AND ${notDeleted("pet_e")})`;
