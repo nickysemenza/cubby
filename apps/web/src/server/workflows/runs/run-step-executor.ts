@@ -801,7 +801,6 @@ async function executeCoordinatorStep(
       callService &&
       row.coordinatorStartedAt === null
     ) {
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- only the first placed repair step warms the repair executor graph (#5075).
       void import("~/domains/purchase-import/server/operations/run-service-executor")
         .then(({ prepareRepairServices }) => prepareRepairServices())
         .catch(() => {
@@ -988,7 +987,6 @@ async function executeStepLedgerStep(
 
   try {
     const { advanceStepRun } =
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only step Runs need the step driver registry in the queue isolate (#5075).
       await import("~/domains/run/server/service/step-run");
     const outcome = await withDirectRunExecution(db, row.id, generation, () =>
       withHostedRunInputSnapshot(row.id, row.input, () =>
@@ -1213,7 +1211,6 @@ async function executeMailDiscoveryStep(
       const observed = mailDiscoveryCheckpointSnapshot(row.progress);
 
       const { advanceHostedMailDiscoveryPage } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only discovery needs mailbox paging in the queue isolate (#5075).
         await import("~/server/workflows/runs/hosted-mail-discovery");
       const page = await advanceHostedMailDiscoveryPage(
         db,
@@ -1332,7 +1329,6 @@ async function executeMailReclassifyStep(
 
   try {
     const { advanceHostedReclassificationRun } =
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only reclassification needs the classifier in the queue isolate (#5075).
       await import("~/server/workflows/runs/hosted-reclassification");
     const remaining = await withDirectRunExecution(db, row.id, generation, () =>
       advanceHostedReclassificationRun(db, {
@@ -2028,7 +2024,6 @@ async function fetchShopPage(
       );
     }
     const { claimShopHistoryPageAttempt } =
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop backfill checks daily history allowance (#5075).
       await import("~/domains/shop/server/repo/history-allowance");
     const claim = await claimShopHistoryPageAttempt(
       ctx.db,
@@ -2168,9 +2163,7 @@ async function commitShopSyncPage(
     reintakeUnlinkedShopifyOrders,
     retainUnresolvedShopOrder,
     unlessStoredNewer,
-  } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop needs its intake writers in the queue isolate (#5075).
-    await import("~/domains/shop/server/operations/order-intake");
+  } = await import("~/domains/shop/server/operations/order-intake");
   const actor = buildActorContext(
     userId.parse(ctx.row.actorUserId),
     ctx.row.channel,
@@ -2544,7 +2537,6 @@ async function executeShopSyncStep(
         response.source !== "local_gate")
     ) {
       const { recordShopHistoryRefusal } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop refusals record daily history cutoff (#5075).
         await import("~/domains/shop/server/repo/history-allowance");
       await recordShopHistoryRefusal(ctx.db);
     }
@@ -2825,7 +2817,6 @@ export async function executeRunStepJob(
         discovery.hostedDiscoveryFinalizedAttempt !== generation
       ) {
         const { continueMailDiscovery } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only mailbox completion replay needs the discovery implementation.
           await import("~/domains/purchase-import/server/operations/gmail/discovery");
         await withDirectRunExecution(db, runId, generation, () =>
           continueMailDiscovery(db, { runId, attempt: generation }),
@@ -2968,7 +2959,6 @@ export async function executeRunStepJob(
         parseEntityId("purchase", entry.purchase_id),
       );
       const { admitReceipts } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that finish no such Run skip the browser repair graph (#5075).
         await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
       await admitReceipts(db, false, {
         purchaseIds,
@@ -2980,7 +2970,6 @@ export async function executeRunStepJob(
       row.clientKey?.startsWith("receipt-gap:")
     ) {
       const { admitReceipts } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that finish no such Run skip the browser repair graph (#5075).
         await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
       await admitReceipts(
         db,

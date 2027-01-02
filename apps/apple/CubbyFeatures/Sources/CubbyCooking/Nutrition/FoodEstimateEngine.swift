@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CubbyKit
 import Foundation
 import FoundationModels
 import ImageIO
@@ -254,35 +255,25 @@ enum FoodEstimateEngine {
     }
 
     /// Deterministic fallback parser when Apple Intelligence is unavailable (e.g. simulator).
-    /// Splits comma/"and"/newline-separated items and extracts explicit quantities and macros.
+    /// Delegates to the shared Rust heuristic parser (all 35 canonical units, fractions, and macros).
     static func parseHeuristic(_ text: String) -> FoodEstimateResult {
-        let normalized =
-            text
-            .replacingOccurrences(of: "\n", with: ",")
-            .replacingOccurrences(of: " and ", with: ",", options: .caseInsensitive)
-        let chunks =
-            normalized
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        let items = chunks.map { chunk -> EditableFoodEstimateItem in
-            let kcal = extractNumber(in: chunk, using: macroPatterns.kcal.extract)
-            let protein = extractNumber(in: chunk, using: macroPatterns.protein.extract)
-            let carbs = extractNumber(in: chunk, using: macroPatterns.carbs.extract)
-            let fat = extractNumber(in: chunk, using: macroPatterns.fat.extract)
-            let fiber = extractNumber(in: chunk, using: macroPatterns.fiber.extract)
-            let quantity = extractQuantity(in: chunk)
-            let cleanedName = stripNumericTokens(from: chunk)
+        let drafts = FoodEstimateParser.parseHeuristic(text)
+        let items = drafts.map { draft -> EditableFoodEstimateItem in
+            let kcal = nonnegativeFoodNumber(draft.kcal)
+            let protein = nonnegativeFoodNumber(draft.protein)
+            let carbs = nonnegativeFoodNumber(draft.carbs)
+            let fat = nonnegativeFoodNumber(draft.fat)
+            let fiber = nonnegativeFoodNumber(draft.fiber)
             // Energy follows from the macros only when all three were stated; a missing one is not zero.
             var resolvedKcal = kcal
             if resolvedKcal == nil, let protein, let carbs, let fat {
-                resolvedKcal = protein * 4 + carbs * 4 + fat * 9
+                resolvedKcal = FoodEstimateParser.impliedMacroKcal(
+                    protein: protein, carbs: carbs, fat: fat)
             }
             return EditableFoodEstimateItem(
-                name: cleanedName.isEmpty ? chunk : cleanedName,
-                amountValue: quantity?.value ?? 1,
-                amountUnit: quantity?.unit ?? "serving",
+                name: draft.name,
+                amountValue: draft.amount?.value ?? 1,
+                amountUnit: draft.amount?.unit ?? "serving",
                 calories: resolvedKcal,
                 protein: protein,
                 carbs: carbs,
@@ -296,73 +287,6 @@ enum FoodEstimateEngine {
             : "Parsed from your description; review and adjust before saving."
         return FoodEstimateResult(items: items, summaryNote: note)
     }
-
-    private struct MacroPattern: Sendable {
-        let extract: NSRegularExpression?
-        let strip: NSRegularExpression?
-
-        init(_ suffix: String) {
-            extract = try? NSRegularExpression(
-                pattern: #"(\d+(?:\.\d+)?)\s*"# + suffix, options: [.caseInsensitive])
-            strip = try? NSRegularExpression(
-                pattern: #"\b\d+(?:\.\d+)?\s*"# + suffix, options: [.caseInsensitive])
-        }
-    }
-
-    private static let macroPatterns = (
-        kcal: MacroPattern(#"(?:kcal|cals?|calories)\b"#),
-        protein: MacroPattern(#"(?:g\s*protein|protein|p)\b"#),
-        carbs: MacroPattern(#"(?:g\s*carbs?|carbs?|c)\b"#),
-        fat: MacroPattern(#"(?:g\s*fat|fat|f)\b"#),
-        fiber: MacroPattern(#"(?:g\s*)?fiber\b"#)
-    )
-
-    private static func extractNumber(in text: String, using regex: NSRegularExpression?) -> Double? {
-        guard let regex else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-            match.numberOfRanges > 1,
-            let numRange = Range(match.range(at: 1), in: text)
-        else { return nil }
-        return Double(text[numRange])
-    }
-
-    private static func extractQuantity(in text: String) -> (value: Double, unit: String)? {
-        let pattern = #"^(\d+(?:\.\d+)?)\s*(g|grams?|oz|cups?|tbsp|tsp|slices?|eggs?|servings?|ml)\b"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-            match.numberOfRanges > 2,
-            let valueRange = Range(match.range(at: 1), in: text),
-            let unitRange = Range(match.range(at: 2), in: text),
-            let value = Double(text[valueRange])
-        else { return nil }
-        let rawUnit = String(text[unitRange]).lowercased()
-        let canonicalUnit = rawUnit.hasPrefix("gram") ? "g" : rawUnit
-        return (value, canonicalUnit)
-    }
-
-    private static func stripNumericTokens(from text: String) -> String {
-        let patterns = [
-            macroPatterns.kcal.strip,
-            macroPatterns.protein.strip,
-            macroPatterns.carbs.strip,
-            macroPatterns.fat.strip,
-            macroPatterns.fiber.strip,
-        ]
-        var working = text
-        for case let regex? in patterns {
-            let range = NSRange(working.startIndex..<working.endIndex, in: working)
-            working = regex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-        }
-        return
-            working
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
-    }
 }
 
 enum FoodEstimateError: LocalizedError {
@@ -375,7 +299,7 @@ enum FoodEstimateError: LocalizedError {
     }
 }
 
-// MARK: - Live Voice Dictation
+// MARK: - Live Voice Dictation (Defensively Guarded for Info.plist Usage Keys)
 
 @MainActor
 @Observable
@@ -383,6 +307,15 @@ final class VoiceDictationController {
     private(set) var isRecording = false
     private(set) var transcript = ""
     private(set) var statusMessage: String?
+
+    /// Checks Info.plist privacy keys before touching TCC APIs so missing usage descriptions
+    /// never trigger a TCC SIGABRT crash before the parent updates `project.yml`.
+    static var hasRequiredPrivacyKeys: Bool {
+        let hasMic = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String
+        let hasSpeech =
+            Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String
+        return !(hasMic?.isEmpty ?? true) && !(hasSpeech?.isEmpty ?? true)
+    }
 
     private var audioEngine: AVAudioEngine?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -402,6 +335,12 @@ final class VoiceDictationController {
     }
 
     func start() async {
+        guard Self.hasRequiredPrivacyKeys else {
+            statusMessage =
+                "Live microphone capture requires Microphone and Speech Recognition permissions in the app target. Use keyboard dictation or type your meal below."
+            return
+        }
+
         stop()
         statusMessage = nil
         let id = UUID()

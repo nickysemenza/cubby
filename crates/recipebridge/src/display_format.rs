@@ -53,7 +53,7 @@ fn group_thousands(plain: &str) -> String {
 /// Round the shortest round-trip decimal of `abs` (what a person reads, so
 /// `1.005` is `1.005` and rounds up) half away from zero to `max` places.
 /// Returns the integer and fraction digit strings.
-fn round_half_away(abs: f64, max: usize) -> (String, String) {
+pub(crate) fn round_half_away(abs: f64, max: usize) -> (String, String) {
     let text = abs.to_string();
     let (int, frac) = text.split_once('.').unwrap_or((&text, ""));
     if frac.len() <= max {

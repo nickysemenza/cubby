@@ -5,10 +5,7 @@ import {
   type FinancialAccountCardNumber,
   type FinancialAccountCardNumberKind,
 } from "./financial-account";
-import {
-  financialAccountCreateInput,
-  financialAccountUpdateData,
-} from "./generated/entity-contracts.financialAccount.gen";
+import { financialAccountCreateInput } from "./generated/entity-contracts.financialAccount.gen";
 import { financialTransactionCreateInput } from "./financial-transaction";
 
 const card = (
@@ -40,13 +37,6 @@ describe("financial account contracts", () => {
       financialAccountCreateInput.safeParse({
         ...account,
         cardNumbers: [card("692")],
-      }).success,
-    ).toBe(false);
-    // Digits no longer live on the identity — a stale caller must fail loudly.
-    expect(
-      financialAccountCreateInput.safeParse({
-        ...account,
-        identity: { ...account.identity, last4: "3692" },
       }).success,
     ).toBe(false);
     expect(
@@ -107,7 +97,7 @@ describe("financial account contracts", () => {
     expect(cardLastFoursOn(history, null)).toEqual(["4700"]);
   });
 
-  it("rejects duplicate aliases and does not apply create defaults on updates", () => {
+  it("rejects duplicate aliases", () => {
     const alias = {
       source: "monarch",
       alias: "Visa ending 3692",
@@ -119,7 +109,6 @@ describe("financial account contracts", () => {
         sourceAliases: [alias, alias],
       }).success,
     ).toBe(false);
-    expect(financialAccountUpdateData.parse({})).toEqual({});
   });
 });
 

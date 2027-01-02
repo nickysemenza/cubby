@@ -163,7 +163,7 @@ const productUnitPriceMappings = z
 
 const productOwnershipEvidenceOut = z
   .object({
-    state: z.enum(["owned", "exited", "uncertain"]),
+    state: z.enum(["owned", "exited", "uncertain", "not_applicable"]),
     acquiredAt: plainDate.nullable(),
     exitedAt: plainDate.nullable(),
     confidenceLostAt: plainDate.nullable(),

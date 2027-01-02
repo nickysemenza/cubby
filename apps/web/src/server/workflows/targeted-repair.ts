@@ -852,11 +852,9 @@ export async function runTargetedRepair(
     transactionIds.length
   ) {
     const { gmailOAuthConfigured } =
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- keep targeted-repair lightweight for write-path hint recording (#5075).
       await import("~/domains/purchase-import/server/repo/gmail/provider");
     if (gmailOAuthConfigured()) {
       const { recheckTargetedUnsettledEmails } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load mail recheck only when running targeted mail phase (#5075).
         await import("~/domains/purchase-import/server/repo/mail-import-run");
       await observeDatabasePhase(
         "purchase_discovery",
@@ -905,7 +903,6 @@ export async function runTargetedRepair(
           );
         if (foreignRows.length) {
           const { snapForeignPurchasesFx } =
-            // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load FX snap only for unsettled foreign purchases (#5075).
             await import("~/domains/fx/server/repo/fx-snap");
           phases.fxSnapped = await snapForeignPurchasesFx(
             db,
@@ -924,7 +921,6 @@ export async function runTargetedRepair(
   if (purchaseIds.length) {
     await observeDatabasePhase("purchase_discovery", "receipts", async () => {
       const { admitReceipts } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- keep browser repair graph off write-path callers (#5075).
         await import("~/domains/retailer-capture/server/operations/admit-purchase-gap");
       await admitReceipts(db, false, { purchaseIds });
     });
@@ -945,7 +941,6 @@ export async function runTargetedRepair(
       "shipments",
       async (report) => {
         const { convergeTargetedShipments } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load shipment convergence only when hints touch shipments (#5075).
           await import("~/domains/shipment/server/repo/evidence");
         const res = await convergeTargetedShipments(db, {
           shipmentIds,
@@ -978,7 +973,6 @@ export async function runTargetedRepair(
       "shop_orders",
       async (report) => {
         const { relinkTargetedShopOrders } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load shop relink only when hints touch shop orders (#5075).
           await import("~/domains/shop/server/operations/order-relink");
         const res = await relinkTargetedShopOrders(
           db,
@@ -1010,9 +1004,7 @@ export async function runTargetedRepair(
           { dirtyUnsettledEmailsForLinkedShipmentsPage },
           { reconcileEmails },
         ] = await Promise.all([
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load fulfillment graph only when shipments linked (#5075).
           import("~/domains/purchase-money/server/repo/fulfillment-graph"),
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load email reconciler only when shipments linked (#5075).
           import("~/domains/email/server/repo/reconcile-email"),
         ]);
         let after: EmailId | null = null;
@@ -1047,7 +1039,6 @@ export async function runTargetedRepair(
       "photo_proposals",
       async () => {
         const { convergeOpenPhotoProposalsForProducts } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load photo proposal convergence only when products changed (#5075).
           await import("~/domains/photo-import/server/repo/run/converge-open-proposals");
         await convergeOpenPhotoProposalsForProducts(db, {
           productIds: [...productIds],
@@ -1064,7 +1055,6 @@ export async function runTargetedRepair(
       "finance_duplicates",
       async (report) => {
         const { convergeTargetedFinance } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load finance convergence only when finance records changed (#5075).
           await import("~/domains/financial-transaction/server/operations/converge-finance-duplicates");
         const res = await convergeTargetedFinance(
           db,
@@ -1101,9 +1091,7 @@ export async function runTargetedRepair(
       async (report) => {
         const [{ loadDuplicateTypeRegistry }, { evaluateDuplicateIds }] =
           await Promise.all([
-            // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load duplicate registry only when evaluating duplicates (#5075).
             import("~/server/entity-kernel/plugins"),
-            // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load duplicate runner only when evaluating duplicates (#5075).
             import("~/server/generic/duplicates/runner"),
           ]);
         const registry = await loadDuplicateTypeRegistry();

@@ -35,10 +35,6 @@ import { outer, related } from "~/server/db/helpers/related";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { ledgerParty, ledgerTransfer } from "~/server/db/schema";
 import {
-  type MutationReceipt,
-  readMutationById,
-} from "~/server/entity-kernel/repo/mutation-writer";
-import {
   asActor,
   createEntityCrud,
   defineMutationWriter,
@@ -218,12 +214,7 @@ export {
 
 export const createLedgerTransfer = defineMutationWriter({
   entity: "ledgerTransfer",
-  read: async (
-    receipt: MutationReceipt<"ledgerTransfer">,
-    db: Database,
-    _data: LedgerTransferCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(crud.getByID, db, receipt.entityId),
+  readById: crud.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -560,13 +551,7 @@ async function updateLedgerTransfers(
 
 export const updateLedgerTransfer = defineMutationWriter({
   entity: "ledgerTransfer",
-  read: async (
-    receipt: MutationReceipt<"ledgerTransfer">,
-    db: Database,
-    _shortcode: LedgerTransferShortcode,
-    _data: LedgerTransferUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(crud.getByID, db, receipt.entityId),
+  readById: crud.getByID,
   write: async (
     readOutput,
     db: Database,

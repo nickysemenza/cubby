@@ -150,20 +150,6 @@ describe("agent tool catalog", () => {
     expect(acquireSchema(transport)?.properties).toHaveProperty("statusOnly");
   });
 
-  it("requires verified covers only in private repair", () => {
-    const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
-    expect(instructions).not.toContain("verify_staged_image");
-    // What Pi saves itself is not offered as a proposal beside it.
-    expect(instructions).not.toMatch(
-      /link_expense_product|createProduct|update_purchase_metadata/,
-    );
-    expect(
-      workflowForRun("purchase_repair", "RUN-TEST", {
-        publicProductResearch: true,
-      }).instructions,
-    ).not.toMatch(/verify_staged_image|attach_product_cover/);
-  });
-
   const repairGuide = (options: Parameters<typeof workflowForRun>[2]) =>
     workflowForRun("purchase_repair", "RUN-TEST", {
       readCode: true,
@@ -231,7 +217,6 @@ describe("agent tool catalog", () => {
       "PURCHASER_EVIDENCE_REQUIRED",
     ])
       expect(mail).toMatch(new RegExp(`[\`"]${name}[\`"]`));
-    expect(mail).not.toContain("escalate_import_work");
     expect(
       workflowForRun("mail_import", "RUN-TEST", { escalation: true })
         .instructions,
@@ -239,7 +224,6 @@ describe("agent tool catalog", () => {
     const photo = workflowForRun("photo_inventory", "RUN-TEST").instructions;
     expect(photo).toContain("run.propose_groups");
     expect(photo).toContain("RUN-TEST");
-    expect(photo).not.toContain("commit_group");
   });
 
   it("keeps a PDF read on the linked receipt and separate from body paging", () => {

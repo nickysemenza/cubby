@@ -1076,29 +1076,6 @@ struct ReportSlotModelTests {
         #expect(rowIDs(busyBatch.presentation(for: .runSteps)) == ["fresh"])
     }
 
-    @Test("EntityReportManyOut decodes both with and without optional failures")
-    func entityReportManyDecodesOptionalFailures() throws {
-        let legacyJSON = """
-            {"reports":[{"slot":"run.steps","report":{"blocks":[]}}]}
-            """
-        let legacy = try JSONDecoder().decode(EntityReportManyOut.self, from: Data(legacyJSON.utf8))
-        #expect(legacy.reports.count == 1)
-        #expect(legacy.failures == nil)
-
-        let partialJSON = """
-            {
-              "reports":[{"slot":"run.steps","report":{"blocks":[]}}],
-              "failures":[{"slot":"run.results","message":"Timed out","sentryEventId":"evt-123"}]
-            }
-            """
-        let partial = try JSONDecoder().decode(EntityReportManyOut.self, from: Data(partialJSON.utf8))
-        #expect(partial.reports.count == 1)
-        #expect(partial.failures?.count == 1)
-        #expect(partial.failures?[0].slot == .runResults)
-        #expect(partial.failures?[0].message == "Timed out")
-        #expect(partial.failures?[0].sentryEventId == "evt-123")
-    }
-
     @Test("Per-slot batch failure isolates its error and retry while sibling slots keep drawing")
     func perSlotBatchFailureIsolatesErrorAndRetry() async throws {
         let service = FakeReports(

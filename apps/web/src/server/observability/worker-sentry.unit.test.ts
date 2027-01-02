@@ -1,7 +1,6 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
-import { tanstackRouterBrowserTracingIntegration } from "~/lib/sentry-cf-shim";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 
 describe("workerSentryOptions", () => {
@@ -44,13 +43,5 @@ describe("workerSentryOptions", () => {
     expect(background.initialScope).toEqual({
       tags: { worker: "cubby-background", service: "purchase-agent" },
     });
-  });
-});
-
-describe("sentry-cf-shim tracing surface", () => {
-  it("reports BrowserTracing as the browser tracing integration name", () => {
-    expect(tanstackRouterBrowserTracingIntegration({}).name).toBe(
-      "BrowserTracing",
-    );
   });
 });

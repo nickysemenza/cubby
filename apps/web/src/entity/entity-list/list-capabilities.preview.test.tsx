@@ -246,6 +246,7 @@ it.each([1440, 402])(
   "clears a filtered-empty list into native cards or scrollable table at %ipx",
   async (width) => {
     await page.viewport(width, 874);
+    await waitFor(() => expect(window.innerWidth).toBe(width));
     const state = await mount(
       `/products?name=missing${width === 1440 ? "&view=shelf" : ""}`,
       true,
@@ -257,23 +258,29 @@ it.each([1440, 402])(
       }),
     );
     state.showProduct();
-    fireEvent.click(clear);
-    // The loading table has the same role and no links, so wait for the row.
-    await screen.findByRole("link", { name: productName });
+    await userEvent.click(clear);
+    await waitFor(
+      () =>
+        expect(state.requests.at(-1)).not.toEqual(
+          expect.objectContaining({
+            filters: expect.objectContaining({ nameFilter: "missing" }),
+          }),
+        ),
+      { timeout: 5_000 },
+    );
+    // The loading table has the same role and no links, so wait for the row
+    // inside the settled surface.
     const surface =
       width === 1440
-        ? await screen.findByTestId("entity-card-grid")
-        : await screen.findByRole("table");
+        ? await screen.findByTestId("entity-card-grid", {}, { timeout: 5_000 })
+        : await screen.findByRole("table", {}, { timeout: 5_000 });
     expect(
-      within(surface).getByRole("link", { name: productName }),
-    ).toBeVisible();
-    await waitFor(() =>
-      expect(state.requests.at(-1)).not.toEqual(
-        expect.objectContaining({
-          filters: expect.objectContaining({ nameFilter: "missing" }),
-        }),
+      await within(surface).findByRole(
+        "link",
+        { name: productName },
+        { timeout: 5_000 },
       ),
-    );
+    ).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     const footer = document.querySelector("[data-list-footer]");
     if (!(footer instanceof HTMLElement))

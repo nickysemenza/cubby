@@ -58,26 +58,6 @@ struct StructuredValueTests {
         }
     }
 
-    @Test func unitMappingsDescribeRowsOfAmountsWithAnOpaqueId() throws {
-        guard case .array(let item) = try schema(.product, "unitMappings").node,
-            case .object(let fields) = item.node
-        else { throw Failure("unitMappings is not rows of objects") }
-        #expect(fields.map(\.key) == ["a", "b", "source", "id"])
-        #expect(fields.first?.schema.node == .amount(upper: true))
-        #expect(fields.last?.schema.isEdited == false)
-        #expect(fields.last?.required == false)
-    }
-
-    @Test func labelNutritionIsANullableObjectWithAMapOfNutrients() throws {
-        let nutrition = try schema(.product, "labelNutrition")
-        #expect(nutrition.nullable)
-        guard case .object(let fields) = nutrition.node,
-            case .map(let keys, let value) = fields.first(where: { $0.key == "nutrients" })?.schema.node
-        else { throw Failure("labelNutrition has no nutrients map") }
-        #expect(keys.contains(LabeledOption(value: "saturated_fat", label: "Saturated fat")))
-        #expect(value.node == .number(integer: false))
-    }
-
     // MARK: - Round trip
 
     @Test func projectionDropsReadOnlyKeysAndKeepsTheRowId() throws {

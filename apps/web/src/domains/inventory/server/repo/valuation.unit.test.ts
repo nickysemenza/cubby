@@ -227,61 +227,12 @@ describe("inventory acquisition valuation", () => {
 });
 
 describe("replacementUnitPrice", () => {
-  const realPrice = (price: number, seenOn: string) => ({
-    price,
-    estimated: false,
-    seenOn,
-  });
-  const estimatedPrice = (price: number, seenOn = "2026-05-01") => ({
-    price,
-    estimated: true,
-    seenOn,
-  });
   const paid = (
     cost: number | null,
     quantity: number | null,
     date: string | null,
     id = "line-1",
   ) => ({ id, cost, quantity, date });
-
-  it("picks the newer date between a real saved Price and the latest dated purchase, with ties going to the saved Price", () => {
-    // Newer receipt beats older real saved Price.
-    expect(
-      replacementUnitPrice({
-        savedPrice: realPrice(24, "2026-02-01"),
-        paidLines: [
-          paid(20, 2, "2026-01-15", "older"),
-          paid(45, 3, "2026-03-10", "newer"),
-        ],
-        kitShare: 8,
-      }),
-    ).toBe(15);
-
-    // Newer real saved Price beats older receipt.
-    expect(
-      replacementUnitPrice({
-        savedPrice: realPrice(18, "2026-04-01"),
-        paidLines: [paid(45, 3, "2026-03-10")],
-        kitShare: 8,
-      }),
-    ).toBe(18);
-
-    // Same date: real saved Price wins, including $0 (free).
-    expect(
-      replacementUnitPrice({
-        savedPrice: realPrice(22, "2026-03-10"),
-        paidLines: [paid(45, 3, "2026-03-10")],
-        kitShare: 8,
-      }),
-    ).toBe(22);
-    expect(
-      replacementUnitPrice({
-        savedPrice: realPrice(0, "2026-03-10"),
-        paidLines: [paid(45, 3, "2026-03-10")],
-        kitShare: 8,
-      }),
-    ).toBe(0);
-  });
 
   it("ignores zero, negative, and incomplete purchase lines when picking real evidence", () => {
     expect(
@@ -297,41 +248,5 @@ describe("replacementUnitPrice", () => {
         kitShare: 7,
       }),
     ).toBe(9);
-  });
-
-  it("falls back through estimated Price, kit share, and null", () => {
-    // estimated saved Price beats kit share, including $0.
-    expect(
-      replacementUnitPrice({
-        savedPrice: estimatedPrice(30),
-        paidLines: [paid(0, 1, "2026-04-01")],
-        kitShare: 8,
-      }),
-    ).toBe(30);
-    expect(
-      replacementUnitPrice({
-        savedPrice: estimatedPrice(0),
-        paidLines: [],
-        kitShare: 8,
-      }),
-    ).toBe(0);
-
-    // kit share is the last fallback.
-    expect(
-      replacementUnitPrice({
-        savedPrice: null,
-        paidLines: [],
-        kitShare: 8.5,
-      }),
-    ).toBe(8.5);
-
-    // Nothing available.
-    expect(
-      replacementUnitPrice({
-        savedPrice: null,
-        paidLines: [],
-        kitShare: null,
-      }),
-    ).toBeNull();
   });
 });

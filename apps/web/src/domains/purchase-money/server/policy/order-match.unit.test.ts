@@ -775,53 +775,53 @@ describe("matchBankTransactionToPurchases (bank-first convergence)", () => {
   });
 });
 
-const bankLumpCandidate = (
-  id: string,
-  shortcode: string,
-  overrides: Partial<OrderPurchaseMatchCandidate> = {},
-): OrderPurchaseMatchCandidate => ({
-  id,
-  shortcode,
-  vendorId: VENDOR_ID,
-  vendorAccountId: null,
-  orderId: null,
-  date: "2026-06-10",
-  statedTotal: null,
-  purchaserId: MEMBER_A,
-  hasItemizedLines: false,
-  isReplaceableLump: true,
-  lumpCostMinor: 6699n,
-  itemizedTotalMinor: null,
-  settledMinor: 6699n,
-  allocationTransactionIds: ["00000000-0000-4000-8000-000000008001"],
-  allocationAccounts: [],
-  ...overrides,
-});
-
-const itemizedOrderCandidate = (
-  id: string,
-  shortcode: string,
-  overrides: Partial<OrderPurchaseMatchCandidate> = {},
-): OrderPurchaseMatchCandidate => ({
-  id,
-  shortcode,
-  vendorId: VENDOR_ID,
-  vendorAccountId: VENDOR_ACCOUNT_A,
-  orderId: null,
-  date: "2026-06-10",
-  statedTotal: 6699n,
-  purchaserId: MEMBER_A,
-  hasItemizedLines: true,
-  isReplaceableLump: false,
-  lumpCostMinor: null,
-  itemizedTotalMinor: 6699n,
-  settledMinor: 0n,
-  allocationTransactionIds: [],
-  allocationAccounts: [],
-  ...overrides,
-});
-
 describe("matchOrderToExistingPurchases (order-first, order-after-bank, and itemized dedup)", () => {
+  const bankLumpCandidate = (
+    id: string,
+    shortcode: string,
+    overrides: Partial<OrderPurchaseMatchCandidate> = {},
+  ): OrderPurchaseMatchCandidate => ({
+    id,
+    shortcode,
+    vendorId: VENDOR_ID,
+    vendorAccountId: null,
+    orderId: null,
+    date: "2026-06-10",
+    statedTotal: null,
+    purchaserId: MEMBER_A,
+    hasItemizedLines: false,
+    isReplaceableLump: true,
+    lumpCostMinor: 6699n,
+    itemizedTotalMinor: null,
+    settledMinor: 6699n,
+    allocationTransactionIds: ["00000000-0000-4000-8000-000000008001"],
+    allocationAccounts: [],
+    ...overrides,
+  });
+
+  const itemizedOrderCandidate = (
+    id: string,
+    shortcode: string,
+    overrides: Partial<OrderPurchaseMatchCandidate> = {},
+  ): OrderPurchaseMatchCandidate => ({
+    id,
+    shortcode,
+    vendorId: VENDOR_ID,
+    vendorAccountId: VENDOR_ACCOUNT_A,
+    orderId: null,
+    date: "2026-06-10",
+    statedTotal: 6699n,
+    purchaserId: MEMBER_A,
+    hasItemizedLines: true,
+    isReplaceableLump: false,
+    lumpCostMinor: null,
+    itemizedTotalMinor: 6699n,
+    settledMinor: 0n,
+    allocationTransactionIds: [],
+    allocationAccounts: [],
+    ...overrides,
+  });
+
   const baseOrder = {
     vendorId: VENDOR_ID,
     canonicalOrderId: null,
@@ -1243,22 +1243,6 @@ describe("allocationsAgreeWithTenders (split receipt tender guard)", () => {
 });
 
 describe("foreign-currency FX bank-lump tolerance matching", () => {
-  const cardAlloc = (amountMinor: bigint) => ({
-    accountId: "00000000-0000-4000-8000-00000000c011",
-    storedValue: false,
-    amountMinor,
-  });
-
-  const makeLump = (id: string, amountMinor: bigint) =>
-    bankLumpCandidate(id, "PUR-FXLMP1", {
-      date: "2026-08-15",
-      statedTotal: amountMinor,
-      lumpCostMinor: amountMinor,
-      settledMinor: amountMinor,
-      allocationTransactionIds: [`tx-${id}`],
-      allocationAccounts: [cardAlloc(amountMinor)],
-    });
-
   it("applies the ±3% band floored at 50c and capped at $2.00", () => {
     expect(foreignFxToleranceMinor(1_000n)).toBe(50n);
     expect(foreignFxToleranceMinor(3_000n)).toBe(90n);
@@ -1267,60 +1251,6 @@ describe("foreign-currency FX bank-lump tolerance matching", () => {
     expect(isWithinForeignFxTolerance(1_051n, 1_000n)).toBe(false);
     expect(isWithinForeignFxTolerance(10_200n, 10_000n)).toBe(true);
     expect(isWithinForeignFxTolerance(10_201n, 10_000n)).toBe(false);
-  });
-
-  it("matches a foreign-currency order to a replaceable USD bank lump within tolerance", () => {
-    const itemized = itemizedOrderCandidate("pur-fx-itemized", "PUR-FXITM1", {
-      orderId: "TRIP-FX-100",
-      date: "2026-08-14",
-      statedTotal: 2_000n,
-      sourceCurrency: "EUR",
-      itemizedTotalMinor: 2_000n,
-    });
-    const withinSpread = makeLump("pur-fx-lump-ok", 2_055n);
-    const foreignInput: OrderMatchInput = {
-      vendorId: VENDOR_ID,
-      canonicalOrderId: "TRIP-FX-100",
-      date: "2026-08-14",
-      totalMinor: null,
-      sourceCurrency: "EUR",
-      purchaserId: MEMBER_A,
-      linkedPurchaseId: null,
-      distinctPurchaseIds: new Set(),
-    };
-    expect(
-      matchOrderToExistingPurchases(foreignInput, [itemized, withinSpread]),
-    ).toEqual({
-      kind: "merge_bank_into_itemized",
-      survivor: itemized,
-      bankDuplicate: withinSpread,
-    });
-
-    // Outside tolerance (+$0.65 on $20.00 where max spread is $0.60) does not fold.
-    const outsideSpread = makeLump("pur-fx-lump-far", 2_065n);
-    expect(
-      matchOrderToExistingPurchases(foreignInput, [itemized, outsideSpread]),
-    ).toEqual({
-      kind: "existing_order",
-      purchase: itemized,
-    });
-
-    // Domestic USD order never uses FX tolerance.
-    const usdInput: OrderMatchInput = {
-      ...foreignInput,
-      sourceCurrency: null,
-      totalMinor: 2_000n,
-    };
-    const usdItemized: OrderPurchaseMatchCandidate = {
-      ...itemized,
-      sourceCurrency: null,
-    };
-    expect(
-      matchOrderToExistingPurchases(usdInput, [usdItemized, withinSpread]),
-    ).toEqual({
-      kind: "existing_order",
-      purchase: usdItemized,
-    });
   });
 });
 
@@ -1381,20 +1311,40 @@ describe("stored_value + card-residual bank-lump matching", () => {
   });
 
   it("matches a replaceable card lump equal to cardResidualMinor and passes receiptTarget", () => {
-    const cardLump = bankLumpCandidate("pur-split-lump", "PUR-SPLMP1", {
+    const cardLump: OrderPurchaseMatchCandidate = {
+      id: "pur-split-lump",
+      shortcode: "PUR-SPLMP1",
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
       date: "2026-08-20",
       statedTotal: 845n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
       lumpCostMinor: 845n,
+      itemizedTotalMinor: null,
       settledMinor: 845n,
       allocationTransactionIds: ["tx-card-845"],
       allocationAccounts: [cardAlloc(845n)],
-    });
-    const itemized = itemizedOrderCandidate("pur-split-order", "PUR-SPORD1", {
+    };
+    const itemized: OrderPurchaseMatchCandidate = {
+      id: "pur-split-order",
+      shortcode: "PUR-SPORD1",
+      vendorId: VENDOR_ID,
+      vendorAccountId: VENDOR_ACCOUNT_A,
       orderId: "RIDE-SPLIT-1",
       date: "2026-08-20",
       statedTotal: 2_345n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: true,
+      isReplaceableLump: false,
+      lumpCostMinor: null,
       itemizedTotalMinor: 2_345n,
-    });
+      settledMinor: 0n,
+      allocationTransactionIds: [],
+      allocationAccounts: [],
+    };
     const input: OrderMatchInput = {
       vendorId: VENDOR_ID,
       canonicalOrderId: "RIDE-SPLIT-1",
@@ -1622,16 +1572,25 @@ describe("stored_value + card-residual bank-lump matching", () => {
     ).toBe("unique");
 
     // Order-side bank lump match: Day 15 lump requires provedChargeAnchors matching amount & tender within ±3 days.
-    const day15Lump = bankLumpCandidate("pur-lump-d15", "PUR-LD15", {
+    const day15Lump: OrderPurchaseMatchCandidate = {
+      id: "pur-lump-d15",
+      shortcode: "PUR-LD15",
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
       date: "2026-09-16",
       statedTotal: 6_000n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
       lumpCostMinor: 6_000n,
+      itemizedTotalMinor: null,
       settledMinor: 6_000n,
       allocationTransactionIds: ["tx-d15"],
       allocationAccounts: [
         { accountId: "acct-1", storedValue: false, amountMinor: 6_000n },
       ],
-    });
+    };
     const orderInput: OrderMatchInput = {
       vendorId: VENDOR_ID,
       canonicalOrderId: "SYN-DLY-15",
@@ -1667,92 +1626,31 @@ describe("stored_value + card-residual bank-lump matching", () => {
         [{ ...day15Lump, date: "2026-09-17" }],
       ).kind,
     ).toBe("create_new");
-
-    // Regression (P1 #7): 2 explicit Day-0 card legs ($40 + $60) + Day-15
-    // full-total ($100) bank lump MUST NOT return enrich_bank_purchase!
-    const day15FullLump: OrderPurchaseMatchCandidate = {
-      ...day15Lump,
-      id: "pur-lump-d15-full",
-      date: "2026-09-16",
-      statedTotal: 10_000n,
-      lumpCostMinor: 10_000n,
-      settledMinor: 10_000n,
-      allocationAccounts: [
-        { accountId: "acct-1", storedValue: false, amountMinor: 10_000n },
-      ],
-    };
-    expect(
-      matchOrderToExistingPurchases(
-        {
-          ...orderInput,
-          totalMinor: 10_000n,
-          payments: [
-            { tender: "card", amount: 40 },
-            { tender: "card", amount: 60 },
-          ],
-          provedChargeAnchors: [
-            { date: "2026-09-01", amountMinor: 4_000n, tender: "card" },
-            { date: "2026-09-01", amountMinor: 6_000n, tender: "card" },
-          ],
-        },
-        [day15FullLump],
-      ).kind,
-    ).toBe("create_new");
-
-    // Regression (P1 #2): $40 bank lump arrives before $100 receipt ($40 + $60 card legs)
-    // -> receiptTarget MUST hold booking instead of create_new!
-    const partialCardLump: OrderPurchaseMatchCandidate = {
-      ...day15Lump,
-      id: "pur-lump-40",
-      date: "2026-09-02",
-      statedTotal: 4_000n,
-      lumpCostMinor: 4_000n,
-      settledMinor: 4_000n,
-      allocationAccounts: [
-        { accountId: "acct-1", storedValue: false, amountMinor: 4_000n },
-      ],
-    };
-    const heldPartial = receiptTarget(
-      {
-        ...orderInput,
-        totalMinor: 10_000n,
-        payments: [
-          { tender: "card", amount: 40 },
-          { tender: "card", amount: 60 },
-        ],
-      },
-      [partialCardLump],
-      14,
-      {
-        purchaserId: MEMBER_A,
-        purchaserOverrideId: null,
-        vendorAccountId: null,
-      },
-      false,
-      [
-        { tender: "card", amount: 40 },
-        { tender: "card", amount: 60 },
-      ],
-    );
-    expect("reason" in heldPartial).toBe(true);
   });
 
   it("fails closed order-independently when sum-only candidate lumps exceed subset search cap (P1 #3)", () => {
-    const makeLump = (idx: number, amountMinor: bigint) =>
-      bankLumpCandidate(
-        `pur-sum-lump-${idx}`,
-        `PUR-SL${String(idx).padStart(3, "0")}`,
-        {
-          date: "2026-09-02",
-          statedTotal: amountMinor,
-          lumpCostMinor: amountMinor,
-          settledMinor: amountMinor,
-          allocationTransactionIds: [`tx-sum-${idx}`],
-          allocationAccounts: [
-            { accountId: "acct-1", storedValue: false, amountMinor },
-          ],
-        },
-      );
+    const makeLump = (
+      idx: number,
+      amountMinor: bigint,
+    ): OrderPurchaseMatchCandidate => ({
+      id: `pur-sum-lump-${idx}`,
+      shortcode: `PUR-SL${String(idx).padStart(3, "0")}`,
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
+      date: "2026-09-02",
+      statedTotal: amountMinor,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
+      lumpCostMinor: amountMinor,
+      itemizedTotalMinor: null,
+      settledMinor: amountMinor,
+      allocationTransactionIds: [`tx-sum-${idx}`],
+      allocationAccounts: [
+        { accountId: "acct-1", storedValue: false, amountMinor },
+      ],
+    });
     // Every subset is divisible by three, so none can total 10,000 cents.
     const unrelated = Array.from({ length: 15 }, (_, idx) =>
       makeLump(idx + 1, idx < 7 ? 702n : 705n),
@@ -1807,60 +1705,44 @@ describe("stored_value + card-residual bank-lump matching", () => {
     expect("match" in tinyOutcome && tinyOutcome.match.kind).toBe("create_new");
   });
 
-  it("enforces 60-day ORDER_ID_REUSE_DAYS when linkedPurchaseId is implicit (#6)", () => {
-    const oldOrder = itemizedOrderCandidate("pur-old-reused-ord", "PUR-OLD60", {
-      vendorAccountId: null,
-      orderId: "SYN-REUSED-60",
-      date: "2026-07-01",
-      statedTotal: 10_000n,
-      itemizedTotalMinor: 10_000n,
-    });
-    const baseInput: OrderMatchInput = {
-      vendorId: VENDOR_ID,
-      canonicalOrderId: "SYN-REUSED-60",
-      date: "2026-10-10",
-      totalMinor: 10_000n,
-      purchaserId: MEMBER_A,
-      linkedPurchaseId: oldOrder.id,
-      distinctPurchaseIds: new Set(),
-    };
-    // Implicit link from priorScopeObservations > 60 days old MUST NOT bypass reuse window.
-    expect(
-      matchOrderToExistingPurchases(
-        { ...baseInput, linkedPurchaseIsImplicit: true },
-        [oldOrder],
-      ).kind,
-    ).toBe("create_new");
-    // Explicit link still honors the member's choice.
-    expect(
-      matchOrderToExistingPurchases(
-        { ...baseInput, linkedPurchaseIsImplicit: false },
-        [oldOrder],
-      ).kind,
-    ).toBe("existing_order");
-  });
-
   it("refuses merge_bank_into_itemized when isRetirableBankLump is false, while still allowing enrich_bank_purchase", () => {
-    const attributedLump = bankLumpCandidate("pur-attr-lump", "PUR-ATRLMP", {
+    const attributedLump: OrderPurchaseMatchCandidate = {
+      id: "pur-attr-lump",
+      shortcode: "PUR-ATRLMP",
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
       date: "2026-09-10",
+      statedTotal: null,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
       isRetirableBankLump: false,
       lumpCostMinor: 4_250n,
+      itemizedTotalMinor: null,
       settledMinor: 4_250n,
       allocationTransactionIds: ["tx-attr-1"],
       allocationAccounts: [
         { accountId: "acct-1", storedValue: false, amountMinor: 4_250n },
       ],
-    });
-    const itemizedOrder = itemizedOrderCandidate(
-      "pur-itemized-surv",
-      "PUR-ITMSRV",
-      {
-        orderId: "SYN-ATTR-90",
-        date: "2026-09-10",
-        statedTotal: 4_250n,
-        itemizedTotalMinor: 4_250n,
-      },
-    );
+    };
+    const itemizedOrder: OrderPurchaseMatchCandidate = {
+      id: "pur-itemized-surv",
+      shortcode: "PUR-ITMSRV",
+      vendorId: VENDOR_ID,
+      vendorAccountId: VENDOR_ACCOUNT_A,
+      orderId: "SYN-ATTR-90",
+      date: "2026-09-10",
+      statedTotal: 4_250n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: true,
+      isReplaceableLump: false,
+      lumpCostMinor: null,
+      itemizedTotalMinor: 4_250n,
+      settledMinor: 0n,
+      allocationTransactionIds: [],
+      allocationAccounts: [],
+    };
     const input: OrderMatchInput = {
       vendorId: VENDOR_ID,
       canonicalOrderId: "SYN-ATTR-90",

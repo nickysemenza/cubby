@@ -1,4 +1,6 @@
+import vectors from "@cubby/schemas/golden-vectors/local-catalog-search.json";
 import type { SearchHit, SearchResultGroup } from "@cubby/schemas/search";
+import type { CatalogSyncEntity } from "@cubby/schemas/sync";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -236,5 +238,131 @@ describe("CatalogSearchIndex", () => {
     expect(byLegacyLocation.groups[0]?.primary.id).toBe(locationCode);
     expect(groupHit(byLegacyLocation.groups[0])?.matchField).toBe("shortcode");
     expect(groupHit(byLegacyLocation.groups[0])?.scores?.tier).toBe(0);
+  });
+
+  it("matches golden-vectors/local-catalog-search.json ranking and stopword expectations", () => {
+    const index = new CatalogSearchIndex();
+    for (const item of vectors.catalog) {
+      index.upsert(
+        makeRecord({
+          entityId: item.entityId,
+          entityKind: item.entityKind as CatalogSyncEntity,
+          id: item.shortcode,
+          title: item.title,
+          subtitle: "subtitle" in item ? (item.subtitle ?? null) : null,
+          aliases: "aliases" in item && item.aliases ? [...item.aliases] : [],
+          keywords:
+            "keywords" in item && item.keywords ? [...item.keywords] : [],
+          notesPreview:
+            "notesPreview" in item && item.notesPreview
+              ? item.notesPreview
+              : "",
+        }),
+      );
+    }
+
+    const results = vectors.rankingCases.map((scenario) => {
+      const result = index.search(scenario.query);
+      const ids = result.groups.map((group) => group.primary.id);
+      const first = groupHit(result.groups[0]);
+      return {
+        name: scenario.name,
+        ids:
+          "expectedIdsSet" in scenario && scenario.expectedIdsSet
+            ? [...ids].sort()
+            : ids,
+        firstMatchKind:
+          "firstMatchKind" in scenario && scenario.firstMatchKind
+            ? first?.matchKind
+            : undefined,
+        firstMatchField:
+          "firstMatchField" in scenario && scenario.firstMatchField
+            ? first?.matchField
+            : undefined,
+      };
+    });
+    const expected = vectors.rankingCases.map((scenario) => ({
+      name: scenario.name,
+      ids:
+        "expectedIdsSet" in scenario && scenario.expectedIdsSet
+          ? [...scenario.expectedIdsSet].sort()
+          : "expectedIds" in scenario && scenario.expectedIds
+            ? [...scenario.expectedIds]
+            : [],
+      firstMatchKind:
+        "firstMatchKind" in scenario ? scenario.firstMatchKind : undefined,
+      firstMatchField:
+        "firstMatchField" in scenario ? scenario.firstMatchField : undefined,
+    }));
+    expect(results).toEqual(expected);
+  });
+
+  it("matches golden-vectors/local-catalog-search.json shortcode and query-token expectations", () => {
+    const shortcodeResults = vectors.shortcodes.map(({ input }) => {
+      const index = new CatalogSearchIndex();
+      index.upsert(
+        makeRecord({
+          entityId: "u-sc",
+          id: input.toUpperCase(),
+          title: "Unrelated Sentinel Title",
+        }),
+      );
+      const hit = groupHit(index.search(input).groups[0]);
+      return { input, matched: hit?.matchField === "shortcode" };
+    });
+    expect(shortcodeResults).toEqual(
+      vectors.shortcodes.map(({ input, expected }) => ({
+        input,
+        matched: expected,
+      })),
+    );
+
+    const tokenResults = vectors.queryTokens.map(({ query, tokens }) => {
+      const index = new CatalogSearchIndex();
+      if (tokens.length === 0) {
+        index.upsert(
+          makeRecord({
+            entityId: "u-any",
+            id: testShortcode("product", "PRD-TOK0"),
+            title: "Anything Present",
+          }),
+        );
+        return {
+          query,
+          matchesExactTokens: index.search(query).groups.length === 0,
+          everyTokenRequired: true,
+        };
+      }
+      index.upsert(
+        makeRecord({
+          entityId: "u-all",
+          id: testShortcode("product", "PRD-TOKA"),
+          title: tokens.join(" "),
+        }),
+      );
+      const matchesExactTokens =
+        index.search(query).groups.map((group) => group.primary.id).length ===
+        1;
+      const everyTokenRequired = tokens.every((_, omittedIndex) => {
+        const partial = new CatalogSearchIndex();
+        const remaining = tokens.filter((_, idx) => idx !== omittedIndex);
+        partial.upsert(
+          makeRecord({
+            entityId: "u-part",
+            id: testShortcode("product", "PRD-TOKP"),
+            title: remaining.length > 0 ? remaining.join(" ") : "sentinel",
+          }),
+        );
+        return partial.search(query).groups.length === 0;
+      });
+      return { query, matchesExactTokens, everyTokenRequired };
+    });
+    expect(tokenResults).toEqual(
+      vectors.queryTokens.map(({ query }) => ({
+        query,
+        matchesExactTokens: true,
+        everyTokenRequired: true,
+      })),
+    );
   });
 });

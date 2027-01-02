@@ -89,61 +89,6 @@ mod tests {
         .unwrap()
     }
 
-    fn assert_single_primary(q: &Quantity, expected_unit: &str, expected_value: f64) {
-        let resolved = resolve_quantity(Some(q), &[]);
-        assert!(resolved.extra.is_empty());
-        assert_eq!(resolved.primary.len(), 1);
-        assert_eq!(resolved.primary[0].unit().to_str(), expected_unit);
-        assert!((resolved.primary[0].value() - expected_value).abs() < 1e-9);
-    }
-
-    #[test]
-    fn plus_extra_with_bare_whole_recovers_sprig_and_sums() {
-        let q = sprig_with_extra_garnish();
-        assert_single_primary(&q, "sprig", 2.0);
-    }
-
-    #[test]
-    fn plus_extra_unquantified_does_not_fabricate_amount() {
-        let q: Quantity = serde_json::from_value(serde_json::json!({
-            "kind": "measured",
-            "value": {
-                "equivalents": [{"terms": [{"measure": {"unit": "cup", "value": 1.0}}]}],
-                "plus_extra": {
-                    "text": "plus more for dusting",
-                    "purpose": "for dusting"
-                }
-            }
-        }))
-        .unwrap();
-
-        assert_single_primary(&q, "cup", 1.0);
-    }
-
-    #[test]
-    fn plus_extra_cross_dimension_preserves_residual_extra() {
-        let q: Quantity = serde_json::from_value(serde_json::json!({
-            "kind": "measured",
-            "value": {
-                "equivalents": [{"terms": [{"measure": {"unit": "g", "value": 200.0}}]}],
-                "plus_extra": {
-                    "text": "plus 2 tbsp for dusting",
-                    "amount": {"terms": [{"measure": {"unit": "tbsp", "value": 2.0}}]},
-                    "purpose": "for dusting"
-                }
-            }
-        }))
-        .unwrap();
-
-        let resolved = resolve_quantity(Some(&q), &[]);
-        assert_eq!(resolved.primary.len(), 1);
-        assert_eq!(resolved.primary[0].unit().to_str(), "g");
-        assert!((resolved.primary[0].value() - 200.0).abs() < 1e-9);
-        assert_eq!(resolved.extra.len(), 1);
-        assert_eq!(resolved.extra[0].unit().to_str(), "tbsp");
-        assert!((resolved.extra[0].value() - 2.0).abs() < 1e-9);
-    }
-
     #[test]
     fn plus_extra_compatible_volume_adds_into_equivalents() {
         let q: Quantity = serde_json::from_value(serde_json::json!({

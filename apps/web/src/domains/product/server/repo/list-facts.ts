@@ -8,12 +8,16 @@ import { sql, type SQL } from "drizzle-orm";
 import { quantityVarianceSql } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseAcquisitionSql } from "~/server/db/computed/expense-aggregate-sql";
-import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { derivedSink } from "~/server/generic/derived/repo/compute";
+import {
+  idBatchDerivedSink,
+  narrowDirtyChildOverlaySql,
+  snapshotDirtyOverlaySql,
+  UUID_TEXT_REGEX_SQL,
+} from "~/server/generic/derived/repo/dirty-child-overlay";
 
 /**
  * Set-based computation of the list-fact columns on `"ProductReadSnapshot"`
@@ -177,27 +181,16 @@ export async function refreshProductListFacts(
   `);
 }
 
-export const productListFactsSink = derivedSink({
-  preparationBatchSize: 200,
-  prepare: async (_db, ids) => ids,
-  publish: async (tx, ids) => {
-    await refreshProductListFacts(tx, ids);
-  },
-});
+export const productListFactsSink = idBatchDerivedSink(refreshProductListFacts);
 
-const DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT = 250;
-const DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT_SQL = sql.raw(
-  String(DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT),
-);
-const DIRTY_PRODUCT_LIVE_OVERLAY_PROBE_LIMIT_SQL = sql.raw(
-  String(DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT + 1),
-);
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-const UUID_TEXT_REGEX_SQL = sql.raw(
-  "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
-);
+const PRODUCT_CHILD_OVERLAY_COMPUTES = [
+  "table:Expense",
+  "table:Purchase",
+  "table:EntityExternalId",
+  "table:InventoryEntry",
+  "table:Location",
+  "table:EntityLink",
+] as const;
 
 /**
  * Bounded set of Product IDs invalidated by narrow pending child writes in
@@ -206,35 +199,10 @@ const UUID_TEXT_REGEX_SQL = sql.raw(
  * and hard deletes). Evaluated once per query as an uncorrelated InitPlan.
  */
 // includes-deleted: soft-deleted child rows must still invalidate parent product snapshot
-const narrowDirtyChildProductIdsSql = (): SQL => sql`
-  WITH child_targets AS MATERIALIZED (
-    SELECT c.compute, t."entityId", t.previous
-    FROM (VALUES
-      ('table:Expense'),
-      ('table:Purchase'),
-      ('table:EntityExternalId'),
-      ('table:InventoryEntry'),
-      ('table:Location'),
-      ('table:EntityLink')
-    ) AS c(compute)
-    CROSS JOIN LATERAL (
-      SELECT d."entityId", d.previous
-      FROM "DerivedDirtyTarget" d
-      WHERE d.compute = c.compute
-        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID_SQL}
-      LIMIT ${DIRTY_PRODUCT_LIVE_OVERLAY_PROBE_LIMIT_SQL}
-    ) t
-  ), narrow_dirty AS MATERIALIZED (
-    SELECT ct.compute, ct."entityId", ct.previous
-    FROM child_targets ct
-    WHERE ct.compute IN (
-      SELECT compute
-      FROM child_targets
-      GROUP BY compute
-      HAVING count(*) <= ${DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT_SQL}
-    )
-  ), resolved_ids AS MATERIALIZED (
-    (
+const narrowDirtyChildProductIdsSql = (): SQL =>
+  narrowDirtyChildOverlaySql({
+    computes: PRODUCT_CHILD_OVERLAY_COMPUTES,
+    resolvedIdsSql: sql`
       SELECT e."productId" AS id
       FROM narrow_dirty d
       JOIN "Expense" e ON e.id = d."entityId"
@@ -322,13 +290,8 @@ const narrowDirtyChildProductIdsSql = (): SQL => sql`
       JOIN "Product" p ON p.id = CASE
         WHEN val ~* ${UUID_TEXT_REGEX_SQL}
         THEN val::uuid END
-    )
-    LIMIT ${DIRTY_PRODUCT_LIVE_OVERLAY_PROBE_LIMIT_SQL}
-  )
-  SELECT id
-  FROM resolved_ids
-  WHERE (SELECT count(*) <= ${DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT_SQL} FROM resolved_ids)
-`;
+    `,
+  });
 
 /**
  * Bounded per-row dirty predicate scoped to `productIdSql`:
@@ -337,18 +300,16 @@ const narrowDirtyChildProductIdsSql = (): SQL => sql`
  * 2. Uncorrelated InitPlan `ARRAY(...)` over `narrowDirtyChildProductIdsSql()`,
  *    covering narrow child mutations, reassignments, and hard deletes.
  * Broad/sweep markers (`sweep:product.listFacts`, `DERIVED_BROAD_ENTITY_ID`),
- * bulk child queues above `DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT`, and category-wide
+ * bulk child queues above `DIRTY_LIVE_OVERLAY_LIMIT`, and category-wide
  * changes intentionally serve the last good snapshot while background drain
  * catches up.
  */
-const productListFactsDirtySql = (productIdSql: SQL): SQL => sql`(
-  EXISTS (
-    SELECT 1 FROM "DerivedDirtyTarget" d
-    WHERE d.compute IN ('table:Product', 'product.listFacts')
-      AND d."entityId" = ${productIdSql}
-  )
-  OR ${productIdSql} = ANY (ARRAY(${narrowDirtyChildProductIdsSql()}))
-)`;
+const productListFactsDirtySql = (productIdSql: SQL): SQL =>
+  snapshotDirtyOverlaySql({
+    entityIdSql: productIdSql,
+    directComputes: ["table:Product", "product.listFacts"],
+    childOverlaySql: narrowDirtyChildProductIdsSql(),
+  });
 
 /**
  * Reads a list-fact column from `"ProductReadSnapshot"` when `listFactsComputedAt`

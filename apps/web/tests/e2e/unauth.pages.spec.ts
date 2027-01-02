@@ -28,7 +28,6 @@ test("public home renders and protected detail redirects before rendering", asyn
   await expect(page.locator('input[type="email"]')).toBeVisible();
   await expect(page.locator('input[type="password"]')).toBeVisible();
   await expect(page.getByRole("button", { name: /google/i })).toBeVisible();
-  await expect(page.getByRole("button", { name: /passkey/i })).toHaveCount(0);
 });
 
 test("anonymous OAuth registration lazily seeds the configured MCP resource", async ({

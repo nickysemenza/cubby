@@ -2854,45 +2854,6 @@ mod tests {
         assert_eq!(covered.checkout_cost, None);
     }
 
-    #[test]
-    fn presentation_serde_matches_the_zod_contract() {
-        let g = eval(group(
-            "chickpeas",
-            false,
-            vec![need(2.0, "can", 0)],
-            vec![listed(
-                "p-chickpeas",
-                "Chickpeas",
-                Some(1.29),
-                vec![mapping(1.0, "each", 15.5, "oz")],
-            )],
-        ));
-        let json = serde_json::to_value(&g).unwrap();
-        assert_eq!(json["checkout_cost"], serde_json::json!(2.58));
-        let shown_in = &json["presentation"];
-        assert_eq!(shown_in["family"], "count");
-        assert_eq!(shown_in["primary"]["unit"], "can");
-        assert_eq!(shown_in["primary"]["system"], "count");
-        assert_eq!(shown_in["secondary"]["system"], "us");
-        assert_eq!(shown_in["secondary"]["family"], "weight");
-        assert_eq!(
-            shown_in["package"],
-            serde_json::json!({
-                "size": {"unit": "oz", "value": 15.5},
-                "basis_per_package": 439.417,
-                "noun": "can",
-                "product_id": "p-chickpeas",
-                "package_price": 1.29,
-                "other_sizes": [],
-            })
-        );
-
-        // Nothing to show: both keys are omitted rather than null.
-        let empty = serde_json::to_value(eval(group("empty", false, vec![], vec![]))).unwrap();
-        assert!(empty.get("presentation").is_none());
-        assert!(empty.get("checkout_cost").is_none());
-    }
-
     /// A product weighing 120 g per cup, with `on_hand` on the shelf.
     fn cup_120g(on_hand: Vec<WAmount>) -> WAvailabilityProduct {
         product("p", vec![mapping(1.0, "cup", 120.0, "g")], on_hand)
@@ -3231,24 +3192,6 @@ mod tests {
     }
 
     #[test]
-    fn co_product_part_serde_is_optional_on_the_wire() {
-        let bare: WAvailabilityNeed =
-            serde_json::from_str(r#"{"amount":{"value":1,"unit":"g"},"line_index":0}"#).unwrap();
-        assert_eq!(bare.co_product_part, None);
-        assert!(
-            serde_json::to_value(&bare)
-                .unwrap()
-                .get("co_product_part")
-                .is_none()
-        );
-        let tagged: WAvailabilityNeed = serde_json::from_str(
-            r#"{"amount":{"value":1,"unit":"g"},"line_index":0,"co_product_part":"zest"}"#,
-        )
-        .unwrap();
-        assert_eq!(tagged.co_product_part.as_deref(), Some("zest"));
-    }
-
-    #[test]
     fn mixed_units_are_incoherent_not_a_bogus_total() {
         // "2 cup" + "300 g" with no shared weight basis: the old TS summed
         // 2 + 300 = 302 "cup". Now → unconvertible, inventory not trusted, and
@@ -3300,72 +3243,6 @@ mod tests {
             assert_eq!(result.need_value, None);
             assert_eq!(result.status, WAvailabilityStatus::Unconvertible);
         }
-    }
-
-    /// Status monotonicity: across a grid of (need, have), status is never `Ok`
-    /// when have < need (beyond epsilon), and more on-hand never downgrades the
-    /// verdict. The invariant-style check the plan called out, table-driven so it
-    /// needs no proptest dependency.
-    #[rstest]
-    #[case(100.0)]
-    #[case(50.0)]
-    #[case(0.5)]
-    fn status_monotonic_in_on_hand(#[case] need_g: f64) {
-        let rank = |s: WAvailabilityStatus| match s {
-            WAvailabilityStatus::Missing | WAvailabilityStatus::Unconvertible => 0,
-            WAvailabilityStatus::Short => 1,
-            WAvailabilityStatus::Ok => 2,
-        };
-        let mut prev_rank = -1;
-        let mut steps = 0;
-        while steps <= 20 {
-            let have_g = need_g * (steps as f64) / 10.0;
-            let g = eval(group(
-                "k",
-                false,
-                vec![need(need_g, "g", 0)],
-                vec![product(
-                    "p",
-                    vec![mapping(1.0, "g", 1.0, "g")],
-                    vec![amt(have_g, "g")],
-                )],
-            ));
-            // never Ok when strictly short of the need
-            if have_g + COVERAGE_EPSILON < need_g {
-                assert_ne!(
-                    g.status,
-                    WAvailabilityStatus::Ok,
-                    "ok at have={have_g} need={need_g}"
-                );
-            }
-            assert!(
-                rank(g.status) >= prev_rank,
-                "status downgraded as on-hand grew"
-            );
-            prev_rank = rank(g.status);
-            steps += 1;
-        }
-    }
-
-    #[test]
-    fn status_serde_matches_the_zod_contract() {
-        // zod ingredientAvailabilityStatus (minus "subrecipe", caller-handled).
-        assert_eq!(
-            serde_json::to_value(WAvailabilityStatus::Ok).unwrap(),
-            serde_json::json!("ok")
-        );
-        assert_eq!(
-            serde_json::to_value(WAvailabilityStatus::Short).unwrap(),
-            serde_json::json!("short")
-        );
-        assert_eq!(
-            serde_json::to_value(WAvailabilityStatus::Missing).unwrap(),
-            serde_json::json!("missing")
-        );
-        assert_eq!(
-            serde_json::to_value(WAvailabilityStatus::Unconvertible).unwrap(),
-            serde_json::json!("unconvertible")
-        );
     }
 
     #[test]

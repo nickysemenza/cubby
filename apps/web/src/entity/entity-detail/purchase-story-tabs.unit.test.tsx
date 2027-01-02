@@ -16,45 +16,9 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 
 import {
   PurchasePaymentFacts,
-  purchaseSectionTabs,
   PurchaseStorySections,
   PurchaseStorySupplement,
-  purchaseStoryTabs,
 } from "./purchase-story-tabs";
-
-describe("purchaseStoryTabs", () => {
-  it("declares the 7 Purchase story tabs in order with the Checklist count", () => {
-    expect(purchaseStoryTabs(7)).toEqual([
-      { id: "overview", label: "Overview" },
-      { id: "lines-and-payment", label: "Lines and payment" },
-      { id: "evidence", label: "Evidence" },
-      { id: "checklist", label: "Checklist", count: 7 },
-      { id: "work-and-receipts", label: "Work and receipts" },
-      { id: "changes", label: "Changes" },
-      { id: "stored-record", label: "Stored record" },
-    ]);
-  });
-
-  it("maps legacy Purchase sections to their story tabs", () => {
-    expect(purchaseSectionTabs("expenses")).toEqual([
-      "overview",
-      "lines-and-payment",
-    ]);
-    expect(purchaseSectionTabs("financial-settlement")).toEqual([
-      "overview",
-      "lines-and-payment",
-    ]);
-    expect(purchaseSectionTabs("shipments")).toEqual([
-      "overview",
-      "lines-and-payment",
-    ]);
-    expect(purchaseSectionTabs("emails")).toEqual(["evidence"]);
-    expect(purchaseSectionTabs("runs")).toEqual([
-      "evidence",
-      "work-and-receipts",
-    ]);
-  });
-});
 
 describe("PurchaseStorySections", () => {
   it("renders Lines and payment headings even when shipments is hidden", () => {

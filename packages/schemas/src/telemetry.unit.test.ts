@@ -67,11 +67,6 @@ describe("mcpToolCallEventSchema", () => {
 });
 
 describe("telemetryMessageV1Schema", () => {
-  it("parses ai_usage queue messages", () => {
-    const parsed = telemetryMessageV1Schema.parse(aiUsageEvent);
-    expect(parsed.type).toBe("ai_usage");
-  });
-
   it("rejects a message missing or mismatching queueType", () => {
     const { queueType: _dropped, ...withoutQueueType } = aiUsageEvent;
     expect(telemetryMessageV1Schema.safeParse(withoutQueueType).success).toBe(

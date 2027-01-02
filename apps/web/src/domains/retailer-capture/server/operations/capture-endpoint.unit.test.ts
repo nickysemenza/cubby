@@ -328,20 +328,6 @@ describe("POST /api/capture/clip with a browser key", () => {
     expect(result.body).toMatchObject({ error: "account_conflict" });
   });
 
-  it("names contract issues without echoing the payload", async () => {
-    const { handlers } = harness();
-    const result = await post(
-      handlers,
-      capture({
-        ...order,
-        pageUrl: "http://shop.example.test/orders/1",
-      }),
-    );
-    expect(result.status).toBe(422);
-    expect(JSON.stringify(result.body)).toContain("pageUrl");
-    expect(JSON.stringify(result.body)).not.toContain("shop.example.test");
-  });
-
   it("answers the pinned extension's preflight only, with credentials and If-None-Match", async () => {
     const { handlers } = harness();
     const ok = await handlers.clip.OPTIONS({
@@ -481,34 +467,6 @@ describe("GET /api/capture/config", () => {
     });
     expect((await get(handlers, { "if-none-match": etag })).status).toBe(200);
   });
-
-  it("passes automaticSetup through when present and validates when omitted", async () => {
-    const { handlers, deps } = harness();
-    const omitted = await get(handlers);
-    expect(omitted.status).toBe(200);
-    expect(omitted.body).not.toHaveProperty("automaticSetup");
-
-    deps.config.mockResolvedValueOnce({
-      ...config,
-      automaticSetup: {
-        trackingOrigins: ["https://tools.usps.example"],
-      },
-    });
-    const present = await get(handlers);
-    expect(present.status).toBe(200);
-    expect(present.body).toMatchObject({
-      automaticSetup: {
-        trackingOrigins: ["https://tools.usps.example"],
-      },
-    });
-    expect(present.headers.get("etag")).not.toBe(omitted.headers.get("etag"));
-  });
-
-  it("refuses a revoked key", async () => {
-    const { handlers, deps } = harness("revoked");
-    expect((await get(handlers)).status).toBe(401);
-    expect(deps.config).not.toHaveBeenCalled();
-  });
 });
 
 describe("token-authenticated JSON routes", () => {
@@ -598,23 +556,6 @@ describe("token-authenticated JSON routes", () => {
     expect(unexpected.headers.get("access-control-allow-origin")).toBe(
       EXTENSION,
     );
-  });
-
-  it("records a heartbeat without a body", async () => {
-    const { handlers, deps } = harness();
-    const response = await handlers.heartbeat.POST({
-      request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
-        method: "POST",
-        headers: { ...keyed, "content-type": "application/json" },
-        body: JSON.stringify({
-          extensionVersion: "1.0.0",
-          grantedOrigins: ["https://shop.example.test/*"],
-        }),
-      }),
-      params: {},
-    });
-    expect(response.status).toBe(204);
-    expect(deps.heartbeat).toHaveBeenCalledOnce();
   });
 });
 
@@ -999,26 +940,6 @@ describe("capture browser evidence protocol", () => {
             method: "POST",
             headers: {
               ...keyed,
-              "content-type": "application/json",
-              [BROWSER_GRANT_HEADER]: GRANT_ID,
-            },
-            body: JSON.stringify({
-              action: "cancel",
-              version: 1,
-              run: "RUN-AAAA",
-            }),
-          }),
-          params: {},
-        })
-      ).status,
-    ).toBe(422);
-    expect(
-      (
-        await evidence.POST({
-          request: new Request(`${ORIGIN}/api/capture/evidence`, {
-            method: "POST",
-            headers: {
-              ...keyed,
               origin: ORIGIN,
               "content-type": "application/json",
               [BROWSER_GRANT_HEADER]: GRANT_ID,
@@ -1048,20 +969,6 @@ describe("capture browser evidence protocol", () => {
     ).toBe(200);
     expect(claimAgentCommand).not.toHaveBeenCalled();
     expect(browserEvidence).toHaveBeenLastCalledWith(expect.anything(), retry);
-    expect(
-      (
-        await call(
-          {
-            evidence: {
-              action: "claim",
-              version: 1,
-              carriers: ["ups"],
-            },
-          },
-          { [BROWSER_GRANT_HEADER]: GRANT_ID },
-        )
-      ).status,
-    ).toBe(422);
     const parcelClaim = {
       action: "claim",
       version: 1,

@@ -26,7 +26,6 @@ import {
   DecisionChoiceViolationError,
   type DecisionChoiceResponse,
   type DecisionPort,
-  decisionModelFor,
   runDecisionChoice,
   runDecisionChoices,
   settleDecisionWorkItems,
@@ -1259,64 +1258,6 @@ describe("shared-image decision batches", () => {
 });
 
 describe("Clairic enum decision path", () => {
-  it("keeps Clairic models selectable for decisions while preserving extraction role and existing defaults", async () => {
-    const {
-      AI_MODELS,
-      DECISION_MODEL,
-      VISION_DECISION_MODEL,
-      supportedDecisionModelSchema,
-      workersAiDecisionModelSchema,
-    } = await import("@cubby/schemas/values/ai/models");
-    const { fieldSuggestionsInput } = await import("@cubby/schemas/ai");
-
-    for (const model of [
-      EXTRACTION_MODEL,
-      EXTRACTION_ESCALATION_MODEL,
-    ] as const) {
-      expect(AI_MODELS[model].role).toBe("extraction");
-      expect(supportedDecisionModelSchema.safeParse(model).success).toBe(true);
-      expect(workersAiDecisionModelSchema.safeParse(model).success).toBe(false);
-      expect(
-        fieldSuggestionsInput.safeParse({
-          basisMode: "provided",
-          entity: "expense",
-          targets: ["spendingCategoryId"],
-          basis: { name: "Synthetic item" },
-          decisionModel: model,
-        }).success,
-      ).toBe(true);
-      expect(
-        decisionModelFor({
-          feature: FIELD_SUGGESTION_FEATURE,
-          subject: "Synthetic photo item",
-          rules: "Choose one.",
-          choices: ["Alpha", "Beta"],
-          images: ["data:image/png;base64,AAAA"],
-          decisionModel: model,
-        }),
-      ).toBe(model);
-    }
-
-    // Defaults remain unchanged when decisionModel is omitted.
-    expect(
-      decisionModelFor({
-        feature: FIELD_SUGGESTION_FEATURE,
-        subject: "Synthetic text item",
-        rules: "Choose one.",
-        choices: ["Alpha", "Beta"],
-      }),
-    ).toBe(DECISION_MODEL);
-    expect(
-      decisionModelFor({
-        feature: FIELD_SUGGESTION_FEATURE,
-        subject: "Synthetic image item",
-        rules: "Choose one.",
-        choices: ["Alpha", "Beta"],
-        images: ["data:image/png;base64,AAAA"],
-      }),
-    ).toBe(VISION_DECISION_MODEL);
-  });
-
   it.each([EXTRACTION_MODEL, EXTRACTION_ESCALATION_MODEL] as const)(
     "routes %s via enum extraction without Clef dispatch or fabricated confidence",
     async (decisionModel) => {

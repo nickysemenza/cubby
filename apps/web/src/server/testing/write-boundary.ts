@@ -129,10 +129,7 @@ const NAMES_WRITE = new RegExp(
   "iu",
 );
 
-export const WEB_ROOT = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../..",
-);
+const WEB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export const readWebFile = (path: string) =>
   readFileSync(join(WEB_ROOT, path), "utf8");

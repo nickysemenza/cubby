@@ -236,14 +236,38 @@ public enum LocalCatalogRanking {
         return result
     }
 
+    /// Drops PostgreSQL English stopwords (`SharedConstants.searchStopwords`) from multi-term
+    /// queries unless the query is all stopwords or a single content word bound by a leading or
+    /// interstitial stopword (e.g. `"the office"`, `"OR"`), matching `parseCatalogSearchQuery` on
+    /// web and `search-lexical.ts` on the server.
+    public static func filterQueryTokens(_ terms: [String]) -> [String] {
+        guard !terms.isEmpty else { return [] }
+        var content: [String] = []
+        var seenContent: Set<String> = []
+        for term in terms {
+            if !SharedConstants.searchStopwords.contains(term), seenContent.insert(term).inserted {
+                content.append(term)
+            }
+        }
+        let bound = terms.dropLast().contains { SharedConstants.searchStopwords.contains($0) }
+        let oneName = content.isEmpty || (content.count == 1 && bound)
+        return oneName ? terms : content
+    }
+
+    /// Normalizes and splits a user search query into its effective content tokens.
+    public static func queryTokens(for rawQuery: String) -> [String] {
+        filterQueryTokens(tokens(in: rawQuery))
+    }
+
     /// Builds a guaranteed-safe FTS5 `MATCH` expression from arbitrary user input.
     ///
-    /// Extracts only alphanumeric token sequences and wraps each token in double quotes with a
-    /// trailing `*` prefix operator (`"tok1"* "tok2"*`). FTS5 operators (`AND`, `OR`, `NOT`,
-    /// `NEAR`), quotes, punctuation, and wildcards in user input can never produce a syntax error.
-    /// Returns `nil` when the query contains no alphanumeric tokens.
+    /// Extracts only alphanumeric token sequences, applies `SharedConstants.searchStopwords`
+    /// filtering, and wraps each token in double quotes with a trailing `*` prefix operator
+    /// (`"tok1"* "tok2"*`). FTS5 operators (`AND`, `OR`, `NOT`, `NEAR`), quotes, punctuation, and
+    /// wildcards in user input can never produce a syntax error. Returns `nil` when the query
+    /// contains no alphanumeric tokens.
     public static func fts5MatchQuery(for rawQuery: String) -> String? {
-        let rawTokens = tokens(in: rawQuery)
+        let rawTokens = queryTokens(for: rawQuery)
         guard !rawTokens.isEmpty else { return nil }
         var seen: Set<String> = []
         var unique: [String] = []
@@ -340,7 +364,8 @@ public enum LocalCatalogRanking {
             )
         }
 
-        guard !queryTokens.isEmpty else {
+        let effectiveTokens = filterQueryTokens(queryTokens)
+        guard !effectiveTokens.isEmpty else {
             return Score(
                 tier: Tier.titleWordStart,
                 matchKind: .text,
@@ -350,7 +375,7 @@ public enum LocalCatalogRanking {
         }
 
         let titleTokens = tokensFromNormalized(normalizedTitle)
-        if allTokensMatchWholeWords(queryTokens, in: titleTokens) {
+        if allTokensMatchWholeWords(effectiveTokens, in: titleTokens) {
             return Score(
                 tier: Tier.titleWholeWords,
                 matchKind: .text,
@@ -359,7 +384,7 @@ public enum LocalCatalogRanking {
             )
         }
 
-        if allTokensMatchWordStarts(queryTokens, in: titleTokens) {
+        if allTokensMatchWordStarts(effectiveTokens, in: titleTokens) {
             return Score(
                 tier: Tier.titleWordStart,
                 matchKind: .text,
@@ -372,13 +397,13 @@ public enum LocalCatalogRanking {
         let keywordTokens =
             normalizedKeywords.isEmpty ? [] : normalizedKeywords.flatMap(tokensFromNormalized)
         let allNameTokens = titleTokens + aliasTokens + keywordTokens
-        if allTokensMatchWordStarts(queryTokens, in: allNameTokens) {
+        if allTokensMatchWordStarts(effectiveTokens, in: allNameTokens) {
             let field: SearchMatchField
             let reason: String
-            if !aliasTokens.isEmpty, allTokensMatchWordStarts(queryTokens, in: aliasTokens) {
+            if !aliasTokens.isEmpty, allTokensMatchWordStarts(effectiveTokens, in: aliasTokens) {
                 field = .alias
                 reason = "Alias text match"
-            } else if !keywordTokens.isEmpty, allTokensMatchWordStarts(queryTokens, in: keywordTokens) {
+            } else if !keywordTokens.isEmpty, allTokensMatchWordStarts(effectiveTokens, in: keywordTokens) {
                 field = .keyword
                 reason = "Identifier text match"
             } else {
@@ -396,7 +421,7 @@ public enum LocalCatalogRanking {
         let subtitleAndHintTokens: [String] =
             (item.subtitle.map(tokens(in:)) ?? []) + (item.typeHint.map(tokens(in:)) ?? [])
         if !subtitleAndHintTokens.isEmpty,
-            allTokensMatchWordStarts(queryTokens, in: allNameTokens + subtitleAndHintTokens)
+            allTokensMatchWordStarts(effectiveTokens, in: allNameTokens + subtitleAndHintTokens)
         {
             return Score(
                 tier: Tier.subtitleOrTypeHint,
@@ -409,7 +434,7 @@ public enum LocalCatalogRanking {
         if !item.facts.isEmpty {
             let factTokens = item.facts.flatMap { tokens(in: $0) }
             if allTokensMatchWordStarts(
-                queryTokens, in: allNameTokens + subtitleAndHintTokens + factTokens)
+                effectiveTokens, in: allNameTokens + subtitleAndHintTokens + factTokens)
             {
                 return Score(
                     tier: Tier.facts,

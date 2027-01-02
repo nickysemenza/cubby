@@ -351,6 +351,12 @@ export const lint: NonNullable<UserConfig["lint"]> = {
         "apps/web/src/server/entity-kernel/plugins.ts",
         "apps/web/src/server/entity-kernel/metadata/canonical-edit-validator.server.ts",
         "apps/web/src/server/workflows/background-tasks/dispatch-v4.ts",
+        // Cold-start lazy dispatchers: defer heavy MCP, repair, and Run step graphs.
+        "apps/web/src/domains/purchase-import/server/operations/agent-services.ts",
+        "apps/web/src/server/workflows/targeted-repair.ts",
+        "apps/web/src/server/workflows/runs/run-step-executor.ts",
+        "apps/web/src/server/mcp/server.ts",
+        "apps/web/src/server/mcp/http-handler.ts",
       ],
       rules: {
         "cubby/no-arbitrary-dynamic-import": "error",

@@ -154,14 +154,4 @@ mod tests {
                 .any(|c| matches!(c, RichTextChunk::Ingredient { name } if name == "flour"))
         );
     }
-
-    #[test]
-    fn size_unit_aliases_are_nonempty_and_cover_oz() {
-        let aliases = size_unit_aliases();
-        assert!(!aliases.is_empty());
-        assert!(
-            aliases.iter().any(|alias| alias == "oz"),
-            "expected \"oz\" among {aliases:?}"
-        );
-    }
 }

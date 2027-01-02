@@ -628,6 +628,32 @@ const operatorSummary = withNativeMeta(
 );
 export type OperatorSummary = z.infer<typeof operatorSummary>;
 
+/**
+ * Structured segments for a glance cell's `context` (inline record pills, text, dates).
+ * Clients that render rich pills draw these; other clients render plain `context` directly.
+ */
+const reportContextPart = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("ref"),
+      entity: z.string().min(1),
+      id: z.string().min(1),
+      label: z.string().min(1),
+      imageUrl: z.string().optional(),
+    }),
+    z.object({
+      kind: z.literal("text"),
+      text: z.string().min(1),
+    }),
+    z.object({
+      kind: z.literal("time"),
+      prefix: z.string().optional(),
+      time: reportTime,
+    }),
+  ])
+  .meta({ id: "ReportContextPart" });
+export type ReportContextPart = z.infer<typeof reportContextPart>;
+
 export const entityReportOut = z.object({
   blocks: z.array(reportBlock),
   /** Only an `<entity>.operator` report carries this. */
@@ -651,6 +677,8 @@ export const entityReportOut = z.object({
   figure: z.string().optional(),
   /** The short line under `figure` ("3 locations", "Spend 12 mo $310"). */
   context: z.string().optional(),
+  /** Structured parts behind `context` for clients that draw inline record links. */
+  contextParts: z.array(reportContextPart).optional(),
 });
 export type EntityReportOut = z.infer<typeof entityReportOut>;
 

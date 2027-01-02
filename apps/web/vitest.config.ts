@@ -170,6 +170,10 @@ export default defineConfig({
       "**/packages/wasm/**",
       "**/docs/guide/**",
       "**/.agents/skills/**",
+      "**/apps/web/tests/e2e/fixtures/**",
+      "**/apps/web/src/**/fixtures/**",
+      "**/apps/web/src/**/__fixtures__/**",
+      "**/apps/web/src/**/*.sql",
       "**/apps/web/src/styles.css",
     ],
     // Leave local reporters unset so Vitest uses its compact agent reporter

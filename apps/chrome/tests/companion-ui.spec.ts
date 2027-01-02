@@ -1,7 +1,4 @@
-import {
-  browserClipOut,
-  type BrowserRunStatusOut,
-} from "@cubby/schemas/browser-companion";
+import { type BrowserRunStatusOut } from "@cubby/schemas/browser-companion";
 import {
   knownIndexHash,
   normalizeKnownUrl,
@@ -714,27 +711,6 @@ test("a disabled browser opens no address", async () => {
   } finally {
     await harness.cleanup();
   }
-});
-
-test("browserClipOut accepts optional runShortcode and validates it with the run shortcode schema", () => {
-  const base = {
-    destination: "order" as const,
-    intent: "save" as const,
-    stage: "captured" as const,
-    entity: null,
-    preview: { summary: "Evidence accepted for Pi." },
-    attachedMedia: [],
-    reviewReasons: [],
-    deduped: false,
-    enrichment: null,
-  };
-  expect(browserClipOut.safeParse(base).success).toBe(true);
-  expect(
-    browserClipOut.safeParse({ ...base, runShortcode: "RUN-SYN55" }).success,
-  ).toBe(true);
-  expect(
-    browserClipOut.safeParse({ ...base, runShortcode: "not-a-run" }).success,
-  ).toBe(false);
 });
 
 test("a pending Pi order clip tracks Run status on its page without claiming saved and refreshes when done", async () => {

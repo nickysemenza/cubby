@@ -123,16 +123,6 @@ struct FoodIdentityTests {
         return try JSONValue.object(fields).decoded()
     }
 
-    @Test func quickAddsAndUSDASnapshotsKeepDifferentSourceLabels() {
-        let manual = RecentFrequentFood(
-            id: "manual-example", name: "Example food", source: .manual(nutrients: ["kcal": 100]),
-            lastAmount: nil, lastEaterID: nil, count: 1, lastDate: "2026-01-01", isEstimate: false)
-        var usda = manual
-        usda.fdcID = 123
-        #expect(manual.sourceLabel == "Quick Add")
-        #expect(usda.sourceLabel == "USDA")
-    }
-
     @Test func servingUsesLabelOrExplicitServingMappingAndNeverPackageCount() {
         #expect(
             ServingResolution.productGrams([
@@ -180,12 +170,6 @@ struct FoodIdentityTests {
         #expect(half[.calories].bounds == MeasuredBounds(120))
         #expect(one[.fat].bounds == nil)
         #expect(nutrition.preview(quantity: 1, unit: "each", estimated: false) == nil)
-    }
-
-    @Test func recipePortionsDefaultToLeftoversWhenAPreparationExists() {
-        let choice = RecipeQuickLogSheet.BatchChoice(preparationID: "example-preparation")
-        #expect(choice == .existing("example-preparation"))
-        #expect(RecipeQuickLogSheet.BatchChoice(preparationID: nil) == .new)
     }
 
     @Test func sameDayEditImpactShowsTheDateOnce() {

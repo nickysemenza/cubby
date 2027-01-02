@@ -33,8 +33,6 @@ import {
   createEntityCrud,
   defineMutationWriter,
   defineRepository,
-  type MutationReceipt,
-  readMutationById,
   writerResult,
 } from "~/server/entity-kernel/repo/repository";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
@@ -219,12 +217,7 @@ export const readWishlistItemById = wishlistItemCrud.getByID;
 
 export const createWishlistItem = defineMutationWriter({
   entity: "wishlistItem",
-  read: async (
-    receipt: MutationReceipt<"wishlistItem">,
-    db: Database,
-    _data: WishlistItemCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(wishlistItemCrud.getByID, db, receipt.entityId),
+  readById: wishlistItemCrud.getByID,
   write: async (
     readOutput,
     db: Database,

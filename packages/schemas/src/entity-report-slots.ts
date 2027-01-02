@@ -53,6 +53,7 @@ const declaredSlots = [
   "financialAccount.review-summary",
   "transactionImport.reconciliation-summary",
   "product.stock-summary",
+  "product.ownership",
   "product.kit-value",
   "product.prices",
   "product.labels",

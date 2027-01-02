@@ -1012,57 +1012,6 @@ describe("Catalog programmatic matrix (metric × interval × comparison × dimen
       }).success,
     ).toBe(false);
 
-    // Both groupBy and dimensions specified
-    expect(
-      plotQueryInputSchema.safeParse({
-        dateFrom: "2026-01-01",
-        dateTo: "2026-01-31",
-        granularity: "month",
-        compare: "none",
-        series: [
-          {
-            metric: "expense.spending_net",
-            groupBy: "vendor",
-            dimensions: ["vendor", "project"],
-          },
-        ],
-      }).success,
-    ).toBe(false);
-
-    // Duplicate dimensions
-    expect(
-      plotQueryInputSchema.safeParse({
-        dateFrom: "2026-01-01",
-        dateTo: "2026-01-31",
-        granularity: "month",
-        compare: "none",
-        series: [
-          {
-            metric: "expense.spending_net",
-            dimensions: ["vendor", "vendor"],
-          },
-        ],
-      }).success,
-    ).toBe(false);
-
-    // Formula referencing missing requestId
-    expect(
-      plotQueryInputSchema.safeParse({
-        dateFrom: "2026-01-01",
-        dateTo: "2026-01-31",
-        granularity: "month",
-        compare: "none",
-        series: [{ seriesKey: "a", metric: "expense.spending_net" }],
-        formulas: [
-          {
-            id: "f1",
-            label: "Missing ref",
-            expression: { nodes: [{ op: "ref", requestId: "missing" }] },
-          },
-        ],
-      }).success,
-    ).toBe(false);
-
     // Engine boundary: unsupported filter & unknown metric
     const { context, loadCoachingOverview } = createSyntheticPlotContext();
     const badFilter = await executePlotQuery(

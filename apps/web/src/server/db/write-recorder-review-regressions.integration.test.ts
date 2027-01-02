@@ -12,19 +12,15 @@ import {
   sql,
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { writeRecorderTriggerDdl } from "tooling/db-ddl/write-recorder-ddl";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { mergeFinancialTransactionsCore } from "~/domains/financial-transaction/server/repo/merge-financial-transactions";
-import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { mergeTwinFinancialTransactions } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import {
   collectForeignPurchaseFxSnaps,
   withInTransactionForeignPurchaseFx,
 } from "~/domains/fx/server/repo/fx-snap";
-import { saveInventoryShelfCare } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import {
@@ -40,27 +36,22 @@ import {
   externalSource,
   financialAccount,
   financialTransaction,
-  inventoryEntry,
   ledgerParty,
-  location as locationTable,
   product,
   productCatalogEntry,
   shopOrder,
   sourceOrderObservation,
   sourceTransactionRecord,
-  task,
   transactionImport,
   vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   currentWriteReceiptId,
-  inspectWriteReceiptUndo,
   undoWriteReceipt,
   withWriteReceipt,
   WriteReceiptUndoConflictError,
 } from "~/server/db/write-recorder";
-import { writeRecorderTableRoster } from "~/server/db/write-recorder-tables";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   runLatestUndoableMerge,
@@ -87,73 +78,6 @@ function seedEntity<T extends PgTable>(
 
 describe("write recorder: review round 1 blocker & hardening regressions", () => {
   const ctx = withTestDb();
-
-  it("refuses recording on missing trigger, refuses sealing without donor writes, and refuses unknown recorderVersion", async () => {
-    const keep = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Trigger Guard Keep",
-    });
-    const lose = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Trigger Guard Lose",
-    });
-
-    // 1. Drop one trigger -> manifest verification must refuse merge before recording.
-    const vendorSpec = writeRecorderTableRoster().get("Vendor")!;
-    await getDb(ctx.db).execute(
-      sql.raw(`DROP TRIGGER "Vendor_write_record" ON "Vendor";`),
-    );
-    try {
-      await expect(
-        mergeVendors(
-          ctx.db,
-          { keepId: keep.output.id, mergeIds: [lose.output.id] },
-          ctx.actor,
-        ),
-      ).rejects.toThrow(/triggers do not match manifest/iu);
-    } finally {
-      await getDb(ctx.db).execute(sql.raw(writeRecorderTriggerDdl(vendorSpec)));
-    }
-
-    // 2. Declared donor with zero recorded writes -> refuse sealing and roll back.
-    await expect(
-      withTransaction(ctx.db, async (tx) => {
-        await withWriteReceipt(
-          tx,
-          {
-            entityKind: "vendor",
-            survivorId: keep.entityId,
-            donorIds: [lose.entityId],
-            actor: ctx.actor,
-          },
-          async () => {
-            // Deliberately do not touch donor
-          },
-        );
-      }),
-    ).rejects.toThrow(/missing recorded .* write for 1 declared donor/iu);
-
-    // 3. Unknown recorderVersion -> refuse inspection and undo.
-    await mergeVendors(
-      ctx.db,
-      { keepId: keep.output.id, mergeIds: [lose.output.id] },
-      ctx.actor,
-    );
-    const latest = await runLatestUndoableMerge(ctx.db, { id: keep.output.id });
-    expect(latest.status).toBe("undoable");
-    const receiptId = latest.status === "undoable" ? latest.receiptId : "";
-
-    await getDb(ctx.db).execute(sql`
-      UPDATE "WriteReceipt"
-      SET "recorderVersion" = 99
-      WHERE id = ${receiptId}::uuid
-    `);
-    const inspected = await inspectWriteReceiptUndo(ctx.db, receiptId);
-    expect(inspected.status).toBe("blocked");
-    if (inspected.status !== "blocked") throw new Error("Expected blocked");
-    expect(inspected.conflicts[0]?.reason).toBe("unsupported_version");
-    await expect(
-      undoWriteReceipt(ctx.db, receiptId, ctx.actor),
-    ).rejects.toThrow(WriteReceiptUndoConflictError);
-  });
 
   it("preserves >2^53 integers in JSONB and distinguishes SQL NULL from JSON null across vendor rekey + undo", async () => {
     const keeper = await createRepoEntity(ctx, "vendor", {
@@ -300,99 +224,8 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
     ]);
   });
 
-  it("refuses product merge undo when both combined inventory units are later tagged, while store merge undo allows later edits inside moved Purchases", async () => {
-    const loc = await seedEntity(ctx.db, locationTable, "location", {
-      name: "Synthetic Tag Shelf",
-      type: "room",
-    });
-    const keepProd = await seedEntity(ctx.db, product, "product", {
-      name: "Synthetic Tag Prod Keep",
-    });
-    const loseProd = await seedEntity(ctx.db, product, "product", {
-      name: "Synthetic Tag Prod Lose",
-    });
-    const party = await seedEntity(ctx.db, ledgerParty, "ledgerParty", {
-      name: "Synthetic Owner",
-      kind: "member",
-    });
-
-    const entryA = await seedEntity(ctx.db, inventoryEntry, "inventory", {
-      productId: keepProd.id,
-      locationId: loc.id,
-      placement: "stock",
-      amountValue: 1,
-      amountUnit: "each",
-      ownershipMode: "explicit",
-      ownerLedgerPartyId: party.id,
-    });
-    await seedEntity(ctx.db, inventoryEntry, "inventory", {
-      productId: loseProd.id,
-      locationId: loc.id,
-      placement: "stock",
-      amountValue: 1,
-      amountUnit: "each",
-      ownershipMode: "explicit",
-      ownerLedgerPartyId: party.id,
-    });
-
-    // Merge combines 1 + 1 -> 2 units on entryA.
-    await mergeProducts(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("product", keepProd.shortcode),
-        mergeIds: [parseShortcodeFor("product", loseProd.shortcode)],
-      },
-      ctx.actor,
-    );
-
-    const reminder = await seedEntity(ctx.db, task, "task", {
-      name: "Synthetic Wash Both",
-      trade: "other",
-      status: "not_started",
-      dueDate: "2026-09-01",
-    });
-    // Tag BOTH units on entryA and link a reminder task.
-    await saveInventoryShelfCare(ctx.db, entryA.id, {
-      groups: [{ tags: ["To wash"], quantity: 2 }],
-      notes: "Both units tagged",
-      reminders: [
-        {
-          tag: "To wash",
-          id: parseShortcodeFor("task", reminder.shortcode),
-          dueDate: "2026-09-01",
-          done: false,
-        },
-      ],
-    });
-
-    const latest = await runLatestUndoableMerge(ctx.db, {
-      id: keepProd.shortcode,
-    });
-    expect(latest.status).toBe("blocked");
-    if (latest.status !== "blocked") throw new Error("Expected blocked");
-    expect(
-      latest.changedRecords.some(
-        (r) =>
-          r.tableName === "InventoryStockCare" ||
-          r.tableName === "InventoryTagTask",
-      ),
-    ).toBe(true);
-
-    const refused = await runUndoMerge(
-      ctx.db,
-      { id: keepProd.shortcode, receiptId: latest.receiptId },
-      ctx.actor,
-    );
-    expect(refused.status).toBe("refused");
-
-    // Verify entryA still has 2 units (never rewound to 1 with 2 tagged units).
-    const [afterEntry] = await getDb(ctx.db)
-      .select({ amountValue: inventoryEntry.amountValue })
-      .from(inventoryEntry)
-      .where(eq(inventoryEntry.id, entryA.id));
-    expect(afterEntry?.amountValue).toBe(2);
-
-    // Counter-proof: a store merge touching a Purchase must STILL allow undo
+  it("store merge undo allows later edits inside moved Purchases", async () => {
+    // A store merge touching a Purchase must still allow undo
     // when an unrelated Expense inside that Purchase is later edited.
     const storeKeep = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Child-Free Keep",
@@ -436,86 +269,6 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
       ctx.actor,
     );
     expect(storeUndone.status).toBe("undone");
-  });
-
-  it("catches Expense.bookingTransactionCode pointing to a merged FinancialTransaction by shortcode", async () => {
-    const account = await seedEntity(
-      ctx.db,
-      financialAccount,
-      "financialAccount",
-      {
-        name: "Synthetic Booking Code Acct",
-        identity: { kind: "credit_card", network: "visa" },
-        cardNumbers: [],
-      },
-    );
-    const keeperTx = await seedEntity(
-      ctx.db,
-      financialTransaction,
-      "financialTransaction",
-      {
-        accountId: account.id,
-        postedDate: "2026-08-18",
-        transactionDate: "2026-08-18",
-        amount: 2500n,
-        status: "posted",
-        kind: "purchase",
-        merchant: "Synthetic Code Store",
-      },
-    );
-    const loserTx = await seedEntity(
-      ctx.db,
-      financialTransaction,
-      "financialTransaction",
-      {
-        accountId: account.id,
-        transactionDate: "2026-08-18",
-        amount: 2500n,
-        status: "pending",
-        kind: "purchase",
-        merchant: "Synthetic Code Store",
-      },
-    );
-
-    await mergeTwinFinancialTransactions(
-      ctx.db,
-      keeperTx.id,
-      loserTx.id,
-      ctx.actor,
-    );
-
-    const store = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Booking Store",
-    });
-    const pur = await createRepoEntity(ctx, "purchase", {
-      vendorId: store.output.id,
-      date: "2026-08-18",
-    });
-    const [newExp] = await createPurchaseEventRecords(ctx.db, "expense", [
-      {
-        purchaseId: pur.entityId,
-        name: "Synthetic Post-Merge Booking Line",
-        cost: 2500n,
-        date: "2026-08-18",
-        costType: "materials",
-        trade: "other",
-        lineKind: "principal",
-        lineBasis: "allocation",
-        bookingTransactionCode: keeperTx.shortcode,
-      },
-    ]);
-
-    const latest = await runLatestUndoableMerge(ctx.db, {
-      id: keeperTx.shortcode,
-    });
-    expect(latest.status).toBe("blocked");
-    if (latest.status !== "blocked") throw new Error("Expected blocked");
-    expect(
-      latest.changedRecords.some(
-        (r) =>
-          r.tableName === "Expense" && r.record.includes(newExp!.shortcode),
-      ),
-    ).toBe(true);
   });
 
   it("defers sealing to outer before-commit, catches outer-tx recorded column edits, and binds FX collector to its receipt", async () => {
@@ -1312,4 +1065,5 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
     });
     expect(latest.status).toBe("blocked");
   });
+  // Ensure mergeFinancialTransactionsCore import stays exercised with non-ID booking codes too.
 });

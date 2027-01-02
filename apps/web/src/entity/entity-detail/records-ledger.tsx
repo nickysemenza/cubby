@@ -173,7 +173,7 @@ function ReportRowText({ row }: { row: ReportRecordRow }) {
   );
 }
 
-/** A row's title, as the chip of the record it opens when it opens one. */
+/** A row's title, as the chip of the record it opens, or its list link when it names no record. */
 function RowTitle({
   row,
   prominent = false,
@@ -185,6 +185,24 @@ function RowTitle({
   if (entity !== null && row.id !== null)
     return <EntityRefLink entity={entity} id={row.id} name={row.title} />;
   if (row.title === "") return null;
+  const listEntity = routedEntity(row.listLink?.entity ?? null);
+  if (row.entity === null && row.id === null && row.listLink && listEntity) {
+    return (
+      <FilterRefLink
+        display="value"
+        to={entities[listEntity].routes.list}
+        // SAFETY: the server names the list's own URL keys.
+        search={row.listLink.filters as never}
+        label={row.title}
+        className={cn(
+          "whitespace-pre-line",
+          prominent ? "font-semibold" : "font-medium",
+        )}
+      >
+        <ShortcodeProse>{row.title}</ShortcodeProse>
+      </FilterRefLink>
+    );
+  }
   return (
     <span
       className={cn(
@@ -296,9 +314,14 @@ function RowTrailing({
   sharedDay: boolean;
 }) {
   const listEntity = routedEntity(row.listLink?.entity ?? null);
+  const titleOwnsListLink =
+    row.entity === null &&
+    row.id === null &&
+    row.title !== "" &&
+    Boolean(row.listLink && listEntity);
   const figure = (
     <>
-      {row.trailing && row.listLink && listEntity ? (
+      {row.trailing && row.listLink && listEntity && !titleOwnsListLink ? (
         <FilterRefLink
           display="value"
           to={entities[listEntity].routes.list}

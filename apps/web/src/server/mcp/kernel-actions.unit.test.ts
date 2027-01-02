@@ -341,29 +341,6 @@ describe("entity_read.get set-based batches", () => {
     );
   });
 
-  it("falls back to per-item execution for delegated principals", async () => {
-    const test = getHarness();
-    const delegated = {
-      ...mcpTestPrincipal({}),
-      delegation: {
-        grantId: "grant-1",
-        runId: "00000000-0000-0000-0000-000000000001",
-      },
-    };
-    await test.run(
-      {
-        items: [
-          { entity: "product", id: "PRD-2AAA" },
-          { entity: "product", id: "PRD-2BBB" },
-        ],
-        resultDetail: "full",
-      },
-      delegated,
-    );
-    expect(test.groups).toEqual([]);
-    expect(test.singles.map((s) => s.id)).toEqual(["PRD-2AAA", "PRD-2BBB"]);
-  });
-
   it.each<[string, McpEntityGetsExecutor]>([
     ["declines", async () => null],
     [

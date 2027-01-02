@@ -2,8 +2,13 @@ import { and, count, eq } from "drizzle-orm";
 
 import { foodEditUndoOperatorBlocks } from "~/domains/nutrition/server/repo/food-edit-undo-engine";
 import { kitValueReport } from "~/domains/product/server/repo/kit-value";
+import {
+  buildProductOwnershipReport,
+  loadProductOwnershipReportData,
+} from "~/domains/product/server/repo/ownership-evidence";
 import { productPricesReport } from "~/domains/product/server/repo/product-prices-report";
 import { productOperatorReport } from "~/domains/product/server/repo/report-product-operator";
+import { loadProductStockFacts } from "~/domains/product/server/repo/stock-facts";
 import { listRuns } from "~/domains/run/server/repo/run-target";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -25,24 +30,43 @@ import {
   recordRunsReport,
 } from "~/server/generic/entity-report/repo/records";
 import {
-  productSellersReport,
-  productStockSummary,
+  productSellersEntityReport,
+  productStockSummaryEntityReport,
 } from "~/server/generic/entity-report/repo/summary";
 
 export const reportBindings = {
-  "product.sellers": reportDependency(async (execution) => ({
-    blocks: await productSellersReport(
+  "product.sellers": reportDependency(async (execution) =>
+    productSellersEntityReport(
       execution.request.db,
       await execution.read(productId),
     ),
-  })),
-  "product.stock-summary": reportDependency(async (execution) => ({
-    blocks: await productStockSummary(
+  ),
+  "product.stock-summary": reportDependency(async (execution) =>
+    productStockSummaryEntityReport(
       execution.request.db,
       execution.request.id,
       await execution.read(productId),
     ),
-  })),
+  ),
+  "product.ownership": reportDependency(async (execution) => {
+    const id = await execution.read(productId);
+    const { db } = execution.request;
+    const [factsMap, data] = await Promise.all([
+      loadProductStockFacts(db, [id]),
+      loadProductOwnershipReportData(db, id),
+    ]);
+    const facts = factsMap.get(id);
+    if (!facts) return { blocks: [] };
+    return buildProductOwnershipReport({
+      code: execution.request.id,
+      evidence: facts.ownershipEvidence,
+      ownPhotos: data.ownPhotos,
+      inventoryEntryCount: facts.stockEvidence.inventoryAmounts.length,
+      onHandUnits: facts.onHandUnits,
+      purchases: data.purchases,
+      totalPurchases: data.totalPurchases,
+    });
+  }),
   "product.kit-value": identityBuilder(productId, kitValueReport),
   "product.prices": identityBuilder(productId, productPricesReport),
   "product.labels": identityBuilder(productId, productLabelsReport),

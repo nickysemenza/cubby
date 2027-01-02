@@ -3,69 +3,50 @@ import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import {
-  CATEGORY_FLAT_LIST_INPUT,
-  type CategoryAnalyzeCellLike,
-  walkCategorySubtreeCells,
-} from "~/domains/finance/ui/use-category-spending";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
-import { addSuggested } from "~/lib/suggested-spend";
+import {
+  addMetric,
+  addNestedMetric,
+  findMatrixTreeRootId,
+  mergeSpendCellMetric,
+  type SpendCellMetric,
+} from "~/ui/data-ink/matrix/matrix-rollup";
 
 export type ProductCategoryRow = ListRowOf<"productCategory">;
 export type SpendingCategoryRow = ListRowOf<"spendingCategory">;
 
 export const UNCATEGORIZED_SPENDING_KEY = "__uncategorized__";
 
-interface CategoryCellMetric {
-  netCents: number;
-  count: number;
-  unpricedCount: number;
-  /** The part of `netCents` whose category is only an AI suggestion. */
-  suggestedCents?: number;
+interface CategoryCellMetric extends SpendCellMetric {
   /** Expenses whose leaf ProductCategory has a configured SPC that differs from the booked column. */
   divergedCount: number;
   /** Expenses whose leaf ProductCategory has no configured SPC (unmapped/blocked). */
   unmappedCount: number;
 }
 
-function addMetric(
-  target: Map<string, CategoryCellMetric>,
-  key: string,
+function mergeCategoryCellMetric(
+  existing: CategoryCellMetric,
   delta: CategoryCellMetric,
 ) {
-  const existing = target.get(key);
-  if (existing) {
-    existing.netCents += delta.netCents;
-    existing.count += delta.count;
-    existing.unpricedCount += delta.unpricedCount;
-    existing.suggestedCents = addSuggested(
-      existing.suggestedCents,
-      delta.suggestedCents,
-    );
-    existing.divergedCount += delta.divergedCount;
-    existing.unmappedCount += delta.unmappedCount;
-  } else {
-    target.set(key, { ...delta });
-  }
+  mergeSpendCellMetric(existing, delta);
+  existing.divergedCount += delta.divergedCount;
+  existing.unmappedCount += delta.unmappedCount;
 }
 
-function addNestedMetric(
-  outer: Map<string, Map<string, CategoryCellMetric>>,
-  outerKey: string,
-  innerKey: string,
-  delta: CategoryCellMetric,
-) {
-  let inner = outer.get(outerKey);
-  if (!inner) {
-    inner = new Map();
-    outer.set(outerKey, inner);
-  }
-  addMetric(inner, innerKey, delta);
+interface AnalyzeCellLike {
+  rowKey: string;
+  columnKey?: string | null;
+  current: {
+    net: number;
+    count: number;
+    unpricedCount: number;
+    suggestedNet?: number;
+  };
 }
 
-const suggestedCentsOf = ({ current }: CategoryAnalyzeCellLike) =>
+const suggestedCentsOf = ({ current }: AnalyzeCellLike) =>
   current.suggestedNet === undefined
     ? undefined
     : Math.round(current.suggestedNet * 100);
@@ -78,7 +59,7 @@ interface RollupProductNode {
 export function rollupCategoryMatrixCells(input: {
   products: ReadonlyMap<string, RollupProductNode>;
   spendings: Pick<ReadonlySet<string>, "has">;
-  cells: readonly CategoryAnalyzeCellLike[];
+  cells: readonly AnalyzeCellLike[];
   isSpendingDescendant: (
     id: string | null | undefined,
     ancestorId: string,
@@ -123,17 +104,39 @@ export function rollupCategoryMatrixCells(input: {
       unmappedCount: !leafEffSpcId ? cell.current.count : 0,
     };
 
-    addMetric(directProductMetrics, cell.rowKey, delta);
-    addMetric(spendingColumnTotals, colKey, delta);
-    addMetric(spendingRootTotals, rootKey, delta);
+    addMetric(
+      directProductMetrics,
+      cell.rowKey,
+      delta,
+      mergeCategoryCellMetric,
+    );
+    addMetric(spendingColumnTotals, colKey, delta, mergeCategoryCellMetric);
+    addMetric(spendingRootTotals, rootKey, delta, mergeCategoryCellMetric);
 
     const seenCat = new Set<string>();
     let catCursor: string | null | undefined = cell.rowKey;
     while (catCursor && !seenCat.has(catCursor)) {
       seenCat.add(catCursor);
-      addMetric(productSubtreeMetrics, catCursor, delta);
-      addNestedMetric(splitsByProduct, catCursor, colKey, delta);
-      addNestedMetric(rootSplitsByProduct, catCursor, rootKey, delta);
+      addMetric(
+        productSubtreeMetrics,
+        catCursor,
+        delta,
+        mergeCategoryCellMetric,
+      );
+      addNestedMetric(
+        splitsByProduct,
+        catCursor,
+        colKey,
+        delta,
+        mergeCategoryCellMetric,
+      );
+      addNestedMetric(
+        rootSplitsByProduct,
+        catCursor,
+        rootKey,
+        delta,
+        mergeCategoryCellMetric,
+      );
       catCursor = products.get(catCursor)?.parentId;
     }
   }
@@ -150,26 +153,27 @@ export function rollupCategoryMatrixCells(input: {
 
 function rollupSpendingSubtreeMetrics(
   spendingById: ReadonlyMap<string, SpendingCategoryRow>,
-  cells: readonly CategoryAnalyzeCellLike[],
+  cells: readonly AnalyzeCellLike[],
 ) {
   const spendingSubtreeMetrics = new Map<string, CategoryCellMetric>();
-  const parents = new Map<string, string | null | undefined>(
-    [...spendingById].map(([id, row]) => [id, row.parentId]),
-  );
-  walkCategorySubtreeCells(
-    parents,
-    cells,
-    (cursor, cell, netCents, suggestedCents) => {
-      addMetric(spendingSubtreeMetrics, cursor, {
-        netCents,
-        count: cell.current.count,
-        unpricedCount: cell.current.unpricedCount,
-        suggestedCents,
-        divergedCount: 0,
-        unmappedCount: 0,
-      });
-    },
-  );
+  for (const cell of cells) {
+    if (!spendingById.has(cell.rowKey)) continue;
+    const delta: CategoryCellMetric = {
+      netCents: Math.round(cell.current.net * 100),
+      count: cell.current.count,
+      unpricedCount: cell.current.unpricedCount,
+      suggestedCents: suggestedCentsOf(cell),
+      divergedCount: 0,
+      unmappedCount: 0,
+    };
+    const seen = new Set<string>();
+    let cursor: string | null | undefined = cell.rowKey;
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      addMetric(spendingSubtreeMetrics, cursor, delta, mergeCategoryCellMetric);
+      cursor = spendingById.get(cursor)?.parentId;
+    }
+  }
   return spendingSubtreeMetrics;
 }
 
@@ -211,13 +215,22 @@ function computeMappedProductsBySpending(
  * expense counts, product counts, mapping divergences, and policy gaps.
  */
 export function useCategoryWorkspaceData() {
+  const listInput = useMemo(
+    () => ({
+      filters: {},
+      nesting: { scope: "flat" as const },
+      pagination: { pageIndex: 0, pageSize: 500 },
+    }),
+    [],
+  );
+
   const productCategoriesQuery = useAllEntityRecords(
     "productCategory",
-    CATEGORY_FLAT_LIST_INPUT,
+    listInput,
   );
   const spendingCategoriesQuery = useAllEntityRecords(
     "spendingCategory",
-    CATEGORY_FLAT_LIST_INPUT,
+    listInput,
   );
 
   const matrixQuery = useQuery(
@@ -264,17 +277,8 @@ export function useCategoryWorkspaceData() {
       return false;
     };
 
-    const spendingRootOf = (id: string): string => {
-      const seen = new Set<string>();
-      let cursor = id;
-      while (cursor && !seen.has(cursor)) {
-        seen.add(cursor);
-        const parentId = spendingById.get(cursor)?.parentId;
-        if (!parentId || !spendingById.has(parentId)) return cursor;
-        cursor = parentId;
-      }
-      return id;
-    };
+    const spendingRootOf = (id: string): string =>
+      findMatrixTreeRootId(spendingById, id);
 
     const spendingRoots = spendingRows
       .filter((row) => !row.parentId || !spendingById.has(row.parentId))

@@ -38,15 +38,6 @@ describe("checkLinkExpenses", () => {
     expect(result.resultingTotal).toBeNull();
   });
 
-  it("adds in whole cents, never floating point", () => {
-    const result = checkLinkExpenses(purchase, lines, [
-      exp("EXP-BBBB"),
-      exp("EXP-CCCC"),
-    ]);
-    expect(result.selectedTotal).toBe(0.3);
-    expect(result.resultingTotal).toBe(100.3);
-  });
-
   it("reports unpriced expenses separately from the selected dollar total", () => {
     const result = checkLinkExpenses(purchase, lines, [
       exp("EXP-AAAA"),

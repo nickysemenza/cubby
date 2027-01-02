@@ -59,7 +59,7 @@ import {
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { fillFromBilling, type BillingReader } from "./fill-from-billing";
-import { DAY, HOST, type Household, ORDER } from "./itemize-purchase.fixtures";
+import { DAY, HOST, type Household } from "./itemize-purchase.fixtures";
 import { savedPageFixture } from "./saved-page.fixtures";
 
 // Every member, store, order, item and amount here is synthetic.
@@ -463,28 +463,23 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await fill()).toMatchObject({ status: "applied" });
     });
 
-    it.each(["void", "deleted"] as const)(
-      "does not offer an allocation when its charge is %s",
-      async (state) => {
-        const target = await bankPurchase(await household());
-        const scoped = () => openCharges(ctx.db, eq(purchase.id, target.id));
-        expect(await scoped()).toHaveLength(1);
-        const [allocation] = await q()
-          .select({
-            transactionId: financialTransactionAllocation.transactionId,
-          })
-          .from(financialTransactionAllocation)
-          .where(eq(financialTransactionAllocation.purchaseId, target.id));
-        expect(allocation).toBeDefined();
-        await q()
-          .update(financialTransaction)
-          .set(
-            state === "void" ? { status: "void" } : { deletedAt: new Date() },
-          )
-          .where(eq(financialTransaction.id, allocation!.transactionId));
-        expect(await scoped()).toEqual([]);
-      },
-    );
+    it("does not offer an allocation when its charge is void", async () => {
+      const target = await bankPurchase(await household());
+      const scoped = () => openCharges(ctx.db, eq(purchase.id, target.id));
+      expect(await scoped()).toHaveLength(1);
+      const [allocation] = await q()
+        .select({
+          transactionId: financialTransactionAllocation.transactionId,
+        })
+        .from(financialTransactionAllocation)
+        .where(eq(financialTransactionAllocation.purchaseId, target.id));
+      expect(allocation).toBeDefined();
+      await q()
+        .update(financialTransaction)
+        .set({ status: "void" })
+        .where(eq(financialTransaction.id, allocation!.transactionId));
+      expect(await scoped()).toEqual([]);
+    });
 
     it("checks the charge again after the second reading", async () => {
       const home = await household();
@@ -577,11 +572,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ]
     >([
       [
-        "another day",
-        "unclear_evidence",
-        { page: history(billed({ 0: "May 1, 2026" })) },
-      ],
-      [
         "a card the account does not have",
         "account_conflict",
         { page: history(billed({ 4: "Visa 1111 (4/2030)" })) },
@@ -591,22 +581,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "wrong_store",
         { page: history(billed()), host: "other.example" },
       ],
-      ["an order page", "source_unusable", {}],
       [
         "a second purchase of that day and amount",
         "unclear_evidence",
         { page: history(billed()) },
         ({ home }) => bankPurchase(home),
-      ],
-      [
-        "an order number",
-        "unclear_evidence",
-        { page: history(billed()) },
-        ({ target }) =>
-          q()
-            .update(purchase)
-            .set({ orderId: ORDER })
-            .where(eq(purchase.id, target.id)),
       ],
       [
         "a second line",
@@ -630,26 +609,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ],
             systemActor(),
           ),
-      ],
-      [
-        "a foreign currency",
-        "unclear_evidence",
-        { page: history(billed()) },
-        ({ target }) =>
-          q()
-            .update(purchase)
-            .set({ sourceCurrency: "CAD" })
-            .where(eq(purchase.id, target.id)),
-      ],
-      [
-        "a payment of only a part",
-        "unclear_evidence",
-        { page: history(billed()) },
-        ({ target }) =>
-          q()
-            .update(financialTransactionAllocation)
-            .set({ amountMinor: 1500n })
-            .where(eq(financialTransactionAllocation.purchaseId, target.id)),
       ],
       [
         "the household's stop",

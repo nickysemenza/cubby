@@ -54,36 +54,14 @@ async function refreshDocs(
 }
 
 /**
- * In parallel CI runs, sibling Vitest databases on the same Postgres cluster
- * can hold an older write transaction open for a few milliseconds, temporarily
- * pinning cluster-wide `pg_snapshot_xmin(pg_current_snapshot())` below our
- * just-committed `catalogXid`. Wait for cluster `xmin` to advance past
- * committed `"SearchDocument"` rows in this test DB before asserting settled
- * reads (never called while a test intentionally holds an open transaction).
+ * `pg_snapshot_xmin(pg_current_snapshot())` is cluster-wide, so a write held
+ * open by a sibling Vitest database on the same Postgres server keeps our
+ * committed rows pending. Settled reads and xid waits allow for that.
  */
-async function waitForClusterXminSettled(db: Database) {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const res = await getDb(db).execute<{ pending?: boolean }>(sql`
-      SELECT EXISTS (
-        SELECT 1
-        FROM "SearchDocument"
-        WHERE "catalogXid" IS NOT NULL
-          AND "catalogXid" >= pg_snapshot_xmin(pg_current_snapshot())
-      ) AS pending
-    `);
-    if (!res.rows[0]?.pending) return;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        "Timed out waiting for cluster pg_snapshot_xmin to advance past committed SearchDocument rows",
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
+const CLUSTER_SETTLE_TIMEOUT_MS = 25_000;
 
 async function waitForXidBelowClusterXmin(db: Database, xid: string) {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + CLUSTER_SETTLE_TIMEOUT_MS;
   for (;;) {
     const res = await getDb(db).execute<{ settled?: boolean }>(sql`
       SELECT (${xid}::xid8 < pg_snapshot_xmin(pg_current_snapshot())) AS settled
@@ -98,15 +76,27 @@ async function waitForXidBelowClusterXmin(db: Database, xid: string) {
   }
 }
 
+/**
+ * Re-reads the same cursor until the page has no pending commits, including
+ * ones the read itself created by lazily backfilling. Never call it while a
+ * test intentionally holds an open transaction.
+ */
 async function readSettledCatalogDelta(
   db: Database,
   options: Parameters<typeof readCatalogDelta>[1],
 ) {
-  await waitForClusterXminSettled(db);
-  return readCatalogDelta(db, options);
+  const deadline = Date.now() + CLUSTER_SETTLE_TIMEOUT_MS;
+  for (;;) {
+    const page = await readCatalogDelta(db, options);
+    if (!page.hasPendingCommits) return page;
+    if (Date.now() >= deadline) {
+      throw new Error("Timed out waiting for catalog commits to settle");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
-describe("sync.catalogDelta", () => {
+describe("sync.catalogDelta", { timeout: 60_000 }, () => {
   const ctx = withTestDb("mcp");
 
   it("bootstraps paginated catalog across entity kinds with compact fields and excludes historical tombstones", async () => {
@@ -1219,16 +1209,7 @@ describe("sync.catalogDelta", () => {
     const stampedFirst = await backfillPendingCatalogRevisions(ctx.db, 2);
     expect(stampedFirst).toBe(2);
 
-    // The first read lazily backfills the remaining 2 rows under a new xid, which
-    // a sibling database's open write can keep pending. Discard that page, then
-    // read all 4 rows once the backfill has settled.
-    await readCatalogDelta(ctx.db, {
-      cursor: null,
-      limit: 2,
-      member: null,
-      memberKey: TEST_MEMBER_KEY,
-      appOrigin: TEST_ORIGIN,
-    });
+    // Reading lazily backfills the remaining 2 rows and delivers all 4.
     const delivered: CatalogDeltaItem[] = [];
     let cursor: string | null = null;
     while (true) {

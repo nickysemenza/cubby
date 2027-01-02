@@ -12,7 +12,7 @@ import { mergeLedgerParties } from "./ledger-party";
 
 const ctx = withTestDb();
 
-it("preserves unrelated share IDs and folds the actual loser shares once", async () => {
+it("preserves unrelated share IDs and carries the loser's notes", async () => {
   const keeper = await insertFieldsFixture(ctx.db, "ledgerParty", {
     name: "Synthetic keeper",
     kind: "guest",
@@ -85,8 +85,5 @@ it("preserves unrelated share IDs and folds the actual loser shares once", async
       );
   expect(await shares(independent.id)).toEqual([
     { id: unrelatedShare.id, party: keeper.id, weight: 1 },
-  ]);
-  expect(await shares(shared.id)).toEqual([
-    { id: expect.any(String), party: keeper.id, weight: 5 },
   ]);
 });

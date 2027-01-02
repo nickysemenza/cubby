@@ -82,6 +82,7 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
       { wrapper: harness.wrapper },
     );
 
+    // No visible range slider scrubber.
     expect(screen.queryByRole("slider")).toBeNull();
 
     // Starts at forecast boundary (Mar 2030) with boundary summary visible.
@@ -106,7 +107,7 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
     expect(screen.getByText("Forecast")).toBeVisible();
   });
 
-  it("renders forecast shading and omits markArea on the second series", () => {
+  it("draws the forecast boundary with translucent shading", () => {
     const series = buildMoneyTimelineBoundarySeries({
       visibleBoundary: 2,
       lastVisibleIndex: 5,
@@ -117,6 +118,7 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
     });
 
     expect(series).toHaveLength(2);
+    expect(series[0]?.markLine.lineStyle.color).toBe("rgb(205, 214, 202)");
     expect(series[0]?.markArea?.itemStyle).toEqual({
       color: "rgb(241, 243, 238)",
       opacity: 0.45,

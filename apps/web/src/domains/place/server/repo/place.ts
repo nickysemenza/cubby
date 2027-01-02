@@ -51,8 +51,6 @@ import {
   defineRepository,
   mergeInputFor,
   mergeWithReadback,
-  readMutationById,
-  type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/generated/declared-edges.gen";
@@ -360,12 +358,7 @@ export const readPlaceById = placeCrud.getByID;
 
 export const createPlace = defineMutationWriter({
   entity: "place",
-  read: async (
-    receipt: MutationReceipt<"place">,
-    db: Database,
-    _data: PlaceCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(placeCrud.getByID, db, receipt.entityId),
+  readById: placeCrud.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -567,13 +560,7 @@ type PlaceUpdateData = PlaceUpdateInput["data"];
 
 export const updatePlace = defineMutationWriter({
   entity: "place",
-  read: async (
-    receipt: MutationReceipt<"place">,
-    db: Database,
-    _id: PlaceShortcode,
-    _data: PlaceUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(placeCrud.getByID, db, receipt.entityId),
+  readById: placeCrud.getByID,
   write: async (
     readOutput,
     db: Database,

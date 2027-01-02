@@ -16,46 +16,21 @@ validate restored WASM, and keep native compilation in Apple and Rust Actions
 caches. Each test shard keys its own result while keeping failure diagnostics
 on GitHub Actions.
 
-## Trusted local proof
+## Adaptive PR selection and scheduled main qualification
 
-For owner PRs in this repo, CI reads the latest `cubby/local-proof` status on
-the head commit. The owner must have recorded success against the current
-base SHA, and the head must include that base. Missing proof, forks, unknown
-paths, browser infrastructure changes and manual runs get the full suite.
+Routine web PRs run Vitest's built-in `--changed=<base>` across four compact
+lanes (`changed-node`, `changed-ui`, `changed-browser`, `changed-integration`)
+alongside the full six Playwright shards. Broad edits (shared packages,
+schemas, migrations, core server infrastructure, test harness, and build/CI
+config) fall back to the full nine-shard Vitest suite. Non-web PRs (such as
+Apple-only or Rust-only changes) skip Vitest and Playwright entirely while
+keeping `Validation and docs` and their own platform lanes.
 
-With proof, most changes run five Playwright specs on one Linux runner. Shared
-server, schema, migration and financial changes still run hosted validation and
-Vitest. Leaf changes can reuse local results for both. Platform checks remain
-independent. See [the workflow](../../.github/workflows/ci.yaml) for exact paths.
-
-Run affected integration and platform checks first. Then run this block from
-a clean feature branch before opening or updating the PR.
-
-```sh
-(
-  set -euo pipefail
-  git fetch origin main
-  BASE_SHA="$(git rev-parse origin/main)"
-  HEAD_SHA="$(git rev-parse HEAD)"
-  git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
-  pnpm check:clean
-  pnpm check
-  pnpm --filter @cubby/web types:check
-  bash apps/apple/tooling/apple-check.sh lint
-  node apps/apple/tooling/apple-release.ts hash-generated
-  pnpm --dir apps/web exec vp test run --project scripts
-  pnpm --dir apps/web exec vp test run --project unit --project ui --changed=origin/main --passWithNoTests
-  pnpm check:clean
-  [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" ]]
-  git push -u origin HEAD
-  gh api "repos/{owner}/{repo}/statuses/${HEAD_SHA}" \
-    -f state=success -f context="cubby/local-proof" -f description="base=${BASE_SHA}"
-)
-```
-
-Open the PR after the status posts. On subsequent pushes CI may start before
-the status lands. Let the full run finish in that case. A later status affects
-future runs only.
+A 6-hour scheduled run on `main` executes the full suite whenever `main` has
+moved since the last green scheduled or manual full run, qualifying `main`
+end-to-end and refreshing main-scoped caches (including `xcode-apple-v9` and
+the Vite Task remote cache). The unused `cubby/local-proof` status fast path
+is retired. See [the workflow](../../.github/workflows/ci.yaml) for exact paths.
 
 ## Trust and reuse
 

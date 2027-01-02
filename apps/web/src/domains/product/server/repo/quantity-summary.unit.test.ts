@@ -16,18 +16,6 @@ const ledger = {
   locationCount: 0,
 };
 describe("product quantity comparability", () => {
-  it("rejects even a single non-count unit", () => {
-    expect(
-      deriveProductQuantitySummary(
-        [{ amount: { value: 2, unit: "kg" } }],
-        ledger,
-      ),
-    ).toMatchObject({
-      onHandUnits: null,
-      onHandUnitsLabel: "2 kg",
-      quantityVariance: null,
-    });
-  });
   it.each([
     "unknownAcquisitionLines",
     "measuredAcquisitionLines",

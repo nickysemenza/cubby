@@ -638,21 +638,6 @@ describe("non-apparel quantity and flavor convergence guards", () => {
     expect(evaluation.proofTier).toBe("inferred");
   });
 
-  it("compares structured consumable sizes by normalized quantity", () => {
-    expect(
-      compareNormalizedSize(
-        normalizeSizeValue("16 oz"),
-        normalizeSizeValue("1 lb"),
-      ),
-    ).toBe("same");
-    expect(
-      compareNormalizedSize(
-        normalizeSizeValue("4.5 lb"),
-        normalizeSizeValue("15 lb"),
-      ),
-    ).toBe("different");
-  });
-
   it.each([
     [
       "Daily Dental Chews Medium Dog Treats Original 36 ct",

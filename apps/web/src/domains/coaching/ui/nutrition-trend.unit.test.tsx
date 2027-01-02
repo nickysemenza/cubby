@@ -27,34 +27,71 @@ import { selectSparseDateTicks } from "~/ui/data-ink/date-ticks";
 import * as echart from "~/ui/data-ink/echarts";
 
 import {
-  COACHING_DIAGNOSTICS as DIAGNOSTICS,
-  makeCoachingDay,
-  makeCoachingOverview,
-} from "../coaching-overview.fixtures";
-import {
   buildUncertaintyBandSeries,
   classifyMeasurementDot,
   ExpenditureIntakeChart,
-  splitTrendSeries,
   WEIGHT_TREND_SERIES_ID,
+  splitTrendSeries,
 } from "./coaching-charts";
 import { NutritionTrend } from "./nutrition-trend";
 
-const makeDailyRow = (
+/** Server diagnostics for a member whose estimate is updating. */
+const DIAGNOSTICS = {
+  expenditureStatus: "active",
+  lastExpenditureUpdateDate: "2026-04-13",
+  latestUpdateBreakdown: null,
+  coverageSummary: {
+    asOfClosedDate: "2026-04-13",
+    windowDays: 14,
+    historyAgeDays: 13,
+    validIntakeDays: 13,
+    minValidIntakeDays: 8,
+    fastingDays: 0,
+    partialOrUncertainDays: 0,
+    maxPartialOrUncertainDays: 3,
+    weighInDays: 13,
+    minWeighInDays: 3,
+    earlyHalfWeighIns: 6,
+    recentHalfWeighIns: 7,
+    daysSinceValidIntake: 0,
+    maxDaysSinceValidIntake: 4,
+    daysSinceWeighIn: 0,
+    maxDaysSinceWeighIn: 7,
+  },
+  resumeCriteria: [],
+  projectedWeightPoints: [],
+} satisfies Partial<CoachingOverviewOut>;
+
+function makeDailyRow(
   date: string,
   overrides: Partial<CoachingDailyStateOut> = {},
-): CoachingDailyStateOut =>
-  makeCoachingDay(date, {
+): CoachingDailyStateOut {
+  return {
+    date,
+    algorithmVersion: COACHING_ALGORITHM_VERSION,
     scaleWeightKg: 75.2,
+    weightSource: "health_archive",
     trendWeightKg: 75.3,
     weightVelocityKgPerWeek: -0.3,
+    intakeKcal: 2100,
     intakeProteinG: 145,
     intakeCarbsG: 220,
     intakeFatG: 65,
     intakeFiberG: 26,
+    intakeSource: "cubby_diary",
+    dayCompleteness: "complete",
+    completenessSource: "inferred",
+    hasEstimates: false,
+    expenditureKcal: 2450,
     expenditureUncertaintyKcal: 105,
+    isHeld: false,
+    holdReason: null,
+    confidence: "high",
+    expenditureStatus: "active",
+    benchmarks: null,
     ...overrides,
-  });
+  };
+}
 
 describe("NutritionTrend", () => {
   // The meal-logging coverage calendar reads the color scheme.
@@ -653,15 +690,31 @@ describe("NutritionTrend", () => {
       id: typeof first,
       name: string,
       isOwner: boolean,
-    ): CoachingOverviewOut =>
-      makeCoachingOverview({
-        member: { id, name, isOwner },
-        asOfDate: today,
-        program: null,
-        todayTarget: null,
-        latestState: day,
-        series: [day],
-      });
+    ): CoachingOverviewOut => ({
+      member: { id, name, isOwner },
+      asOfDate: today,
+      algorithmVersion: COACHING_ALGORITHM_VERSION,
+      program: null,
+      todayTarget: null,
+      latestState: day,
+      series: [day],
+      ...DIAGNOSTICS,
+      pendingCheckIn: null,
+      recentCheckIns: [],
+      uncertainDays: [],
+      historySummary: {
+        hasHistoricalData: false,
+        earliestDate: null,
+        latestDate: null,
+        dailyIntakeCount: 0,
+        foodEntryCount: 0,
+        bodyMeasurementCount: 0,
+        targetSnapshotCount: 0,
+        trendBenchmarkCount: 0,
+        expenditureBenchmarkCount: 0,
+      },
+      disclaimer: COACHING_DISCLAIMER,
+    });
 
     const members = [
       { id: first, name: "Member One" },
@@ -805,7 +858,7 @@ describe("NutritionTrend", () => {
         ["2026-04-04", { low: 2300, high: 2500 }],
       ]),
     );
-    expect(band.low).toEqual([2200, 2250, null, 2300]);
-    expect(band.high).toEqual([2600, 2550, null, 2500]);
+    expect(band.base).toEqual([2200, 2250, null, 2300]);
+    expect(band.span).toEqual([400, 300, null, 200]);
   });
 });

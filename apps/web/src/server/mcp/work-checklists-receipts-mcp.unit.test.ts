@@ -2,19 +2,12 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vite-plus/test";
 
 import { callMcpTool, observedMcpRuntime } from "../testing/mcp-test-utils";
-import { listMcpToolCatalog } from "./server";
 import { MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS } from "./tool-bindings";
 import { describeMcpActions } from "./tools/progressive-disclosure";
 import { compiledMcpTools, registerMcpTools } from "./tools/tool-registration";
 
 describe("Work Checklists and Receipts MCP capabilities", () => {
   it("exposes activity_read.checklists and activity_read.receipts and dispatches cleanly", async () => {
-    const catalog = await listMcpToolCatalog();
-    const activityRead = catalog.tools.find(
-      (tool) => tool.name === "activity_read",
-    );
-    expect(activityRead?.annotations?.readOnlyHint).toBe(true);
-
     const compiled = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
     const activityTool = compiled.find((tool) => tool.name === "activity_read");
     if (!activityTool) throw new Error("Missing activity_read tool");

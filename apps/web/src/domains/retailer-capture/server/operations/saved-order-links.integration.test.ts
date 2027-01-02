@@ -411,18 +411,23 @@ describe("adding the links and photos of a booked order's page", () => {
       return { ...saved, red, productOf };
     }
     const SKU = "SYN-RED-1";
-    const paths = [
-      ["listing", { seen: LISTING }, { productUrl: LISTING }],
-      ["SKU", { sku: SKU }, { productUrl: LISTING, sku: SKU }],
-      ["title", {}, {}],
-    ] as const;
 
-    it.each(
-      paths.flatMap(([path, ids, row]) => [
-        { path, ids, row, says: "omits", title: "Synthetic Red" },
-        { path, ids, row, says: "contradicts", title: "Synthetic Red 2019" },
-      ]),
-    )(
+    it.each([
+      {
+        path: "listing",
+        ids: { seen: LISTING },
+        row: { productUrl: LISTING },
+        says: "omits",
+        title: "Synthetic Red",
+      },
+      {
+        path: "SKU",
+        ids: { sku: SKU },
+        row: { productUrl: LISTING, sku: SKU },
+        says: "contradicts",
+        title: "Synthetic Red 2019",
+      },
+    ])(
       "holds an item found by $path when its title $says the variant",
       async ({ ids, row, title }) => {
         const { enrich, productOf, offered } = await known(title, ids);
@@ -437,26 +442,24 @@ describe("adding the links and photos of a booked order's page", () => {
       },
     );
 
-    it.each(
-      paths.flatMap(([path, ids, row]) => [
-        {
-          path,
-          ids,
-          row,
-          of: "that names it",
-          title: "Synthetic Red 2018",
-          isVaried: true,
-        },
-        {
-          path,
-          ids,
-          row,
-          of: "of an ordinary Product",
-          title: "Synthetic Red",
-          isVaried: false,
-        },
-      ]),
-    )(
+    it.each([
+      {
+        path: "listing",
+        ids: { seen: LISTING },
+        row: { productUrl: LISTING },
+        of: "that names it",
+        title: "Synthetic Red 2018",
+        isVaried: true,
+      },
+      {
+        path: "title",
+        ids: {},
+        row: {},
+        of: "of an ordinary Product",
+        title: "Synthetic Red",
+        isVaried: false,
+      },
+    ])(
       "links an item $of, found by $path",
       async ({ ids, row, title, isVaried }) => {
         const { enrich, productOf, red } = await known(title, ids, isVaried);

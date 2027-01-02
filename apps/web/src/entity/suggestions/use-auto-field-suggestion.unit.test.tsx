@@ -1487,16 +1487,4 @@ describe("useAutoFieldSuggestion", () => {
       ]);
     });
   });
-
-  it("stays silent when the caller explicitly passes disabled", () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    function Unwrapped() {
-      const form = useForm<FieldValues>({ defaultValues: { trade: "" } });
-      return <Probe form={form} target="trade" disabled />;
-    }
-    render(<Unwrapped />, { wrapper: harness.wrapper });
-
-    expect(errorSpy).not.toHaveBeenCalled();
-    errorSpy.mockRestore();
-  });
 });

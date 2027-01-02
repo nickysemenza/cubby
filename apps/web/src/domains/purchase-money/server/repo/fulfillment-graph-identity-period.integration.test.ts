@@ -19,19 +19,12 @@ import {
 } from "~/server/db/schema";
 
 import {
-  extractShopPayloadOrderId,
   findPurchaseForShopOrderViaShipment,
   findPurchasesForEmailViaShipment,
 } from "./fulfillment-graph";
 
 const ctx = withTestDb();
 const TRACKING = "9400109206094434000015";
-
-it("uses the secondary order number when the primary is blank", () => {
-  expect(
-    extractShopPayloadOrderId({ merchant_order_id: "  ", order_number: 0 }),
-  ).toBe("0");
-});
 
 it("uses only period-compatible tracking links and preserves direct captures", async () => {
   const q = getDb(ctx.db);

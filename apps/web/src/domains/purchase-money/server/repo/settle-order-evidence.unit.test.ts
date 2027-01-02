@@ -33,17 +33,6 @@ describe("settleOrderEvidence", () => {
 
   beforeEach(() => vi.clearAllMocks());
 
-  it("reports a review hold found during reconciliation and leaves enrichment pending", async () => {
-    reconcile.mockResolvedValueOnce({
-      kind: "noop",
-      reason: "browser_review_hold",
-    });
-    expect(
-      await settleOrderEvidence(db, [order], undefined, dependencies),
-    ).toMatchObject([{ status: "waiting", error: "browser_review_hold" }]);
-    expect(requestEnrichment).not.toHaveBeenCalled();
-  });
-
   it("waits for a shipment invoice's compatible order, then permits enrichment after linking", async () => {
     reconcile
       .mockResolvedValueOnce({

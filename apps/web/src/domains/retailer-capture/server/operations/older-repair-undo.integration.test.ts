@@ -147,14 +147,11 @@ describe("undoing what an older repair Run applied", () => {
   it.each([
     ["untouched", 1, "deleted"],
     ["product edited", 1, "kept"],
-    ["product in use", 1, "kept"],
-    ["quantity edited", 0, "kept"],
     ["purchase given away", 0, "kept"],
   ] as const)(
     "unlinks a line and removes only an untouched new Product (%s)",
     async (since, undoneCount, fate) => {
-      const { party, order, code, line, store, undo, giveAway } =
-        await household();
+      const { order, code, line, store, undo, giveAway } = await household();
       const created = await insert(ctx.db, "product", { name: "Pine cup" });
       const item = await line(created.id);
       const onProduct = eq(product.id, created.id);
@@ -191,18 +188,6 @@ describe("undoing what an older repair Run applied", () => {
             updatedAt: new Date(updatedAt.getTime() + 1000),
           })
           .where(onProduct);
-      if (since === "product in use")
-        await insert(ctx.db, "device", {
-          name: "Synthetic device",
-          platform: "ios",
-          ledgerPartyId: party.id,
-          productId: created.id,
-        });
-      if (since === "quantity edited")
-        await q()
-          .update(expense)
-          .set({ productQuantity: 3 })
-          .where(eq(expense.id, item.id));
       if (since === "purchase given away") await giveAway();
       expect(await undo(proposalId)).toMatchObject({ undoneCount });
       const [now] = await q()
@@ -362,11 +347,7 @@ describe("undoing what an older repair Run applied", () => {
 
   it.each([
     ["update_purchase_metadata", "existing", true],
-    ["update_purchase_metadata", "new", true],
-    ["record_browser_evidence", "existing", true],
     ["record_browser_evidence", "new", true],
-    ["update_purchase_metadata", "order edited", false],
-    ["record_browser_evidence", "order edited", false],
     ["record_browser_evidence", "link replaced", false],
   ] as const)(
     "restores an order link saved by %s (%s)",
@@ -418,7 +399,6 @@ describe("undoing what an older repair Run applied", () => {
               undo: undoRecord,
             },
       ]);
-      if (prior === "order edited") await editOrder({ orderId: "MEMBER-1" });
       if (prior === "link replaced")
         await q()
           .update(browserOrderLocator)

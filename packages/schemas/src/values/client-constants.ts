@@ -75,3 +75,5 @@ export const LEFTOVER_WINDOW_DAYS = 7;
 export const HEALTH_RECENT_SYNC_DAYS = 30;
 /** Settled daily periods considered for a personal normal. */
 export const HEALTH_NORMAL_DAYS = 30;
+/** A Health sync run report older than this, while not idle, means the iPhone stopped working on it. */
+export const STALE_RUN_MS = 90_000;

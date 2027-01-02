@@ -27,9 +27,7 @@ let cachedEntityPreviewHtml: Promise<string> | undefined;
 function loadEntityPreviewHtml(): Promise<string> {
   if (!cachedEntityPreviewHtml) {
     cachedEntityPreviewHtml = Promise.all([
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- preview HTML template loads only when an MCP Apps host reads ui://cubby/entity-preview.html.
       import("~/server/mcp/entity-preview.html?raw"),
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- inline design CSS loads only when an MCP Apps host reads ui://cubby/entity-preview.html.
       import("@cubby/design-tokens/inline-css.json"),
     ])
       .then(([{ default: template }, { default: inlineDesignCss }]) =>
@@ -85,7 +83,6 @@ const STATIC_CATALOG_CACHE_HINT: CacheHint = {
 };
 
 const loadPlaybookSkillSource = () =>
-  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- playbooks.gen.ts (~750 kB) loads only when a client lists or reads skills.
   import("./playbooks").then((mod) => mod.cubbySkillSource);
 
 /**
@@ -186,7 +183,6 @@ async function entityCatalog(): Promise<string> {
   );
   // The kernel's entity roster loads with the kernel, not with every server.
   const { ENTITY_KERNEL_ENTITIES } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the kernel's entity roster loads with the kernel, not with every server.
     await import("~/server/entity-kernel/contracts");
   entityCatalogText = JSON.stringify({
     entities: ENTITY_KERNEL_ENTITIES,
@@ -325,9 +321,7 @@ export function createMcpServer(surface: McpServerSurface = "full") {
 /** Run one introspection call against a throwaway in-process client/server pair. */
 async function introspect<T>(fn: (client: Client) => Promise<T>): Promise<T> {
   const [{ Client }, { createMcpClientValidator }] = await Promise.all([
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP client SDK loads only for in-process catalog introspection, never for incoming MCP requests.
     import("@modelcontextprotocol/client"),
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the client schema validator loads only for in-process catalog introspection.
     import("./validation"),
   ]);
   const [clientTransport, serverTransport] =

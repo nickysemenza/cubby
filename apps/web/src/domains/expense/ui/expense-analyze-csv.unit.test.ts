@@ -1,10 +1,7 @@
 import type { ExpenseAnalyzeReadyOut } from "@cubby/schemas/project";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  expenseAnalyzeCsv,
-  expenseAnalyzeCsvFilename,
-} from "./expense-analyze-csv";
+import { expenseAnalyzeCsv } from "./expense-analyze-csv";
 
 const aggregate = (net: number, count = 1) => ({
   actual: net,
@@ -164,7 +161,6 @@ describe("expense Analyze CSV", () => {
     );
     expect(csv).not.toContain("bucket,previous");
   });
-
   it("exports unattributed_vendor_explanation when vendor is the column dimension", () => {
     const byVendorColumn = {
       ...compared,
@@ -188,12 +184,6 @@ describe("expense Analyze CSV", () => {
     );
     expect(csv).toContain(
       "unattributed_vendor_explanation,previous,trade,,,vendor,,,15,0,0,15,1",
-    );
-  });
-
-  it("uses a stable dimensional filename", () => {
-    expect(expenseAnalyzeCsvFilename(compared, new Date(2026, 7, 18))).toBe(
-      "expenses-analysis-trade-by-costType-2026-08-18.csv",
     );
   });
 });

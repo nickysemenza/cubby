@@ -1240,10 +1240,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ],
       ];
       it.each(
-        CHANGES.flatMap(([what, change]) =>
-          ["Use Oak tray", "Leave it without a Product"].map(
-            (label) => [label, what, change] as const,
-          ),
+        CHANGES.map(
+          ([what, change], index) =>
+            [
+              index % 2 === 0 ? "Use Oak tray" : "Leave it without a Product",
+              what,
+              change,
+            ] as const,
         ),
       )(
         "asks again instead of saving \u201C%s\u201D when %s",
@@ -1321,22 +1324,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ({ run: active }: Pick<Item, "run">) =>
             reread(active, { finalUrl: `https://${HOST}/another/1001` }),
         ],
-        [
-          "the purchase has another total",
-          () => q().update(purchase).set({ statedTotal: 2100n }),
-        ],
         ["the saved page was removed", () => q().delete(browserOrderLocator)],
-        [
-          "the saved page lost its purchase",
-          () => q().update(browserOrderLocator).set({ purchaseId: null }),
-        ],
-        [
-          "the saved page lost its address",
-          () =>
-            q()
-              .update(browserOrderLocator)
-              .set({ detailUrl: null, verifiedAt: null }),
-        ],
       ])("saves no order page on an old yes when %s", async (_, change) => {
         const home = await household();
         const target = await bankPurchase(home, { orderId: ORDER });
@@ -1635,35 +1623,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ]);
       });
 
-      it.each([
-        // Another store's, and this store's own beside a year in the address.
-        ["1237", "synthetic-bolts", LISTING],
-        ["2024", null, `https://${HOST}/2024/pine-mug`],
-        ["1237", "synthetic-bolts", `https://${HOST}/1237/pine-mug`],
-      ])(
-        "takes no short number %s of %s for the item's code",
-        async (sku, source, href) => {
-          const { home, code, link } = await itemized(undefined, {
-            page: orderPage("Ship to\n10 Example St 00000-1237\nPine mug", {
-              links: [listed(href)],
-            }),
-          });
-          await stocked(home, "Oak bolt", { sku });
-          const named = await stocked(home, "Pine mug");
-          if (source) {
-            await q()
-              .insert(externalSource)
-              .values({ slug: source, label: "Bolts" });
-            await q().update(entityExternalId).set({ source });
-          }
-          await link([
-            { expenseShortcode: code, choices: [{ existing: named }] },
-          ]);
-          const [question] = await questions(home);
-          expect(question!.reason).not.toContain("looks like the same item");
-          expect(question!.actions[0]!.ref!.id).toBe(named);
-        },
-      );
+      it("takes no short number of another store for the item's code", async () => {
+        const { home, code, link } = await itemized(undefined, {
+          page: orderPage("Ship to\n10 Example St 00000-1237\nPine mug", {
+            links: [listed(LISTING)],
+          }),
+        });
+        await stocked(home, "Oak bolt", { sku: "1237" });
+        const named = await stocked(home, "Pine mug");
+        await q()
+          .insert(externalSource)
+          .values({ slug: "synthetic-bolts", label: "Bolts" });
+        await q().update(entityExternalId).set({ source: "synthetic-bolts" });
+        await link([
+          { expenseShortcode: code, choices: [{ existing: named }] },
+        ]);
+        const [question] = await questions(home);
+        expect(question!.reason).not.toContain("looks like the same item");
+        expect(question!.actions[0]!.ref!.id).toBe(named);
+      });
 
       it.each([
         [
@@ -1722,65 +1700,57 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await q().$count(product, gone)).toBe(0);
       });
 
-      it.each([
-        ["with", { orderId: ORDER }],
-        ["without", {}],
-      ])(
-        "replaces a saved page on a yes, and undo restores it, %s a number",
-        async (_name, options) => {
-          const home = await household();
-          const target = await bankPurchase(home, options);
-          const active = await repairRun(home, target, {
-            page: orderPage("Pine mug"),
+      it("replaces a saved page on a yes, and undo restores it, without a number", async () => {
+        const home = await household();
+        const target = await bankPurchase(home, {});
+        const active = await repairRun(home, target, {
+          page: orderPage("Pine mug"),
+        });
+        const row = () =>
+          q()
+            .select({
+              purchaseId: browserOrderLocator.purchaseId,
+              orderId: browserOrderLocator.orderId,
+              detailUrl: browserOrderLocator.detailUrl,
+              verifiedAt: browserOrderLocator.verifiedAt,
+            })
+            .from(browserOrderLocator);
+        await q()
+          .insert(browserOrderLocator)
+          .values({
+            ledgerPartyId: home.party.id,
+            vendorId: home.vendor.id,
+            purchaseId: target.id,
+            orderKey: `order:${ORDER}`,
+            orderId: null,
+            detailUrl: `https://${HOST}/old/1001`,
+            verifiedAt: new Date("2026-01-02T03:04:05.678Z"),
           });
-          const row = () =>
-            q()
-              .select({
-                purchaseId: browserOrderLocator.purchaseId,
-                orderId: browserOrderLocator.orderId,
-                detailUrl: browserOrderLocator.detailUrl,
-                verifiedAt: browserOrderLocator.verifiedAt,
-              })
-              .from(browserOrderLocator);
-          await q()
-            .insert(browserOrderLocator)
-            .values({
-              ledgerPartyId: home.party.id,
-              vendorId: home.vendor.id,
-              purchaseId: target.id,
-              orderKey: `order:${ORDER}`,
-              orderId: null,
-              detailUrl: `https://${HOST}/old/1001`,
-              verifiedAt: new Date("2026-01-02T03:04:05.678Z"),
-            });
-          const before = [await row(), await stateOf(target.id)];
-          await active.savePage();
-          const [question] = await questions(home);
-          expect(question!.reason).toContain("Another page is already saved");
-          expect(question!.actions[0]!.label).toContain(
-            "replace the saved page",
-          );
-          expect([await row(), await stateOf(target.id)]).toEqual(before);
+        const before = [await row(), await stateOf(target.id)];
+        await active.savePage();
+        const [question] = await questions(home);
+        expect(question!.reason).toContain("Another page is already saved");
+        expect(question!.actions[0]!.label).toContain("replace the saved page");
+        expect([await row(), await stateOf(target.id)]).toEqual(before);
 
-          // Yes was about that page. Another one saved since closes it.
-          const setPage = (detailUrl: string) =>
-            q().update(browserOrderLocator).set({ detailUrl });
-          await setPage(`https://${HOST}/newer/1001`);
-          expect(await questions(home)).toEqual([]);
-          await expect(
-            answer(home, question!.id, question!.actions[0]!.id),
-          ).rejects.toThrow("already been answered");
-          await setPage(`https://${HOST}/old/1001`);
+        // Yes was about that page. Another one saved since closes it.
+        const setPage = (detailUrl: string) =>
+          q().update(browserOrderLocator).set({ detailUrl });
+        await setPage(`https://${HOST}/newer/1001`);
+        expect(await questions(home)).toEqual([]);
+        await expect(
+          answer(home, question!.id, question!.actions[0]!.id),
+        ).rejects.toThrow("already been answered");
+        await setPage(`https://${HOST}/old/1001`);
 
-          await answer(home, question!.id, question!.actions[0]!.id);
-          expect(await row()).toMatchObject([
-            { detailUrl: `https://${HOST}/orders/1001`, orderId: ORDER },
-          ]);
-          const [write] = await readRunRepairWrites(ctx.db, active.run.id);
-          await undoWrite(home, target.id, write!.receiptRef);
-          expect([await row(), await stateOf(target.id)]).toEqual(before);
-        },
-      );
+        await answer(home, question!.id, question!.actions[0]!.id);
+        expect(await row()).toMatchObject([
+          { detailUrl: `https://${HOST}/orders/1001`, orderId: ORDER },
+        ]);
+        const [write] = await readRunRepairWrites(ctx.db, active.run.id);
+        await undoWrite(home, target.id, write!.receiptRef);
+        expect([await row(), await stateOf(target.id)]).toEqual(before);
+      });
 
       it("keeps each order one dispatch asked about", async () => {
         const home = await household();

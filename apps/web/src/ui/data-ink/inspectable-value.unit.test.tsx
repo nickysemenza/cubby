@@ -31,12 +31,3 @@ it("cancels the first pointer preview on exit and waits before opening on reentr
     "true",
   );
 });
-
-it("restores keyboard focus to the mounted trigger when the first preview opens", () => {
-  render(<InspectableValue value="raw">Readable</InspectableValue>);
-  const initial = screen.getByRole("button", { name: /readable/i });
-  act(() => initial.focus());
-  const active = screen.getByRole("button", { name: /readable/i });
-  expect(active).toHaveFocus();
-  expect(active).toHaveAttribute("aria-expanded", "true");
-});

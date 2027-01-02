@@ -371,14 +371,9 @@ it("shows every group open with stock and price, and narrows by stock, gaps and 
   );
 });
 
-it.each([
-  ["light", 1440],
-  ["dark", 1440],
-  ["light", 375],
-  ["dark", 375],
-] as const)("fits the page in %s at %i", async (theme, width) => {
+it.each([1440, 375])("fits the page at %i", async (width) => {
   await page.viewport(width, 800);
-  document.documentElement.setAttribute("data-theme", theme);
+  document.documentElement.setAttribute("data-theme", "light");
   open();
   await screen.findByRole("region", { name: /Mugs/u });
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
@@ -386,7 +381,7 @@ it.each([
   );
   if (SHOT_DIR)
     await page.screenshot({
-      path: `${SHOT_DIR}/versions-${theme}-${width}.png`,
+      path: `${SHOT_DIR}/versions-light-${width}.png`,
     });
 });
 

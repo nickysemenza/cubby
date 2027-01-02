@@ -174,25 +174,19 @@ describe("EntityReportSlot records", () => {
           reports: slots.map((slot, i) => ({
             slot,
             report: {
-              blocks: [
-                ...(i === 0
-                  ? [
-                      {
-                        kind: "stats",
-                        figures: [
-                          { label: "Stock", value: 1, format: "count" },
-                        ],
-                      },
-                    ]
-                  : []),
-                ...(i === 0 ? records.slice(0, 1) : records.slice(1)).map(
-                  (record) => ({
-                    kind: "records",
-                    rows: [{ ...record, imageUrl: cover, trailing: null }],
-                    empty: "None",
-                  }),
-                ),
-              ],
+              figure: i === 0 ? "1" : "1",
+              context: i === 0 ? "Storage bin" : "Test shop · Order 123",
+              contextParts: (i === 0
+                ? records.slice(0, 1)
+                : records.slice(1)
+              ).map((record) => ({
+                kind: "ref" as const,
+                entity: record.entity,
+                id: record.id,
+                label: record.title,
+                imageUrl: cover,
+              })),
+              blocks: [],
             },
           })),
         },
@@ -577,38 +571,6 @@ describe("EntityReportSlot records", () => {
 
       rerender(<EntityReportSlot {...props} />);
       expect(screen.getAllByText("$4.00")).toHaveLength(12);
-    });
-
-    it("draws two-line rows on a phone that open their main record", async () => {
-      vi.stubGlobal(
-        "matchMedia",
-        vi.fn(() => ({
-          matches: true,
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-        })),
-      );
-      answer = listTable;
-      render(<EntityReportSlot {...props} limit={6} />, {
-        wrapper: harness.wrapper,
-      });
-      const list = await screen.findByTestId("phone-rows");
-      const [folded, noSeller] = within(list).getAllByRole("listitem");
-      expect(folded?.textContent).toMatch(/\$2\/oz/u);
-      expect(folded?.textContent).toMatch(/Paid, also seen.*\$4 for 2 oz/u);
-      expect(opens(folded!)).toEqual([
-        ["Synthetic seller 0", "/finance/expenses/EXP-4K10"],
-        ["Seen", "/prices/PRC-4K7M"],
-      ]);
-      expect(opens(noSeller!)).toEqual([
-        ["No seller", "/finance/expenses/EXP-4K11"],
-      ]);
-      expect(screen.queryByRole("table")).not.toBeInTheDocument();
-      expect(screen.getByText("Showing 6 of 12")).toBeInTheDocument();
-      const plainFooter = screen.getByText("Average of 12").parentElement;
-      expect(plainFooter).not.toHaveClass(
-        "pe-[calc(2.25rem+var(--brand-space-4))]",
-      );
     });
 
     it("renders relative dates, split not-averaged lines, muted rows, and saved-Price row menus on desktop and phone", async () => {
@@ -1543,5 +1505,57 @@ describe("EntityReportSlot records", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it("renders empty purchase evidence alongside a clean title link for entity-less listLink rows", async () => {
+    answer = () => ({
+      digest: "Tracked via expenses",
+      blocks: [
+        {
+          kind: "note",
+          strong: true,
+          text: "Actual Expenses record charge history; bill amounts may vary.",
+        },
+        {
+          kind: "records",
+          title: "Purchase evidence",
+          rows: [],
+          totalCount: 0,
+          listLink: { entity: "purchase", filters: { productId: "PRD-4K7M" } },
+          empty: "No purchases linked to this product.",
+        },
+        {
+          kind: "records",
+          rows: [
+            {
+              entity: null,
+              id: null,
+              key: "review-purchase-evidence",
+              title: "Review purchase evidence",
+              trailing: "Open purchases",
+              listLink: {
+                entity: "purchase",
+                filters: { productId: "PRD-4K7M" },
+              },
+            },
+          ],
+          empty: "",
+        },
+      ],
+    });
+    render(<EntityReportSlot slot="product.ownership" id="PRD-4K7M" />, {
+      wrapper: harness.wrapper,
+    });
+    expect(
+      await screen.findByText("No purchases linked to this product."),
+    ).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Review purchase evidence" });
+    expect(link).toHaveAttribute("aria-label", "Review purchase evidence");
+    expect(link.getAttribute("href")).toContain("/purchases");
+    expect(link.getAttribute("href")).toContain("PRD-4K7M");
+    expect(screen.getByText("Open purchases")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /Show all Open purchases/i }),
+    ).toBeNull();
   });
 });

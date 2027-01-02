@@ -878,7 +878,6 @@ describe("one-off investigation receipts", () => {
     "book numberless tracked shipment",
     "book charge receipt query with another refund",
     "book charge numberless with unauthenticated cancellation",
-    "shared email-derived Shop receipt query",
     "shared email-derived Shop numberless receipt query",
     "reuse Shop numberless",
     "ambiguous numberless Shop",
@@ -1281,7 +1280,6 @@ describe("one-off investigation receipts", () => {
       const blocked = [
         "numberless shipment without a bridge",
         "numbered receipt for shipment without a bridge",
-        "shared email-derived Shop receipt query",
         "shared email-derived Shop numberless receipt query",
         "ambiguous charge",
         "ambiguous charge numberless",

@@ -83,10 +83,6 @@ describe("agreedStructuredIdentity", () => {
       ]),
     ).toMatchObject({ size: "US 8" });
   });
-
-  it("returns nothing without lines", () => {
-    expect(agreedStructuredIdentity([])).toEqual(empty);
-  });
 });
 
 describe("planStructuredBackfill", () => {

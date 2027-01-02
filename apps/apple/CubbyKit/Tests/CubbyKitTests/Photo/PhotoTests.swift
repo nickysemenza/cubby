@@ -277,22 +277,6 @@ struct PhotoUploaderTests {
             ])
     }
 
-    /// `makeCover` is not a product-only affordance: any entity whose update body takes
-    /// `imageOrder` gets the same read-then-reorder pair, keyed by the request's own entity.
-    @Test func setImageOrderSendsImageOrderForAnyEntity() async throws {
-        let service = StubPhotoService(existing: [ImageCode("IMG-0001")])
-        let uploader = PhotoUploader(service: service) { _, _, _, _ in }
-        try await uploader.attachExisting(
-            ImageCode("IMG-2345"), entity: .location, entityID: "LOC-2345", makeCover: true)
-
-        #expect(
-            service.calls.withLock { $0 } == [
-                .attach([ImageCode("IMG-2345")], .location, "LOC-2345"),
-                .ids(.location, "LOC-2345"),
-                .order([ImageCode("IMG-2345"), ImageCode("IMG-0001")], .location, "LOC-2345"),
-            ])
-    }
-
     @Test func originalFileUploadsExactBytesAndActualContainerMetadata() async throws {
         let service = StubPhotoService()
         let original = try ImageEncoding.encode(
@@ -351,19 +335,6 @@ struct PhotoUploaderTests {
         #expect(calls.filter { if case .put = $0 { true } else { false } }.count == 1)
         #expect(calls.filter { if case .mark = $0 { true } else { false } }.count == 2)
         #expect(calls.filter { if case .attach = $0 { true } else { false } }.count == 1)
-    }
-
-    @Test func imageUploadDecodes() throws {
-        let upload = try Fixtures.decode(ImageUpload.self, from: "image-upload.json")
-        #expect(upload.imageId == ImageCode("IMG-2345"))
-        #expect(upload.uploadUrl.host() == "uploads.example")
-    }
-
-    @Test func acceptsImagesFollowsTheGeneratedTable() {
-        #expect(EntityCatalog[.product].acceptsImages)
-        #expect(EntityCatalog[.purchase].acceptsImages)
-        // Vendor owns a single logo FK rather than an image-association gallery.
-        #expect(!EntityCatalog[.vendor].acceptsImages)
     }
 }
 

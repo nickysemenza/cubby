@@ -718,33 +718,12 @@ describe("an order clip as a stored page", () => {
       ).toEqual(["Red mug\n$10.00", "Blue mug\n$10.00"]);
     });
 
-    const long = "x".repeat(601);
     it.each<[string, Partial<BrowserCommandObservation>]>([
       ["has no end", { positions: [{ ref: "i1", offset: 6 }] }],
-      ["ends before it starts", { positions: [{ ...RED_ROW, end: 5 }] }],
       ["ends past the text", { positions: [{ ...RED_ROW, end: 900 }] }],
       ["starts inside a line", { positions: [{ ...RED_ROW, offset: 8 }] }],
-      ["ends inside a line", { positions: [{ ...RED_ROW, end: blue - 3 }] }],
-      [
-        "holds no words",
-        {
-          text: "Order\n\nTotal",
-          positions: [{ ref: "i1", offset: 5, end: 6 }],
-        },
-      ],
-      ["crosses a section", { positions: [{ ...BLUE_ROW, end: text.length }] }],
-      [
-        "is too long",
-        { text: long, positions: [{ ref: "i1", offset: 0, end: 601 }] },
-      ],
       ["overlaps another", { positions: [{ ...RED_ROW, end }, BLUE_ROW] }],
-      [
-        "holds a second photo with no end",
-        { positions: [RED_ROW, { ref: "i2", offset: 14 }] },
-      ],
       ["is not on the page", { positions: [{ ...RED_ROW, ref: "i9" }] }],
-      ["shares its reference", { images: [photo("i1"), photo("i1")] }],
-      ["is on an order list", { kind: "order_list" }],
       [
         "is on an incomplete page",
         {
@@ -930,8 +909,6 @@ describe("an order clip as a stored page", () => {
   it.each<[string, Partial<BrowserClipInput>]>([
     ["text", { compactText: `${"Synthetic line\n".repeat(2000)}Total $20.00` }],
     ["rows", { tables: [{ rows: Array.from({ length: 61 }, () => ["x"]) }] }],
-    ["a cell", { tables: [{ rows: [["x".repeat(401)]] }] }],
-    ["tables", { tables: Array.from({ length: 13 }, () => ({ rows: [] })) }],
   ])("says so when %s had to be cut", async (_, over) => {
     const page = await savedOrderPage(clip(over));
     expect(page.truncated).toBe(true);

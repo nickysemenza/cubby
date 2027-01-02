@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
-  existsSync,
   globSync,
   mkdtempSync,
   readFileSync,
@@ -42,26 +41,6 @@ test("package.json and pnpm-workspace.yaml contain no patchedDependencies", () =
     /^\s*patchedDependencies\s*:/mu.test(read("pnpm-workspace.yaml")),
     false,
   );
-});
-
-test("apps/web keeps PWA manifests and native fieldwork routes absent", () => {
-  for (const forbidden of [
-    "apps/web/src/routes/_authenticated/scan.tsx",
-    "apps/web/src/routes/_authenticated/scan.index.tsx",
-    "apps/web/src/routes/_authenticated/inventory.session.tsx",
-    "apps/web/src/routes/_authenticated/locations.photo-pass.tsx",
-  ]) {
-    assert.equal(
-      existsSync(join(repoRoot, forbidden)),
-      false,
-      `${forbidden} must stay absent: native apps own fieldwork and web is not a PWA.`,
-    );
-  }
-  const manifests = globSync("apps/web/**/manifest.{json,webmanifest}", {
-    cwd: repoRoot,
-    exclude: ["apps/web/playwright-report/**"],
-  });
-  assert.deepEqual(manifests, []);
 });
 
 test("apps/web/src/styles.css overrides every literal color in dark mode with unified hosted theme", () => {

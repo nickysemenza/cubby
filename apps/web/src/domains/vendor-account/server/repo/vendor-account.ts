@@ -36,10 +36,6 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
-import {
-  type MutationReceipt,
-  readMutationById,
-} from "~/server/entity-kernel/repo/mutation-writer";
 import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   asActor,
@@ -337,12 +333,7 @@ async function resolveMemberParty(
 
 export const createVendorAccount = defineMutationWriter({
   entity: "vendorAccount",
-  read: async (
-    receipt: MutationReceipt<"vendorAccount">,
-    db: Database,
-    _data: VendorAccountCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(reader.getByID, db, receipt.entityId),
+  readById: reader.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -369,13 +360,7 @@ export const createVendorAccount = defineMutationWriter({
 
 export const updateVendorAccount = defineMutationWriter({
   entity: "vendorAccount",
-  read: async (
-    receipt: MutationReceipt<"vendorAccount">,
-    db: Database,
-    _shortcode: VendorAccountShortcode,
-    _data: VendorAccountUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(reader.getByID, db, receipt.entityId),
+  readById: reader.getByID,
   write: async (
     readOutput,
     db: Database,

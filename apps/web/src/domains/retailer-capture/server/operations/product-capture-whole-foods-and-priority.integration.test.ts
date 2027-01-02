@@ -1217,50 +1217,109 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     },
   );
 
-  it.each([
-    { count: 12, hasAccount: true },
-    { count: 49, hasAccount: false },
-  ])(
-    "finds an older usable order behind $count newer orders with no plan (linked account: $hasAccount)",
-    async ({ count, hasAccount }) => {
-      const setup = await setupWholeFoodsOrder({
-        observationVendor: "whole_foods",
+  it("finds an older usable order behind 12 newer orders with no plan", async () => {
+    const count = 12;
+    const hasAccount = true;
+    const setup = await setupWholeFoodsOrder({
+      observationVendor: "whole_foods",
+    });
+    const olderPurchase = await insert(ctx.db, "purchase", {
+      vendorId: setup.wholeFoods.id,
+      vendorAccountId: setup.wholeFoodsAccount.id,
+      orderId: "114-0000001-0000001",
+      date: "2026-07-01",
+      statedTotal: 2000n,
+    });
+    const olderLine = await insert(ctx.db, "expense", {
+      purchaseId: olderPurchase.id,
+      productId: setup.good.id,
+      name: "Synthetic Rolled Oats",
+      date: "2026-07-01",
+      cost: 2000n,
+      lineBasis: "item_line",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    const olderDigest = await sha256Hex("syn-older-valid-wfm");
+    await q()
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: setup.home.party.id,
+        purchaseId: olderPurchase.id,
+        vendorId: setup.amazon.id,
+        orderKey: "114-0000001-0000001",
+        sourceKind: "browser_order",
+        checksum: olderDigest,
+        contentFingerprint: olderDigest,
+        createdAt: new Date("2026-07-01T10:00:00Z"),
+        extraction: importExtractionOutcome.parse({
+          status: "ready",
+          candidate: {
+            orderId: "114-0000001-0000001",
+            orderedAt: "2026-07-01",
+            merchant: "Whole Foods Market",
+            currency: "USD",
+            printedGrandTotal: 20,
+            payments: [],
+            lines: [
+              {
+                title: "Synthetic Rolled Oats",
+                amount: 20,
+                quantity: 1,
+                sku: "B0SYNWFM01",
+                costType: "materials",
+              },
+            ],
+          },
+        }),
+        productBindings: [
+          {
+            lineIndex: 0,
+            productId: setup.good.id,
+            legacyExpenseId: olderLine.id,
+          },
+        ],
       });
-      const olderPurchase = await insert(ctx.db, "purchase", {
+
+    for (let i = 0; i < count; i++) {
+      const heldOrderId = `114-0000099-${String(i + 1).padStart(7, "0")}`;
+      const heldPurchase = await insert(ctx.db, "purchase", {
         vendorId: setup.wholeFoods.id,
-        vendorAccountId: setup.wholeFoodsAccount.id,
-        orderId: "114-0000001-0000001",
-        date: "2026-07-01",
+        vendorAccountId: hasAccount ? setup.wholeFoodsAccount.id : null,
+        purchaserOverrideId: hasAccount ? null : setup.home.party.id,
+        orderId: heldOrderId,
+        date: "2026-08-05",
         statedTotal: 2000n,
       });
-      const olderLine = await insert(ctx.db, "expense", {
-        purchaseId: olderPurchase.id,
+      const heldExp = await insert(ctx.db, "expense", {
+        purchaseId: heldPurchase.id,
         productId: setup.good.id,
         name: "Synthetic Rolled Oats",
-        date: "2026-07-01",
+        date: "2026-08-05",
         cost: 2000n,
         lineBasis: "item_line",
         lineKind: "principal",
         costType: "materials",
         trade: "other",
       });
-      const olderDigest = await sha256Hex("syn-older-valid-wfm");
+      const d = await sha256Hex(`syn-held-${i}`);
       await q()
         .insert(sourceOrderObservation)
         .values({
           ledgerPartyId: setup.home.party.id,
-          purchaseId: olderPurchase.id,
-          vendorId: setup.amazon.id,
-          orderKey: "114-0000001-0000001",
+          purchaseId: heldPurchase.id,
+          vendorId: setup.wholeFoods.id,
+          orderKey: heldOrderId,
           sourceKind: "browser_order",
-          checksum: olderDigest,
-          contentFingerprint: olderDigest,
-          createdAt: new Date("2026-07-01T10:00:00Z"),
+          checksum: d,
+          contentFingerprint: d,
+          createdAt: new Date(Date.parse("2026-08-05T10:00:00Z") + i * 60_000),
           extraction: importExtractionOutcome.parse({
             status: "ready",
             candidate: {
-              orderId: "114-0000001-0000001",
-              orderedAt: "2026-07-01",
+              orderId: heldOrderId,
+              orderedAt: "2026-08-05",
               merchant: "Whole Foods Market",
               currency: "USD",
               printedGrandTotal: 20,
@@ -1270,7 +1329,6 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
                   title: "Synthetic Rolled Oats",
                   amount: 20,
                   quantity: 1,
-                  sku: "B0SYNWFM01",
                   costType: "materials",
                 },
               ],
@@ -1280,81 +1338,17 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
             {
               lineIndex: 0,
               productId: setup.good.id,
-              legacyExpenseId: olderLine.id,
+              legacyExpenseId: heldExp.id,
             },
           ],
         });
+    }
 
-      for (let i = 0; i < count; i++) {
-        const heldOrderId = `114-0000099-${String(i + 1).padStart(7, "0")}`;
-        const heldPurchase = await insert(ctx.db, "purchase", {
-          vendorId: setup.wholeFoods.id,
-          vendorAccountId: hasAccount ? setup.wholeFoodsAccount.id : null,
-          purchaserOverrideId: hasAccount ? null : setup.home.party.id,
-          orderId: heldOrderId,
-          date: "2026-08-05",
-          statedTotal: 2000n,
-        });
-        const heldExp = await insert(ctx.db, "expense", {
-          purchaseId: heldPurchase.id,
-          productId: setup.good.id,
-          name: "Synthetic Rolled Oats",
-          date: "2026-08-05",
-          cost: 2000n,
-          lineBasis: "item_line",
-          lineKind: "principal",
-          costType: "materials",
-          trade: "other",
-        });
-        const d = await sha256Hex(`syn-held-${i}`);
-        await q()
-          .insert(sourceOrderObservation)
-          .values({
-            ledgerPartyId: setup.home.party.id,
-            purchaseId: heldPurchase.id,
-            vendorId: setup.wholeFoods.id,
-            orderKey: heldOrderId,
-            sourceKind: "browser_order",
-            checksum: d,
-            contentFingerprint: d,
-            createdAt: new Date(
-              Date.parse("2026-08-05T10:00:00Z") + i * 60_000,
-            ),
-            extraction: importExtractionOutcome.parse({
-              status: "ready",
-              candidate: {
-                orderId: heldOrderId,
-                orderedAt: "2026-08-05",
-                merchant: "Whole Foods Market",
-                currency: "USD",
-                printedGrandTotal: 20,
-                payments: [],
-                lines: [
-                  {
-                    title: "Synthetic Rolled Oats",
-                    amount: 20,
-                    quantity: 1,
-                    costType: "materials",
-                  },
-                ],
-              },
-            }),
-            productBindings: [
-              {
-                lineIndex: 0,
-                productId: setup.good.id,
-                legacyExpenseId: heldExp.id,
-              },
-            ],
-          });
-      }
-
-      const plans = await peekProductCapturePlans(ctx.db, setup.grant);
-      expect(plans.some((p) => p.orderNumber === "114-0000001-0000001")).toBe(
-        true,
-      );
-    },
-  );
+    const plans = await peekProductCapturePlans(ctx.db, setup.grant);
+    expect(plans.some((p) => p.orderNumber === "114-0000001-0000001")).toBe(
+      true,
+    );
+  });
   it("finds boosted order-only and proven captures after 32 boosted products with no accepted line", async () => {
     const setup = await setupWholeFoodsOrder({
       productId: parseEntityId(

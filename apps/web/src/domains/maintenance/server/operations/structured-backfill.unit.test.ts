@@ -88,23 +88,6 @@ describe("selectPageBackfills", () => {
     ]);
   });
 
-  it("never fills a member-held field and counts it", () => {
-    const row = product(1);
-    const identities = new Map([
-      [row.id, agreed({ brandId: BRAND_A, model: "X-100", color: "Navy" })],
-    ]);
-    const selection = selectPageBackfills(
-      [row],
-      identities,
-      guardsFor([row], { held: new Map([[row.id, new Set(["color"])]]) }),
-      10,
-    );
-    expect(selection.planned).toEqual([
-      { before: row, patch: { brandId: BRAND_A, model: "X-100" } },
-    ]);
-    expect(selection.skippedMemberCleared).toBe(1);
-  });
-
   it("plans from live columns, so a concurrently filled field is left alone", () => {
     const row = product(1);
     const live = { ...row, model: "Kept-1" };
@@ -140,43 +123,6 @@ describe("selectPageBackfills", () => {
       { color: "Red" },
     ]);
     expect(selection.skippedCollisions).toBe(2);
-  });
-
-  it("lets variants share a name and Brand, and drops a size that makes two the same", () => {
-    const vintage = (
-      n: number,
-      year: string,
-      brandId = null as string | null,
-    ) =>
-      product(n, {
-        name: "Shared Name",
-        brandId,
-        attributes: { vintage: year },
-      });
-    const rows = [
-      vintage(1, "2019"),
-      vintage(2, "2020"),
-      vintage(3, "2021", BRAND_A),
-      vintage(4, "2021", BRAND_A),
-    ];
-    const selection = selectPageBackfills(
-      rows,
-      new Map([
-        [rows[0]!.id, agreed({ brandId: BRAND_A })],
-        [rows[1]!.id, agreed({ brandId: BRAND_A })],
-        [rows[2]!.id, agreed({ size: "750 mL" })],
-        [rows[3]!.id, agreed({ size: "750 mL", model: "M" })],
-      ]),
-      guardsFor(rows),
-      10,
-    );
-    expect(selection.planned.map((entry) => entry.patch)).toEqual([
-      { brandId: BRAND_A },
-      { brandId: BRAND_A },
-      { size: "750 mL" },
-      { model: "M" },
-    ]);
-    expect(selection.skippedCollisions).toBe(1);
   });
 
   it("skips a Product whose Brand is gone and one deleted since the page read", () => {

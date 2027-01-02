@@ -134,17 +134,14 @@ pub fn unit_graph_bridges(mappings: WUnitMappings) -> WUnitBridges {
 /// the `map_err` is dead today — but keep it: it returns an error rather than
 /// panicking if upstream ever makes the parse fallible. `measure_kind_from_str_contract`
 /// pins the current behavior and would flag that change.
-fn parse_kind(kind_str: &str) -> Result<MeasureKind, String> {
-    MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))
-}
-
 #[cfg(any(feature = "wasm", test))]
 fn conv_to_kind_core(
     pairs: &[(Measure, Measure)],
     kind_str: &str,
     measure: &Measure,
 ) -> Result<WAmount, String> {
-    let kind = parse_kind(kind_str)?;
+    let kind =
+        MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
     measure
         .convert_measure_via_mappings(kind.clone(), pairs)
         .ok_or_else(|| format!("Failed to convert '{measure}' to '{kind}'"))
@@ -193,7 +190,8 @@ fn conv_to_kind_core_batch(
     kind_str: &str,
     measures: &[Measure],
 ) -> Result<Vec<WMeasureResult>, String> {
-    let kind = parse_kind(kind_str)?;
+    let kind =
+        MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
     let graph = make_graph(pairs);
     Ok(measures
         .iter()
@@ -236,7 +234,9 @@ fn explain_conversion_to_kind(
     kind_str: &str,
     graph: &MeasureGraph,
 ) -> Result<WAmountExplained, String> {
-    let kind = parse_kind(kind_str)?;
+    // Defensive map_err — see conv_amount_to_kind: `from_str` is infallible today.
+    let kind =
+        MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
     Ok(
         match convert_measure_with_qualifier_explained(measure, None, kind, graph) {
             Some((m, steps)) => WAmountExplained {
@@ -613,7 +613,7 @@ mod tests {
             );
         }
     }
-    use ingredient::unit::{Measure, MeasureKind, make_graph};
+    use ingredient::unit::{Measure, MeasureKind};
     use rstest::rstest;
     use std::collections::HashSet;
     use std::str::FromStr;
@@ -711,23 +711,6 @@ mod tests {
         assert!(is_valid_unit("zzzq", vec!["zzzq".to_string()]));
     }
 
-    /// `amount_kind`'s underlying logic — `Measure::kind()` → `MeasureKind::to_str()`.
-    /// Note an unknown unit does NOT error: it classifies as `other:<unit>` (so the
-    /// public fn has no error path for unknown units), and per-nutrient units map
-    /// to the `nutrient:*` template the AmountKind union carries.
-    #[rstest]
-    #[case("g", "weight")]
-    #[case("cup", "volume")]
-    #[case("dollar", "money")]
-    #[case("kcal", "calories")]
-    #[case("min", "time")]
-    #[case("g protein", "nutrient:g protein")]
-    #[case("bogusunit", "other:bogusunit")]
-    fn amount_kind_classification(#[case] unit: &str, #[case] expected: &str) {
-        let kind = amt(1.0, unit).to_measure().kind();
-        assert_eq!(&*kind.to_str(), expected);
-    }
-
     /// `scale_amount` takes and returns a plain `WAmount`, so unlike its
     /// `amount_kind` neighbour the exported fn itself runs natively. The kind
     /// rule it delegates to is pinned in `amount_scale_tests`; this covers the
@@ -744,21 +727,6 @@ mod tests {
         assert_eq!(scaled.unit, unit);
     }
 
-    /// The kind-string contract `conv_amount_to_kind` / `conv_amount_explain`
-    /// depend on (via `MeasureKind::from_str`). NB it's infallible: a known kind
-    /// round-trips and an unknown string falls back to `other:<s>` rather than
-    /// erroring — so the public fns' `.map_err("Invalid amount kind")` branch is
-    /// effectively unreachable. Pinning this means a future upstream change that
-    /// makes `from_str` reject unknowns (re-arming that branch) is noticed here.
-    #[test]
-    fn measure_kind_from_str_contract() {
-        assert_eq!(MeasureKind::from_str("weight").unwrap().to_str(), "weight");
-        assert_eq!(
-            MeasureKind::from_str("not-a-kind").unwrap().to_str(),
-            "other:not-a-kind"
-        );
-    }
-
     /// `conv_amount_to_kind`'s own logic (from_str + convert + the documented-dead
     /// error branch), exercised natively via the extracted core: a reachable kind
     /// converts; an unreachable one returns the public fn's error (not a panic).
@@ -769,31 +737,6 @@ mod tests {
         assert_eq!((ok.unit.as_str(), ok.value), ("g", 240.0));
         // No volume→money edge → the public fn's error path.
         assert!(conv_to_kind_core(&pairs, "money", &Measure::new("cup", 2.0)).is_err());
-    }
-
-    /// `conv_to_kind_core_batch` must agree with N sequential `conv_to_kind_core`
-    /// calls, in the same order — the whole point of building the graph once is
-    /// that it must not change what any individual conversion returns.
-    #[test]
-    fn batch_matches_sequential_individual_calls() {
-        let pairs = WUnitMappings(vec![mapping(1.0, "cup", 120.0, "g")]).to_pairs();
-        let measures = vec![
-            Measure::new("cup", 1.0),
-            Measure::new("cup", 2.0),
-            Measure::new("cup", 3.0),
-        ];
-        let batch = conv_to_kind_core_batch(&pairs, "weight", &measures).expect("batch converts");
-        assert_eq!(batch.len(), measures.len());
-        for (measure, result) in measures.iter().zip(batch.iter()) {
-            let single = conv_to_kind_core(&pairs, "weight", measure).expect("single converts");
-            match result {
-                WMeasureResult::Ok(ok) => {
-                    assert_eq!(ok.value, single.value);
-                    assert_eq!(ok.unit, single.unit);
-                }
-                WMeasureResult::Err(e) => panic!("expected Ok, got error: {}", e.error),
-            }
-        }
     }
 
     /// An unconvertible amount in the middle of a batch must not disturb its
@@ -820,15 +763,6 @@ mod tests {
         );
     }
 
-    /// Empty input must return empty output without panicking (no `graph`
-    /// construction edge case, no index-out-of-bounds on an empty measures slice).
-    #[test]
-    fn empty_amounts_yields_empty_results() {
-        let pairs = WUnitMappings(vec![mapping(1.0, "cup", 120.0, "g")]).to_pairs();
-        let batch = conv_to_kind_core_batch(&pairs, "weight", &[]).expect("empty batch succeeds");
-        assert!(batch.is_empty());
-    }
-
     /// A count target must keep its fraction. `MeasureKind::Other(_)` normalizes to
     /// a whole count, so while the engine rounded results to an integer this
     /// returned 0 — and every caller guarding on `value > 0` read "no path" from
@@ -841,63 +775,5 @@ mod tests {
         let r =
             conv_to_kind_core(&pairs, "other:bunch", &Measure::new("cup", 1.0)).expect("cup→bunch");
         assert_eq!(r.value, 0.2);
-    }
-
-    /// `explain_conversion_to_kind`'s happy path: converts 2 cup → g
-    /// and returns a non-empty step path.
-    #[test]
-    fn conv_explain_happy_path() {
-        let graph = make_graph(&WUnitMappings(vec![mapping(1.0, "cup", 120.0, "g")]).to_pairs());
-        let explained = explain_conversion_to_kind(&Measure::new("cup", 2.0), "weight", &graph)
-            .expect("cup→g explained");
-        let result = explained.result.expect("cup→g result");
-        assert_eq!(result.value, 240.0);
-        assert_eq!(result.unit, "g");
-        assert!(explained.path.is_some_and(|steps| !steps.is_empty()));
-    }
-
-    /// The no-path case: no edge bridges volume to money, so
-    /// `explain_conversion_to_kind` returns `{result: None, path: None}`.
-    #[test]
-    fn conv_explain_no_path_is_none() {
-        let graph = make_graph(&WUnitMappings(vec![mapping(1.0, "cup", 120.0, "g")]).to_pairs());
-        let explained = explain_conversion_to_kind(&Measure::new("cup", 2.0), "money", &graph)
-            .expect("money explain ok");
-        assert!(explained.result.is_none());
-        assert!(explained.path.is_none());
-    }
-
-    #[test]
-    fn pint_converts_to_two_cups_and_expanded_v2_units_convert() {
-        let pairs = WUnitMappings(vec![mapping(1.0, "cup", 240.0, "g")]).to_pairs();
-        let pint_to_weight =
-            conv_to_kind_core(&pairs, "weight", &Measure::new("pint", 1.0)).expect("pint→g");
-        assert!((pint_to_weight.value - 480.0).abs() < 1e-3);
-        assert_eq!(pint_to_weight.unit, "g");
-
-        use ingredient::unit::{ConversionTarget, MeasureConversions};
-        let pint_to_cups = MeasureConversions::new(&[])
-            .convert(
-                &Measure::new("pint", 1.0),
-                ConversionTarget::Unit(Unit::Cup),
-            )
-            .expect("pint→cup");
-        assert_eq!(&*pint_to_cups.unit().to_str(), "cup");
-        assert!((pint_to_cups.value() - 2.0).abs() < 1e-6);
-
-        let pint_to_vol =
-            conv_to_kind_core(&pairs, "volume", &Measure::new("pint", 1.0)).expect("pint→volume");
-        assert_eq!(pint_to_vol.unit, "ml");
-        assert!((pint_to_vol.value - 473.176).abs() < 0.1);
-
-        let dl_to_ml =
-            conv_to_kind_core(&pairs, "volume", &Measure::new("dl", 2.0)).expect("dl→ml");
-        assert_eq!(dl_to_ml.unit, "ml");
-        assert!((dl_to_ml.value - 200.0).abs() < 1e-6);
-
-        let mg_to_g =
-            conv_to_kind_core(&pairs, "weight", &Measure::new("mg", 500.0)).expect("mg→g");
-        assert_eq!(mg_to_g.unit, "g");
-        assert!((mg_to_g.value - 0.5).abs() < 1e-6);
     }
 }

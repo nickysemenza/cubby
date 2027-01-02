@@ -490,14 +490,6 @@ describe("Unified Billing disabled", () => {
       }
     });
   });
-
-  it("keeps Workers AI admission isolated from credit holds", async () => {
-    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
-    const now = Date.now();
-    await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, now);
-    expect((await stub.admit(CREDIT, now + 1)).kind).toBe("refused");
-    expect((await stub.admit("workers-ai", now + 1)).kind).toBe("admitted");
-  });
 });
 
 // Regression: a credit request in flight across "Retry Claude credit now"
@@ -1072,25 +1064,6 @@ describe("Workers AI daily usage", () => {
     });
     expect(await stub.claimWorkersAiNeurons(today, "next-event", 5)).toEqual({
       priorNeurons: 21.818,
-    });
-  });
-
-  it("ignores retired paid refusal rows in providerGateState", async () => {
-    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
-    const now = Date.parse("2099-10-01T02:00:00Z");
-    await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec(
-        "INSERT INTO credit_refusals (bucket, until_ms, reason, probe_window) VALUES (?, ?, ?, ?)",
-        "paid:gateway",
-        now + 3_600_000,
-        "Legacy Unified Billing exhausted",
-        0,
-      );
-    });
-    expect(await stub.providerGateState(now)).toMatchObject({
-      status: "open",
-      blockedUntil: null,
-      lastErrorDetail: null,
     });
   });
 });

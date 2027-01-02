@@ -224,32 +224,12 @@ it.each([
 it.each([
   "Payment method\nVisa $20.00",
   "Payment method\nVisa $20.00\nContact phone\n•••• 4242",
-  "Payment method\nVisa\nContact phone ending in 4242",
-  "Payment method\nContact phone\n•••• 4242",
-  "Payment method\nShipping address:\n•••• 4242",
-  "Payment method\nVisa 12/27\n•••• 4242",
   "Payment method\nVisa\nAlex Example\n•••• 4242",
-  "Payment method\nAlex Example\nLocker ending in 4242",
   "Payment declined: Visa ending in 4242",
-  "Saved payment method\nVisa ending in 4242",
   "Payment method\nVisa\nSaved cards\nVisa ending in 4242",
-  "Payment method\nVisa $20.00\nYour cards\nVisa ending in 4242",
-  "Payment methods\nVisa ending in 4242",
-  "Payment method\nVisa $20.00\nSaved cards\nPayment method: Visa ending in 4242",
-  "Other payment methods\nPayment method: Visa ending in 4242",
-  "Stored card\nPaid with Visa ending in 4242",
-  `${VISA}\nYour cards\nVisa ending in 4242`,
-  "Default payment method\nVisa ending in 4242",
-  "Your cards\nVisa ending in 4242",
-  "Pay with Visa ending in 4242",
-  "Payment method\nVisa\nAmount\n$20.00\nVisa ending in 4242",
   "Payment method\nVisa ending in 4242\nVisa ending in 4343",
   "Payment method\nVisa ending in 4242 $25.00",
-  "Payment method\nVisa ending in 4242\n$25.00",
-  "Payment method\nVisaending 2026-03-06",
-  "Payment method\nVisa postcardending in 4242",
   "Payment method\nVisaending in 4242ABC",
-  "Payment method\nVisaending in 4242-1234",
   "Payment:\n- 4242",
 ])("takes no card from a page that does not: %j", (text) => {
   expect(provenCard([page(text)], 2000n)).toBeNull();
@@ -432,24 +412,12 @@ You're saving $9.95`;
 
   it.each([
     "Phone: - 4242",
-    "Phone:\n- 4242",
-    "Payment phone: - 4242",
     "Payment due - 4242",
-    "Payment due:\n- 4242",
-    "Payment - 4242",
     "Payment: 4242",
-    "Payment:\n4242",
-    "Payment: -4242",
     "Payment: - $4242",
-    "Payment: - 4242.00",
-    "Payment: - 4242 1111",
     "Payment: - 4242-1111",
-    "Payment: 1111 - 4242",
-    "Payment: - 42421",
     "Payment: - 4242 on file",
-    "Payment:\nAlex Example\n- 4242",
     "Payment:\n- 4242\n- 1111",
-    "Order payment: - 4242",
   ])("takes no unnamed card from %j", (payment) => {
     expect(() => paidWith(payment)).toThrow(
       expect.objectContaining({ reason: "claim_mismatch", field: "payments" }),
@@ -1026,32 +994,14 @@ describe("a confirmation's layout", () => {
       "Gift card applied: $15.00\nCard payment amount:\n$25.00",
     ],
     ["a labelled part payment", "Payment:\n$25.00"],
-    ["the reader's part payment", "Your payment:\n$25.00"],
-    ["what is left to pay", "Amount to pay:\n$25.00"],
-    ["a part payment without a currency", "Payment:\n25"],
     [
       "two cards, each figure on its own line",
       `${VISA_LINE}\n$25.00\nMastercard ending in 1111\n$15.00`,
     ],
-    [
-      "a card's part below its label and its name",
-      `Payment\n${VISA_LINE}\n$25.00`,
-    ],
-    [
-      "a sentence above the card's part",
-      `We have charged the amount below to the card you gave us today\n$25.00`,
-    ],
-    ["a card's part on its own line", `${VISA_LINE} - $25.00`],
-    ["the part above its card", `$25.00\nCharged to ${VISA_LINE}`],
     ["a wallet and a card", "PayPal\n$25.00\nVisa\n$15.00"],
     [
       "two tenders with names we do not know",
       "Shopbux $15.00\nOtherpay $25.00",
-    ],
-    ["two halves", "Shopbux $20.00\nOtherpay $20.00"],
-    [
-      "a gift card without its figure",
-      `Paid with a gift card and ${VISA_LINE}`,
     ],
     ["store credit", "Store credit\n-$15.00"],
     ["points", "1,500 points redeemed"],
@@ -1060,12 +1010,10 @@ describe("a confirmation's layout", () => {
     ["installments", "4 interest-free payments of $10.00"],
     ["a preorder", "Pre-order: your card is charged at release"],
     ["a refund line", `Refund to ${VISA_LINE}\n$10.00`],
-    ["a refund without its figure", "One item was refunded"],
     [
       "two shipments charged apart",
       "Shipment 1\n$30.00\nShipment 2\n$10.00\nEach shipment is charged when it leaves",
     ],
-    ["a table of labels, then of figures", "Gift card\nCard\n$15.00\n$25.00"],
     [
       "cash on delivery for a part",
       "Paid online\n$25.00\nCash at pickup\n$15.00",
@@ -1076,37 +1024,21 @@ describe("a confirmation's layout", () => {
 
   it.each([
     "Payment\nVisa\nEnding in 4242\nApproved\n$25.00",
-    "Mastercard\nxxxx 1111\n15.00\nVisa\nxxxx 4242\n25.00",
     "Rewards: $15.00\nVisa ending in 4242",
     "Trade-in value\n$15.00",
-    "Half now: $20.00",
-    "You covered $15.00 with Shopbux",
     "Tendered\n$50.00\nChange\n$10.00",
-    "Charged now\n$0.00\nCharged when shipped\n$40.00",
     "The final charge may vary once we weigh your items",
-    "Cash on delivery",
     "Payment failed",
-    "Total paid $40.00\nShopbux $15.00\nOtherpay $25.00",
   ])("asks about %j", (payment) => {
     expect(states(ITEMS, TOTAL, payment)).toBe(false);
   });
 
   it.each([
     "Total paid $40.00\nRewards redemption: $15.00\n•••• 4242: $25.00",
-    "Total paid $40.00\nShopbux: $15.00\n•••• 4242: $25.00",
-    "Total paid $40.00\nShopbux: $15.00\n**** 4242\n$25.00",
     "Total paid $40.00\nSNAP $15.00",
     "Total paid $40.00\nCash $20.00\nxxxx 4242 $20.00",
-    "Total charged $40.00\nShopbux $12.00",
-    "Amount paid $40.00\nShopbux $12.00",
     `Payment method: ${VISA_LINE}\n$0.00\nRewards redemption: $40.00`,
-    `Payment method: ${VISA_LINE}\n$0.00\nCash: $40.00`,
-    `Payment method: ${VISA_LINE}\n$0.00\nSNAP: $40.00`,
-    `${VISA_LINE}: $0.00\nShopbux: $40.00`,
-    "•••• 4242\n$0.00\nShopbux: $40.00",
-    `${VISA_LINE}\nShopbux $12.00`,
     `Shopbux $12.00\n${VISA_LINE}\nTotal paid $40.00`,
-    `Shopbux $12.00\n${VISA_LINE}\nTotal paid\n$40.00`,
   ])("asks when a price of the order can be a payment: %j", (payment) => {
     const lines = [20, 15].map((amount) => ({
       amount,

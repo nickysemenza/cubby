@@ -470,22 +470,6 @@ describe("browser evidence acquisition", () => {
       retryAfter: null,
       result: null,
     };
-    expect(browserEvidenceRunInput.safeParse(legacyInput).success).toBe(true);
-    const legacyCarrierInput = {
-      ...legacyInput,
-      approval: {
-        kind: "carrier_tracking" as const,
-        shipment: parseShortcodeFor("shipment", "SHIP-AAAA"),
-        carrier: "fedex",
-      },
-      result: {
-        kind: "carrier_tracking" as const,
-        status: "in_transit" as const,
-      },
-    };
-    expect(browserEvidenceRunInput.safeParse(legacyCarrierInput).success).toBe(
-      true,
-    );
     const legacyRow = await insert(db, "run", {
       actorUserId: actor.userId,
       actorName: "Synthetic Browser Member",

@@ -22,19 +22,20 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
-} from "~/server/db/derived-write-schema";
+import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
+import {
+  dirtyMatchesColumns,
+  refreshMaterializedForPurchases,
+  upsertMaterializedRowsSql,
+  withUniqueExpenseIds,
+} from "~/server/db/helpers/materialized-expense-store";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, expenseAttribution } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  derivedSink,
-  type DerivedPublishOptions,
-} from "~/server/generic/derived/repo/compute";
+import type { DerivedPublishOptions } from "~/server/generic/derived/repo/compute";
+import { idBatchDerivedSink } from "~/server/generic/derived/repo/dirty-child-overlay";
 
 const expenseContributionInputs = (() => {
   const declaration = entityStoredDerivedDeclarations().find(
@@ -159,14 +160,6 @@ export const largestRemainderSignedCentsSql = (alias?: "r"): SQL => {
       )`;
 };
 
-const dirtyMatchesColumns = (
-  alias: string,
-  columns: readonly string[],
-): SQL => {
-  const a = sql.identifier(alias);
-  return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
-};
-
 const broadContributionDirtyConditionSql = (): SQL =>
   sql.join(
     [
@@ -183,6 +176,21 @@ const broadContributionDirtyConditionSql = (): SQL =>
     sql` OR `,
   );
 
+const EXPENSE_CONTRIBUTION_KEY_COLUMNS = [
+  "expenseId",
+  "role",
+  "allocationKey",
+] as const;
+const EXPENSE_CONTRIBUTION_VALUE_COLUMNS = [
+  "purchaseId",
+  "projectId",
+  "ledgerPartyId",
+  "partyDeleted",
+  "basis",
+  "weight",
+  "amountCents",
+] as const;
+
 /**
  * Recompute and materialize `"ExpenseContribution"` rows for the given
  * Expenses plus, outside an exhaustive pass, all sibling Expenses sharing
@@ -195,85 +203,65 @@ export async function refreshExpenseContributions(
   expenseIds: readonly string[],
   options: DerivedPublishOptions = {},
 ): Promise<void> {
-  const uniqueIds = [...new Set(expenseIds)].map((id) =>
-    parseEntityId("expense", id),
-  );
-  if (uniqueIds.length === 0) return;
-
-  const q = unwrapDb(db);
-  await q.execute(sql`
-    ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, expandPurchaseSiblings: !options.exhaustivePass, includeFuture: true })},
-    ${largestRemainderRoundingCtesSql("seeded")}, desired AS MATERIALIZED (
-      SELECT
-        r."expenseId",
-        r.role,
-        r."allocationKey",
-        e."purchaseId",
-        r."projectId",
-        r."ledgerPartyId",
-        r."partyDeleted",
-        r.basis,
-        r.weight,
-        ${largestRemainderSignedCentsSql("r")}::bigint AS "amountCents"
-      FROM ranked r
-      JOIN "Expense" e ON e.id = r."expenseId"
-    ), replaced_ids AS MATERIALIZED (
-      ${refreshedExpenseIdsSql(uniqueIds, options)}
-    ), deleted AS (
-      DELETE FROM "ExpenseContribution" ec
-      WHERE ec."expenseId" IN (SELECT id FROM replaced_ids)
-        AND NOT EXISTS (
-          SELECT 1
-          FROM desired d
-          WHERE d."expenseId" = ec."expenseId"
-            AND d.role = ec.role
-            AND d."allocationKey" = ec."allocationKey"
-        )
-    )
-    INSERT INTO "ExpenseContribution" (
-      "expenseId", role, "allocationKey", "purchaseId", "projectId",
-      "ledgerPartyId", "partyDeleted", basis, weight, "amountCents", "updatedAt"
-    )
-    SELECT
-      d."expenseId",
-      d.role,
-      d."allocationKey",
-      d."purchaseId",
-      d."projectId",
-      d."ledgerPartyId",
-      d."partyDeleted",
-      d.basis,
-      d.weight,
-      d."amountCents",
-      now()
-    FROM desired d
-    ON CONFLICT ("expenseId", role, "allocationKey") DO UPDATE SET
-      "purchaseId" = EXCLUDED."purchaseId",
-      "projectId" = EXCLUDED."projectId",
-      "ledgerPartyId" = EXCLUDED."ledgerPartyId",
-      "partyDeleted" = EXCLUDED."partyDeleted",
-      basis = EXCLUDED.basis,
-      weight = EXCLUDED.weight,
-      "amountCents" = EXCLUDED."amountCents",
-      "updatedAt" = EXCLUDED."updatedAt"
-    WHERE (
-      "ExpenseContribution"."purchaseId",
-      "ExpenseContribution"."projectId",
-      "ExpenseContribution"."ledgerPartyId",
-      "ExpenseContribution"."partyDeleted",
-      "ExpenseContribution".basis,
-      "ExpenseContribution".weight,
-      "ExpenseContribution"."amountCents"
-    ) IS DISTINCT FROM (
-      EXCLUDED."purchaseId",
-      EXCLUDED."projectId",
-      EXCLUDED."ledgerPartyId",
-      EXCLUDED."partyDeleted",
-      EXCLUDED.basis,
-      EXCLUDED.weight,
-      EXCLUDED."amountCents"
-    )
-  `);
+  await withUniqueExpenseIds(db, expenseIds, async (q, uniqueIds) => {
+    await q.execute(sql`
+      ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, expandPurchaseSiblings: !options.exhaustivePass, includeFuture: true })},
+      weighted AS (
+        SELECT
+          seeded.*,
+          sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
+        FROM seeded
+      ), based AS (
+        SELECT
+          weighted.*,
+          floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
+          mod(
+            abs(cost_cents)::numeric * weight::numeric,
+            total_weight::numeric
+          ) AS fractional_remainder
+        FROM weighted
+      ), ranked AS (
+        SELECT
+          based.*,
+          sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
+          row_number() OVER (
+            PARTITION BY "expenseId", role
+            ORDER BY fractional_remainder DESC, "allocationKey" ASC
+          ) AS remainder_rank
+        FROM based
+      ), desired AS MATERIALIZED (
+        SELECT
+          r."expenseId",
+          r.role,
+          r."allocationKey",
+          e."purchaseId",
+          r."projectId",
+          r."ledgerPartyId",
+          r."partyDeleted",
+          r.basis,
+          r.weight,
+          (
+            CASE WHEN r.cost_cents < 0 THEN -1 ELSE 1 END
+            * (r.base_cents + CASE
+                WHEN r.remainder_rank <= abs(r.cost_cents) - r.assigned_cents THEN 1
+                ELSE 0
+              END)
+          )::bigint AS "amountCents"
+        FROM ranked r
+        JOIN "Expense" e ON e.id = r."expenseId"
+      ), replaced_ids AS MATERIALIZED (
+        ${refreshedExpenseIdsSql(uniqueIds, options)}
+      ),
+      ${upsertMaterializedRowsSql({
+        table: "ExpenseContribution",
+        alias: "ec",
+        deleteScope: (ec) =>
+          sql`${ec}."expenseId" IN (SELECT id FROM replaced_ids)`,
+        keyColumns: EXPENSE_CONTRIBUTION_KEY_COLUMNS,
+        valueColumns: EXPENSE_CONTRIBUTION_VALUE_COLUMNS,
+      })}
+    `);
+  });
 }
 
 /** Refresh `"ExpenseContribution"` rows for every Expense on the given Purchases. */
@@ -281,16 +269,10 @@ export async function refreshExpenseContributionsForPurchases(
   db: Database | DrizzleTransaction,
   purchaseIds: readonly PurchaseId[],
 ): Promise<void> {
-  const unique = [...new Set(purchaseIds)];
-  if (unique.length === 0) return;
-  const rows = await unwrapDb(db).execute<{ id: string }>(sql`
-    SELECT e.id::text AS id
-    FROM "Expense" e
-    WHERE e."purchaseId" = ANY(${uuidArrayParam(unique)})
-  `);
-  await refreshExpenseContributions(
+  await refreshMaterializedForPurchases(
     db,
-    rows.rows.map((r) => r.id),
+    purchaseIds,
+    refreshExpenseContributions,
   );
 }
 
@@ -1147,10 +1129,6 @@ export function buildExpenseContributionWeightsSql(params: {
   `;
 }
 
-export const expenseContributionsSink = derivedSink({
-  preparationBatchSize: 200,
-  prepare: async (_db, ids) => ids,
-  publish: async (tx, ids, _prepared, _followUpLimit, options) => {
-    await refreshExpenseContributions(tx, ids, options);
-  },
-});
+export const expenseContributionsSink = idBatchDerivedSink(
+  refreshExpenseContributions,
+);

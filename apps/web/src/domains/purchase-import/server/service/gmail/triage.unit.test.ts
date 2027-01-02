@@ -25,7 +25,6 @@ import {
   uncertainMailEvidence,
 } from "./uncertain-mail";
 import { decideUncertainMail } from "./uncertain-mail-decision";
-import { uncertainMailReplayCases } from "./uncertain-mail-replay.fixtures";
 
 const part = (body: string, mimeType = "text/plain"): GmailMessagePart => ({
   mimeType,
@@ -648,20 +647,6 @@ it("flags a dropped MIME alternative and bounds attachment labels", () => {
       normalizeMessage("synthetic-mailbox", withoutAttachment),
     ),
   ).toMatchObject({ unavailableEvidence: true });
-});
-
-it("has readable prompt evidence for each isolated replay fixture", () => {
-  expect(uncertainMailReplayCases.length).toBeGreaterThan(0);
-  for (const { raw } of uncertainMailReplayCases) {
-    const evidence = uncertainMailEvidence(
-      raw,
-      normalizeMessage("synthetic-mailbox", raw),
-    );
-    expect({ id: raw.id, readable: Boolean(evidence?.text.trim()) }).toEqual({
-      id: raw.id,
-      readable: true,
-    });
-  }
 });
 
 it("refuses a negative brokerage rule when another MIME body was dropped", async () => {

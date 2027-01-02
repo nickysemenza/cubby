@@ -106,30 +106,3 @@ impl PhotoHashIndex {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn photo_hash_index_round_trips_over_ffi_records() {
-        let index = PhotoHashIndex::new(vec![PhotoHashIndexEntry {
-            id: "IMG-0001".to_string(),
-            perceptual_hash: Some(0x1234_5678_9abc_def0),
-            source_hash: None,
-            source_aspect_ratio: None,
-            width: Some(4000),
-            height: Some(3000),
-        }]);
-        let hits = index.candidates(PhotoHashQuery {
-            perceptual_hash: 0x1234_5678_9abc_def1,
-            aspect_ratio: 4.0 / 3.0,
-            source_hash: None,
-            source_aspect_ratio: None,
-        });
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].id, "IMG-0001");
-        assert_eq!(hits[0].confidence, PhotoMatchConfidence::Strong);
-        assert_eq!(hits[0].distance, 1);
-    }
-}

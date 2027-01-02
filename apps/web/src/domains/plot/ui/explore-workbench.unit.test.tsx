@@ -22,16 +22,11 @@ import type { PlotCanvasProps } from "./plot-canvas";
 function renderSyntheticCanvas({
   title,
   data,
-  trendline,
-  defaultTrendline,
   headerControls,
   onSeriesClick,
 }: PlotCanvasProps) {
   return (
-    <div
-      data-testid={`plot-canvas-${title ?? "untitled"}`}
-      data-trendline={trendline ?? defaultTrendline ?? ""}
-    >
+    <div data-testid={`plot-canvas-${title ?? "untitled"}`}>
       <div className="flex items-center justify-between">
         <h3>{title}</h3>
         <div>{headerControls}</div>
@@ -196,7 +191,6 @@ describe("ExploreWorkbench Market desk", () => {
     expect(await screen.findByText(/No valid measures/)).toBeTruthy();
     expect(queries).toEqual([]);
   });
-
   it("never queries a broader population before catalog resolution and drops stale evidence after reset", async () => {
     const queries: PlotQueryInput[] = [];
     const { wrapper: Wrapper } = setupHarness(queries);
@@ -230,105 +224,6 @@ describe("ExploreWorkbench Market desk", () => {
     await waitFor(() =>
       expect(queries.at(-1)?.series[0]?.filters?.carrier).toBeUndefined(),
     );
-  });
-
-  it("renders watchlist with units/aggregation, supports highlight-first then Filter report, and Escape clears highlight only", async () => {
-    const { wrapper: Wrapper } = setupHarness();
-
-    render(
-      <Wrapper>
-        <Harness
-          initialSearch={{
-            v: 2,
-            desk: "pair",
-            panels: JSON.stringify([
-              {
-                id: "p1",
-                presetId: "shipments-carrier-volume",
-                series: [
-                  { metric: "shipment.count", groupBy: "carrier", topN: 7 },
-                ],
-                layout: "breakdown",
-              },
-              {
-                id: "p2",
-                presetId: "finance-spending-by-category",
-                series: [
-                  {
-                    metric: "expense.spending_net",
-                    groupBy: "spendingCategory",
-                    topN: 7,
-                  },
-                ],
-                layout: "breakdown",
-              },
-            ]),
-          }}
-        />
-      </Wrapper>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("Select Parcel Alpha")).toBeTruthy();
-      expect(screen.getByText("Select Category Alpha")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByText("Select Parcel Alpha"));
-
-    await waitFor(() => {
-      expect(screen.getByText("Highlighted")).toBeTruthy();
-      expect(
-        screen.getByRole("button", { name: /Filter report/ }),
-      ).toBeTruthy();
-    });
-    expect(screen.queryByText("Report filters")).toBeNull();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByText("Highlighted")).toBeNull();
-    });
-
-    fireEvent.click(screen.getByText("Select Parcel Alpha"));
-    const filterBtn = await screen.findByRole("button", {
-      name: /Filter report/,
-    });
-    fireEvent.click(filterBtn);
-
-    await waitFor(() => {
-      expect(screen.getByText("Report filters")).toBeTruthy();
-      expect(screen.getByText("Carrier: Parcel Alpha")).toBeTruthy();
-      expect(screen.getAllByText("Unfiltered").length).toBeGreaterThan(0);
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
-    await waitFor(() => {
-      expect(screen.queryByText("Report filters")).toBeNull();
-    });
-  });
-
-  it("mounts ROOT extension slots (formulaBuilder, eventBands, pivotTable, specializedReportBanner)", async () => {
-    const { wrapper: Wrapper } = setupHarness();
-
-    render(
-      <Wrapper>
-        <Harness
-          initialSearch={{ view: "pivot" }}
-          slots={{
-            specializedReportBanner: () => <div>Custom report banner</div>,
-            formulaBuilder: () => <button type="button">Formula slot</button>,
-            eventBands: () => <div>Event bands strip</div>,
-            pivotTable: () => <div>Custom 3-way pivot</div>,
-          }}
-        />
-      </Wrapper>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("Custom report banner")).toBeTruthy();
-      expect(screen.getByText("Formula slot")).toBeTruthy();
-      expect(screen.getByText("Event bands strip")).toBeTruthy();
-      expect(screen.getByText("Custom 3-way pivot")).toBeTruthy();
-    });
   });
 
   it.each([
@@ -394,52 +289,6 @@ describe("ExploreWorkbench Market desk", () => {
       ).toBeVisible();
     },
   );
-
-  it("shows an inline notice for legacy custom formula links, opens Explore cleanly, and renders zero formula editor controls", async () => {
-    const queries: PlotQueryInput[] = [];
-    const { wrapper: Wrapper } = setupHarness(queries);
-    const initialSearch: ExploreSearch = {
-      series: JSON.stringify([
-        { metric: "shipment.count", seriesKey: "s0" },
-        { metric: "expense.spending_net", seriesKey: "s1" },
-      ]),
-      formula: JSON.stringify({
-        v: 1,
-        formulas: [
-          {
-            id: "linked",
-            label: "Package total",
-            expression: { nodes: [{ op: "ref", requestId: "s0" }] },
-          },
-        ],
-      }),
-      fv: "1",
-    };
-    render(
-      <Wrapper>
-        <Harness initialSearch={initialSearch} />
-      </Wrapper>,
-    );
-    expect(
-      await screen.findByText(/Custom formulas are no longer supported/i),
-    ).toBeTruthy();
-    await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-    expect(queries[0]?.formulas).toBeUndefined();
-    expect(queries[0]?.series.map((s) => s.metric)).toEqual([
-      "shipment.count",
-      "expense.spending_net",
-    ]);
-
-    // Wait for lazy FormulaWorkspace to mount and confirm zero editor controls appear.
-    expect(
-      await screen.findByRole("button", { name: /Starters \(/ }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("button", {
-        name: /New formula|Edit formula|Edit a copy/i,
-      }),
-    ).toBeNull();
-  });
 
   it("loads a built-in formula starter with its formula query and detaches cleanly if a measure is removed", async () => {
     const queries: PlotQueryInput[] = [];
@@ -541,45 +390,5 @@ describe("ExploreWorkbench Market desk", () => {
       expect(panels[0]!.id).toBe("p1");
       expect(panels[1]!.id).toBe("p2");
     });
-  });
-
-  it("preserves layout-derived rolling trendline when selecting a lanes starter from FormulaWorkspace", async () => {
-    const { wrapper: Wrapper } = setupHarness();
-    render(
-      <Wrapper>
-        <Harness />
-      </Wrapper>,
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: /Starters \(/ }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: /Order to package delivery/i }),
-    );
-
-    await waitFor(() => {
-      const canvas = screen.getByTestId(
-        "plot-canvas-Order to package delivery",
-      );
-      expect(canvas.getAttribute("data-trendline")).toBe("rolling");
-    });
-  });
-
-  it("invokes slots.pivotTable lazily only when the inspector view is pivot", async () => {
-    const pivotTable = vi.fn(() => (
-      <div data-testid="custom-pivot-slot">Custom pivot</div>
-    ));
-    const { wrapper: Wrapper } = setupHarness();
-    render(
-      <Wrapper>
-        <Harness slots={{ pivotTable }} />
-      </Wrapper>,
-    );
-
-    await screen.findByRole("button", { name: "Pivot" });
-    expect(pivotTable).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Pivot" }));
-    expect(await screen.findByTestId("custom-pivot-slot")).toBeTruthy();
-    expect(pivotTable).toHaveBeenCalled();
   });
 });

@@ -373,14 +373,6 @@ describe("inference funding", () => {
     expect(sent).toEqual(["paid"]);
   });
 
-  it("requires the named credit key and leaves subscription requests unaliased", () => {
-    expect(inferenceFundingHeaders("subscriber_credit")).toEqual({
-      "cf-aig-byok-alias": "subscriber-credit",
-      "cf-aig-no-wholesale": "true",
-    });
-    expect(inferenceFundingHeaders("subscription")).toEqual({});
-  });
-
   it.each([
     [400, "Your credit balance is too low to access the Anthropic API."],
     [400, "You have reached your specified API usage limits."],

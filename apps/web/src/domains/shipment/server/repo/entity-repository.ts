@@ -47,12 +47,10 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { withMoneyScope } from "~/server/db/money-lock";
 import { product, shipment, shipmentItem, vendor } from "~/server/db/schema";
 import {
-  readMutationById,
   createEntityCrud,
   defineRepository,
   asActor,
   defineMutationWriter,
-  type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -336,13 +334,7 @@ async function updateShipments(
 
 const updateShipment = defineMutationWriter({
   entity: "shipment",
-  read: async (
-    receipt: MutationReceipt<"shipment">,
-    db: Database,
-    _code: ShortcodeFor<"shipment">,
-    _data: ShipmentUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(reader.getByID, db, receipt.entityId),
+  readById: reader.getByID,
   write: async (
     readOutput,
     db: Database,

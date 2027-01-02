@@ -76,10 +76,28 @@ public enum SubjectLift {
     /// (`image-transparency.ts`).
     static let maximumPixelSize = 2048
 
+    /// Target buffer size when capping a cropped subject's longer side to `maximumPixelSize`.
+    static func cappedPixelSize(
+        width: Int, height: Int, maximumPixelSize: Int = Self.maximumPixelSize
+    ) -> (width: Int, height: Int) {
+        let longerSide = max(width, height)
+        guard longerSide > 0 else { return (1, 1) }
+        let scale = min(1, Double(maximumPixelSize) / Double(longerSide))
+        return (
+            width: max(1, Int((Double(width) * scale).rounded())),
+            height: max(1, Int((Double(height) * scale).rounded()))
+        )
+    }
+
     /// The subject on a transparent background, cropped to its extent. A larger source than
     /// `maximumPixelSize` gives a small subject in a wide frame its own detail.
     @concurrent
     public static func lift(_ image: CGImage) async throws -> LiftedImage {
+        try await lift(image, maximumPixelSize: Self.maximumPixelSize)
+    }
+
+    @concurrent
+    static func lift(_ image: CGImage, maximumPixelSize: Int) async throws -> LiftedImage {
         try Task.checkCancellation()
         let frame = try ImageEncoding.downscaled(image, maxPixelSize: maximumPixelSize)
         // The Swift request reports requestCancelled for some uniform images with an uncancelled
@@ -116,9 +134,8 @@ public enum SubjectLift {
                     x: area.minX * scaleX, y: area.minY * scaleY, width: area.width * scaleX,
                     height: area.height * scaleY))
         else { throw ImageEncoding.Failure.cannotDraw }
-        let scale = min(1, Double(maximumPixelSize) / Double(max(source.width, source.height)))
-        let width = max(1, Int((Double(source.width) * scale).rounded()))
-        let height = max(1, Int((Double(source.height) * scale).rounded()))
+        let (width, height) = cappedPixelSize(
+            width: source.width, height: source.height, maximumPixelSize: maximumPixelSize)
         let vision = mask.cropped(
             x: Int(area.minX), y: Int(area.minY), width: Int(area.width), height: Int(area.height)
         ).scaled(width: width, height: height)

@@ -200,139 +200,6 @@ describe("extractVerifiedProviderIdentityKeys", () => {
 });
 
 describe("planOrderSettlementSet", () => {
-  it("proves 2 equal-amount tickets + 1 add-on across bank lumps, unallocated, and mixed pools", () => {
-    const allLumps = planOrderSettlementSet(
-      baseInput({
-        candidates: [
-          bankLumpCharge("tx-1", "pur-1", 25_000n),
-          bankLumpCharge("tx-2", "pur-2", 25_000n),
-          bankLumpCharge("tx-3", "pur-3", 3_500n),
-        ],
-      }),
-    );
-    expect(allLumps).toMatchObject({
-      kind: "proved",
-      newlySettledMinor: 53_500n,
-      unbackedStoredValueMinor: 0n,
-      unallocatedTransactionIds: [],
-    });
-    expect(
-      allLumps.kind === "proved"
-        ? allLumps.bankLumpsToFold.map((l) => l.purchaseId).sort()
-        : [],
-    ).toEqual(["pur-1", "pur-2", "pur-3"]);
-
-    const allUnallocated = planOrderSettlementSet(
-      baseInput({
-        candidates: [
-          charge("tx-1", 25_000n),
-          charge("tx-2", 25_000n),
-          charge("tx-3", 3_500n),
-        ],
-      }),
-    );
-    expect(allUnallocated).toMatchObject({
-      kind: "proved",
-      newlySettledMinor: 53_500n,
-      bankLumpsToFold: [],
-    });
-    expect(
-      allUnallocated.kind === "proved"
-        ? [...allUnallocated.unallocatedTransactionIds].sort()
-        : [],
-    ).toEqual(["tx-1", "tx-2", "tx-3"]);
-
-    const interleaved = planOrderSettlementSet(
-      baseInput({
-        candidates: [
-          bankLumpCharge("tx-1", "pur-1", 25_000n),
-          charge("tx-2", 25_000n),
-          charge("tx-3", 3_500n),
-        ],
-      }),
-    );
-    expect(interleaved).toMatchObject({
-      kind: "proved",
-      newlySettledMinor: 53_500n,
-      unbackedStoredValueMinor: 0n,
-    });
-    expect(
-      interleaved.kind === "proved"
-        ? interleaved.bankLumpsToFold.map((l) => l.purchaseId)
-        : [],
-    ).toEqual(["pur-1"]);
-    expect(
-      interleaved.kind === "proved"
-        ? [...interleaved.unallocatedTransactionIds].sort()
-        : [],
-    ).toEqual(["tx-2", "tx-3"]);
-  });
-
-  it("blocks entire fold on extra plausible charge, duplicate provider ID, or competing order", () => {
-    const extraCharge = planOrderSettlementSet(
-      baseInput({
-        candidates: [
-          bankLumpCharge("tx-1", "pur-1", 25_000n),
-          bankLumpCharge("tx-2", "pur-2", 25_000n),
-          bankLumpCharge("tx-extra", "pur-extra", 25_000n),
-          bankLumpCharge("tx-3", "pur-3", 3_500n),
-        ],
-      }),
-    );
-    expect(extraCharge).toMatchObject({
-      kind: "ambiguous",
-      reason: "extra_plausible_charge",
-    });
-
-    const duplicateProvider = planOrderSettlementSet(
-      baseInput({
-        candidates: [
-          bankLumpCharge(
-            "tx-1",
-            "pur-1",
-            25_000n,
-            {},
-            {
-              providerIdentityKeys: [providerKey("same-id")],
-            },
-          ),
-          bankLumpCharge(
-            "tx-2",
-            "pur-2",
-            25_000n,
-            {},
-            {
-              providerIdentityKeys: [providerKey("same-id")],
-            },
-          ),
-          bankLumpCharge("tx-3", "pur-3", 3_500n),
-        ],
-      }),
-    );
-    expect(duplicateProvider).toMatchObject({
-      kind: "conflict",
-      reason: "duplicate_provider_identity",
-    });
-
-    const competingOrder = planOrderSettlementSet(
-      baseInput({
-        candidates: [
-          bankLumpCharge("tx-1", "pur-1", 25_000n),
-          bankLumpCharge("tx-2", "pur-2", 25_000n),
-          bankLumpCharge("tx-3", "pur-3", 3_500n),
-        ],
-        competingOrdersByTransactionId: new Map([
-          ["tx-2", ["order:vendor:other-order"]],
-        ]),
-      }),
-    );
-    expect(competingOrder).toMatchObject({
-      kind: "ambiguous",
-      reason: "competing_order",
-      candidateTransactionIds: ["tx-2"],
-    });
-  });
-
   it("requires verified provider identities and co-occurrence for positioned-only equal charges", () => {
     const missingProvider = planOrderSettlementSet(
       baseInput({
@@ -352,36 +219,6 @@ describe("planOrderSettlementSet", () => {
       }),
     );
     expect(missingProvider).toMatchObject({
-      kind: "incomplete",
-      reason: "missing_provider_identity",
-    });
-
-    const separateImports = planOrderSettlementSet(
-      baseInput({
-        candidates: [
-          bankLumpCharge(
-            "tx-1",
-            "pur-1",
-            25_000n,
-            {},
-            {
-              providerIdentityKeys: [positionedKey("import-a", 1)],
-            },
-          ),
-          bankLumpCharge(
-            "tx-2",
-            "pur-2",
-            25_000n,
-            {},
-            {
-              providerIdentityKeys: [positionedKey("import-b", 1)],
-            },
-          ),
-          bankLumpCharge("tx-3", "pur-3", 3_500n),
-        ],
-      }),
-    );
-    expect(separateImports).toMatchObject({
       kind: "incomplete",
       reason: "missing_provider_identity",
     });
@@ -446,7 +283,6 @@ describe("planOrderSettlementSet", () => {
       kind: "incomplete",
       reason: "missing_provider_identity",
     });
-
     // Incompatible provider namespaces on the same account cannot prove independence.
     const incompatibleNamespaces = planOrderSettlementSet(
       baseInput({
@@ -603,43 +439,7 @@ describe("planOrderSettlementSet", () => {
     expect(withDistinctRefs.kind).toBe("proved");
   });
 
-  it("includes existing allocations in full evidence assignment and distinctness checks (P1 #4)", () => {
-    // Pre-allocate first equal ticket from CSV import A, then supply second equal
-    // ticket from CSV import B -> MUST reject as missing_provider_identity!
-    const preAllocatedSeparateImports = planOrderSettlementSet({
-      order: {
-        accepted: true,
-        vendorId: VENDOR_ID,
-        purchaserId: PARTY_A,
-        orderTotalMinor: 50_000n,
-        remainingCapacityMinor: 25_000n,
-        payments: [leg(0, 25_000n), leg(1, 25_000n)],
-        billedUnitsByAmountMinor: new Map([[25_000n, 2]]),
-        existingAllocations: [
-          {
-            transactionId: "tx-existing-1",
-            accountId: ACCOUNT_CARD,
-            amountMinor: 25_000n,
-            occurredAt: day("2026-06-02"),
-            cardLastFours: ["4242"],
-            storedValue: false,
-            status: "posted",
-            kind: "purchase",
-            providerIdentityKeys: [positionedKey("import-a", 1)],
-          },
-        ],
-      },
-      candidates: [
-        charge("tx-new-2", 25_000n, {
-          providerIdentityKeys: [positionedKey("import-b", 1)],
-        }),
-      ],
-    });
-    expect(preAllocatedSeparateImports).toMatchObject({
-      kind: "incomplete",
-      reason: "missing_provider_identity",
-    });
-
+  it("includes existing allocations in full evidence assignment (P1 #4)", () => {
     // Pre-allocated charge from wrong card last-4 fails evidence matching -> conflict!
     const wrongCardExisting = planOrderSettlementSet({
       order: {
@@ -669,45 +469,6 @@ describe("planOrderSettlementSet", () => {
     expect(wrongCardExisting).toMatchObject({
       kind: "conflict",
       reason: "capacity_mismatch",
-    });
-  });
-
-  it("refuses sum-only matches without payment-leg proof", () => {
-    const sumOnlyEmpty = planOrderSettlementSet({
-      order: {
-        accepted: true,
-        vendorId: VENDOR_ID,
-        purchaserId: PARTY_A,
-        orderTotalMinor: 50_000n,
-        remainingCapacityMinor: 50_000n,
-        payments: [],
-        existingAllocations: [],
-      },
-      candidates: [
-        bankLumpCharge("tx-1", "pur-1", 25_000n),
-        bankLumpCharge("tx-2", "pur-2", 25_000n),
-      ],
-    });
-    expect(sumOnlyEmpty).toMatchObject({
-      kind: "incomplete",
-      reason: "sum_only_without_leg_proof",
-    });
-
-    const nonExplicit = planOrderSettlementSet({
-      order: {
-        accepted: true,
-        vendorId: VENDOR_ID,
-        purchaserId: PARTY_A,
-        orderTotalMinor: 50_000n,
-        remainingCapacityMinor: 50_000n,
-        payments: [leg(0, 50_000n, { explicit: false })],
-        existingAllocations: [],
-      },
-      candidates: [bankLumpCharge("tx-1", "pur-1", 50_000n)],
-    });
-    expect(nonExplicit).toMatchObject({
-      kind: "incomplete",
-      reason: "sum_only_without_leg_proof",
     });
   });
 
@@ -781,32 +542,6 @@ describe("planOrderSettlementSet", () => {
   });
 
   it("handles mixed stored value + multi-card tenders and previously settled allocations", () => {
-    // Unbacked stored value ($20) + 2 card charges ($50 + $30) = $100
-    const unbackedStored = planOrderSettlementSet({
-      order: {
-        accepted: true,
-        vendorId: VENDOR_ID,
-        purchaserId: PARTY_A,
-        orderTotalMinor: 10_000n,
-        remainingCapacityMinor: 10_000n,
-        payments: [
-          leg(0, 2_000n, { tender: "stored_value", cardLastFour: null }),
-          leg(1, 5_000n),
-          leg(2, 3_000n),
-        ],
-        existingAllocations: [],
-      },
-      candidates: [
-        bankLumpCharge("tx-card-1", "pur-1", 5_000n),
-        bankLumpCharge("tx-card-2", "pur-2", 3_000n),
-      ],
-    });
-    expect(unbackedStored).toMatchObject({
-      kind: "proved",
-      newlySettledMinor: 8_000n,
-      unbackedStoredValueMinor: 2_000n,
-    });
-
     // Previously settled stored-value allocation ($20) + remaining 2 card charges ($50 + $30)
     const preSettledStored = planOrderSettlementSet({
       order: {

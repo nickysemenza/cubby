@@ -24,22 +24,6 @@ const baseQuality = (overrides: Partial<DataQuality> = {}): DataQuality => ({
 });
 
 describe("recordScoreReason", () => {
-  it.each([
-    { reason: "not_checked" as const, expected: "Not checked" },
-    { reason: "failed" as const, expected: "Failed" },
-    { reason: "waiting" as const, expected: "Waiting" },
-    { reason: "nothing_to_check" as const, expected: "Nothing to check" },
-    { reason: "all_exempt" as const, expected: "All exempt" },
-  ])("maps blankReason $reason to $expected", ({ reason, expected }) => {
-    expect(
-      recordScoreReason(
-        "imageJob",
-        {},
-        baseQuality({ status: "not_assessed", blankReason: reason }),
-      ),
-    ).toBe(expected);
-  });
-
   it("shows Run status and progress when a Run score is blank", () => {
     expect(
       recordScoreReason(

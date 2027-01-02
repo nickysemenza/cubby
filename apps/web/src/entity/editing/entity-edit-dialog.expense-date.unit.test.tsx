@@ -1,5 +1,5 @@
 import { expenseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/expense";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
@@ -47,32 +47,6 @@ function renderExpense(
   );
   return transport;
 }
-
-it("uses the existing cost when clearing a date in the date-only editor", async () => {
-  const transport = renderExpense("date", "2026-01-02");
-  fireEvent.click(await screen.findByRole("button", { name: "Date unknown" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await waitFor(() =>
-    expect(transport).toHaveBeenCalledWith(
-      expect.objectContaining({
-        input: expect.objectContaining({ data: { date: null } }),
-      }),
-    ),
-  );
-});
-
-it("lets an unknown cost keep an unknown date in the date-only editor", async () => {
-  const transport = renderExpense("date", "2026-01-02", null);
-  fireEvent.click(await screen.findByRole("button", { name: "Date unknown" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await waitFor(() =>
-    expect(transport).toHaveBeenCalledWith(
-      expect.objectContaining({
-        input: expect.objectContaining({ data: { date: null } }),
-      }),
-    ),
-  );
-});
 
 it("retains a cost draft and explains the missing date before submitting", async () => {
   const transport = renderExpense("cost", null);

@@ -894,7 +894,7 @@ async function findTrackingLinkedPurchasesBatch(
  * order, ownership, window) because `EmailTrackingRef` collapses carriers with
  * `min(carrier)` and strips punctuation.
  */
-export function carrierOnlyEmailTrackingRefBranchSql(
+function carrierOnlyEmailTrackingRefBranchSql(
   trackingIdentityNumber: string,
 ): SQL | null {
   const refNumber = shipmentTrackingComparisonKey(trackingIdentityNumber);

@@ -80,7 +80,7 @@ struct HealthLiveSyncProgress: Equatable, Sendable {
 /// never lowers it. The run describes what is happening now.
 struct HealthArchiveSummary: Equatable, Sendable {
     /// A run report older than this, while not idle, means the iPhone stopped working on it.
-    static let staleRunAfter: TimeInterval = 90
+    static let staleRunAfter: TimeInterval = TimeInterval(SharedConstants.staleRunMs) / 1_000
 
     let connected: Bool
     let isSyncing: Bool

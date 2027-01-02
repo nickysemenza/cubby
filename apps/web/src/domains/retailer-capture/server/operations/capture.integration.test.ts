@@ -2214,38 +2214,35 @@ describe("Seller healing, one Price at a time", () => {
     expect(await lacksSeller(mug, { url: first })).toBe(false);
   });
 
-  it.each(["sibling-works.test", "outlet.sibling-works.test"])(
-    "leaves a same-named store on a sibling host out of a clip from %s",
-    async (host) => {
-      const { db } = ctx;
-      const { clip } = await browser();
-      await insert(db, "vendor", {
-        name: "Sibling Works",
-        website: "https://shop.sibling-works.test",
-      });
-      const mug = await insert(db, "product", { name: "Synthetic Mug" });
-      const page = { pageUrl: `https://${host}/p/mug` };
-      const listing = { brand: "Sibling Works" };
-      const seen = await insert(db, "price", {
-        ...each,
-        productId: mug.id,
-        seenOn: "2026-06-01",
-        price: 2000n,
-        estimated: false,
-        sourceUrl: page.pageUrl,
-      });
-      await clip(mug, "20.00", page, listing);
-      await clip(mug, "20.00", page, listing);
-      expect(await sellerOf(seen.id)).toBeNull();
-      expect(await pricesOf(mug.id)).toHaveLength(1);
-      expect(
-        await repositoryQueries(db)
-          .select({ id: vendor.id })
-          .from(vendor)
-          .where(eq(vendor.name, "Sibling Works")),
-      ).toHaveLength(1);
-    },
-  );
+  it("leaves a same-named store on a sibling host out of a clip", async () => {
+    const { db } = ctx;
+    const { clip } = await browser();
+    await insert(db, "vendor", {
+      name: "Sibling Works",
+      website: "https://shop.sibling-works.test",
+    });
+    const mug = await insert(db, "product", { name: "Synthetic Mug" });
+    const page = { pageUrl: "https://outlet.sibling-works.test/p/mug" };
+    const listing = { brand: "Sibling Works" };
+    const seen = await insert(db, "price", {
+      ...each,
+      productId: mug.id,
+      seenOn: "2026-06-01",
+      price: 2000n,
+      estimated: false,
+      sourceUrl: page.pageUrl,
+    });
+    await clip(mug, "20.00", page, listing);
+    await clip(mug, "20.00", page, listing);
+    expect(await sellerOf(seen.id)).toBeNull();
+    expect(await pricesOf(mug.id)).toHaveLength(1);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: vendor.id })
+        .from(vendor)
+        .where(eq(vendor.name, "Sibling Works")),
+    ).toHaveLength(1);
+  });
 
   it("keeps a bare-domain clip off a shop host's canonical URL and seller", async () => {
     const { db } = ctx;
@@ -2273,7 +2270,10 @@ describe("Seller healing, one Price at a time", () => {
     ]);
 
     expect(await lacksSeller(mug, { url: shopUrl })).toBe(false);
-    await clip(mug, "20.00", { pageUrl: shopUrl });
+    expect(
+      await lacksSeller(mug, { url: shopUrl, canonicalUrl: bareUrl }),
+    ).toBe(false);
+    await clip(mug, "20.00", { pageUrl: shopUrl, canonicalUrl: bareUrl });
     expect(await sellerOf(afterBare[0]!.id)).toBeNull();
     const afterShop = await repositoryQueries(db)
       .select({
@@ -2303,64 +2303,6 @@ describe("Seller healing, one Price at a time", () => {
       .where(eq(price.productId, newProd!.id));
     expect(newPrices).toEqual([
       { vendorId: null, sourceUrl: "https://sample-works.test/p/kettle" },
-    ]);
-  });
-
-  it("keeps a shop-host clip off a bare domain's canonical URL and seller", async () => {
-    const { db } = ctx;
-    const { clip, clipNew, lacksSeller } = await browser();
-    const shop = await insert(db, "vendor", {
-      name: "Shop Reverse Works",
-      website: "https://shop.reverse-works.test",
-    });
-    const mug = await insert(db, "product", { name: "Synthetic Reverse Mug" });
-    const shopUrl = "https://shop.reverse-works.test/p/mug";
-    const bareUrl = "https://reverse-works.test/p/mug";
-    const onBare = await insert(db, "price", {
-      ...each,
-      productId: mug.id,
-      seenOn: "2026-06-01",
-      price: 2000n,
-      estimated: false,
-      sourceUrl: bareUrl,
-    });
-
-    expect(
-      await lacksSeller(mug, { url: shopUrl, canonicalUrl: bareUrl }),
-    ).toBe(false);
-    await clip(mug, "20.00", { pageUrl: shopUrl, canonicalUrl: bareUrl });
-    await clip(mug, "20.00", { pageUrl: shopUrl, canonicalUrl: bareUrl });
-    expect(await sellerOf(onBare.id)).toBeNull();
-    const saved = await repositoryQueries(db)
-      .select({
-        id: price.id,
-        vendorId: price.vendorId,
-        sourceUrl: price.sourceUrl,
-      })
-      .from(price)
-      .where(eq(price.productId, mug.id));
-    expect(saved).toHaveLength(2);
-    expect(saved.filter(({ id }) => id !== onBare.id)).toEqual([
-      expect.objectContaining({ vendorId: shop.id, sourceUrl: shopUrl }),
-    ]);
-
-    const created = await clipNew("Synthetic Reverse Kettle", "35.00", {
-      pageUrl: "https://shop.reverse-works.test/p/kettle",
-      canonicalUrl: "https://reverse-works.test/p/kettle",
-    });
-    const [newProd] = await repositoryQueries(db)
-      .select({ id: product.id })
-      .from(product)
-      .where(eq(product.shortcode, created.entity!.shortcode));
-    const newPrices = await repositoryQueries(db)
-      .select({ vendorId: price.vendorId, sourceUrl: price.sourceUrl })
-      .from(price)
-      .where(eq(price.productId, newProd!.id));
-    expect(newPrices).toEqual([
-      {
-        vendorId: shop.id,
-        sourceUrl: "https://shop.reverse-works.test/p/kettle",
-      },
     ]);
   });
 

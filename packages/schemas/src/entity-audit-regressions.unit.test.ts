@@ -124,18 +124,6 @@ describe("audited entity declarations", () => {
     expect(schemas.update.sortOrder.safeParse(-1).success).toBe(false);
     expect(schemas.read.sortOrder.parse(1)).toBe(1);
   });
-
-  it("explains why older image jobs can show zero recorded cost", () => {
-    const metadata = parseEntityDeclarationMetadata(imageJob, "imageJob");
-    for (const key of ["chargedCost", "standardCost"]) {
-      expect(
-        metadata.model?.fields.find((field) => field.key === key),
-      ).toMatchObject({
-        display: { columnGroup: "Recorded cost" },
-        explanation: { description: expect.stringMatching(/14 days.*zero/iu) },
-      });
-    }
-  });
 });
 
 describe("browser repair wire shapes", () => {

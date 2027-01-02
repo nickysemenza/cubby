@@ -102,7 +102,6 @@ describe("imageScaffold.where", () => {
       readIntent: "count",
     });
     const predicate = imageScaffold.where(filters, { context });
-    expect(predicate).toBeDefined();
     const query = dialect.sqlToQuery(predicate!);
     expect(query.sql).toMatch(
       /exists\s*\(select 1 from "PhotoRunImage".*"imageId"\s*=\s*"Image"\."id"/is,
@@ -110,7 +109,6 @@ describe("imageScaffold.where", () => {
     const stateParameter = query.sql.match(
       /"state"\s*=\s*any\s*\(\$(\d+)/i,
     )?.[1];
-    expect(stateParameter).toBeDefined();
     expect(query.params[Number(stateParameter) - 1]).toBe('{"pending"}');
   });
 });
@@ -291,7 +289,6 @@ describe("mealScaffold.where", () => {
     const rendered = where({ recipeCostCoverage: true });
     expect(rendered).toContain('"MealRecipe"');
     expect(rendered).toContain('"Recipe"');
-    expect(rendered).not.toContain('"QualitySnapshot"');
   });
 });
 

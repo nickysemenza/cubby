@@ -1,5 +1,4 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
@@ -17,46 +16,34 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: plant.id,
-      name: plant.name,
-      gardenGuideKey: plant.gardenGuideKey,
-      latinName: plant.latinName,
-      verdict: plant.verdict,
-      notes: plant.notes,
-    })
-    .from(plant)
-    .where(
-      and(
-        notDeleted(plant),
-        options.ids?.length
-          ? inArray(
-              plant.id,
-              options.ids.map((id) => parseEntityId("plant", id)),
-            )
-          : undefined,
-      ),
-    );
-  const rows =
-    options.limit === undefined
-      ? await query
-      : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "plant",
-    entityId: row.id,
-    embeddingText: buildPlantEmbeddingText({
-      displayName: plantDisplayName(row.name, row.gardenGuideKey),
-      latinName: row.latinName,
-      verdict: row.verdict,
-      notes: row.notes,
-    }),
-  }));
+  return searchReadRows({
+    entity: "plant",
+    table: plant,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: plant.id,
+        name: plant.name,
+        gardenGuideKey: plant.gardenGuideKey,
+        latinName: plant.latinName,
+        verdict: plant.verdict,
+        notes: plant.notes,
+      })
+      .from(plant),
+    toEmbeddingText: (row) =>
+      buildPlantEmbeddingText({
+        displayName: plantDisplayName(row.name, row.gardenGuideKey),
+        latinName: row.latinName,
+        verdict: row.verdict,
+        notes: row.notes,
+      }),
+  });
 }
 export const plantSearch = {
   document: ({ types, requested, bounded }) => sql`

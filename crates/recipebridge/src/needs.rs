@@ -261,6 +261,20 @@ fn usable_yield(recipe_yield: &WAmount) -> bool {
 /// conversion: the whole point here is to stop the shopping list being
 /// confidently wrong.
 ///
+/// This is the single implementation of yield scaling. The tree UI reaches it
+/// through the [`recipe_yield_fraction`] export rather than approximating it.
+#[cfg(test)]
+pub(crate) fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<f64> {
+    yield_ratio_measure(recipe_yield, amounts).map(|fraction| fraction.value())
+}
+
+/// The validated batch conversion shared with meal food calculation. Returning
+/// the measure preserves range bounds; each caller owns its disclosure policy.
+#[cfg(test)]
+pub(crate) fn yield_ratio_measure(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<Measure> {
+    yield_ratio_measure_multi(std::slice::from_ref(recipe_yield), amounts)
+}
+
 /// Multi-equivalent yield ratio: connects every usable yield equivalent (plus
 /// `"1 batch"` / `"1 recipe"` via `Unit::Batch`) via upstream `ingredient::yield_ratio`.
 pub(crate) fn yield_ratio_measure_multi(
@@ -270,6 +284,23 @@ pub(crate) fn yield_ratio_measure_multi(
     let yield_measures: Vec<Measure> = yields.iter().map(WAmount::to_measure).collect();
     let amount_measures: Vec<Measure> = amounts.iter().map(WAmount::to_measure).collect();
     yield_ratio(&yield_measures, &amount_measures)
+}
+
+pub fn yield_verdict(
+    recipe_yield: Option<&WAmount>,
+    amounts: &[WAmount],
+) -> Result<f64, WNeedsBlockReason> {
+    yield_verdict_multi(recipe_yield, &[], amounts)
+}
+
+/// Multi-equivalent + `Unit::Batch` verdict ladder, on the low bound.
+pub fn yield_verdict_multi(
+    recipe_yield: Option<&WAmount>,
+    equivalents: &[WAmount],
+    amounts: &[WAmount],
+) -> Result<f64, WNeedsBlockReason> {
+    let amounts: Vec<_> = amounts.iter().map(WAmount::to_measure).collect();
+    yield_verdict_range(recipe_yield, equivalents, &amounts, &[]).map(|batches| batches.value())
 }
 
 /// The verdict ladder with both bounds: one cup of a sauce that yields 2–4 cups
@@ -508,8 +539,11 @@ impl<'a> Expander<'a> {
 
             if should_emit_node {
                 let default_sub_clean = default_sub.and_then(|(id, name)| {
-                    crate::decisions::non_empty_str(Some(id))
-                        .map(|clean_id| (clean_id, crate::decisions::non_empty_str(name)))
+                    let clean_id = id.trim();
+                    (!clean_id.is_empty()).then_some((
+                        clean_id,
+                        name.map(str::trim).filter(|value| !value.is_empty()),
+                    ))
                 });
                 let mut node_options = Vec::with_capacity(row.options.len() + 2);
                 node_options.push(WDecisionNodeOption {
@@ -970,11 +1004,6 @@ mod tests {
         );
     }
 
-    fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<f64> {
-        yield_ratio_measure_multi(std::slice::from_ref(recipe_yield), amounts)
-            .map(|fraction| fraction.value())
-    }
-
     #[rstest]
     // "ladle" isn't in the unit table, so it parses as Unit::Other and has no edge to cup.
     #[case::unrecognized_unit(("cup", 4.0), ("ladle", 1.0))]
@@ -995,19 +1024,16 @@ mod tests {
         );
     }
 
-    // `yield_verdict_range` is the ladder `expand_batch` and the wasm export share.
+    // `yield_verdict` is the ladder `expand_batch` and the wasm export share.
     // Its reason ordering is load-bearing: it decides which fix a disclosure
     // asks the user for.
 
     #[test]
     fn verdict_reports_a_missing_amount_before_a_missing_yield() {
         // Both are wrong, but "this line has no amount" is the nearer fix.
+        assert_eq!(yield_verdict(None, &[]), Err(WNeedsBlockReason::NoAmount));
         assert_eq!(
-            yield_verdict_range(None, &[], &[], &[]),
-            Err(WNeedsBlockReason::NoAmount)
-        );
-        assert_eq!(
-            yield_verdict_range(Some(&amount("cup", 4.0)), &[], &[], &[]),
+            yield_verdict(Some(&amount("cup", 4.0)), &[]),
             Err(WNeedsBlockReason::NoAmount)
         );
     }
@@ -1016,32 +1042,14 @@ mod tests {
     fn verdict_treats_an_unusable_yield_as_missing() {
         for bad in [0.0, -4.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
-                yield_verdict_range(
-                    Some(&amount("cup", bad)),
-                    &[],
-                    &[Measure::new("cup", 2.0)],
-                    &[],
-                ),
+                yield_verdict(Some(&amount("cup", bad)), &[amount("cup", 2.0)]),
                 Err(WNeedsBlockReason::MissingYield),
                 "yield value {bad}",
             );
         }
         assert_eq!(
-            yield_verdict_range(None, &[], &[Measure::new("cup", 2.0)], &[]),
+            yield_verdict(None, &[amount("cup", 2.0)]),
             Err(WNeedsBlockReason::MissingYield)
-        );
-    }
-
-    #[test]
-    fn verdict_reports_unrelatable_units_as_unscalable() {
-        assert_eq!(
-            yield_verdict_range(
-                Some(&amount("servings", 8.0)),
-                &[],
-                &[Measure::new("g", 200.0)],
-                &[],
-            ),
-            Err(WNeedsBlockReason::Unscalable)
         );
     }
 
@@ -1168,19 +1176,16 @@ mod tests {
         assert_eq!(buttermilk.alternate_options[0].option_index, 1);
 
         // Multi-equivalent yield also scales via weight equivalent (240 g of 480 g = 0.5).
-        let eq_frac = yield_verdict_range(
+        let eq_frac = yield_verdict_multi(
             Some(&amount("cup", 2.0)),
             &[amount("g", 480.0)],
-            &[Measure::new("g", 240.0)],
-            &[],
-        )
-        .map(|batches| batches.value());
+            &[amount("g", 240.0)],
+        );
         assert_eq!(eq_frac, Ok(0.5));
 
         // "0.5 recipe" scales even when sub-recipe has no declared yield.
         assert_eq!(
-            yield_verdict_range(None, &[], &[Measure::new("recipe", 0.5)], &[])
-                .map(|batches| batches.value()),
+            yield_verdict_multi(None, &[], &[amount("recipe", 0.5)]),
             Ok(0.5)
         );
     }

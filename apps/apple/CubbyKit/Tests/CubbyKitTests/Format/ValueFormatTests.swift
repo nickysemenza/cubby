@@ -209,15 +209,6 @@ struct ValueFormatTests {
         #expect(la == FieldEnvelopePresentation.instant(midnightUTC, timeZone: utcZone))
         #expect(utc != la)
 
-        // C.8 DisplayMediaRepresentation: purpose "label" and source "screenshot" prefer contain fit
-        #expect(DisplayMediaRepresentation.prefersContainFit(entityKind: .recipe) == false)
-        #expect(
-            DisplayMediaRepresentation.prefersContainFit(entityKind: .recipe, purpose: "label")
-                == true)
-        #expect(
-            DisplayMediaRepresentation.prefersContainFit(entityKind: .recipe, source: "screenshot")
-                == true)
-
         // C.7 RecipeScaling estimate wrappers
         let est = MeasureEstimate.complete(
             .init(

@@ -308,4 +308,29 @@ describe("diary-model", () => {
       impliedMacroKcal({ protein: null, carbs: null, fat: null }),
     ).toBeNull();
   });
+
+  it("parses mixed fractions, culinary units, fillers, and eggs via shared Rust parser", () => {
+    const parsed = parseVoiceOrTextFoodEstimate(
+      "I had 1 1/2 cups of oats, 1/2 tbsp peanut butter plus 2 eggs scrambled with 2 scoops whey 30g protein",
+    );
+    expect(parsed).toHaveLength(4);
+    expect(parsed[0]).toMatchObject({
+      name: "Oats",
+      amount: { value: 1.5, unit: "cup" },
+    });
+    expect(parsed[1]).toMatchObject({
+      name: "Peanut butter",
+      amount: { value: 0.5, unit: "tbsp" },
+    });
+    expect(parsed[2]).toMatchObject({
+      name: "Eggs scrambled",
+      amount: { value: 2, unit: "each" },
+    });
+    expect(parsed[3]).toMatchObject({
+      name: "Whey",
+      amount: { value: 2, unit: "scoop" },
+      protein: "30",
+      hasParsedMacros: true,
+    });
+  });
 });

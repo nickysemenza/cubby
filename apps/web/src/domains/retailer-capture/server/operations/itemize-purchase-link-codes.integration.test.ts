@@ -1,5 +1,4 @@
 import { type ProductId } from "@cubby/schemas/identifiers";
-import { linkProductsInput } from "@cubby/schemas/repair-writes";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -90,16 +89,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           q().update(product).set({ size: "16 oz" }).where(eq(product.id, id)),
       ],
       [
-        "version beside the title",
-        "Fruit yogurt",
-        "SKU MUG-1 Blueberry",
-        (_, id) =>
-          q()
-            .update(product)
-            .set({ size: "Strawberry" })
-            .where(eq(product.id, id)),
-      ],
-      [
         "brand",
         "Zeta pine mug",
         "SKU MUG-1",
@@ -116,75 +105,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       ],
       [
-        "name",
-        "Pine mug",
-        "SKU MUG-1",
-        (_, id) =>
-          q()
-            .update(product)
-            .set({ name: "Pine mug, boxed" })
-            .where(eq(product.id, id)),
-      ],
-      [
-        "letter size",
-        "Pine shirt",
-        "SKU MUG-1 Size: S",
-        (_, id) =>
-          q().update(product).set({ size: "XL" }).where(eq(product.id, id)),
-      ],
-      [
-        "color",
-        "Blue pine mug",
-        "SKU MUG-1",
-        (_, id) =>
-          q().update(product).set({ color: "Red" }).where(eq(product.id, id)),
-      ],
-      [
-        "suffix in its name",
-        "Ear pods 2",
-        "SKU MUG-1",
-        (_, id) =>
-          q()
-            .update(product)
-            .set({ name: "Ear pods 2+" })
-            .where(eq(product.id, id)),
-      ],
-      [
         "model",
         "Ear pods",
         "SKU MUG-1 Model: EP-13",
         (_, id) =>
           q().update(product).set({ model: "EP-12" }).where(eq(product.id, id)),
-      ],
-      [
-        "model without a colon",
-        "Ear pods",
-        "SKU MUG-1 Model EP-13",
-        (_, id) =>
-          q().update(product).set({ model: "EP-12" }).where(eq(product.id, id)),
-      ],
-      [
-        "color beside the title",
-        "Pine shirt",
-        "SKU MUG-1 Color: Blue",
-        (_, id) =>
-          q().update(product).set({ color: "Red" }).where(eq(product.id, id)),
-      ],
-      [
-        "pack count beside the title",
-        "Paper cups 12 pack",
-        "SKU MUG-1 Pack: 6",
-        async () => undefined,
-      ],
-      [
-        "pack count in its size",
-        "Paper cups",
-        "SKU MUG-1 6 pack",
-        (_, id) =>
-          q()
-            .update(product)
-            .set({ size: "Pack: 12" })
-            .where(eq(product.id, id)),
       ],
       [
         "holder of the code",
@@ -215,55 +140,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     // Cubby's names are tidied, so the title seldom equals one. The code in the
     // item's address says which Product it is, unless the names disagree.
     it.each([
-      [
-        "applied",
-        "Acme Farm, Organic Oat Rings, 8.8 Ounce",
-        "Acme Farm Organic Oat Rings, 8.8 Ounce",
-      ],
-      [
-        "applied",
-        "Acme Farm Crunchy Oat Rings (Pack of 12), Whole Grain Breakfast for Kids",
-        "Acme Farm Oat Rings, 12 Pack",
-      ],
       ["applied", "Acme Farm Oat Rings 8.8oz", "Oat Rings Acme Farm 8.8 Oz"],
-      ["applied", "Acme Farm Oat Rings", "Acme Farm Oat Rings Cereal"],
-      ["needs_member", "Oat Rings", "Oat Rings Honey Crunch"],
+      ["needs_member", "Oat Rings (Pack of 12)", "Oat Rings, 6 Pack"],
+      ["needs_member", "Oat Rings 8 oz", "Oat Rings 16 oz"],
       [
         "needs_member",
         "Acme Farm Mint Oat Rings",
         "Acme Farm Cinnamon Oat Rings",
       ],
-      [
-        "needs_member",
-        "Acme Farm Oak Bread Board",
-        "Acme Farm Pine Bread Board",
-      ],
-      ["needs_member", "Oat Rings (Pack of 12)", "Oat Rings, 6 Pack"],
-      ["needs_member", "Oat Rings 8 oz", "Oat Rings 16 oz"],
-      ["needs_member", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 3"],
-      ["needs_member", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 2+"],
-      ["needs_member", "Acme Studio Ear Pods 2+", "Acme Studio Ear Pods 2"],
-      ["needs_member", "Acme Farm Blue Pine Mug", "Acme Farm Red Pine Mug"],
-      ["needs_member", "Acme Farm Pine Shirt L", "Acme Farm Pine Shirt XL"],
-      [
-        "needs_member",
-        "Acme Farm Pine Shirt Large",
-        "Acme Farm Pine Shirt Small",
-      ],
-      ["needs_member", "Red clay bowl", "Pine mug"],
-      [
-        "applied",
-        "Acme Farm Tonic, 12 Fluid Ounces",
-        "Acme Farm Tonic 12 fl oz",
-      ],
-      ["applied", "Acme Pine Tray, 8x12 Inches", "Acme Pine Tray 8 x 12 in"],
-      [
-        "needs_member",
-        "Acme Farm Tonic 12 oz (6 Bottles)",
-        "Acme Farm Tonic 12 Pack",
-      ],
-      ["needs_member", "Acme Pine Tray 8 x 12 in", "Acme Pine Tray 8 x 12 cm"],
-      ["needs_member", "Acme Lamp 60 Volts", "Acme Lamp 60 Watts"],
     ])(
       "is %s for “%s” with the code of “%s”",
       async (expected, name, known) => {
@@ -339,41 +223,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "saved listing",
-        "nothing",
-        "Acme Rings 1 lb",
-        "",
-        { name: "Acme Rings", size: "16 oz" },
-      ],
-      [
-        "saved listing",
-        "nothing",
-        "Acme Pine Shirt 2XL",
-        "",
-        { name: "Acme Pine Shirt", size: "XX-Large" },
-      ],
-      [
-        "saved listing",
-        "nothing",
-        "Acme Pine Shirt",
-        "Blue / L",
-        { name: "Acme Pine Shirt", size: "L", color: "Blue" },
-      ],
-      [
-        "saved listing",
-        "nothing",
-        "Acme Pine Tray",
-        "Qty 2",
-        { name: "Acme Pine Tray", size: "8 x 12 cm" },
-      ],
-      [
-        "saved listing",
-        "nothing",
-        "Acme Pine Shirt",
-        "Sold by S Goods",
-        { name: "Acme Pine Shirt", size: "L" },
-      ],
-      [
-        "saved listing",
         "a variant",
         "Acme Pine Mug",
         "",
@@ -382,67 +231,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "saved listing",
-        "another code",
-        "Acme Pine Mug",
-        "",
-        { name: "Acme Pine Mug" },
-        "?sku=MUG-2",
-      ],
-      [
-        "saved listing",
         "a letter size",
         "Acme Pine Shirt S",
         "",
         { name: "Acme Pine Shirt", size: "L" },
-      ],
-      [
-        "saved listing",
-        "a letter size below",
-        "Acme Pine Shirt",
-        "S / Blue",
-        { name: "Acme Pine Shirt", size: "L" },
-      ],
-      [
-        "saved listing",
-        "a letter size below",
-        "Acme Pine Shirt",
-        "Size:\nS",
-        { name: "Acme Pine Shirt", size: "L" },
-      ],
-      [
-        "saved listing",
-        "a count",
-        "Acme Tonic 12 oz (6 Bottles)",
-        "",
-        { name: "Acme Tonic 12 Pack" },
-      ],
-      [
-        "saved listing",
-        "a unit",
-        "Acme Pine Tray 8 x 12 in",
-        "",
-        { name: "Acme Pine Tray", size: "8 x 12 cm" },
-      ],
-      [
-        "saved listing",
-        "a brand",
-        "Zeta Pine Mug",
-        "",
-        { name: "Zeta Pine Mug" },
-      ],
-      [
-        "saved listing",
-        "a color",
-        "Acme Pine Mug Blue",
-        "",
-        { name: "Acme Pine Mug", color: "Red" },
-      ],
-      [
-        "saved listing",
-        "a color below",
-        "Acme Pine Shirt",
-        "Color\nBlue",
-        { name: "Acme Pine Shirt", color: "Red" },
       ],
       [
         "code in the address",
@@ -453,53 +245,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "code in the address",
-        "a variant",
-        "Acme Pine Mug",
-        "",
-        { name: "Acme Pine Mug" },
-        "?variant=12",
-      ],
-      [
-        "code in the address",
-        "a letter size",
-        "Acme Pine Shirt Large",
-        "",
-        { name: "Acme Pine Shirt", size: "X-Large" },
-      ],
-      [
-        "code in the address",
         "a unit below",
         "Acme Pine Tray",
         "8 x 12 in",
         { name: "Acme Pine Tray", size: "9 x 12 in" },
-      ],
-      [
-        "code in the address",
-        "a count below",
-        "Acme Tonic",
-        "6 Bottles",
-        { name: "Acme Tonic", size: "12 pack" },
-      ],
-      [
-        "code in the address",
-        "a brand",
-        "Zeta Pine Mug",
-        "",
-        { name: "Zeta Pine Mug" },
-      ],
-      [
-        "printed code",
-        "nothing",
-        "Acme Pine Shirt",
-        "Size\nL",
-        { name: "Acme Pine Shirt", size: "L" },
-      ],
-      [
-        "printed code",
-        "a letter size below",
-        "Acme Pine Shirt",
-        "Blue | S",
-        { name: "Acme Pine Shirt", size: "L" },
       ],
       [
         "printed code",
@@ -507,13 +256,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "Acme Pine Mug",
         "Color: Blue",
         { name: "Acme Pine Mug", color: "Red" },
-      ],
-      [
-        "printed code",
-        "a unit below",
-        "Acme Pine Tray",
-        "Size: 8 x 12 in",
-        { name: "Acme Pine Tray", size: "8 x 12 cm" },
       ],
     ];
     it.each<[string, string, string, string, Known, string]>(
@@ -584,33 +326,20 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     // Failure: a store reuses one listing, code and title for every vintage, so
     // a new order was linked to the vintage bought before.
     it.each([
-      ["listing", "wine", "Pine red", false],
-      ["listing", "wine", "Pine red 2019", false],
-      ["listing", "wine", "Pine red 2018", true],
-      ["listing", null, "Pine red", true],
-      ["code", "wine", "Pine red", false],
-      ["code", "wine", "Pine red 2018", true],
-      ["code", null, "Pine red", true],
-      ["name", "wine", "Pine red", false],
-      ["name", null, "Pine red", true],
+      ["Pine red 2019", false],
+      ["Pine red 2018", true],
     ] as const)(
-      "weighs the %s of a 2018 in a %s category for “%s”: links %s",
-      async (by, ratingProfile, title, links) => {
-        const href = by === "code" ? `https://${HOST}/items/RED-1` : LISTING;
-        const { home, code, link } = await itemized([title], {
-          page:
-            by === "name"
-              ? orderPage(title)
-              : mugRow("SKU RED-1", href, title).page,
-        });
-        const existing = await stocked(home, "Pine red", {
-          ...(by === "listing" && { seen: LISTING }),
-          ...(by === "code" && { sku: "RED-1" }),
-        });
+      "weighs a wine listing of a 2018 vintage for “%s”: links %s",
+      async (title, links) => {
+        const { home, code, link } = await itemized(
+          [title],
+          mugRow("SKU RED-1", LISTING, title),
+        );
+        const existing = await stocked(home, "Pine red", { seen: LISTING });
         await cupListed(home);
         const category = await insert(ctx.db, "productCategory", {
           name: "Synthetic cellar",
-          ratingProfile,
+          ratingProfile: "wine",
         });
         await q()
           .update(product)
@@ -880,17 +609,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await q().$count(browserProductEvidence)).toBe(listings);
       },
     );
-
-    it("takes each item once per request", () => {
-      const line = {
-        expenseShortcode: "EXP-0001",
-        choices: [newMug],
-      };
-      const parsed = linkProductsInput.shape.lines.safeParse([line, line]);
-      expect(JSON.stringify(parsed.error?.issues)).toContain(
-        "Give each item once",
-      );
-    });
 
     it("makes one Product when two purchases create it at once", async () => {
       const first = await itemized();

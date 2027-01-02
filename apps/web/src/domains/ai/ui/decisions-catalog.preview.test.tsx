@@ -154,9 +154,6 @@ it("renders coverage percents with accessible counts, distinguishes null from 0,
     expect(
       screen.getByRole("columnheader", { name: /No answer/i }),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("columnheader", { name: /\bTBD\b/i }),
-    ).not.toBeInTheDocument();
     expect(within(rowEl!).getByText("15%")).toBeVisible();
     expect(within(rowEl!).getByText("(15 of 100)")).toBeInTheDocument();
     expect(

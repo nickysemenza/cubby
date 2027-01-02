@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, eq, inArray } from "drizzle-orm";
+import { sql, and, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -14,44 +14,33 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 import { liveAliasSql } from "~/server/lib/live-row";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: purchase.id,
-      vendorName: vendor.name,
-      orderId: purchase.orderId,
-      displayLabel: purchase.displayLabel,
-      date: purchase.date,
-      notes: purchase.notes,
-    })
-    .from(purchase)
-    .innerJoin(
-      vendor,
-      and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)),
-    )
-    .where(
-      and(
-        notDeleted(purchase),
-        options.ids?.length
-          ? inArray(
-              purchase.id,
-              options.ids.map((id) => parseEntityId("purchase", id)),
-            )
-          : undefined,
+  return searchReadRows({
+    entity: "purchase",
+    table: purchase,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: purchase.id,
+        vendorName: vendor.name,
+        orderId: purchase.orderId,
+        displayLabel: purchase.displayLabel,
+        date: purchase.date,
+        notes: purchase.notes,
+      })
+      .from(purchase)
+      .innerJoin(
+        vendor,
+        and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)),
       ),
-    );
-  const rows =
-    options.limit == null ? await query : await query.limit(options.limit);
-  return rows.map((row) => ({
-    entityKind: "purchase",
-    entityId: row.id,
-    embeddingText: buildPurchaseEmbeddingText(row),
-  }));
+    toEmbeddingText: buildPurchaseEmbeddingText,
+  });
 }
 export const purchaseSearch = {
   groupProductId: (candidateId) => sql`(

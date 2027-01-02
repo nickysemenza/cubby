@@ -3,7 +3,7 @@ import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { garmentSearchTerms } from "@cubby/schemas/garment";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { productColorFamily } from "@cubby/schemas/product-color";
-import { sql, and, inArray, type SQLWrapper } from "drizzle-orm";
+import { sql, and, type SQLWrapper } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
@@ -30,6 +30,7 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+import { searchReadRows } from "~/server/generic/search/repo/search-read-rows";
 import { wasm } from "~/server/wasm";
 
 /** From the first separator on: the second color of "Olive / White". */
@@ -77,46 +78,32 @@ async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const query = unwrapDb(db)
-    .select({
-      id: product.id,
-      name: product.name,
-      model: product.model,
-      size: product.size,
-      color: productSearchBodyColorSql(product),
-      fit: product.fit,
-      materialComposition: product.materialComposition,
-      careInstructions: product.careInstructions,
-      notes: product.notes,
-      aliases: product.aliases,
-      brandName: productBrandNameSql(product.brandId).as("brandName"),
-      category: sql<
-        string | null
-      >`${categorySummarySql(sql`${product.categoryId}`)}->>${"name"}`.as(
-        "category",
-      ),
-    })
-    .from(product)
-    .where(
-      and(
-        notDeleted(product),
-        options.ids?.length
-          ? inArray(
-              product.id,
-              options.ids.map((id) => parseEntityId("product", id)),
-            )
-          : undefined,
-      ),
-    )
-    .$dynamic();
-  const rows = await (options.limit === undefined
-    ? query
-    : query.limit(options.limit));
-  return rows.map((row) => ({
-    entityKind: "product",
-    entityId: row.id,
-    embeddingText: buildProductEmbeddingText(row),
-  }));
+  return searchReadRows({
+    entity: "product",
+    table: product,
+    options,
+    query: unwrapDb(db)
+      .select({
+        id: product.id,
+        name: product.name,
+        model: product.model,
+        size: product.size,
+        color: productSearchBodyColorSql(product),
+        fit: product.fit,
+        materialComposition: product.materialComposition,
+        careInstructions: product.careInstructions,
+        notes: product.notes,
+        aliases: product.aliases,
+        brandName: productBrandNameSql(product.brandId).as("brandName"),
+        category: sql<
+          string | null
+        >`${categorySummarySql(sql`${product.categoryId}`)}->>${"name"}`.as(
+          "category",
+        ),
+      })
+      .from(product),
+    toEmbeddingText: buildProductEmbeddingText,
+  });
 }
 // Keep the source of keywords that need field-specific expansion.
 const MAKER_PREFIX = "__cubby_maker__:";

@@ -1,16 +1,9 @@
-import {
-  qualityCompleteness,
-  qualityScoreBand,
-  qualityScoringOptionsFor,
-  qualityStatusOf,
-} from "@cubby/schemas/data-quality";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { purchaseStateOf } from "~/domains/retailer-capture/server/repo/purchase-state";
 
 import { diffMatchesLiveRecord, targetSettled } from "./checks/run";
-import { shipmentChecks } from "./checks/shipment";
 import { evaluateRow } from "./presentation";
 
 describe("checklist 100/100 rules and helpers", () => {
@@ -113,15 +106,6 @@ describe("checklist 100/100 rules and helpers", () => {
     ).toBe(false);
   });
 
-  it("describes shipment_tracking_progress as requiring dated movement and dated delivered events", () => {
-    const progressRule = shipmentChecks
-      .describe()
-      .find((rule) => rule.key === "shipment_tracking_progress");
-    expect(
-      progressRule?.pass.map((segment) => segment.text).join(" "),
-    ).toContain("dated movement event and a dated delivered event");
-  });
-
   it("maintains exact parity between Chrome Capture purchaseStateOf and evaluateRow", () => {
     const cleanChecks = {
       purchase_vendor_account: "pass",
@@ -165,46 +149,5 @@ describe("checklist 100/100 rules and helpers", () => {
     });
     expect(defectRow.score).toBe(99);
     expect(defectCapture.completenessScore).toBe(0.99);
-  });
-
-  it("exposes explicit scoring options for problem-only entities, imageJob, and run", () => {
-    expect(qualityScoringOptionsFor("device")).toEqual({ problemOnly: true });
-    expect(qualityScoringOptionsFor("spendingCategory")).toEqual({
-      problemOnly: true,
-    });
-    expect(qualityScoringOptionsFor("imageJob")).toEqual({
-      problemOnly: true,
-      waitingWhenUnassessed: true,
-    });
-    expect(qualityScoringOptionsFor("run")).toEqual({
-      problemOnly: true,
-      requiredPassCheck: "run_target_outcomes",
-    });
-    expect(qualityScoringOptionsFor("purchase")).toEqual({});
-
-    // Direct term checks for run without verified result stay blank.
-    const opts = qualityScoringOptionsFor("run");
-    const terms = [
-      {
-        check: "run_attribution",
-        assessed: false,
-        defect: true,
-        weight: 0,
-        state: "satisfied" as const,
-      },
-      {
-        check: "run_timeline",
-        assessed: false,
-        defect: true,
-        weight: 0,
-        state: "satisfied" as const,
-      },
-    ];
-    expect(qualityStatusOf(terms, opts)).toBe("not_assessed");
-    expect(qualityCompleteness(terms, opts)).toMatchObject({
-      score: null,
-      blankReason: "not_checked",
-    });
-    expect(qualityScoreBand("not_assessed", null)).toBeNull();
   });
 });

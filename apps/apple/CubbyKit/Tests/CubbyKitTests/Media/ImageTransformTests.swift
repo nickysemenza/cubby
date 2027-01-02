@@ -6,16 +6,6 @@ import Testing
 
 @Suite("ImageTransform")
 struct ImageTransformTests {
-    /// Covers the width-64 (rung 128) query-preserving rewrite alongside the shared golden vectors.
-    @Test func rewritesSmallRungBucketURLWithQuery() throws {
-        let url = try #require(URL(string: "\(SharedConstants.mediaOrigin)/products/abc.jpg?v=2"))
-        let result = ImageTransform.transformed(url, renderedWidth: 64)
-        #expect(
-            result.absoluteString
-                == "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=128,quality=80,format=auto,fit=scale-down/products/abc.jpg?v=2"
-        )
-    }
-
     @Test func hashSourceBoundsBothDimensionsAndPinsJPEG() throws {
         let url = try #require(URL(string: "\(SharedConstants.mediaOrigin)/products/abc.heic?v=2"))
         #expect(

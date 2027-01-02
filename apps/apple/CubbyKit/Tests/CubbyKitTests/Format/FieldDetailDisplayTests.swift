@@ -78,21 +78,6 @@ struct FieldDetailDisplayTests {
 
     // MARK: - Server-composed text
 
-    @Test func structuredDetailFieldsDeclareWhereTheServerPutsTheirText() throws {
-        let declared: [(EntityKey, String, String)] = [
-            (.productCategory, "path", "pathLabel"),
-            (.financialAccount, "sourceAliases", "sourceAliasesLabel"),
-            (.financialAccount, "cardNumbers", "cardNumbersLabel"),
-            (.financialTransaction, "sourceRefs", "sourceRefsLabel"),
-            (.financialTransaction, "vendorInference", "possibleVendorLabel"),
-            (.vendor, "agentHints", "agentHintsLabel"),
-            (.image, "provenanceEvidence", "provenanceEvidenceLabel"),
-        ]
-        for (entity, key, label) in declared {
-            #expect(try field(entity, key).detailLabelPath == label, "\(entity).\(key)")
-        }
-    }
-
     /// A structured value on a detail page needs something native can print: server text, rows,
     /// a nested value, or a display format (an amount). Product external
     /// IDs declared none, so the row read "1 item" while web showed the identifiers.

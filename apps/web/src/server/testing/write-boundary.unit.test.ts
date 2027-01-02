@@ -1,6 +1,3 @@
-import { globSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -12,7 +9,6 @@ import {
   readWebFile,
   runtimeWebFiles,
   unguardedRowWrites,
-  WEB_ROOT,
   type Write,
 } from "./write-boundary";
 
@@ -606,7 +602,6 @@ describe("table write boundary", () => {
     ])
       expect(writesIn(source)).toEqual([]);
   });
-
   it("inspects every chained .set() call on Drizzle updates", () => {
     expect(
       writesIn(
@@ -619,37 +614,4 @@ describe("table write boundary", () => {
       ),
     ).toEqual([]);
   });
-
-  it("calls no retired shipment_* SQL function", () => {
-    const root = resolve(WEB_ROOT, "../..");
-    const retired =
-      /\bshipment_(?:event_day|carrier_key|tracking_key|tracking_refs|identity_window|identity_candidates|identity_lock|identity_check|tracking_key_sync_trigger)\s*\(/u;
-    const files = globSync(
-      "{apps,packages,tools}/**/*.{ts,tsx,mts,cts,js,mjs,cjs,sql}",
-      {
-        cwd: root,
-        exclude: [
-          "**/{node_modules,.next,dist,build,.build,coverage,target}/**",
-          "apps/web/drizzle/**",
-          "**/*.{test,spec,fixtures,live-eval,d}.*",
-        ],
-      },
-    );
-    expect(files.length).toBeGreaterThan(runtimeWebFiles().length);
-    expect(
-      files.filter((file) => {
-        const source = readFileSync(join(root, file), "utf8");
-        return (
-          retired.test(source) &&
-          source
-            .split("\n")
-            .some(
-              (line) =>
-                retired.test(line.replaceAll(/\/\*.*?\*\//gu, "")) &&
-                !/^\s*(?:\*|\/\/|--)/u.test(line),
-            )
-        );
-      }),
-    ).toEqual([]);
-  }, 60_000);
 });

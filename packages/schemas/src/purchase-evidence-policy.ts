@@ -107,7 +107,7 @@ export type EvidenceCoverageOption<
  * fields. Callers pick only the values their own validator allows via
  * `evidenceCoverageOptionsFor` so neither entity widens the other's enum.
  */
-export const evidenceCoverageOptionMeta: {
+const evidenceCoverageOptionMeta: {
   readonly [
     Value in EvidenceCoverageOptionValue
   ]: EvidenceCoverageOption<Value>;

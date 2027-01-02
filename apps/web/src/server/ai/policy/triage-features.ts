@@ -19,9 +19,9 @@ import {
 import { statementTransactionKindPrompt } from "~/server/ai/policy/prompts/statement";
 
 /** Spending and P2P outflows auto-apply strictly below $1,000.00. */
-export const SPENDING_AUTO_APPLY_CAP_MINOR = 100_000n;
+const SPENDING_AUTO_APPLY_CAP_MINOR = 100_000n;
 /** Non-spending movements auto-apply strictly below $5,000.00. */
-export const NON_SPENDING_AUTO_APPLY_CAP_MINOR = 500_000n;
+const NON_SPENDING_AUTO_APPLY_CAP_MINOR = 500_000n;
 
 /**
  * Kinds held to the spending cap. A distinct duplicate verdict books a new

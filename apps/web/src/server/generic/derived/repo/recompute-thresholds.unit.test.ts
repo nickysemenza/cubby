@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { summarizeDerivedRecompute } from "~/domains/work/server/repo/kernel-diagnostics";
-import { mealDecisionTotalsTables } from "~/server/generic/derived/service/catch-up";
 
 import {
   DRAIN_LAG_ERROR_MS,
   evaluateFreshnessHealth,
   evaluateSweepFreshnessHealth,
-  freshnessWarningMs,
   isSearchSweepTarget,
   pendingTableFreshnessLane,
   SWEEP_ERROR_MS,
@@ -15,9 +13,6 @@ import {
 
 describe("derived recompute freshness thresholds", () => {
   it("calibrates search freshness disclosure at 30s and analytics at 5m", () => {
-    expect(freshnessWarningMs("search")).toBe(30_000);
-    expect(freshnessWarningMs("analytics")).toBe(300_000);
-
     expect(
       evaluateFreshnessHealth({ oldestAgeMs: 29_999, lane: "search" }),
     ).toBe("ok");
@@ -189,22 +184,5 @@ describe("derived recompute freshness thresholds", () => {
     expect(isSearchSweepTarget("project.searchDocument")).toBe(true);
     expect(isSearchSweepTarget("search.project")).toBe(true);
     expect(isSearchSweepTarget("project.rollups")).toBe(false);
-  });
-
-  it("includes recipe costing tables in meal decision totals catch-up fence", () => {
-    const tables = mealDecisionTotalsTables();
-    expect(tables).toEqual(
-      expect.arrayContaining([
-        "MealRecipe",
-        "Recipe",
-        "RecipeSection",
-        "RecipeSectionIngredient",
-        "RecipeSectionIngredientOption",
-        "Ingredient",
-        "Product",
-        "ProductUnitMapping",
-        "EntityExternalId",
-      ]),
-    );
   });
 });

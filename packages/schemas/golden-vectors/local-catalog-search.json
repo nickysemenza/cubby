@@ -1,0 +1,164 @@
+{
+  "_doc": "Cross-client local catalog search vectors. Read by apps/web/src/lib/catalog-sync/catalog-search-index.unit.test.ts and apps/apple/CubbyKit/Tests/CubbyKitTests/Catalog/LocalCatalogRankingTests.swift. Pins tokenization, stopword filtering (`SEARCH_STOPWORDS`), shortcode detection, diacritic folding (native FTS5 unicode61), and core ranking order.",
+  "shortcodes": [
+    { "input": "prd-4k7m", "expected": true },
+    { "input": "PRD-4K7M", "expected": true },
+    { "input": "rcp-123", "expected": true },
+    { "input": "loc-ab12c", "expected": true },
+    { "input": "abcde-999", "expected": true },
+    { "input": "a-123", "expected": false },
+    { "input": "abcdef-123", "expected": false },
+    { "input": "prd-12", "expected": false },
+    { "input": "prd-12_3", "expected": false },
+    { "input": "hello", "expected": false },
+    { "input": "123-4k7m", "expected": false }
+  ],
+  "queryTokens": [
+    {
+      "query": "  Lodge   Cast-Iron Skillet! ",
+      "tokens": ["lodge", "cast", "iron", "skillet"]
+    },
+    {
+      "query": "jar of honey",
+      "tokens": ["jar", "honey"]
+    },
+    {
+      "query": "mac and cheese",
+      "tokens": ["mac", "cheese"]
+    },
+    {
+      "query": "the office",
+      "tokens": ["the", "office"]
+    },
+    {
+      "query": "office the",
+      "tokens": ["office"]
+    },
+    {
+      "query": "OR",
+      "tokens": ["or"]
+    },
+    {
+      "query": "   *** ---   ",
+      "tokens": []
+    }
+  ],
+  "diacriticFolding": [
+    {
+      "input": "Café Crème Brûlée",
+      "folded": "cafe creme brulee",
+      "tokens": ["cafe", "creme", "brulee"]
+    },
+    {
+      "input": "Jalapeño Pepper",
+      "folded": "jalapeno pepper",
+      "tokens": ["jalapeno", "pepper"]
+    }
+  ],
+  "catalog": [
+    {
+      "entityId": "u-exact",
+      "entityKind": "product",
+      "shortcode": "PRD-EX01",
+      "title": "Olive Oil"
+    },
+    {
+      "entityId": "u-alias",
+      "entityKind": "product",
+      "shortcode": "PRD-AL01",
+      "title": "California EVOO Bottle",
+      "aliases": ["Olive Oil"]
+    },
+    {
+      "entityId": "u-keyword",
+      "entityKind": "product",
+      "shortcode": "PRD-KW01",
+      "title": "Cold Pressed Cooking Fat",
+      "keywords": ["olive oil"]
+    },
+    {
+      "entityId": "u-prefix",
+      "entityKind": "product",
+      "shortcode": "PRD-PF01",
+      "title": "Olive Oil Spray"
+    },
+    {
+      "entityId": "u-word",
+      "entityKind": "product",
+      "shortcode": "PRD-WD01",
+      "title": "Extra Virgin Olive Oil"
+    },
+    {
+      "entityId": "u-notes",
+      "entityKind": "product",
+      "shortcode": "PRD-NT01",
+      "title": "Glass Storage Jar",
+      "subtitle": "Pantry container",
+      "notesPreview": "Best kept filled with olive oil blend"
+    },
+    {
+      "entityId": "u-honey-with-stopword",
+      "entityKind": "recipe",
+      "shortcode": "RCP-HN01",
+      "title": "Jar of Wildflower Honey"
+    },
+    {
+      "entityId": "u-honey-without-stopword",
+      "entityKind": "product",
+      "shortcode": "PRD-HN02",
+      "title": "Wildflower Honey Jar"
+    },
+    {
+      "entityId": "u-skillet",
+      "entityKind": "product",
+      "shortcode": "PRD-SK01",
+      "title": "Lodge Cast Iron Skillet"
+    },
+    {
+      "entityId": "u-cafe",
+      "entityKind": "product",
+      "shortcode": "PRD-CF01",
+      "title": "Espresso Café Blend"
+    }
+  ],
+  "rankingCases": [
+    {
+      "name": "exact shortcode match beats everything",
+      "query": "prd-nt01",
+      "expectedIds": ["PRD-NT01"],
+      "firstMatchKind": "exact",
+      "firstMatchField": "shortcode"
+    },
+    {
+      "name": "core tier ordering: exact title > exact alias > exact keyword > title prefix > word-start > notes",
+      "query": "olive oil",
+      "expectedIds": [
+        "PRD-EX01",
+        "PRD-AL01",
+        "PRD-KW01",
+        "PRD-PF01",
+        "PRD-WD01",
+        "PRD-NT01"
+      ],
+      "firstMatchKind": "exact",
+      "firstMatchField": "title"
+    },
+    {
+      "name": "interstitial stopword drops cleanly to match titles with or without the stopword",
+      "query": "jar of honey",
+      "expectedIdsSet": ["RCP-HN01", "PRD-HN02"]
+    },
+    {
+      "name": "multi-token prefix AND matching",
+      "query": "cas sk",
+      "expectedIds": ["PRD-SK01"],
+      "firstMatchKind": "text",
+      "firstMatchField": "title"
+    },
+    {
+      "name": "accented query matches accented title",
+      "query": "café",
+      "expectedIds": ["PRD-CF01"]
+    }
+  ]
+}

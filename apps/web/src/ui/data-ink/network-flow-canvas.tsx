@@ -184,7 +184,7 @@ function pointRect(point: { x: number; y: number } | undefined) {
 }
 
 /** Build a human-readable edge label from node labels, never exposing raw IDs. */
-export function networkEdgeAriaLabel(
+function networkEdgeAriaLabel(
   link: Pick<NetworkChartLink, "source" | "target" | "ariaLabel">,
   nodeLabelById: ReadonlyMap<string, string>,
 ): string {

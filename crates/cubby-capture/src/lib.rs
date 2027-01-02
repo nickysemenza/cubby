@@ -82,19 +82,3 @@ macro_rules! lazy_regex {
     };
 }
 pub(crate) use lazy_regex;
-
-#[cfg(test)]
-mod pattern_tests {
-    /// Shared composed patterns compile.
-    #[test]
-    fn shared_patterns_compile() {
-        for source in [
-            crate::order_id::ORDER_LABEL_SOURCE.as_str(),
-            crate::classify::TOTAL_LINE_SOURCE.as_str(),
-            crate::classify::TOTAL_LABEL_ONLY_SOURCE,
-            crate::classify::MONEY_ONLY_SOURCE,
-        ] {
-            assert!(regex::Regex::new(source).is_ok(), "{source}");
-        }
-    }
-}

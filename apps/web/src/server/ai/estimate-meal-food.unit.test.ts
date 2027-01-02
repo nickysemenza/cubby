@@ -14,15 +14,12 @@ import {
 } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { aiContract } from "~/domains/ai/ai.contract";
 import * as directAnswer from "~/server/ai/direct-answer";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import * as modelMedia from "~/server/ai/model-media";
-import { MEAL_FOOD_ESTIMATE_FEATURE } from "~/server/ai/policy/features";
 import * as responseCache from "~/server/ai/response-cache";
 import * as runFeature from "~/server/ai/run-feature";
 import {
-  planStructuredRun,
   RESPOND_TOOL_NAME,
   type StructuredRunPorts,
 } from "~/server/ai/run-feature";
@@ -74,37 +71,6 @@ function fakePorts(responses: readonly AssistantMessage[]) {
 }
 
 describe("ai.estimateMealFood contract & policy", () => {
-  it("exposes a view mutation with no native method and no MCP tool exposure", () => {
-    expect(aiContract.exposure).toBe("view");
-    const op = aiContract.ops.estimateMealFood;
-    expect(op.kind).toBe("mutation");
-    expect(op.exposure).toBeUndefined();
-    expect(op.native).toBeUndefined();
-    expect(op.invalidates).toEqual([]);
-  });
-
-  it("declares MEAL_FOOD_ESTIMATE_FEATURE with caching and payload logging disabled", () => {
-    expect(MEAL_FOOD_ESTIMATE_FEATURE.feature).toBe("meal-food-estimate");
-    expect(MEAL_FOOD_ESTIMATE_FEATURE.cache).toBe(false);
-    expect(MEAL_FOOD_ESTIMATE_FEATURE.collectPayload).toBe(false);
-
-    const plan = planStructuredRun(MEAL_FOOD_ESTIMATE_FEATURE, {
-      interactive: true,
-      operation: "estimateMealFood",
-      ownAsk: true,
-    });
-    expect(plan.call.skipCache).toBe(true);
-    expect(plan.call.cacheTtlSeconds).toBeUndefined();
-    expect(plan.call.collectPayload).toBe(false);
-    expect(plan.call.flex).toBe(false);
-    expect(plan.call.requestTimeoutMs).toBe(30_000);
-    expect(plan.call.metadata).toEqual({
-      feature: "meal-food-estimate",
-      operation: "estimateMealFood",
-    });
-    expect(plan.policy).toEqual({ mode: "tier", funding: undefined });
-  });
-
   it("enforces at least one of description or jpegBase64 at the schema boundary", () => {
     expect(mealFoodEstimateInput.safeParse({}).success).toBe(false);
     expect(

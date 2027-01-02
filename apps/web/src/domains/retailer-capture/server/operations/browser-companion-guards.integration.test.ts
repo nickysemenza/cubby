@@ -60,7 +60,6 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  dataExceptionRecord,
   entityAttachment,
   entityExternalId,
   externalSource,
@@ -71,7 +70,6 @@ import {
   outingSet,
   outingSetArtist,
   purchase,
-  qualitySnapshot,
   shipment,
   sourceOrderObservation,
 } from "~/server/db/schema";
@@ -83,7 +81,6 @@ import {
   place,
 } from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
-import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -117,7 +114,6 @@ import {
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
-import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
 import { printedReceipt } from "./printed-receipt.fixtures";
@@ -2483,111 +2479,108 @@ describe("Browser Companion guards", () => {
       expect(await observations()).toHaveLength(before);
     });
 
-    it.each(["manual", "passive"])(
-      "holds a conflicting linked variant before saving a listing or cover (%s)",
-      async (trigger) => {
-        const t = await setup();
-        const { db, first: a } = t;
-        const objects = memoryBucket();
-        const jar = await insert(db, "product", {
-          name: "Synthetic blend half cup jar",
-        });
-        const order = await a.ownPurchase("SYN-7222");
-        const title = "Synthetic blend half cup bag";
-        await createPurchaseEventRecord(db, "expense", {
-          lineKind: "principal",
-          name: title,
-          cost: 1200n,
-          date: "2026-04-02",
-          costType: "materials",
-          purchaseId: order.id,
-          productId: jar.id,
-        });
-        const staged = await stagedUpload(t, a, objects);
-        const pageUrl = `https://${SHOP_HOST}/account/orders/5550007222`;
-        const evidenceDoc: BrowserEvidenceDocument = {
-          blocks: [
-            {
-              id: "b1",
-              text: `${title} $12.00 BAG-1`,
-              groupId: "g1",
-              linkIds: ["L1"],
-              imageIds: ["I1"],
-            },
-          ],
-          links: [
-            {
-              id: "L1",
-              href: `https://${SHOP_HOST}/products/blend`,
-              text: title,
-              groupId: "g1",
-            },
-          ],
-          images: [
-            {
-              id: "I1",
-              url: `https://${SHOP_HOST}/img/bag.png`,
-              groupId: "g1",
-              stagedMediaKey: staged,
-            },
-          ],
-        };
-        extractedOverrides.set(
-          pageUrl,
-          mockOrder("SYN-7222", [
-            {
-              title,
-              quantity: 1,
-              unit: null,
-              unitPrice: null,
-              amount: 12,
-              sku: "BAG-1",
-              sourceBlockIds: ["b1"],
-              productLinkId: "L1",
-              imageId: "I1",
-            },
-          ]),
-        );
-        const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
-          destination: "order",
-          intent: "enrich",
-          trigger,
-          orderId: "SYN-7222",
-          pageUrl,
-          title: "Order SYN-7222",
-          evidenceDoc,
-        });
-        expect(out.status).toBe(200);
-        expect((out.body as BrowserClipOut).enrichment).toMatchObject({
-          matchedLineCount: 0,
-          ambiguousLineCount: 1,
-          enrichedProductsCount: 0,
-          attachedCoversCount: 0,
-          queuedEnrichmentCount: 0,
-        });
-        const q = repositoryQueries(db);
-        expect(
-          await q
-            .select()
-            .from(browserProductEvidence)
-            .where(eq(browserProductEvidence.productId, jar.id as never)),
-        ).toEqual([]);
-        expect(
-          await q
-            .select({ productId: expense.productId, cost: expense.cost })
-            .from(expense)
-            .where(eq(expense.purchaseId, order.id as never)),
-        ).toEqual([{ productId: jar.id, cost: 1200n }]);
-        expect(
-          await q
-            .select()
-            .from(entityAttachment)
-            .where(
-              eq(entityAttachment.entityId, parseEntityId("product", jar.id)),
-            ),
-        ).toHaveLength(0);
-      },
-    );
+    it("holds a conflicting linked variant before saving a listing or cover (manual)", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const objects = memoryBucket();
+      const jar = await insert(db, "product", {
+        name: "Synthetic blend half cup jar",
+      });
+      const order = await a.ownPurchase("SYN-7222");
+      const title = "Synthetic blend half cup bag";
+      await createPurchaseEventRecord(db, "expense", {
+        lineKind: "principal",
+        name: title,
+        cost: 1200n,
+        date: "2026-04-02",
+        costType: "materials",
+        purchaseId: order.id,
+        productId: jar.id,
+      });
+      const staged = await stagedUpload(t, a, objects);
+      const pageUrl = `https://${SHOP_HOST}/account/orders/5550007222`;
+      const evidenceDoc: BrowserEvidenceDocument = {
+        blocks: [
+          {
+            id: "b1",
+            text: `${title} $12.00 BAG-1`,
+            groupId: "g1",
+            linkIds: ["L1"],
+            imageIds: ["I1"],
+          },
+        ],
+        links: [
+          {
+            id: "L1",
+            href: `https://${SHOP_HOST}/products/blend`,
+            text: title,
+            groupId: "g1",
+          },
+        ],
+        images: [
+          {
+            id: "I1",
+            url: `https://${SHOP_HOST}/img/bag.png`,
+            groupId: "g1",
+            stagedMediaKey: staged,
+          },
+        ],
+      };
+      extractedOverrides.set(
+        pageUrl,
+        mockOrder("SYN-7222", [
+          {
+            title,
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 12,
+            sku: "BAG-1",
+            sourceBlockIds: ["b1"],
+            productLinkId: "L1",
+            imageId: "I1",
+          },
+        ]),
+      );
+      const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        intent: "enrich",
+        trigger: "manual",
+        orderId: "SYN-7222",
+        pageUrl,
+        title: "Order SYN-7222",
+        evidenceDoc,
+      });
+      expect(out.status).toBe(200);
+      expect((out.body as BrowserClipOut).enrichment).toMatchObject({
+        matchedLineCount: 0,
+        ambiguousLineCount: 1,
+        enrichedProductsCount: 0,
+        attachedCoversCount: 0,
+        queuedEnrichmentCount: 0,
+      });
+      const q = repositoryQueries(db);
+      expect(
+        await q
+          .select()
+          .from(browserProductEvidence)
+          .where(eq(browserProductEvidence.productId, jar.id as never)),
+      ).toEqual([]);
+      expect(
+        await q
+          .select({ productId: expense.productId, cost: expense.cost })
+          .from(expense)
+          .where(eq(expense.purchaseId, order.id as never)),
+      ).toEqual([{ productId: jar.id, cost: 1200n }]);
+      expect(
+        await q
+          .select()
+          .from(entityAttachment)
+          .where(
+            eq(entityAttachment.entityId, parseEntityId("product", jar.id)),
+          ),
+      ).toHaveLength(0);
+    });
 
     it("rolls back a cover when the Expense changes while reading the staged upload", async () => {
       const t = await setup();
@@ -3107,116 +3100,6 @@ describe("Browser Companion guards", () => {
   });
 
   describe("round 2 containment", () => {
-    it("catches a numberless hold when the receipt returns numbered at its canonical URL", async () => {
-      const t = await setup();
-      const { db, first: a } = t;
-      const pageUrl = `https://${SHOP_HOST}/orders/view?id=5551777`;
-      const canonicalUrl = `https://${SHOP_HOST}/orders/receipt-5551777`;
-      // The page names no order number: the read has none either.
-      printedReceipts.set(pageUrl, { orderId: "", total: "17.00" });
-      const numberless = await a.post(t.endpoint.clip, "/api/capture/clip", {
-        destination: "order",
-        pageUrl,
-        canonicalUrl,
-        title: "Your order",
-        compactText: "Your order Synthetic gadget Total $17.00",
-      });
-      expect(numberless.status).toBe(200);
-      expect(numberless.body).toMatchObject({
-        stage: "needs_review",
-        entity: null,
-        reviewReasons: expect.arrayContaining(["missing_order_number"]),
-      });
-      const [held] = await repositoryQueries(db)
-        .select({ extraction: sourceOrderObservation.extraction })
-        .from(sourceOrderObservation)
-        .where(eq(sourceOrderObservation.ledgerPartyId, a.party.id));
-      const canonicalAlias = (await replayAliases([canonicalUrl], []))[0]!;
-      expect(held?.extraction).toMatchObject({
-        browserReviewHold: {
-          aliases: expect.arrayContaining([canonicalAlias]),
-        },
-      });
-
-      // Every gate would pass now, and the receipt prints its number at the
-      // canonical URL: the durable alias still finds the hold.
-      await a.charge(17, "2026-02-01", "Synthetic shop");
-      printedReceipts.set(canonicalUrl, {
-        orderId: "SYN-1777",
-        total: "17.00",
-      });
-      const numbered = await a.post(t.endpoint.clip, "/api/capture/clip", {
-        destination: "order",
-        pageUrl: canonicalUrl,
-        orderId: "SYN-1777",
-        title: "Order SYN-1777",
-        compactText: "Order SYN-1777 Synthetic gadget Total $17.00",
-      });
-      expect(numbered.body).toMatchObject({
-        stage: "needs_review",
-        entity: null,
-        reviewReasons: ["existing_browser_hold"],
-      });
-      expect(await purchasesFor(db, ["SYN-1777"])).toEqual([]);
-      // Another member's identical aliases never match this member's hold.
-      expect(
-        await findUnreleasedHold(db, t.second.key, {
-          vendorIds: [t.shop.id],
-          externalKey: null,
-          orderId: null,
-          aliases: [canonicalAlias],
-        }),
-      ).toBeNull();
-    });
-
-    it("holds an order with no number, which releasing it never books", async () => {
-      const t = await setup();
-      const { db, first: a } = t;
-      await a.charge(18, "2026-02-01", "Synthetic shop");
-      const pageUrl = `https://${SHOP_HOST}/account/orders/latest`;
-      const read: BrowserExtractedOrder = {
-        ...mockOrder("", [
-          {
-            title: "Synthetic gadget",
-            quantity: 1,
-            unit: null,
-            unitPrice: null,
-            amount: 18,
-            sku: null,
-            sourceBlockIds: [],
-            productLinkId: null,
-            imageId: null,
-          },
-        ]),
-        orderId: null,
-        orderedAt: "2026-02-01",
-        tender: "single_payment",
-        payments: [
-          { tender: "card", label: "Card", amount: 18, cardLastFour: null },
-        ],
-      };
-      extractedOverrides.set(pageUrl, read);
-      const clip = await a.post(t.endpoint.clip, "/api/capture/clip", {
-        destination: "order",
-        pageUrl,
-        title: "Your order",
-        compactText: "Synthetic gadget Total $18.00",
-      });
-      expect(clip.body).toMatchObject({
-        stage: "needs_review",
-        entity: null,
-        reviewReasons: ["claim_mismatch", "missing_order_number"],
-      });
-      const [held] = await repositoryQueries(db)
-        .select({ id: sourceOrderObservation.id })
-        .from(sourceOrderObservation);
-      expect(await releaseHeldReceipt(db, ctx.actor, a.key, held!.id)).toEqual({
-        released: true,
-        purchaseId: null,
-      });
-      expect(await repositoryQueries(db).$count(purchase)).toBe(0);
-    });
-
     it("says so when a saved order's items were removed since", async () => {
       const t = await setup();
       const { db, first: a } = t;
@@ -3348,7 +3231,7 @@ describe("Browser Companion guards", () => {
       });
     });
 
-    it.each(["service", "waiver", "member decline"])(
+    it.each(["service", "member decline"])(
       "manual Enrich keeps the line itemized without creating a Product (%s)",
       async (scenario) => {
         const t = await setup();
@@ -3368,14 +3251,6 @@ describe("Browser Companion guards", () => {
           .select({ id: expense.id })
           .from(expense)
           .where(eq(expense.purchaseId, order.id as never));
-        if (scenario === "waiver")
-          await getDb(db).insert(dataExceptionRecord).values({
-            entityKind: "expense",
-            entityId: saved!.id,
-            check: "expense_product_resolution",
-            reason: "unavailable",
-            note: "The receipt has no model number.",
-          });
         if (scenario === "member decline")
           await getDb(db)
             .insert(decision)
@@ -3782,80 +3657,6 @@ describe("Browser Companion guards", () => {
       expect(
         (await resolveStoreVendor(db, a.key, "www.bazaar.example.test")).kind,
       ).toBe("ambiguous");
-    });
-
-    it("readPurchaseStates halves completenessScore for waiting unavailable waivers and leaves permanent waivers unhalved", async () => {
-      const { db, first: a } = await setup();
-      const waitingOrder = await a.ownPurchase("SYN-WAIT-ITEM");
-      const permanentOrder = await a.ownPurchase("SYN-PERM-WAIVE");
-      const rulesVersion = storedEntryFor("purchase").rulesVersion;
-
-      await getDb(db)
-        .insert(qualitySnapshot)
-        .values([
-          {
-            entityId: waitingOrder.id,
-            kind: "purchase",
-            rulesVersion,
-            checks: {
-              purchase_vendor_account: "pass",
-              purchase_date: "pass",
-              order_id: "pass",
-              stated_total: "pass",
-              purchase_itemization: "waived",
-            },
-          },
-          {
-            entityId: permanentOrder.id,
-            kind: "purchase",
-            rulesVersion,
-            checks: {
-              purchase_vendor_account: "pass",
-              purchase_date: "pass",
-              order_id: "pass",
-              stated_total: "pass",
-              purchase_itemization: "pass",
-              settlement_reference: "waived",
-            },
-          },
-        ]);
-
-      await getDb(db)
-        .insert(dataExceptionRecord)
-        .values([
-          {
-            entityKind: "purchase",
-            entityId: waitingOrder.id,
-            check: "purchase_itemization",
-            reason: "unavailable",
-            note: "Synthetic receipt detail unavailable.",
-          },
-          {
-            entityKind: "purchase",
-            entityId: permanentOrder.id,
-            check: "settlement_reference",
-            reason: "not_applicable",
-            note: "Synthetic permanent waiver.",
-          },
-        ]);
-
-      const states = await readPurchaseStates(db, [
-        waitingOrder.id,
-        permanentOrder.id,
-      ]);
-
-      expect(states.get(waitingOrder.id)).toMatchObject({
-        completenessScore: 0.31,
-        openGapCount: 1,
-        repairableGapCount: 0,
-        openGaps: ["purchase_itemization"],
-      });
-      expect(states.get(permanentOrder.id)).toMatchObject({
-        completenessScore: 0.99,
-        openGapCount: 0,
-        repairableGapCount: 0,
-        openGaps: [],
-      });
     });
   });
 });

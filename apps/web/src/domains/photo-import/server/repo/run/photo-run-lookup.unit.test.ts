@@ -4,19 +4,15 @@ import {
   runShortcode,
   userId,
 } from "@cubby/schemas/identifiers";
-import { sql } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { AppError } from "~/server/errors/app-error";
 
-import { photoDescriptionReadySql, type PhotoRunRow } from "./photo-run-lookup";
+import type { PhotoRunRow } from "./photo-run-lookup";
 import { readPhotoRunProgress } from "./photo-run-progress";
 import { loadPhotoRun, PhotoRunNotFoundError } from "./run-state";
-
-const dialect = new PgDialect();
 
 function makeRunRow(overrides: Partial<PhotoRunRow> = {}): PhotoRunRow {
   return {
@@ -79,15 +75,6 @@ async function catchAppError(fn: () => Promise<unknown>): Promise<AppError> {
 
 describe("shared photo run lookup and readiness", () => {
   const code = runShortcode.parse("RUN-4K7M");
-
-  it("compiles the description-readiness predicate", () => {
-    const compiled = dialect.sqlToQuery(
-      photoDescriptionReadySql(sql`source."id"`, sql`source."sha256"`),
-    );
-    expect(compiled.sql).toContain('FROM "ImageProcessingJob" job');
-    expect(compiled.sql).toContain('job."sourceContentHash" = source."sha256"');
-    expect(compiled.sql).toContain('job."supersededAt" IS NULL');
-  });
 
   it("preserves exact unknown-run error kinds across progress, write, context, and proposals", async () => {
     const empty = () => makeStubDb([[]]);

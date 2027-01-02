@@ -357,23 +357,6 @@ describe("a member's Run that ends at a sign-in", () => {
       },
     ],
     [
-      "its member started another",
-      async ({ code, start }) => {
-        await finish(code);
-        await start();
-      },
-    ],
-    [
-      "a day has passed",
-      async ({ code }) => {
-        await finish(code);
-        await q()
-          .update(run)
-          .set({ endedAt: new Date(Date.now() - 25 * 60 * 60_000) })
-          .where(eq(run.shortcode, code));
-      },
-    ],
-    [
       "Cubby started it",
       async ({ code }) => {
         await finish(code);

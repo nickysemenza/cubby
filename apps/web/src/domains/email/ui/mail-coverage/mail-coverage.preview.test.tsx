@@ -273,60 +273,6 @@ describe("Sources Mail view browser preview", () => {
     }
   });
 
-  it("renders Mine cleanly at 1440 light and dark", async () => {
-    await page.viewport(1440, 900);
-    mountSourcesMail({ memberView: "mine", shopOrderCount: 320 });
-
-    await screen.findByRole("tablist", { name: "Mail coverage views" });
-    await screen.findByRole("group", { name: "Whose data" });
-    expect(
-      screen.queryByRole("columnheader", { name: /^Whose/ }),
-    ).not.toBeInTheDocument();
-    await new Promise((resolve) => setTimeout(resolve, 250));
-
-    await setTheme("light");
-    expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(1500);
-    if (SHOT_DIR) {
-      await page.screenshot({
-        path: `${SHOT_DIR}/mine-1440-light.png`,
-        fullPage: true,
-      });
-    }
-
-    await setTheme("dark");
-    if (SHOT_DIR) {
-      await page.screenshot({
-        path: `${SHOT_DIR}/mine-1440-dark.png`,
-        fullPage: true,
-      });
-    }
-  });
-
-  it("falls through to Order emails when Charges is empty", async () => {
-    await page.viewport(1440, 900);
-    mountSourcesMail({
-      memberView: "both",
-      emptyCharges: true,
-      shopOrderCount: 320,
-    });
-
-    const tablist = await screen.findByRole("tablist", {
-      name: "Mail coverage views",
-    });
-    const orderTab = within(tablist).getByRole("tab", {
-      name: /Order emails/,
-    });
-    expect(orderTab).toHaveAttribute("aria-selected", "true");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-
-    if (SHOT_DIR) {
-      await page.screenshot({
-        path: `${SHOT_DIR}/charges-empty-fallthrough-1440-light.png`,
-        fullPage: true,
-      });
-    }
-  });
-
   it("renders multi-vendor selection, floating BulkActionBar, and batch inspector at 1440 and 375 in light and dark", async () => {
     await page.viewport(1440, 900);
     mountSourcesMail({

@@ -54,10 +54,6 @@ struct EntityListSearchModelTests {
         #expect(model.phase == .idle)
     }
 
-    @Test func defaultDebounceMatchesWeb120ms() {
-        #expect(EntityListSearchModel.defaultDebounceNanoseconds == 120_000_000)
-    }
-
     @Test func replacingAQueryKeepsPreviousRowsUntilNewResultsLand() async {
         let gate = Gate()
         defer { gate.open() }

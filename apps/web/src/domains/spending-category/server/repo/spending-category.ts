@@ -30,10 +30,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { productCategory } from "~/server/db/schema";
 import { spendingCategory } from "~/server/db/schema";
-import {
-  type MutationReceipt,
-  readMutationById,
-} from "~/server/entity-kernel/repo/mutation-writer";
 import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   createEntityCrud,
@@ -158,12 +154,7 @@ async function resolveParent(
 }
 const create = defineMutationWriter({
   entity: "spendingCategory",
-  read: async (
-    receipt: MutationReceipt<"spendingCategory">,
-    db: Database,
-    _data: SpendingCategoryCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(crud.getByID, db, receipt.entityId),
+  readById: crud.getByID,
   write: async (
     readOutput,
     db: Database,
@@ -201,13 +192,7 @@ const create = defineMutationWriter({
 });
 const update = defineMutationWriter({
   entity: "spendingCategory",
-  read: async (
-    receipt: MutationReceipt<"spendingCategory">,
-    db: Database,
-    _code: ShortcodeFor<"spendingCategory">,
-    _data: SpendingCategoryUpdateData,
-    _actor: ActorContext,
-  ) => readMutationById(crud.getByID, db, receipt.entityId),
+  readById: crud.getByID,
   write: async (
     readOutput,
     db: Database,

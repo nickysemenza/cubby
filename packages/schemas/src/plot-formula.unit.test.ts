@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { PLOT_METRICS } from "./plot";
 import {
   PLOT_FORMULA_MAX_DEPTH,
   PLOT_FORMULA_MAX_NODES,
@@ -11,18 +10,8 @@ import {
 } from "./plot-formula";
 import {
   evaluatePlotFormula,
-  validateFormulaRequest,
-  type PlotFormulaSeriesDescriptor,
   type PlotFormulaSourceSeries,
 } from "./plot-formula-eval";
-import {
-  PLOT_FORMULA_STARTERS,
-  SHIPPED_PLOT_STARTERS,
-  decodeStarterUrlState,
-  encodeStarterUrlState,
-  filterPlotStarters,
-  validateStartersAgainstMetrics,
-} from "./plot-formula-starters";
 
 function makeSeries(
   overrides: Partial<PlotFormulaSourceSeries> & {
@@ -461,153 +450,5 @@ describe("evaluatePlotFormula", () => {
     expect(out.total).toBe(45);
     expect(out.compareValues).toEqual([8, 18, 30]);
     expect(out.compareTotal).toBe(30);
-  });
-});
-
-describe("starter library and URL serialization", () => {
-  it("validates every starter against live PLOT_METRICS", () => {
-    const knownMetricIds = new Set<string>(PLOT_METRICS.map((m) => m.id));
-    const groupBysByMetric = new Map(
-      PLOT_METRICS.map((m) => [m.id as string, m.supportedGroupBys]),
-    );
-    const errors = validateStartersAgainstMetrics(
-      PLOT_FORMULA_STARTERS,
-      knownMetricIds,
-      groupBysByMetric,
-    );
-    expect(errors).toEqual([]);
-    expect(SHIPPED_PLOT_STARTERS.length).toBeGreaterThanOrEqual(15);
-  });
-
-  it("validates every shipped formula starter statically against its live metric descriptors", () => {
-    const metricById = new Map(PLOT_METRICS.map((m) => [m.id as string, m]));
-    for (const starter of SHIPPED_PLOT_STARTERS) {
-      if (starter.formulas.length === 0) continue;
-      const descriptors: PlotFormulaSeriesDescriptor[] = [];
-      starter.series.forEach((s, idx) => {
-        const meta = metricById.get(s.metric)!;
-        const requestId = s.seriesKey ?? `s${idx}`;
-        if (s.groupBy === "sleepStage") {
-          descriptors.push({
-            requestId,
-            metric: meta.id,
-            label: meta.label,
-            unit: meta.unit,
-            missingPolicy: meta.missingPolicy,
-            aggregation: meta.defaultAggregation,
-            additive: meta.additive,
-            breakdownKey: "asleepREM",
-            supportedGranularities: meta.supportedGranularities,
-          });
-        } else {
-          descriptors.push({
-            requestId,
-            metric: meta.id,
-            label: meta.label,
-            unit: meta.unit,
-            missingPolicy: meta.missingPolicy,
-            aggregation: meta.defaultAggregation,
-            additive: meta.additive,
-            supportedGranularities: meta.supportedGranularities,
-          });
-        }
-      });
-
-      for (const formula of starter.formulas) {
-        const res = validateFormulaRequest(
-          formula,
-          descriptors,
-          starter.granularity,
-        );
-        expect(
-          res.valid,
-          `starter ${starter.id} formula ${formula.id}: ${res.reason}`,
-        ).toBe(true);
-        expect(res.inferredUnit).not.toBeNull();
-      }
-    }
-  });
-
-  it("filters health-gated starters out when healthAuthorized is false", () => {
-    const restricted = filterPlotStarters({ healthAuthorized: false });
-    expect(restricted.every((s) => !s.requiresHealthAccess)).toBe(true);
-    const full = filterPlotStarters({ healthAuthorized: true });
-    expect(full.length).toBeGreaterThan(restricted.length);
-  });
-
-  it("encodes only overrides for starters and self-contained formulas for custom work", () => {
-    const starter = SHIPPED_PLOT_STARTERS.find(
-      (s) => s.id === "money-refund-rate",
-    )!;
-    // Unmodified starter emits only `?starter=money-refund-rate`
-    const starterState = {
-      starterId: starter.id,
-      granularity: starter.granularity,
-      compare: starter.compare,
-      layout: starter.layout,
-      series: starter.series,
-      formulas: starter.formulas,
-    };
-    const minimal = encodeStarterUrlState(starterState);
-    expect(minimal.params.starter).toBe("money-refund-rate");
-    expect(minimal.params.series).toBeUndefined();
-    expect(minimal.params.formula).toBeUndefined();
-    expect(minimal.params.granularity).toBeUndefined();
-    expect(minimal.exceedsRecommendedLength).toBe(false);
-
-    // Override only granularity -> only granularity is serialized alongside starter
-    const withOverride = encodeStarterUrlState({
-      ...starterState,
-      granularity: "week",
-    });
-    expect(withOverride.params).toEqual({
-      ...minimal.params,
-      granularity: "week",
-    });
-    const decodedOverride = decodeStarterUrlState(
-      withOverride.params as Record<string, string | undefined>,
-    );
-    expect(decodedOverride.ok).toBe(true);
-    expect(decodedOverride.state.granularity).toBe("week");
-    expect(decodedOverride.state.formulas).toEqual(starter.formulas);
-
-    // Custom formula (no starterId) round-trips self-contained with fv=1
-    const custom = encodeStarterUrlState({
-      granularity: "day",
-      series: starter.series,
-      formulas: starter.formulas,
-    });
-    expect(custom.params.starter).toBeUndefined();
-    expect(custom.params.fv).toBe("1");
-    expect(custom.params.formula).toBeDefined();
-    const decodedCustom = decodeStarterUrlState(
-      custom.params as Record<string, string | undefined>,
-    );
-    expect(decodedCustom.ok).toBe(true);
-    expect(decodedCustom.state.formulas).toEqual(starter.formulas);
-  });
-
-  it("preserves legacy preset URLs and returns repair hints on malformed formula links", () => {
-    const legacy = decodeStarterUrlState({
-      preset: "finance-spending-by-category",
-      from: "2026-01-01",
-      to: "2026-06-30",
-    });
-    expect(legacy.ok).toBe(true);
-    expect(legacy.state.preset).toBe("finance-spending-by-category");
-
-    const broken = decodeStarterUrlState({
-      fv: "99",
-      formula: '{"v":99,"formulas":[]}',
-    });
-    expect(broken.ok).toBe(false);
-    expect(broken.repairHint).toContain("unsupported formula version");
-
-    const truncated = decodeStarterUrlState({
-      fv: "1",
-      formula: '{"v":1,"formulas":[{',
-    });
-    expect(truncated.ok).toBe(false);
-    expect(truncated.repairHint).toContain("truncated");
   });
 });

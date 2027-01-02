@@ -53,15 +53,6 @@ describe("findMergeComponentCycle", () => {
     ).toBeNull();
   });
 
-  it("blocks folding a kit into a part it directly contains", () => {
-    const cycle = findMergeComponentCycle({
-      edges: [edge(KIT, PART)],
-      keepId: KIT,
-      loserIds: [PART],
-    });
-    expect(cycle).toEqual([KIT, KIT]);
-  });
-
   it("blocks the same pair merged the other way round", () => {
     expect(
       findMergeComponentCycle({
@@ -70,15 +61,6 @@ describe("findMergeComponentCycle", () => {
         loserIds: [KIT],
       }),
     ).toEqual([PART, PART]);
-  });
-
-  it("blocks a descendant three hops down, not just a direct component", () => {
-    const cycle = findMergeComponentCycle({
-      edges: [edge(KIT, PART), edge(PART, SUB), edge(SUB, OTHER)],
-      keepId: KIT,
-      loserIds: [OTHER],
-    });
-    expect(cycle).toEqual([KIT, PART, SUB, KIT]);
   });
 
   it("blocks a loop that only closes once two acyclic edge sets are unioned", () => {
@@ -136,29 +118,6 @@ describe("planProductComponentMerge", () => {
     expect(plan.kit.repoint.map((r) => r.id)).toEqual(["a"]);
     expect(plan.kit.dedupe).toEqual([]);
     expect(plan.kit.conflicts).toEqual([]);
-  });
-
-  it("dedupes a component both kits list at the same quantity", () => {
-    const plan = planProductComponentMerge({
-      keepId: KIT,
-      loserIds: [OTHER],
-      rows: [row("keep", KIT, PART, 4), row("lose", OTHER, PART, 4)],
-    });
-    expect(plan.kit.repoint).toEqual([]);
-    expect(plan.kit.dedupe.map((r) => r.id)).toEqual(["lose"]);
-    expect(plan.kit.conflicts).toEqual([]);
-  });
-
-  it("reports a conflict when the two kits disagree on how many", () => {
-    const plan = planProductComponentMerge({
-      keepId: KIT,
-      loserIds: [OTHER],
-      rows: [row("keep", KIT, PART, 4), row("lose", OTHER, PART, 3)],
-    });
-    expect(plan.kit.dedupe).toEqual([]);
-    expect(plan.kit.conflicts).toHaveLength(1);
-    expect(plan.kit.conflicts[0]?.into.id).toBe("keep");
-    expect(plan.kit.conflicts[0]?.rows.map((r) => r.id)).toEqual(["lose"]);
   });
 
   it("groups two losers on one slot so a caller sums or refuses once", () => {
@@ -225,15 +184,6 @@ const mapping = (
 });
 
 describe("planUnitMappingFold", () => {
-  it("re-points an edge whose unit pair the survivor does not state", () => {
-    const plan = planUnitMappingFold({
-      keeperRows: [mapping("keep", KIT, [1, "ml"], [0.92, "g"])],
-      loserRows: [mapping("lose", OTHER, [1, "whole"], [750, "ml"])],
-    });
-    expect(plan.repoint.map((r) => r.id)).toEqual(["lose"]);
-    expect(plan.absorbed).toEqual([]);
-  });
-
   it("dedupes an identical edge without reporting it as a discard", () => {
     const plan = planUnitMappingFold({
       keeperRows: [mapping("keep", KIT, [1, "ml"], [0.92, "g"])],

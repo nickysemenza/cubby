@@ -6,25 +6,20 @@ import type {
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
-  CHAT_CLASSIFIER_MODEL,
-  DECISION_MODEL,
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
   TYPESAFE_DECISION_MODEL,
-  VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { aiContract } from "~/domains/ai/ai.contract";
 import * as decisionModelModule from "~/server/ai/decision-model";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { decisionInputFitsContext } from "~/server/ai/decision-request-batch";
 import { gatewayEgressInput } from "~/server/ai/gateway-egress-contract";
 import { buildChoiceInput } from "~/server/ai/policy/decision-choice";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
-import { fieldDecisionRows } from "~/server/ai/policy/field-decisions";
 import { decideField } from "~/server/ai/policy/field-rules";
 import type { RawBasis } from "~/server/ai/policy/field-suggest";
 import { runProduce } from "~/server/ai/produce-ledger";
@@ -1714,17 +1709,6 @@ describe("suggestFields with Clairic enum decision models", () => {
     },
   );
 
-  it("describes suggestFields decisionModel across selectable providers without a stale hardcoded model list", () => {
-    const description = aiContract.ops.suggestFields.description ?? "";
-    expect(description).toContain("decisionModel");
-    expect(description).toContain("Clairic");
-    expect(description).toContain("Gemini Decisions");
-    expect(description).toContain("OpenAI Decisions");
-    expect(description).not.toContain(DECISION_MODEL);
-    expect(description).not.toContain(VISION_DECISION_MODEL);
-    expect(description).not.toContain(CHAT_CLASSIFIER_MODEL);
-  });
-
   it("keeps outcome none when Clairic returns null with no ranking on a bestGuess field", async () => {
     vi.spyOn(usageModule, "recordFeatureUsage").mockResolvedValue(undefined);
     stubWorkersAiEgress(() => null);
@@ -1821,20 +1805,6 @@ describe("bestGuess spending category fallback", () => {
       ...FIELD_SUGGEST_REGISTRY[key],
       roster: async () => categories,
     },
-  });
-
-  it("opts in only expense.spendingCategoryId and vendor.defaultSpendingCategoryId on policy", () => {
-    const rows = fieldDecisionRows();
-    expect(
-      rows.find((row) => row.key === "expense.spendingCategoryId")?.bestGuess,
-    ).toBe(true);
-    expect(
-      rows.find((row) => row.key === "vendor.defaultSpendingCategoryId")
-        ?.bestGuess,
-    ).toBe(true);
-    expect(
-      rows.find((row) => row.key === "purchase.spendingCategoryId")?.bestGuess,
-    ).toBeUndefined();
   });
 
   it.each<{

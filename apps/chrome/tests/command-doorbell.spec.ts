@@ -1,9 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import {
-  lastCommandPollKey,
-  shouldPollCommandsOnTasksAlarm,
-} from "../src/background-tasks.ts";
+import { lastCommandPollKey } from "../src/background-tasks.ts";
 import {
   connect,
   fireAlarm,
@@ -577,48 +574,6 @@ test("avoids noisy retries when doorbell is unsupported and preserves minute ala
   } finally {
     await harness.cleanup();
   }
-});
-
-test("shouldPollCommandsOnTasksAlarm gates idle polls on doorbell health and 15-minute fallback", () => {
-  const now = 1_700_000_000_000;
-  // Healthy doorbell skips idle polls within the 15-minute fallback window.
-  expect(
-    shouldPollCommandsOnTasksAlarm({
-      doorbellHealthy: true,
-      lastCommandPollAt: now - 60_000,
-      nowMs: now,
-    }),
-  ).toBe(false);
-  expect(
-    shouldPollCommandsOnTasksAlarm({
-      doorbellHealthy: true,
-      lastCommandPollAt: now - (FALLBACK_POLL_MS - 1),
-      nowMs: now,
-    }),
-  ).toBe(false);
-  // Healthy doorbell runs the full fallback poll once 15 minutes have elapsed or never polled.
-  expect(
-    shouldPollCommandsOnTasksAlarm({
-      doorbellHealthy: true,
-      lastCommandPollAt: now - FALLBACK_POLL_MS,
-      nowMs: now,
-    }),
-  ).toBe(true);
-  expect(
-    shouldPollCommandsOnTasksAlarm({
-      doorbellHealthy: true,
-      lastCommandPollAt: null,
-      nowMs: now,
-    }),
-  ).toBe(true);
-  // Disconnected or unhealthy doorbell polls immediately on the 1-minute alarm.
-  expect(
-    shouldPollCommandsOnTasksAlarm({
-      doorbellHealthy: false,
-      lastCommandPollAt: now - 1_000,
-      nowMs: now,
-    }),
-  ).toBe(true);
 });
 
 for (const state of [

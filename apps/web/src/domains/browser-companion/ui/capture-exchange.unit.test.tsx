@@ -69,7 +69,6 @@ it("omits legacy photo groups without positions while keeping raw saved reports 
       }}
     />,
   );
-  expect(screen.queryByText("Photos by order")).toBeNull();
   expect(screen.queryByText("Photos in page order")).toBeNull();
   fireEvent.click(screen.getByText("From Chrome · saved report"));
   expect(screen.getByText(/"imageRefs"/)).toBeTruthy();
@@ -143,7 +142,6 @@ it("shows photos in page order with repeats and order link markers", () => {
     />,
   );
   fireEvent.click(screen.getByText("Photos in page order"));
-  expect(screen.queryByText("Photos by order")).toBeNull();
   expect(
     screen.getAllByRole("listitem").map((item) => item.textContent),
   ).toEqual([
@@ -173,7 +171,6 @@ it("shows the recorded durations once for either report shape and keeps old samp
   );
   const { rerender } = render(view({ captureMs: old }));
   expect(screen.getByText(/100ms staging images/)).toBeTruthy();
-  expect(screen.queryByText(/Longest image/)).toBeNull();
   for (const response of [
     { captureMs },
     { observation: { captureMs } },

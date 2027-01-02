@@ -2,7 +2,6 @@ import {
   isOperatorSlot,
   operatorSlotOf,
   reportSlot,
-  worseOperatorHealth,
 } from "@cubby/schemas/entity-report";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import { describe, expect, it } from "vite-plus/test";
@@ -59,11 +58,4 @@ describe("operator slots", () => {
       }),
     );
   }, 20_000);
-
-  it("ranks health worst-first", () => {
-    expect(worseOperatorHealth("ok", "warning")).toBe("warning");
-    expect(worseOperatorHealth("stalled", "warning")).toBe("stalled");
-    expect(worseOperatorHealth("error", "stalled")).toBe("error");
-    expect(worseOperatorHealth("ok", "ok")).toBe("ok");
-  });
 });

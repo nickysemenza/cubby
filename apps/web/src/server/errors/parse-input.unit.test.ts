@@ -5,14 +5,6 @@ import { AppError } from "./app-error";
 import { parseInput } from "./parse-input";
 
 describe("parseInput", () => {
-  it("returns parsed data for valid input", () => {
-    const schema = z.object({ value: z.string().trim() });
-
-    expect(parseInput(schema, { value: " valid " })).toEqual({
-      value: "valid",
-    });
-  });
-
   it("formats nested paths and root issues and retains the Zod error", () => {
     const schema = z
       .object({

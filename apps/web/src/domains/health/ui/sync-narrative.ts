@@ -1,13 +1,15 @@
 import type { healthStatus } from "@cubby/schemas/health";
-import { HEALTH_RECENT_SYNC_DAYS } from "@cubby/schemas/values/client-constants";
+import {
+  HEALTH_RECENT_SYNC_DAYS,
+  STALE_RUN_MS,
+} from "@cubby/schemas/values/client-constants";
 import type { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
 
 type HealthStatus = z.infer<typeof healthStatus>;
 
-/** A run report older than this, while not idle, means the iPhone stopped working on it. */
-export const STALE_RUN_MS = 90_000;
+export { STALE_RUN_MS };
 
 export interface SyncNarrative {
   title: string;

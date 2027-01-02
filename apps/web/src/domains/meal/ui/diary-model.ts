@@ -30,6 +30,7 @@ import {
   aggregateTotals,
   scaleEstimate,
 } from "~/lib/nutrition-estimates";
+import { wasm } from "~/lib/wasm";
 
 import {
   assessMealGoal,
@@ -138,8 +139,13 @@ function intakeEvidence(
       entry.rough,
       entry.stale,
     );
-    if (supportsGoals && hasKnownEstimate(estimate)) {
-      supportedLower = (supportedLower ?? 0) + estimate.lower;
+    const certain = wasm.measured_certain_lower(
+      estimate,
+      entry.rough,
+      entry.stale ?? false,
+    );
+    if (certain != null) {
+      supportedLower = (supportedLower ?? 0) + certain;
     }
     fullySupported &&=
       supportsGoals &&
@@ -353,70 +359,10 @@ export type ParsedFoodDraft = {
   hasParsedMacros: boolean;
 };
 
-const KNOWN_UNITS = new Set([
-  "g",
-  "gram",
-  "grams",
-  "kg",
-  "oz",
-  "ounce",
-  "ounces",
-  "lb",
-  "lbs",
-  "ml",
-  "l",
-  "cup",
-  "cups",
-  "tbsp",
-  "tablespoon",
-  "tablespoons",
-  "tsp",
-  "teaspoon",
-  "teaspoons",
-  "serving",
-  "servings",
-  "slice",
-  "slices",
-  "piece",
-  "pieces",
-  "scoop",
-  "scoops",
-  "bowl",
-  "bowls",
-  "plate",
-  "can",
-  "bottle",
-  "bar",
-  "egg",
-  "eggs",
-]);
-
-function normalizeUnit(lower: string): string {
-  if (lower === "gram" || lower === "grams") return "g";
-  if (lower === "ounce" || lower === "ounces") return "oz";
-  if (lower === "lbs") return "lb";
-  if (lower === "cups") return "cup";
-  if (lower === "tablespoon" || lower === "tablespoons") return "tbsp";
-  if (lower === "teaspoon" || lower === "teaspoons") return "tsp";
-  if (lower === "servings") return "serving";
-  if (lower === "slices") return "slice";
-  if (lower === "pieces") return "piece";
-  if (lower === "scoops") return "scoop";
-  if (lower === "bowls") return "bowl";
-  return lower;
-}
-
-function parseNumberToken(text: string): number | null {
-  const fraction = text.match(/^(?:(\d+)\s+)?(\d+)\/(\d+)$/);
-  const n = fraction
-    ? Number(fraction[1] ?? 0) + Number(fraction[2]) / Number(fraction[3])
-    : Number(text);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
 /**
  * Parse a spoken or typed food phrase into structured editable draft entries.
  *
+ * Delegates to the shared Rust heuristic parser (`recipebridge::parse_food_estimate_heuristic`).
  * Intentionally never fabricates calories or macros that were not stated —
  * it extracts any stated quantity and inline macros (`450 kcal`, `30g protein`,
  * `40c`, `15f`, `8g fiber`) and hands the structured draft to the correction
@@ -425,115 +371,10 @@ function parseNumberToken(text: string): number | null {
 export function parseVoiceOrTextFoodEstimate(
   transcript: string,
 ): ParsedFoodDraft[] {
-  const cleaned = transcript.trim();
-  if (!cleaned) return [];
-
-  const segments = cleaned
-    .split(/(?:\n|;|,(?!\d)|\band\b|\bplus\b|\bwith\b(?=\s+\d))/iu)
-    .map((part) => part.trim())
-    .filter(Boolean);
-
-  return segments.map((segment, index) => {
-    let working = segment
-      .replace(
-        /^(?:i\s+(?:had|ate|logged)\s+|about\s+|roughly\s+|around\s+)/iu,
-        "",
-      )
-      .trim();
-
-    let kcal = "";
-    let protein = "";
-    let carbs = "";
-    let fat = "";
-    let fiber = "";
-
-    const extract = (pattern: RegExp, assign: (value: string) => void) => {
-      const match = working.match(pattern);
-      if (match?.[1]) {
-        assign(match[1]);
-        working = working.replace(match[0], " ").replace(/\s+/g, " ").trim();
-      }
-    };
-
-    extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:kcal|calories?|cals?)\b/iu,
-      (v) => {
-        kcal = v;
-      },
-    );
-    extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?protein\b(?!-)|p\b)/iu,
-      (v) => {
-        protein = v;
-      },
-    );
-    extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:(?:g(?:rams?)?\s*(?:of\s+)?)?(?:carbs?|carbohydrates?)\b(?!-)|c\b)/iu,
-      (v) => {
-        carbs = v;
-      },
-    );
-    extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?fat\b(?!-)|f\b)/iu,
-      (v) => {
-        fat = v;
-      },
-    );
-    extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?fiber\b(?!-))/iu,
-      (v) => {
-        fiber = v;
-      },
-    );
-
-    // Leading quantity + unit (e.g., "150g greek yogurt", "1 1/2 cups oats", "2 tbsp peanut butter")
-    let amount: MealFoodAmount | null = null;
-    const qtyUnitMatch = working.match(
-      /^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)\s*([a-zA-Z]+)\b\s*(?:of\s+)?(.*)$/u,
-    );
-    if (qtyUnitMatch) {
-      const value = parseNumberToken(qtyUnitMatch[1]!);
-      const rawUnit = qtyUnitMatch[2]!;
-      const rest = (qtyUnitMatch[3] ?? "").trim();
-      const lowerUnit = rawUnit.toLowerCase();
-      if (value != null && KNOWN_UNITS.has(lowerUnit)) {
-        const unit = normalizeUnit(lowerUnit);
-        if (unit === "egg" || unit === "eggs") {
-          amount = { value, unit: "each" };
-          working = rest ? `Eggs ${rest}` : "Eggs";
-        } else {
-          amount = { value, unit };
-          working = rest || segment;
-        }
-      } else if (value != null) {
-        // Countable food like "2 bananas"
-        amount = { value, unit: "each" };
-        working = rest ? `${rawUnit} ${rest}` : rawUnit;
-      }
-    }
-
-    const name = working
-      .replace(/^[-·:,]+|[-·:,]+$/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    const formattedName = name
-      ? name.charAt(0).toUpperCase() + name.slice(1)
-      : `Food item ${index + 1}`;
-
-    return {
-      id: `draft-${index}`,
-      name: formattedName,
-      amount,
-      kcal,
-      protein,
-      carbs,
-      fat,
-      fiber,
-      isEstimate: true,
-      hasParsedMacros: Boolean(kcal || protein || carbs || fat || fiber),
-    };
-  });
+  return wasm.parse_food_estimate_heuristic(transcript).map((draft) => ({
+    ...draft,
+    amount: draft.amount ?? null,
+  }));
 }
 
 export type BudgetDelta = {
@@ -630,9 +471,11 @@ export function impliedMacroKcal(macros: {
   carbs?: number | null;
   fat?: number | null;
 }): number | null {
-  const p = macros.protein ?? 0;
-  const c = macros.carbs ?? 0;
-  const f = macros.fat ?? 0;
-  if (p <= 0 && c <= 0 && f <= 0) return null;
-  return Math.round(p * 4 + c * 4 + f * 9);
+  return (
+    wasm.implied_macro_kcal(
+      macros.protein ?? undefined,
+      macros.carbs ?? undefined,
+      macros.fat ?? undefined,
+    ) ?? null
+  );
 }

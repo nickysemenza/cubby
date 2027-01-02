@@ -39,295 +39,213 @@ import { getProductWithFood } from "./write/product-writes";
 describe("category-based service Products", () => {
   const ctx = withTestDb();
 
-  it("keeps services bills out of stock and valuation while retaining variable charges", async () => {
-    const feature = "services";
-    const rootId = taxonomyShortcode(feature);
-    const child = await createRepoEntity(ctx, "productCategory", {
-      name: "Synthetic service child",
-      feature: null,
-      parentId: rootId,
-    });
-    const service = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic metered service",
-        categoryId: child.output.id,
-      }),
-      ctx.actor,
-    );
-    await executeEntity(
-      entityKernelContextSchema.parse(
+  it.each(["services"] as ("services" | "software")[])(
+    "keeps %s bills out of stock and valuation while retaining variable charges",
+    async (feature) => {
+      const rootId = taxonomyShortcode(feature);
+      const child = await createRepoEntity(ctx, "productCategory", {
+        name: "Synthetic service child",
+        feature: null,
+        parentId: rootId,
+      });
+      const service = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({
+          name: "Synthetic metered service",
+          categoryId: child.output.id,
+        }),
+        ctx.actor,
+      );
+      await executeEntity(
+        entityKernelContextSchema.parse(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        {
+          action: "create",
+          entity: "price",
+          data: {
+            productId: service.id,
+            vendorId: null,
+            seenOn: "2026-03-01",
+            price: 55,
+            amount: { value: 1, unit: "each" },
+            estimated: false,
+            sourceUrl: null,
+          },
+        },
+      );
+      for (const [date, cost, quantity] of [
+        ["2026-01-01", 40, 10],
+        ["2026-02-01", 90, 30],
+        ["2026-03-01", -10, -1],
+      ] as const) {
+        await createRepoEntity(
+          ctx,
+          "expense",
+          makeExpenseInput({
+            productId: service.id,
+            date,
+            cost,
+            productQuantity: quantity,
+          }),
+        );
+      }
+      const kernel = entityKernelContextSchema.parse(
         createTestRequestContext(ctx.db, {
           auth: { userId: ctx.actor.userId },
         }),
-      ),
-      {
-        action: "create",
-        entity: "price",
-        data: {
-          productId: service.id,
-          vendorId: null,
-          seenOn: "2026-03-01",
-          price: 55,
-          amount: { value: 1, unit: "each" },
-          estimated: false,
-          sourceUrl: null,
-        },
-      },
-    );
-    for (const [date, cost, quantity] of [
-      ["2026-01-01", 40, 10],
-      ["2026-02-01", 90, 30],
-      ["2026-03-01", -10, -1],
-    ] as const) {
-      await createRepoEntity(
-        ctx,
-        "expense",
-        makeExpenseInput({
-          productId: service.id,
-          date,
-          cost,
-          productQuantity: quantity,
-        }),
       );
-    }
-    const kernel = entityKernelContextSchema.parse(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
-      }),
-    );
-    const pending = await executeEntity(kernel, {
-      action: "get",
-      entity: "product",
-      id: service.id,
-      missing: "error",
-    });
-    expect(
-      entityFieldEnvelopeSchemas.product.detail.parse(pending.item).fields.cost
-        .result,
-    ).toMatchObject({ kind: "cached", freshness: "fresh" });
-    await drainStoredDerived(ctx.db);
-    const detail = await getProductWithFood(
-      ctx.db,
-      { findFood: async () => null },
-      service.entityId,
-    );
-    expect(detail.category?.feature).toBe(feature);
-    expect(detail.pricing.effectivePrice).toBeNull();
-    expect(detail.pricing.recordedPrice).toBeNull();
-    expect(detail.pricing.source).toBe("none");
-    expect(detail.pricing.cost).toMatchObject({
-      amount: 65,
-      label: "$65 / charge",
-      chargeCount: 2,
-      latestCharge: 90,
-    });
-    expect(detail.unitPriceDetailLabel).toContain("Not applicable");
-    expect(detail.fieldResolutions?.price?.emptyReason).toBe("not_applicable");
-    expect(detail.quantityLedger.acquiredUnits).toBe(0);
-    expect(detail.onHandUnits).toBeNull();
-    expect(detail.quantityVariance).toBeNull();
-    expect(detail.stockStatusItems).toEqual([]);
-    expect(detail.totalBought).toBeNull();
-    expect(detail.ownershipEvidence).toEqual({
-      state: "uncertain",
-      acquiredAt: null,
-      exitedAt: null,
-      confidenceLostAt: null,
-    });
-
-    const selected = await productScaffold.read(ctx.db, {
-      filters: { ids: [service.id] },
-      sorts: [],
-      pagination: { pageIndex: 0, pageSize: 1 },
-      projection: selectedListProjection(productRepositoryReadSchema, [
-        "pricing",
-        "onHandUnits",
-        "stockStatusItems",
-        "ledgerExpectedQuantityLabel",
-      ]),
-    });
-    expect(selected.data[0]).toMatchObject({
-      pricing: {
-        effectivePrice: null,
-        cost: { amount: 65, chargeCount: 2, latestCharge: 90 },
-      },
-      onHandUnits: null,
-      stockStatusItems: [],
-      ledgerExpectedQuantityLabel: null,
-    });
-    const read = await executeEntity(kernel, {
-      action: "get",
-      entity: "product",
-      id: service.id,
-      missing: "error",
-    });
-    const canonical = entityFieldEnvelopeSchemas.product.detail.parse(
-      read.item,
-    );
-    expect(canonical.fields.onHandUnitsLabel.result).toMatchObject({
-      kind: "live",
-    });
-    expect(canonical.fields.price).toMatchObject({
-      current: {
-        assignment: null,
-        controls: { kind: "readonly", reason: "not_allowed" },
-      },
-      result: {
-        kind: "live",
-        decision: { outcome: { kind: "empty", reason: "not_applicable" } },
-      },
-    });
-    expect(canonical.fields.cost.result).toMatchObject({
-      kind: "cached",
-      freshness: "fresh",
-      decision: {
-        outcome: {
-          kind: "value",
-          value: { kind: "service_charge", amount: 65, chargeCount: 2 },
-        },
-      },
-    });
-    expect(
-      storedEffectivePrice(new Map(), {
-        id: service.entityId,
-        category: detail.category,
-      }),
-    ).toBeNull();
-    expect(
-      (await loadExactPaidPrices(ctx.db, [service.entityId])).get(
+      const pending = await executeEntity(kernel, {
+        action: "get",
+        entity: "product",
+        id: service.id,
+        missing: "error",
+      });
+      expect(
+        entityFieldEnvelopeSchemas.product.detail.parse(pending.item).fields
+          .cost.result,
+      ).toMatchObject({ kind: "cached", freshness: "fresh" });
+      await drainStoredDerived(ctx.db);
+      const detail = await getProductWithFood(
+        ctx.db,
+        { findFood: async () => null },
         service.entityId,
-      ),
-    ).toBeNull();
-    expect(
-      await loadProductPriceSum(ctx.db, eq(product.id, service.entityId)),
-    ).toBe(0);
-    const priced = await listProductsFixture(
-      ctx.db,
-      { ids: [service.id], pricePresenceFilter: "has" },
-      [],
-      { pageIndex: 0, pageSize: 10 },
-    );
-    expect(priced.data).toEqual([]);
-    // Scalar sorts have no GROUP BY; their service guard must aggregate too.
-    const sorted = await listProductsFixture(
-      ctx.db,
-      { ids: [service.id] },
-      [
-        { orderBy: "price", direction: "asc" },
-        { orderBy: "ledgerExpectedQuantity", direction: "asc" },
-        { orderBy: "quantityVariance", direction: "asc" },
-      ],
-      { pageIndex: 0, pageSize: 10 },
-    );
-    expect(sorted.data.map((row) => row.id)).toEqual([service.id]);
-    const physical = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic physical item" }),
-      ctx.actor,
-    );
-    await recordPrice(
-      ctx.db,
-      {
-        productId: physical.id,
-        vendorId: null,
-        seenOn: "2026-01-01",
-        price: 70,
-        amount: { value: 1, unit: "each" },
-        estimated: false,
-        sourceUrl: null,
-        note: "Catalog price",
-      },
-      ctx.actor,
-    );
-    // Sort compares published charges with the immediately available own item price.
-    await drainStoredDerived(ctx.db);
-    const published = entityFieldEnvelopeSchemas.product.detail.parse(
-      (
-        await executeEntity(
-          entityKernelContextSchema.parse(
-            createTestRequestContext(ctx.db, {
-              auth: { userId: ctx.actor.userId },
-            }),
-          ),
-          {
-            action: "get",
-            entity: "product",
-            id: service.id,
-            missing: "error",
-          },
-        )
-      ).item,
-    );
-    expect(published.fields.cost).toMatchObject({
-      current: {
-        assignment: null,
-        controls: { kind: "readonly", reason: "computed" },
-      },
-      result: {
+      );
+      expect(detail.category?.feature).toBe(feature);
+      expect(detail.pricing.effectivePrice).toBeNull();
+      expect(detail.pricing.recordedPrice).toBeNull();
+      expect(detail.pricing.source).toBe("none");
+      expect(detail.pricing.cost).toMatchObject({
+        amount: 65,
+        label: "$65 / charge",
+        chargeCount: 2,
+        latestCharge: 90,
+      });
+      expect(detail.unitPriceDetailLabel).toContain("Not applicable");
+      expect(detail.fieldResolutions?.price?.emptyReason).toBe(
+        "not_applicable",
+      );
+      expect(detail.quantityLedger.acquiredUnits).toBe(0);
+      expect(detail.onHandUnits).toBeNull();
+      expect(detail.quantityVariance).toBeNull();
+      expect(detail.stockStatusItems).toEqual([]);
+      expect(detail.totalBought).toBeNull();
+      expect(detail.ownershipEvidence).toEqual({
+        state: "not_applicable",
+        acquiredAt: null,
+        exitedAt: null,
+        confidenceLostAt: null,
+      });
+
+      const selected = await productScaffold.read(ctx.db, {
+        filters: { ids: [service.id] },
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 1 },
+        projection: selectedListProjection(productRepositoryReadSchema, [
+          "pricing",
+          "onHandUnits",
+          "stockStatusItems",
+          "ledgerExpectedQuantityLabel",
+        ]),
+      });
+      expect(selected.data[0]).toMatchObject({
+        pricing: {
+          effectivePrice: null,
+          cost: { amount: 65, chargeCount: 2, latestCharge: 90 },
+        },
+        onHandUnits: null,
+        stockStatusItems: [],
+        ledgerExpectedQuantityLabel: null,
+      });
+      const read = await executeEntity(kernel, {
+        action: "get",
+        entity: "product",
+        id: service.id,
+        missing: "error",
+      });
+      const canonical = entityFieldEnvelopeSchemas.product.detail.parse(
+        read.item,
+      );
+      expect(canonical.fields.onHandUnitsLabel.result).toMatchObject({
+        kind: "live",
+      });
+      expect(canonical.fields.price).toMatchObject({
+        current: {
+          assignment: null,
+          controls: { kind: "readonly", reason: "not_allowed" },
+        },
+        result: {
+          kind: "live",
+          decision: { outcome: { kind: "empty", reason: "not_applicable" } },
+        },
+      });
+      expect(canonical.fields.cost.result).toMatchObject({
         kind: "cached",
         freshness: "fresh",
         decision: {
           outcome: {
             kind: "value",
-            value: {
-              kind: "service_charge",
-              amount: 65,
-              chargeCount: 2,
-              latestCharge: 90,
-              chargeTotal: 130,
-            },
+            value: { kind: "service_charge", amount: 65, chargeCount: 2 },
           },
-          provenance: { kind: "computed" },
         },
-      },
-    });
-    expect(published.fields.price.result).toMatchObject({
-      kind: "live",
-      decision: { outcome: { kind: "empty", reason: "not_applicable" } },
-    });
-    const mixed = await listProductsFixture(
-      ctx.db,
-      { ids: [service.id, physical.id] },
-      [{ orderBy: "cost", direction: "asc" }],
-      { pageIndex: 0, pageSize: 10 },
-    );
-    expect(mixed.data.map((row) => row.id)).toEqual([service.id, physical.id]);
-    expect(
-      mixed.data.find((row) => row.id === physical.id)?.pricing.cost?.amount,
-    ).toBe(70);
-    const quality = (
-      await loadDataQualities(ctx.db, "product", [service.entityId])
-    ).get(service.entityId)!;
-    expect(quality.gaps.map((gap) => gap.check)).not.toContain(
-      "product_external_id",
-    );
-    expect(quality.gaps.map((gap) => gap.check)).not.toContain("product_brand");
-    expect(quality.gaps.map((gap) => gap.check)).not.toContain(
-      "product_orphaned",
-    );
-    expect(
-      JSON.stringify(await productStockSummary(ctx.db, service.id)),
-    ).toContain("Stock is not applicable");
-    const originals = await getDb(ctx.db)
-      .select({
-        cost: expenseCostDollarsSql(),
-        quantity: expense.productQuantity,
-      })
-      .from(expense)
-      .where(eq(expense.productId, service.entityId));
-    expect(originals).toHaveLength(3);
-    expect(originals).toContainEqual({ cost: 90, quantity: 30 });
-
-    // A service charge edit is reflected by the view without any background page.
-    await updatePurchaseEventWhere(
-      ctx.db,
-      "expense",
-      { cost: 19000n },
-      sql`"productId" = ${service.entityId} AND "costMinor" = 9000`,
-    );
-    const readCanonical = async () =>
-      entityFieldEnvelopeSchemas.product.detail.parse(
+      });
+      expect(
+        storedEffectivePrice(new Map(), {
+          id: service.entityId,
+          category: detail.category,
+        }),
+      ).toBeNull();
+      expect(
+        (await loadExactPaidPrices(ctx.db, [service.entityId])).get(
+          service.entityId,
+        ),
+      ).toBeNull();
+      expect(
+        await loadProductPriceSum(ctx.db, eq(product.id, service.entityId)),
+      ).toBe(0);
+      const priced = await listProductsFixture(
+        ctx.db,
+        { ids: [service.id], pricePresenceFilter: "has" },
+        [],
+        { pageIndex: 0, pageSize: 10 },
+      );
+      expect(priced.data).toEqual([]);
+      // Scalar sorts have no GROUP BY; their service guard must aggregate too.
+      const sorted = await listProductsFixture(
+        ctx.db,
+        { ids: [service.id] },
+        [
+          { orderBy: "price", direction: "asc" },
+          { orderBy: "ledgerExpectedQuantity", direction: "asc" },
+          { orderBy: "quantityVariance", direction: "asc" },
+        ],
+        { pageIndex: 0, pageSize: 10 },
+      );
+      expect(sorted.data.map((row) => row.id)).toEqual([service.id]);
+      const physical = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic physical item" }),
+        ctx.actor,
+      );
+      await recordPrice(
+        ctx.db,
+        {
+          productId: physical.id,
+          vendorId: null,
+          seenOn: "2026-01-01",
+          price: 70,
+          amount: { value: 1, unit: "each" },
+          estimated: false,
+          sourceUrl: null,
+          note: "Catalog price",
+        },
+        ctx.actor,
+      );
+      // Sort compares published charges with the immediately available own item price.
+      await drainStoredDerived(ctx.db);
+      const published = entityFieldEnvelopeSchemas.product.detail.parse(
         (
           await executeEntity(
             entityKernelContextSchema.parse(
@@ -344,67 +262,158 @@ describe("category-based service Products", () => {
           )
         ).item,
       );
-    const changed = await readCanonical();
-    expect(changed.fields.cost.result).toMatchObject({
-      kind: "cached",
-      freshness: "fresh",
-      decision: {
-        outcome: {
-          kind: "value",
-          value: { amount: 115, chargeCount: 2, latestCharge: 190 },
+      expect(published.fields.cost).toMatchObject({
+        current: {
+          assignment: null,
+          controls: { kind: "readonly", reason: "computed" },
         },
-      },
-    });
-    const explainCost = () =>
-      explainField(
-        entityKernelContextSchema.parse(
-          createTestRequestContext(ctx.db, {
-            auth: { userId: ctx.actor.userId },
-          }),
-        ),
-        {
-          entityKind: "product",
-          entityId: service.id,
-          field: "cost",
-          surface: "detail",
-          displayedResult: changed.fields.cost.result,
+        result: {
+          kind: "cached",
+          freshness: "fresh",
+          decision: {
+            outcome: {
+              kind: "value",
+              value: {
+                kind: "service_charge",
+                amount: 65,
+                chargeCount: 2,
+                latestCharge: 90,
+                chargeTotal: 130,
+              },
+            },
+            provenance: { kind: "computed" },
+          },
         },
+      });
+      expect(published.fields.price.result).toMatchObject({
+        kind: "live",
+        decision: { outcome: { kind: "empty", reason: "not_applicable" } },
+      });
+      const mixed = await listProductsFixture(
+        ctx.db,
+        { ids: [service.id, physical.id] },
+        [{ orderBy: "cost", direction: "asc" }],
+        { pageIndex: 0, pageSize: 10 },
       );
-    const explained = await explainCost();
-    expect(explained.publication).toBeDefined();
-    expect(explained.publication?.kind).not.toBe("superseded");
-    expect(explained.sources).toContainEqual(
-      expect.objectContaining({ label: "Positive charge total", value: 230 }),
-    );
-    const refreshedSort = await listProductsFixture(
-      ctx.db,
-      { ids: [service.id, physical.id] },
-      [{ orderBy: "cost", direction: "asc" }],
-      { pageIndex: 0, pageSize: 10 },
-    );
-    expect(refreshedSort.data.map((row) => row.id)).toEqual([
-      physical.id,
-      service.id,
-    ]);
+      expect(mixed.data.map((row) => row.id)).toEqual([
+        service.id,
+        physical.id,
+      ]);
+      expect(
+        mixed.data.find((row) => row.id === physical.id)?.pricing.cost?.amount,
+      ).toBe(70);
+      const quality = (
+        await loadDataQualities(ctx.db, "product", [service.entityId])
+      ).get(service.entityId)!;
+      expect(quality.gaps.map((gap) => gap.check)).not.toContain(
+        "product_external_id",
+      );
+      expect(quality.gaps.map((gap) => gap.check)).not.toContain(
+        "product_brand",
+      );
+      expect(quality.gaps.map((gap) => gap.check)).not.toContain(
+        "product_orphaned",
+      );
+      expect(
+        JSON.stringify(await productStockSummary(ctx.db, service.id)),
+      ).toContain("Stock is not applicable");
+      const originals = await getDb(ctx.db)
+        .select({
+          cost: expenseCostDollarsSql(),
+          quantity: expense.productQuantity,
+        })
+        .from(expense)
+        .where(eq(expense.productId, service.entityId));
+      expect(originals).toHaveLength(3);
+      expect(originals).toContainEqual({ cost: 90, quantity: 30 });
 
-    // A date edit changes latest-charge evidence even when the average is unchanged.
-    await updatePurchaseEventWhere(
-      ctx.db,
-      "expense",
-      { date: "2026-04-01" },
-      sql`"productId" = ${service.entityId} AND "costMinor" = 4000`,
-    );
-    expect((await readCanonical()).fields.cost.result).toMatchObject({
-      kind: "cached",
-      freshness: "fresh",
-      decision: {
-        outcome: {
-          kind: "value",
-          value: { amount: 115, chargeCount: 2, latestCharge: 40 },
+      // A service charge edit is reflected by the view without any background page.
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "expense",
+        { cost: 19000n },
+        sql`"productId" = ${service.entityId} AND "costMinor" = 9000`,
+      );
+      const readCanonical = async () =>
+        entityFieldEnvelopeSchemas.product.detail.parse(
+          (
+            await executeEntity(
+              entityKernelContextSchema.parse(
+                createTestRequestContext(ctx.db, {
+                  auth: { userId: ctx.actor.userId },
+                }),
+              ),
+              {
+                action: "get",
+                entity: "product",
+                id: service.id,
+                missing: "error",
+              },
+            )
+          ).item,
+        );
+      const changed = await readCanonical();
+      expect(changed.fields.cost.result).toMatchObject({
+        kind: "cached",
+        freshness: "fresh",
+        decision: {
+          outcome: {
+            kind: "value",
+            value: { amount: 115, chargeCount: 2, latestCharge: 190 },
+          },
         },
-      },
-    });
-  });
+      });
+      const explainCost = () =>
+        explainField(
+          entityKernelContextSchema.parse(
+            createTestRequestContext(ctx.db, {
+              auth: { userId: ctx.actor.userId },
+            }),
+          ),
+          {
+            entityKind: "product",
+            entityId: service.id,
+            field: "cost",
+            surface: "detail",
+            displayedResult: changed.fields.cost.result,
+          },
+        );
+      const explained = await explainCost();
+      expect(explained.publication).toBeDefined();
+      expect(explained.publication?.kind).not.toBe("superseded");
+      expect(explained.sources).toContainEqual(
+        expect.objectContaining({ label: "Positive charge total", value: 230 }),
+      );
+      const refreshedSort = await listProductsFixture(
+        ctx.db,
+        { ids: [service.id, physical.id] },
+        [{ orderBy: "cost", direction: "asc" }],
+        { pageIndex: 0, pageSize: 10 },
+      );
+      expect(refreshedSort.data.map((row) => row.id)).toEqual([
+        physical.id,
+        service.id,
+      ]);
+
+      // A date edit changes latest-charge evidence even when the average is unchanged.
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "expense",
+        { date: "2026-04-01" },
+        sql`"productId" = ${service.entityId} AND "costMinor" = 4000`,
+      );
+      expect((await readCanonical()).fields.cost.result).toMatchObject({
+        kind: "cached",
+        freshness: "fresh",
+        decision: {
+          outcome: {
+            kind: "value",
+            value: { amount: 115, chargeCount: 2, latestCharge: 40 },
+          },
+        },
+      });
+    },
+  );
 
   it("keeps direct service kit charges out of physical quantities and prices while honoring an explicit override", async () => {
     await updateProductCategory(

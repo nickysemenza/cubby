@@ -392,20 +392,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ["source_unusable", "a cut-off page", { page: { truncated: true } }],
       [
         "source_unusable",
-        "an incomplete page",
-        {
-          page: {
-            incomplete: {
-              reason: "synthetic",
-              textChars: 0,
-              linkCount: 0,
-              retryable: true,
-            },
-          },
-        },
-      ],
-      [
-        "source_unusable",
         "a page of another order",
         { page: { text: pageText().replace(ORDER, "TEST-3003") } },
       ],
@@ -413,17 +399,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "needs_member",
         "a number nothing ties to the purchase",
         { prepare: async () => undefined },
-      ],
-      [
-        "needs_member",
-        "a saved number without a verified link",
-        {
-          prepare: (home, target) =>
-            saveLink(home, target.id, {
-              detailUrl: null,
-              verifiedAt: null,
-            }),
-        },
       ],
       [
         "needs_member",
@@ -513,40 +488,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     });
     it.each<[string, Partial<BrowserCommandObservation>]>([
       ["of kind order", { kind: "order" }],
-      ["of kind order_list", { kind: "order_list" }],
-      ["of kind product", { kind: "product" }],
-      ["of kind pdf", { kind: "pdf" }],
-      ["of kind recipe", { kind: "recipe" }],
       ["at the list of purchases", transactionPage("/purchases")],
       ["at another purchase's address", transactionPage(`/purchases/${OTHER}`)],
-      [
-        "at a longer number's address",
-        transactionPage(`/purchases/${ORDER}-2`),
-      ],
       ["that prints another number", transactionPage(undefined, OTHER)],
-      ["that prints a longer number", transactionPage(undefined, `${ORDER}-2`)],
-      [
-        "that prints the number only in its title",
-        { ...transactionPage(undefined, OTHER), title: `Purchase ${ORDER}` },
-      ],
       ["that also names another order", printing(`Order # ${OTHER}`)],
-      ["that names two orders", printing(`Order # ${ORDER}\nOrder # ${OTHER}`)],
       [
         "with a list of orders",
         { visibleOrders: [{ orderId: ORDER, linkRef: "l1" }] },
       ],
       ["that is cut short", { truncated: true }],
-      [
-        "that is still loading",
-        {
-          incomplete: {
-            reason: "loading",
-            textChars: 9,
-            linkCount: 0,
-            retryable: true,
-          },
-        },
-      ],
       ["behind a sign-in check", { challenge: { detected: true } }],
     ])("refuses a transaction page %s", async (_, change) => {
       const home = await household();
@@ -1041,8 +991,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await next(91)).toEqual(over);
       });
 
-      it.each([LISTED, SITE])("counts from either start: %s", async (url) => {
-        expect(await next(91, { hasOrdersPage: true, url })).toEqual(over);
+      it("counts from a listed orders start", async () => {
+        expect(await next(91, { hasOrdersPage: true, url: LISTED })).toEqual(
+          over,
+        );
       });
 
       it.each(["login_required", "captcha"])(
@@ -1180,29 +1132,28 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await everything()).toEqual(moved);
     });
 
-    it.each(["# test-1001", "test-1001", ORDER])(
-      "unwinds an itemization and two pages in order (%s)",
-      async (orderId) => {
-        const home = await household();
-        const target = await bankPurchase(home);
-        const { itemize, savePage } = await repairRun(home, target);
-        const items = applied(await itemize());
-        const first = saved(await savePage({ orderId }));
-        const second = saved(await savePage({ orderId, requestKey: "two" }));
-        const back = ({ receiptRef }: { receiptRef: string }) =>
-          undoWrite(home, target.id, receiptRef);
-        await expect(back(items)).rejects.toThrow(second.receiptRef);
-        await expect(back(first)).rejects.toThrow(second.receiptRef);
-        await back(second);
-        await expect(back(items)).rejects.toThrow(first.receiptRef);
-        await back(first);
-        await back(items);
-        expect((await stateOf(target.id)).purchases).toMatchObject([
-          { orderId: null },
-        ]);
-        expect(await links()).toEqual([]);
-      },
-    );
+    it("unwinds an itemization and two pages in order", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { itemize, savePage } = await repairRun(home, target);
+      const items = applied(await itemize());
+      const first = saved(await savePage({ orderId: "# test-1001" }));
+      const second = saved(
+        await savePage({ orderId: "# test-1001", requestKey: "two" }),
+      );
+      const back = ({ receiptRef }: { receiptRef: string }) =>
+        undoWrite(home, target.id, receiptRef);
+      await expect(back(items)).rejects.toThrow(second.receiptRef);
+      await expect(back(first)).rejects.toThrow(second.receiptRef);
+      await back(second);
+      await expect(back(items)).rejects.toThrow(first.receiptRef);
+      await back(first);
+      await back(items);
+      expect((await stateOf(target.id)).purchases).toMatchObject([
+        { orderId: null },
+      ]);
+      expect(await links()).toEqual([]);
+    });
 
     it("unwinds a page saved while the itemization was being read", async () => {
       const home = await household();

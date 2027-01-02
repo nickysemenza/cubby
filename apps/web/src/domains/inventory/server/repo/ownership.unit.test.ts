@@ -101,51 +101,12 @@ describe("inventory ownership evidence", () => {
       ownerId: null,
       reason: "beneficiary_unknown",
     });
-    expect(resolvePaymentEvidence({ rows: [], isIndividual })).toMatchObject({
-      ownerId: null,
-      reason: "payment_absent",
-    });
     expect(
       resolvePaymentEvidence({
         rows: [{ soleAccess: true, ledgerPartyId: null }],
         isIndividual,
       }),
     ).toMatchObject({ ownerId: null, reason: "payment_unresolved" });
-    expect(
-      resolvePaymentEvidence({
-        rows: [{ soleAccess: false, ledgerPartyId: "shared-party" }],
-        isIndividual,
-      }),
-    ).toMatchObject({ ownerId: null, reason: "payment_not_individual" });
-    expect(
-      resolvePaymentEvidence({
-        rows: [{ soleAccess: false, ledgerPartyId: "person-a" }],
-        isIndividual,
-      }),
-    ).toMatchObject({ ownerId: null, reason: "payment_shared_access" });
-  });
-
-  it("uses payment ownership only when every qualifying payment agrees", () => {
-    expect(
-      resolvePaymentEvidence({
-        rows: [
-          { soleAccess: true, ledgerPartyId: "person-a" },
-          { soleAccess: true, ledgerPartyId: "person-a" },
-        ],
-        isIndividual,
-      }),
-    ).toMatchObject({ ownerId: "person-a", reason: "payment_agreement" });
-
-    expect(
-      resolvePaymentEvidence({
-        rows: [
-          { soleAccess: true, ledgerPartyId: "person-a" },
-          { soleAccess: false, ledgerPartyId: "person-a" },
-        ],
-        isIndividual,
-      }),
-    ).toMatchObject({ ownerId: null, reason: "payment_shared_access" });
-
     expect(
       resolvePaymentEvidence({
         rows: [

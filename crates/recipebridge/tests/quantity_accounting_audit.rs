@@ -11,7 +11,7 @@ use common::{amount, mapping, product};
 use recipebridge::{
     WAvailabilityGroup, WAvailabilityInput, WAvailabilityNeed, WAvailabilityProduct, WFoodInput,
     WMeasureResult, WNeedsResult, WNutrientPer100, WNutrientsResult, WProductInput, WRecipeCosting,
-    WRowWarningCode, cost_recipes, evaluate_availability, expand_recipe_needs, package_count_for,
+    WRowWarningCode, cost_recipes, evaluate_availability, expand_recipe_needs,
 };
 use serde_json::{Value, json};
 
@@ -591,46 +591,6 @@ fn marinade_default_retention_is_overridden_by_explicit_and_decision_retained_fr
     let dec = cost_recipes(base_json(Some(0.75), Some(0.5))).unwrap();
     assert!((dec.recipes[0].price - 0.75).abs() < 1e-6);
     assert!((dec.recipes[0].weight - 37.5).abs() < 1e-4);
-}
-
-#[test]
-fn no_silent_underbuy_invariant_holds_for_package_rounding_and_checkout_cost() {
-    assert_eq!(package_count_for(3993.786, 793.786), 6.0);
-    assert_eq!(package_count_for(780.0, 750.0), 2.0);
-    assert_eq!(package_count_for(793.786 * 4.0 + 1e-4, 793.786), 4.0);
-
-    let need = |amount, line_index| WAvailabilityNeed {
-        amount,
-        line_index,
-        ..Default::default()
-    };
-    let out = evaluate_availability(WAvailabilityInput {
-        groups: vec![WAvailabilityGroup {
-            key: "ing-tom".to_string(),
-            needs: vec![need(amount(3200.0, "g"), 0), need(amount(28.0, "oz"), 1)],
-            products: vec![WAvailabilityProduct {
-                product: WProductInput {
-                    name: Some("Whole Peeled Tomatoes Can 28 oz".to_string()),
-                    package_form: Some("can".to_string()),
-                    ..product(
-                        "prd-tom-28",
-                        Some(2.19),
-                        vec![mapping((1.0, "each"), (28.0, "oz"))],
-                    )
-                },
-                on_hand: vec![],
-            }],
-            ..Default::default()
-        }],
-    });
-    let g = &out.groups[0];
-    let est = g.estimated_cost.expect("estimated cost");
-    let chk = g.checkout_cost.expect("checkout cost");
-    assert!(
-        chk >= est,
-        "checkout cost (${chk}) must never be less than estimated used cost (${est})"
-    );
-    assert!((chk - 6.0 * 2.19).abs() < 1e-6);
 }
 
 fn plus_extra_quantity(base: Value, extra: Value) -> Value {

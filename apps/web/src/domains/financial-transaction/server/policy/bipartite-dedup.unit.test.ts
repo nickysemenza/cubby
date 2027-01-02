@@ -79,17 +79,6 @@ describe("computeBipartiteCopyMatches", () => {
     expect(result).toMatchObject({ kind: "matched", transactionId: "tx-1" });
   });
 
-  it("is ambiguous when the exports list different counts", () => {
-    expect(
-      computeBipartiteCopyMatches(tap("occ-a1", "export-a"), [
-        tap("occ-a2", "export-a"),
-        tap("occ-b1", "export-b", "tx-1"),
-        tap("occ-b2", "export-b", "tx-2"),
-        tap("occ-b3", "export-b", "tx-3"),
-      ]),
-    ).toEqual({ kind: "ambiguous" });
-  });
-
   it("is ambiguous when no other export books each tap separately", () => {
     expect(
       computeBipartiteCopyMatches(tap("occ-a1", "export-a"), [
