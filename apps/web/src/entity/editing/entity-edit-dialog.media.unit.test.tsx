@@ -25,7 +25,6 @@ import {
   entityReadFixture,
   fieldValueFixture,
 } from "~/entity/fields/field-envelope.fixtures";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
@@ -37,8 +36,8 @@ import {
 import { EntityEditDialog } from "./entity-edit-dialog";
 import { EntityEditorImages } from "./entity-editor-images";
 import { usePhotoIdOwners } from "./media-draft";
+import { createTestEntityMutationPort } from "./mutation-port.test-helper";
 import type { EntityEditRequest } from "./types";
-import { createEntityMutationPort } from "./use-entity-commands";
 import { useEntityEditSession } from "./use-entity-edit-session";
 
 const gardenEntryOut = gardenEntryFieldEnvelopeSchemas.output;
@@ -268,10 +267,7 @@ describe("EntityEditDialog thrown submit errors", () => {
         sideEffects: {},
       }),
     );
-    const mutation = entityMutation.mutate.withTransport(transport);
-    const mutationPort = createEntityMutationPort({
-      execute: (command) => mutation.forEntity(command.entity).call(command),
-    });
+    const mutationPort = createTestEntityMutationPort(transport);
     const record = {
       id: testShortcode("task", "TSK-TEST"),
       name: "Laundry",

@@ -30,9 +30,6 @@ const WITH_DESCENDANTS = ":descendants";
 export const fullViewTarget = (section: string, descendants = false) =>
   `${TAB_PREFIX}${section}${descendants ? WITH_DESCENDANTS : ""}`;
 
-/** Fragments written before the generic sections took their own ids. */
-const RENAMED: Readonly<Record<string, string>> = RETAINED_SECTION_ALIASES;
-
 /** What "How Cubby knows this" holds; a link to either opens it. */
 const MACHINERY_IDS: ReadonlySet<string> = new Set(PAGE_MACHINERY_IDS);
 
@@ -142,7 +139,11 @@ export function usePageLinks({
       );
       return { visit: { kind: "full", id, descendants }, land: [domId(id)] };
     }
-    const id = RENAMED[target] ?? target;
+    const id = Object.hasOwn(RETAINED_SECTION_ALIASES, target)
+      ? RETAINED_SECTION_ALIASES[
+          target as keyof typeof RETAINED_SECTION_ALIASES
+        ]
+      : target;
     if (id === extra || page.sections.some((section) => section.id === id))
       return { visit: { kind: "section", id }, land: [domId(id)] };
     const behind = anchorOf(target);

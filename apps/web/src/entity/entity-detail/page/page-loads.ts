@@ -50,7 +50,11 @@ import { connectionsPreviewOptions } from "../record-relations";
 import { reportIsEmpty } from "../report-empty";
 import { reportFailureOf } from "../report-failure";
 import { isCutTo, reportListCount } from "../report-limit";
-import { LIVE_REPORT_POLL_MS, syncRecordStatus } from "../report-slot";
+import {
+  batchReportRefetchInterval,
+  sharedReportEntryFromBatch,
+  syncRecordStatus,
+} from "../report-slot";
 import type {
   PageLoadsContextValue,
   SharedChartEntry,
@@ -298,16 +302,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
       ...reportBatchSidecarQueryOptions(id, slots, setting),
       enabled: hydrated && reads,
       refetchInterval:
-        pollReports && polls
-          ? (state: {
-              state: {
-                data?: { reports: readonly { report: { live?: boolean } }[] };
-              };
-            }) =>
-              state.state.data?.reports.some((entry) => entry.report.live)
-                ? LIVE_REPORT_POLL_MS
-                : false
-          : false,
+        pollReports && polls ? batchReportRefetchInterval : false,
     })),
   });
 
@@ -570,16 +565,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
     if (batchIndex === undefined) return undefined;
     const query = reportBatchQueries[batchIndex];
     if (!query) return undefined;
-    const entry = query.data?.reports.find((item) => item.slot === slot);
-    const failure = reportFailureOf(query.data, slot);
-    return {
-      isPending: query.isPending,
-      isError: query.isError || failure !== null,
-      isSuccess: query.isSuccess && failure === null,
-      error: query.error ?? failure,
-      report: entry?.report,
-      refetch: () => void query.refetch(),
-    };
+    return sharedReportEntryFromBatch(query, slot);
   };
 
   const queryEntry = <T>(

@@ -43,10 +43,6 @@ import {
 
 installFeatures();
 
-function entityProps(entity: "product" | "task") {
-  return { entity };
-}
-
 interface TestRow {
   id: string;
 }
@@ -339,7 +335,7 @@ describe("useEntityActions", () => {
 
   // `entity` fixes which hooks run, so swapping it would reorder them.
   it("throws if the entity changes for a mounted component", () => {
-    const initialProps = entityProps("product");
+    const initialProps: { entity: "product" | "task" } = { entity: "product" };
     const { rerender } = renderHook(
       ({ entity }: { entity: "product" | "task" }) =>
         useEntityActions<TestRow>(entity, REGISTRY),

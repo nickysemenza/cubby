@@ -562,6 +562,18 @@ export function BulkEditDialogBody({
     await onSubmit(data);
   });
 
+  const fields = (
+    <BulkEditFields
+      entity={entity}
+      fieldKeys={fieldKeys}
+      form={form}
+      searchProviderFor={searchProviderFor}
+      modes={modes}
+      onModeChange={onModeChange}
+      clearCost={clearCost}
+    />
+  );
+
   return (
     <FormProvider {...form}>
       <BulkActionDialog
@@ -640,26 +652,10 @@ export function BulkEditDialogBody({
             record={singleItem}
             fieldKeys={fieldKeys}
           >
-            <BulkEditFields
-              entity={entity}
-              fieldKeys={fieldKeys}
-              form={form}
-              searchProviderFor={searchProviderFor}
-              modes={modes}
-              onModeChange={onModeChange}
-              clearCost={clearCost}
-            />
+            {fields}
           </FieldSuggestionProvider>
         ) : (
-          <BulkEditFields
-            entity={entity}
-            fieldKeys={fieldKeys}
-            form={form}
-            searchProviderFor={searchProviderFor}
-            modes={modes}
-            onModeChange={onModeChange}
-            clearCost={clearCost}
-          />
+          fields
         )}
       </BulkActionDialog>
     </FormProvider>

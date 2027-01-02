@@ -3,12 +3,10 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
-import { createEntityMutationPort } from "./use-entity-commands";
+import { createTestEntityMutationPort } from "./mutation-port.test-helper";
 import { useEntityEditSession } from "./use-entity-edit-session";
 
 const financialAccountOut = financialAccountFieldEnvelopeSchemas.output;
@@ -34,12 +32,10 @@ function financialAccountMutationPort() {
       sideEffects: {},
     }),
   );
-  const mutation = entityMutation.mutate.withTransport(transport);
-  const entityTransport: EntityMutationTransport = {
-    execute: async (command) =>
-      await mutation.forEntity(command.entity).call(command),
+  return {
+    mutationPort: createTestEntityMutationPort(transport),
+    transport,
   };
-  return { mutationPort: createEntityMutationPort(entityTransport), transport };
 }
 
 const request = (name = "saved") => ({
@@ -250,12 +246,7 @@ describe("useEntityEditSession", () => {
       const result = calls === 1 ? await first.promise : await second.promise;
       return entityBrowserMutationResultSchema.parse(result);
     });
-    const mutation = entityMutation.mutate.withTransport(transport);
-    const entityTransport: EntityMutationTransport = {
-      execute: async (command) =>
-        await mutation.forEntity(command.entity).call(command),
-    };
-    const mutationPort = createEntityMutationPort(entityTransport);
+    const mutationPort = createTestEntityMutationPort(transport);
 
     const { result } = renderHook(
       () =>

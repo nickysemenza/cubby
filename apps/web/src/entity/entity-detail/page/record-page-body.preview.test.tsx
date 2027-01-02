@@ -180,43 +180,45 @@ const fullCategory = (description = "Couplings kept for repairs.") =>
     }),
   );
 
+const sparseCategoryOverrides = () => ({
+  id: SPARSE,
+  name: "Synthetic netting",
+  description: null,
+  aliases: [],
+  inventoryTagPresets: [],
+  hiddenInventoryTagPresets: [],
+  parentId: null,
+  sortOrder: 0,
+  groupOnly: false,
+  spendingCategoryMode: "inherit" as const,
+  spendingCategoryName: null,
+  spendingCategoryEmoji: null,
+  spendingCategoryMapping: {
+    state: "unmapped" as const,
+    category: null,
+    source: null,
+    path: "Synthetic netting",
+  },
+  displayCover: { image: null, count: 0, coverMode: "auto" as const },
+  displayFallbacks: [],
+  attachments: [],
+  fields: {
+    emoji: unset(),
+    feature: unset(),
+    commodity: unset(),
+    stockTracked: unset(),
+    spendingCategoryId: computed(null),
+    parentName: computed(null),
+    productCount: computed(0),
+    dataQuality: computed(null),
+  },
+});
+
 const sparseCategory = () =>
   answered(
     mock(categoryDetail, {
       seed: 7,
-      overrides: {
-        id: SPARSE,
-        name: "Synthetic netting",
-        description: null,
-        aliases: [],
-        inventoryTagPresets: [],
-        hiddenInventoryTagPresets: [],
-        parentId: null,
-        sortOrder: 0,
-        groupOnly: false,
-        spendingCategoryMode: "inherit",
-        spendingCategoryName: null,
-        spendingCategoryEmoji: null,
-        spendingCategoryMapping: {
-          state: "unmapped",
-          category: null,
-          source: null,
-          path: "Synthetic netting",
-        },
-        displayCover: { image: null, count: 0, coverMode: "auto" },
-        displayFallbacks: [],
-        attachments: [],
-        fields: {
-          emoji: unset(),
-          feature: unset(),
-          commodity: unset(),
-          stockTracked: unset(),
-          spendingCategoryId: computed(null),
-          parentName: computed(null),
-          productCount: computed(0),
-          dataQuality: computed(null),
-        },
-      },
+      overrides: sparseCategoryOverrides(),
     }),
   );
 
@@ -1298,40 +1300,20 @@ it("does not trigger Enter on a previously selected row that is now hidden", asy
 });
 
 it("keeps fallback-only images visible and supports viewer order, keyboard and touch", async () => {
+  const base = sparseCategoryOverrides();
   const fallbackOnly = mock(categoryDetail, {
     seed: 9,
     overrides: {
-      id: SPARSE,
+      ...base,
       name: "Fallback category",
-      description: null,
-      aliases: [],
-      inventoryTagPresets: [],
-      hiddenInventoryTagPresets: [],
-      parentId: null,
-      sortOrder: 0,
-      groupOnly: false,
-      spendingCategoryMode: "inherit",
-      spendingCategoryName: null,
-      spendingCategoryEmoji: null,
       spendingCategoryMapping: {
-        state: "unmapped",
-        category: null,
-        source: null,
+        ...base.spendingCategoryMapping,
         path: "Fallback category",
       },
-      displayCover: { image: null, count: 0, coverMode: "auto" },
       displayFallbacks: [photo(0), photo(1), photo(2)],
-      attachments: [],
       fields: {
+        ...base.fields,
         displayImages: computed([]),
-        emoji: unset(),
-        feature: unset(),
-        commodity: unset(),
-        stockTracked: unset(),
-        spendingCategoryId: computed(null),
-        parentName: computed(null),
-        productCount: computed(0),
-        dataQuality: computed(null),
       },
     },
   });

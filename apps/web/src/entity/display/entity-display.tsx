@@ -799,18 +799,18 @@ function renderEditableField<TRecord extends object>(
   /** A date field folded into a span shows the span text but edits its own value. */
   spanValue?: ReactNode,
 ): ReactNode {
+  const displayField = entityDisplayFields(queryClient, entity, surface).find(
+    (candidate) => candidate.key === field.key,
+  );
   const refusal = classificationFieldRefusal(entity, record, field.key);
   if (refusal) {
-    const readField = entityDisplayFields(queryClient, entity, surface).find(
-      (candidate) => candidate.key === field.key,
-    );
     if (
-      readField &&
+      displayField &&
       classificationFieldDisplayRefusal(entity, record, field.key) === null
     )
       return surface === "detail"
-        ? renderDetailFieldValue(queryClient, entity, record, readField)
-        : renderCompactFieldValue(queryClient, entity, record, readField);
+        ? renderDetailFieldValue(queryClient, entity, record, displayField)
+        : renderCompactFieldValue(queryClient, entity, record, displayField);
     return <NotApplicableField reason={refusal} />;
   }
   const { key, control } = field;
@@ -830,9 +830,6 @@ function renderEditableField<TRecord extends object>(
           : null,
       ) ?? null)
     : value;
-  const displayField = entityDisplayFields(queryClient, entity, surface).find(
-    (candidate) => candidate.key === field.key,
-  );
   const displayed = (rendered: ReactNode) =>
     surface === "detail" && displayField
       ? renderDetailFieldValue(queryClient, entity, record, displayField)
@@ -1418,6 +1415,34 @@ export function createEntityDisplayColumns<TRecord extends object>(
       const namedRenderer = field.display.renderer?.list ?? null;
       if (field.display.standard && namedRenderer === null) continue;
       const defaultEnableSorting = sortableColumnIds.includes(columnId);
+      const addCustomColumn = <TValue,>(
+        column: CubbyColumnDef<TRecord, TValue>,
+        preserveColumnRole: boolean,
+      ) => {
+        add({
+          ...column,
+          id: columnId,
+          meta: attachCubbyColumnMeta({
+            ...column.meta,
+            ...fieldMeta,
+            ...(preserveColumnRole
+              ? {
+                  entityColumnRole:
+                    column.meta?.entityColumnRole ?? fieldMeta.entityColumnRole,
+                }
+              : {}),
+          }),
+          header:
+            column.header === undefined ||
+            z.string().safeParse(column.header).success
+              ? field.label
+              : column.header,
+          // Only fills in when the column left its own value unset — a
+          // specialized column that deliberately opts out (or in) keeps that
+          // choice.
+          enableSorting: column.enableSorting ?? defaultEnableSorting,
+        });
+      };
       if (namedRenderer !== null) {
         overrides?.visit((column) => {
           const id =
@@ -1446,22 +1471,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
             );
           }
           count += 1;
-          add({
-            ...column,
-            id: columnId,
-            meta: attachCubbyColumnMeta({
-              ...column.meta,
-              ...fieldMeta,
-              entityColumnRole:
-                column.meta?.entityColumnRole ?? fieldMeta.entityColumnRole,
-            }),
-            header:
-              column.header === undefined ||
-              z.string().safeParse(column.header).success
-                ? field.label
-                : column.header,
-            enableSorting: column.enableSorting ?? defaultEnableSorting,
-          });
+          addCustomColumn(column, true);
         });
         if (count !== 1) {
           throw new Error(
@@ -1482,23 +1492,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
           );
         overridden = true;
         usedOverrides.add(columnId);
-        add({
-          ...column,
-          id: columnId,
-          meta: attachCubbyColumnMeta({
-            ...column.meta,
-            ...fieldMeta,
-          }),
-          header:
-            column.header === undefined ||
-            z.string().safeParse(column.header).success
-              ? field.label
-              : column.header,
-          // Only fills in when the override left its own value unset — a
-          // specialized column that deliberately opts out (or in) keeps that
-          // choice.
-          enableSorting: column.enableSorting ?? defaultEnableSorting,
-        });
+        addCustomColumn(column, false);
       });
       if (overridden) continue;
       const save = (row: TRecord, value: EditableFieldValue) =>

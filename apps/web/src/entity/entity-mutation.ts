@@ -1,6 +1,5 @@
 import type { MutationSideEffects } from "@cubby/schemas/mutation-side-effects";
 import type { UseMutationOptions } from "@tanstack/react-query";
-import { z } from "zod";
 
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import type {
@@ -11,11 +10,6 @@ import type {
 import type { EntityEditResultFor } from "./editing/intent-types";
 import type { EditableEntity } from "./editing/types";
 import { parseEntityMutationOutput } from "./model/mutation-contracts";
-
-const entityMutationResultInputSchema = z.unknown();
-type EntityMutationResultInput = z.input<
-  typeof entityMutationResultInputSchema
->;
 
 export type MergeCommand = Extract<
   EntityBrowserMutationInput,
@@ -53,18 +47,6 @@ export type EntityMergeResult<E extends MergeCommand["entity"]> = Extract<
   { action: "merge"; entity: E }
 >;
 
-/** Validate a bounded write receipt through the same schema that backs the kernel. */
-function parseEntityMutationResultFor<E extends EditableEntity>(
-  entity: E,
-  value: EntityMutationResultInput,
-): EntityEditResultFor<E>;
-function parseEntityMutationResultFor(
-  entity: EditableEntity,
-  value: EntityMutationResultInput,
-) {
-  return parseEntityMutationOutput(entity, value);
-}
-
 export function parseEntityWriteResult<E extends EditableEntity>(
   entity: E,
   action: "create" | "update",
@@ -80,7 +62,7 @@ export function parseEntityWriteResult<E extends EditableEntity>(
   )
     throw new Error("Entity mutation result did not match its command");
   return {
-    ...parseEntityMutationResultFor(entity, result.item),
+    ...parseEntityMutationOutput(entity, result.item),
     sideEffects: result.sideEffects,
     receipt: result,
   };

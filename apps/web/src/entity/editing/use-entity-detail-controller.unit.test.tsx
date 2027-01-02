@@ -5,14 +5,12 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { UNCERTAIN_SAVE_MESSAGE } from "~/lib/error-utils";
 import { OperationError } from "~/lib/operation-error";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
-import { createEntityMutationPort } from "./use-entity-commands";
+import { createTestEntityMutationPort } from "./mutation-port.test-helper";
 import { useEntityDetailController } from "./use-entity-detail-controller";
 
 const productTopLevelOut = productFieldEnvelopeSchemas.output;
@@ -31,7 +29,7 @@ describe("useEntityDetailController uncertain-ack recovery", () => {
     });
 
     let mode: "uncertain-receipt" | "network" | "succeed" = "uncertain-receipt";
-    const mutation = entityMutation.mutate.withTransport(async () => {
+    const mutationPort = createTestEntityMutationPort(async () => {
       if (mode === "uncertain-receipt") {
         throw new OperationError({
           code: "CONFLICT",
@@ -53,11 +51,6 @@ describe("useEntityDetailController uncertain-ack recovery", () => {
         sideEffects: {},
       });
     });
-    const transport: EntityMutationTransport = {
-      execute: async (command) =>
-        await mutation.forEntity(command.entity).call(command),
-    };
-    const mutationPort = createEntityMutationPort(transport);
 
     const onSuccess = vi.fn();
     const { result, unmount } = renderHook(

@@ -3,12 +3,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
 import { EntityEditDialogContent } from "./entity-edit-dialog-content";
-import { createEntityMutationPort } from "./use-entity-commands";
+import { createTestEntityMutationPort } from "./mutation-port.test-helper";
 
 const expenseOut = expenseFieldEnvelopeSchemas.output;
 
@@ -36,10 +35,7 @@ function renderExpense(
       sideEffects: {},
     }),
   );
-  const mutation = entityMutation.mutate.withTransport(transport);
-  const mutationPort = createEntityMutationPort({
-    execute: (command) => mutation.forEntity(command.entity).call(command),
-  });
+  const mutationPort = createTestEntityMutationPort(transport);
   render(
     <EntityEditDialogContent
       open

@@ -74,11 +74,6 @@ const SHARE_COLORS = [
   "var(--chart-6)",
 ];
 
-/** Server prose with any embedded shortcode drawn as a record link. */
-function Prose({ text }: { text: string }) {
-  return <ShortcodeProse>{text}</ShortcodeProse>;
-}
-
 const checkRank = (check: ExplainedCheck) =>
   check.state === "gap"
     ? check.kind === "defect"
@@ -236,17 +231,20 @@ function Waterfall({
                   entityRef={candidate.entityRef}
                 />
                 <span className="text-muted-foreground">
-                  → <Prose text={candidate.value} />
+                  → <ShortcodeProse>{candidate.value}</ShortcodeProse>
                 </span>
               </span>
             ),
             children:
               candidate.reason || candidate.evidenceRef ? (
                 <span className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-                  {candidate.reason ? <Prose text={candidate.reason} /> : null}
+                  {candidate.reason ? (
+                    <ShortcodeProse>{candidate.reason}</ShortcodeProse>
+                  ) : null}
                   {candidate.evidenceRef ? (
                     <span data-evidence-ref={candidate.evidenceRef}>
-                      Evidence <Prose text={candidate.evidenceRef} />
+                      Evidence{" "}
+                      <ShortcodeProse>{candidate.evidenceRef}</ShortcodeProse>
                     </span>
                   ) : null}
                 </span>
@@ -321,7 +319,7 @@ function FactRow({
             )}
           >
             {resolved.effectiveValue ? (
-              <Prose text={resolved.effectiveValue} />
+              <ShortcodeProse>{resolved.effectiveValue}</ShortcodeProse>
             ) : (
               "Not recorded"
             )}
@@ -485,7 +483,7 @@ function RolesSummary({ model }: { model: CompositionModel }) {
             </dt>
             <dd className="flex min-w-0 flex-wrap items-baseline gap-1.5">
               <span className="font-medium text-foreground">
-                <Prose text={role.summary} />
+                <ShortcodeProse>{role.summary}</ShortcodeProse>
               </span>
               <LayerTag
                 layer={precedenceLayerOf({
@@ -736,7 +734,7 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
               </span>
               {source.detail ? (
                 <span className="truncate text-2xs text-muted-foreground">
-                  <Prose text={source.detail} />
+                  <ShortcodeProse>{source.detail}</ShortcodeProse>
                 </span>
               ) : null}
               <button

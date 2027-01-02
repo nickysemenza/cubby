@@ -235,6 +235,23 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
           key in renderers &&
           classificationFieldRefusal(entity, record, key) === null,
       );
+  const wrapOverride = (
+    key: string,
+    field: Field,
+    render: (value: ReactNode) => ReactNode,
+  ) => {
+    const drawn = overrides[key];
+    overrides[key] = (row, client) => {
+      const fact = drawn?.(row, client) ?? {
+        value: renderDetailFieldValue(queryClient, entity, record, field),
+      };
+      return {
+        ...fact,
+        editor: true,
+        value: render(fact.value),
+      };
+    };
+  };
   for (const key of [
     ...explicitEditorDetailKeys(queryClient, entity, fields, {
       hasDetailOverride,
@@ -244,21 +261,11 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
     if (!canEditInlineField(entity, record, key)) continue;
     const field = model.find((candidate) => candidate.key === key);
     if (!field) continue;
-    const drawn = overrides[key];
-    overrides[key] = (row, client) => {
-      const fact = drawn?.(row, client) ?? {
-        value: renderDetailFieldValue(queryClient, entity, record, field),
-      };
-      return {
-        ...fact,
-        editor: true,
-        value: (
-          <RowEditor entity={entity} record={record} field={field}>
-            {fact.value}
-          </RowEditor>
-        ),
-      };
-    };
+    wrapOverride(key, field, (value) => (
+      <RowEditor entity={entity} record={record} field={field}>
+        {value}
+      </RowEditor>
+    ));
   }
   const presentation = negotiatedDetail(record);
   const specialized =
@@ -268,21 +275,11 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
   for (const [key, Editor] of Object.entries(specialized)) {
     const field = model.find((candidate) => candidate.key === key);
     if (!field || !fields.includes(key)) continue;
-    const drawn = overrides[key];
-    overrides[key] = (row, client) => {
-      const fact = drawn?.(row, client) ?? {
-        value: renderDetailFieldValue(queryClient, entity, record, field),
-      };
-      return {
-        ...fact,
-        editor: true,
-        value: (
-          <Editor id={record.id} current={publishedValue(record, field)}>
-            {fact.value}
-          </Editor>
-        ),
-      };
-    };
+    wrapOverride(key, field, (value) => (
+      <Editor id={record.id} current={publishedValue(record, field)}>
+        {value}
+      </Editor>
+    ));
   }
   return overrides;
 }

@@ -6,30 +6,21 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { UNCERTAIN_SAVE_MESSAGE, getAppErrorDetails } from "~/lib/error-utils";
 import { OperationError } from "~/lib/operation-error";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
-import {
-  createEntityMutationPort,
-  useEntityCommands,
-} from "./use-entity-commands";
+import { createTestEntityMutationPort } from "./mutation-port.test-helper";
+import { useEntityCommands } from "./use-entity-commands";
 import { useEntityEditSession } from "./use-entity-edit-session";
 
 const productTopLevelOut = productFieldEnvelopeSchemas.output;
 
 function refusalPort(error: OperationError) {
-  const mutation = entityMutation.mutate.withTransport(async () => {
+  return createTestEntityMutationPort(async () => {
     throw error;
   });
-  const transport: EntityMutationTransport = {
-    execute: async (command) =>
-      await mutation.forEntity(command.entity).call(command),
-  };
-  return createEntityMutationPort(transport);
 }
 
 async function removeAndReadIssues(error: OperationError) {
@@ -56,7 +47,7 @@ describe("useEntityCommands structured refusals", () => {
           externalIds: [],
         },
       });
-      const mutation = entityMutation.mutate.withTransport(async () =>
+      const port = createTestEntityMutationPort(async () =>
         entityBrowserMutationResultSchema.parse({
           action: operation,
           entity: "product",
@@ -65,11 +56,6 @@ describe("useEntityCommands structured refusals", () => {
           sideEffects,
         }),
       );
-      const transport: EntityMutationTransport = {
-        execute: async (command) =>
-          await mutation.forEntity(command.entity).call(command),
-      };
-      const port = createEntityMutationPort(transport);
 
       const input = {
         entity: "product",
@@ -213,7 +199,7 @@ describe("useEntityCommands structured refusals", () => {
     const submittedNames: string[] = [];
     let shouldFailUncertain = true;
 
-    const mutation = entityMutation.mutate.withTransport(async ({ input }) => {
+    const mutationPort = createTestEntityMutationPort(async ({ input }) => {
       if (input.action === "update" && input.entity === "product") {
         submittedNames.push(input.data.name ?? "");
       }
@@ -236,11 +222,6 @@ describe("useEntityCommands structured refusals", () => {
         sideEffects: {},
       });
     });
-    const transport: EntityMutationTransport = {
-      execute: async (command) =>
-        await mutation.forEntity(command.entity).call(command),
-    };
-    const mutationPort = createEntityMutationPort(transport);
 
     const { result, unmount } = renderHook(
       () =>

@@ -1,4 +1,3 @@
-import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ReportChoice, ReportForm } from "@cubby/schemas/entity-report";
 import {
   type ChoiceAnswer,
@@ -12,7 +11,7 @@ import {
 import { type ReactNode, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { entities } from "~/entity/entities";
+import { routedEntity } from "~/entity/components/report-ref-link";
 import { Picker } from "~/entity/picker/picker";
 import { requireReferenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
@@ -139,28 +138,20 @@ export function ChoiceControl({
         />
       </div>
       {option && pick && picker ? (
-        <picker.Search>
-          {({ items, onSearchChange, onOpenChange, isLoading, ...paging }) => (
-            <Picker
-              entity={picker.entity}
-              label={pick.label}
-              items={items}
-              value={
-                answer?.pickId
-                  ? picked?.id === answer.pickId
-                    ? picked
-                    : { id: answer.pickId, name: answer.pickId }
-                  : null
-              }
-              setValue={(item) => choosePick(item, option.id)}
-              {...paging}
-              onSearchChange={onSearchChange}
-              onOpenChange={onOpenChange}
-              isLoading={isLoading}
-              disabled={disabled}
-            />
-          )}
-        </picker.Search>
+        <ReferencePickerField
+          Search={picker.Search}
+          entity={picker.entity}
+          label={pick.label}
+          value={
+            answer?.pickId
+              ? picked?.id === answer.pickId
+                ? picked
+                : { id: answer.pickId, name: answer.pickId }
+              : null
+          }
+          onChange={(item) => choosePick(item, option.id)}
+          disabled={disabled}
+        />
       ) : pick ? (
         <StatusText tone="destructive">
           No picker is available for {pick.entity}. Choose a different option if
@@ -249,6 +240,41 @@ export function ChoiceControl({
   );
 }
 
+export function ReferencePickerField({
+  Search,
+  entity,
+  label,
+  value,
+  onChange,
+  disabled,
+}: {
+  Search: ReturnType<typeof requireReferenceEntitySearch>;
+  entity: Parameters<typeof Picker>[0]["entity"];
+  label: string;
+  value: ComboboxItem | null;
+  onChange: (item: ComboboxItem | null) => void;
+  disabled: boolean;
+}) {
+  return (
+    <Search>
+      {({ items, onSearchChange, onOpenChange, isLoading, ...paging }) => (
+        <Picker
+          entity={entity}
+          label={label}
+          items={items}
+          value={value}
+          setValue={onChange}
+          {...paging}
+          onSearchChange={onSearchChange}
+          onOpenChange={onOpenChange}
+          isLoading={isLoading}
+          disabled={disabled}
+        />
+      )}
+    </Search>
+  );
+}
+
 /** A ranked suggestion or a Distinct-from record, linked when its entity has a page. */
 function ChoiceRecordLink({
   record,
@@ -258,10 +284,7 @@ function ChoiceRecordLink({
     "entity" | "id" | "name" | "subtitle"
   >;
 }): ReactNode {
-  // SAFETY: `entities` is keyed by exactly the browser-routed entities.
-  const routed = Object.hasOwn(entities, record.entity)
-    ? (record.entity as BrowserRoutedEntity)
-    : null;
+  const routed = routedEntity(record.entity);
   return (
     <>
       {routed ? (

@@ -211,10 +211,10 @@ interface IntentOptions<E extends EditableEntity> {
   ) => EntityEditValueBag;
 }
 
-/** Bare intent names, or names paired with the configuration they need. */
-type IntentDeclaration<E extends EditableEntity> =
-  | readonly string[]
-  | Readonly<Record<string, IntentOptions<E>>>;
+/** Intent names paired with the configuration they need. */
+type IntentDeclaration<E extends EditableEntity> = Readonly<
+  Record<string, IntentOptions<E>>
+>;
 
 type FieldOverrides<E extends EditableEntity> = Readonly<
   Record<string, FieldOptions<E> | "trimmedName" | "nullableText">
@@ -473,11 +473,7 @@ const builderFor = <E extends EditableEntity>(
       }),
     validate: (input) => {
       const { value } = input;
-      const text = z.string().safeParse(value);
-      if (
-        options?.required &&
-        (value == null || (text.success && !text.data.trim()))
-      ) {
+      if (options?.required && isBlank(value)) {
         return [
           { field: id, message: "This field is required.", source: "client" },
         ];
@@ -722,19 +718,10 @@ const makeIntent = <E extends EditableEntity>(
   };
 };
 
-const isIntentNameList = <E extends EditableEntity>(
-  declared: IntentDeclaration<E>,
-): declared is readonly string[] => Array.isArray(declared);
-
 /** Declaration order is observable: the first intent is the operation default. */
 const intentEntries = <E extends EditableEntity>(
   declared: IntentDeclaration<E>,
-): [string, IntentOptions<E>][] => {
-  if (isIntentNameList(declared)) {
-    return declared.map((name) => [name, {}]);
-  }
-  return Object.entries(declared);
-};
+): [string, IntentOptions<E>][] => Object.entries(declared);
 
 const operationDefinition = <E extends EditableEntity>(
   queryClient: QueryClient,
@@ -941,8 +928,9 @@ const fieldsFor = (
  * evaluates, and the product editor is never reachable before that — the
  * detail page's `detail-field-renderers/product.tsx` already loads the same
  * module client-side ahead of any edit dialog mounting.
+ *
+ * The shortcut reads the collection's primary; unknown GTIN encodings stay canonical.
  */
-/** The shortcut reads the collection's primary; unknown GTIN encodings stay canonical. */
 const productBarcodeInitial: FieldOptions<"product">["initial"] = ({
   record,
 }) => {
@@ -957,13 +945,12 @@ const productBarcodeInitial: FieldOptions<"product">["initial"] = ({
 };
 
 /**
- * `unitMappings`/`externalIds` read back as full rows (audit stamps, unit-
- * mapping provenance) — projected to their plain input shape so the form
- * holds exactly what it can resubmit, and an untouched row diffs to nothing.
- * Both input schemas are non-strict `z.object`s, so parsing a superset row
- * through them silently drops the extra columns; the `id` each keeps is the
- * MCP round-trip contract (resending it updates the row in place instead of
- * delete+recreate).
+ * `unitMappings` read back as full rows (audit stamps, provenance) — projected
+ * to their plain input shape so the form holds exactly what it can resubmit,
+ * and an untouched row diffs to nothing. The input schema is a non-strict
+ * `z.object`, so parsing a superset row silently drops the extra columns; the
+ * `id` it keeps is the MCP round-trip contract (resending it updates the row
+ * in place instead of delete+recreate).
  */
 const productUnitMappingsInitial: FieldOptions<"product">["initial"] = ({
   record,
@@ -973,9 +960,7 @@ const productUnitMappingsInitial: FieldOptions<"product">["initial"] = ({
  * The `labelNutrition` mid-edit draft: looser than the stored
  * `ProductLabelNutrition` so a half-filled form (serving grams entered, no
  * nutrients yet) is representable while typing. `servingGrams: null` means
- * "no label". Mirrors the retired `product-form.tsx`'s `labelNutritionDraft`/
- * `labelNutritionField`, moved here now that the form holds this shape
- * directly instead of through a zod-resolver preprocess.
+ * "no label".
  */
 const productLabelNutritionDraft = z.object({
   formulation: z

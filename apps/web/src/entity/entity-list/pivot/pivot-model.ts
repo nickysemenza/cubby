@@ -20,8 +20,6 @@ export interface PivotAxisValue {
 }
 
 export interface PivotRow extends PivotAxisValue {
-  /** The group path a cell in this row extends with its column key. */
-  path: readonly string[];
   /** Sub-row values (the third dimension), in their own total order. */
   children: PivotRow[];
   cells: ReadonlyMap<string, number>;
@@ -203,7 +201,6 @@ export function buildPivot(input: {
           key: sub,
           label,
           total,
-          path: [key],
           children: [],
           cells: withOther(cells),
         };
@@ -215,7 +212,6 @@ export function buildPivot(input: {
       key,
       label: summary.label,
       total: summary.count,
-      path: [key],
       children: orderRows(children, key),
       cells: withOther(
         cellsByPath.get(JSON.stringify(summary.path)) ?? new Map(),

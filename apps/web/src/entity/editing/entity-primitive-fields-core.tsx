@@ -636,7 +636,7 @@ export interface SpecializedIntentRendererProps {
 
 /**
  * Inventory's `amount` field is a `{ value, unit }` object with no single
- * scalar control — the shared value/unit row from `inventory-form.tsx`.
+ * scalar control.
  */
 function AmountField({ field, form }: SpecializedIntentRendererProps) {
   return (

@@ -55,9 +55,8 @@ describe("EntityEditDialog", () => {
     );
 
     expect(await editorTitle("New Meal")).toBeInTheDocument();
-    // The generic photo field (G5) — meal's own `MealCaptureFields` presentation
-    // never mentions images, so this only renders because the resolved
-    // "capture" intent's field roster carries `pendingImageIds`.
+    // The generic photo field (G5) renders because the resolved "capture"
+    // intent's field roster carries `pendingImageIds`.
     expect(screen.getByLabelText("Choose image")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /camera/i })).toBeInTheDocument();
   });

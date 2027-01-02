@@ -14,10 +14,7 @@ import {
   useDockedEditorHost,
 } from "~/entity/editing/docked-editor-guard";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import {
-  detailEntities,
-  type DetailEntity,
-} from "~/entity/model/detail-contracts";
+import { isDetailEntity } from "~/entity/entity-query";
 import { setInspectedRecord } from "~/entity/preview/inspected-record";
 import { QuerySection } from "~/ui/primitives/query-section";
 
@@ -39,10 +36,6 @@ type EntityWorkbenchInspectorProps = {
   /** The name the list row already holds, shown until the record loads. */
   seedName?: string;
 };
-
-const recordEntities = new Set<Entity>(detailEntities);
-const isDetailEntity = (entity: Entity): entity is DetailEntity =>
-  recordEntities.has(entity);
 
 /** The inspector shares record fields and mutations without mounting the full route. */
 export function EntityWorkbenchInspector({

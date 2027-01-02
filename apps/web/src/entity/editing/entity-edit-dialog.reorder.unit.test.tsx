@@ -12,14 +12,12 @@ import {
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
-import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
 import { EntityEditDialogContent } from "./entity-edit-dialog-content";
-import { createEntityMutationPort } from "./use-entity-commands";
+import { createTestEntityMutationPort } from "./mutation-port.test-helper";
 
 const locationOut = locationFieldEnvelopeSchemas.output;
 
@@ -65,12 +63,10 @@ function locationMutationPort() {
       sideEffects: {},
     }),
   );
-  const mutation = entityMutation.mutate.withTransport(transport);
-  const entityTransport: EntityMutationTransport = {
-    execute: async (command) =>
-      await mutation.forEntity(command.entity).call(command),
+  return {
+    mutationPort: createTestEntityMutationPort(transport),
+    transport,
   };
-  return { mutationPort: createEntityMutationPort(entityTransport), transport };
 }
 
 let harness: ReturnType<typeof createBrowserTestHarness>;

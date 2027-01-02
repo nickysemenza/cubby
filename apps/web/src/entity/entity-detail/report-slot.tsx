@@ -105,7 +105,7 @@ function ReportPending() {
   );
 }
 
-const TONE_TEXT = {
+export const TONE_TEXT = {
   positive: "text-positive",
   warning: "text-warning-ink",
   destructive: "text-destructive",
@@ -1129,6 +1129,48 @@ export function syncRecordStatus(
   void invalidateOperationTags(client, ripple.runOnly);
 }
 
+/** Poll interval for a batched report query while any included report is live. */
+export function batchReportRefetchInterval(state: {
+  state: {
+    data?: { reports: readonly { report: { live?: boolean } }[] };
+  };
+}): number | false {
+  return state.state.data?.reports.some((entry) => entry.report.live)
+    ? LIVE_REPORT_POLL_MS
+    : false;
+}
+
+/** Projects a single slot's `SharedReportEntry` from a batched `entityReport.getMany` query. */
+export function sharedReportEntryFromBatch<
+  TReport extends NonNullable<SharedReportEntry["report"]>,
+>(
+  query: {
+    isPending: boolean;
+    isError: boolean;
+    isSuccess: boolean;
+    error: Error | null;
+    data?: {
+      reports: readonly { slot: string; report: TReport }[];
+      failures?: readonly { slot: string; message?: string; error?: unknown }[];
+    };
+    refetch: () => unknown;
+  },
+  slot: Parameters<typeof reportFailureOf>[1],
+): SharedReportEntry {
+  const failure = reportFailureOf(
+    query.data as Parameters<typeof reportFailureOf>[0],
+    slot,
+  );
+  return {
+    isPending: query.isPending,
+    isError: query.isError || failure !== null,
+    isSuccess: query.isSuccess && failure === null,
+    error: query.error ?? failure,
+    report: query.data?.reports.find((entry) => entry.slot === slot)?.report,
+    refetch: () => void query.refetch(),
+  };
+}
+
 /**
  * The blocks of one slot. Run and Purchase finance slots share their own
  * dedicated `getMany` batches; every other slot reads on its own and pages
@@ -1153,10 +1195,7 @@ function useReportBlocks(
     }),
     enabled: batched,
     refetchInterval: (state) =>
-      batchGroup?.poll &&
-      state.state.data?.reports.some((entry) => entry.report.live)
-        ? LIVE_REPORT_POLL_MS
-        : false,
+      batchGroup?.poll ? batchReportRefetchInterval(state) : false,
   });
   const paged = useInfiniteQuery({
     ...cursorQueryOptions(entityReport.get, {
@@ -1166,19 +1205,10 @@ function useReportBlocks(
     }),
     enabled: !useShared && !batched,
   });
-  const batchFailure = batched ? reportFailureOf(batch.data, input.slot) : null;
   const read: SharedReportEntry = useShared
     ? shared
     : batched
-      ? {
-          isPending: batch.isPending,
-          isError: batch.isError || batchFailure !== null,
-          isSuccess: batch.isSuccess && batchFailure === null,
-          error: batch.error ?? batchFailure,
-          report: batch.data?.reports.find((entry) => entry.slot === input.slot)
-            ?.report,
-          refetch: () => void batch.refetch(),
-        }
+      ? sharedReportEntryFromBatch(batch, input.slot)
       : {
           isPending: paged.isPending,
           isError: paged.isError,

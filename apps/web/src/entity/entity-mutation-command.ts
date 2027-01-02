@@ -56,11 +56,7 @@ export async function executeEntityMutationCommand<E extends Entity>(
       "Entity mutation command did not match its requested entity",
     );
   const result = await transport.execute(command);
-  if (
-    command.entity !== entity ||
-    result.action !== command.action ||
-    result.entity !== entity
-  ) {
+  if (result.action !== command.action || result.entity !== entity) {
     throw new Error("Entity mutation result did not match its command");
   }
   return result;

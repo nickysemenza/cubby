@@ -61,18 +61,6 @@ function isAuditObject(
   return value !== null && !Array.isArray(value) && typeof value === "object";
 }
 
-function isAuditBoolean(value: AuditJsonValue | undefined): value is boolean {
-  return typeof value === "boolean";
-}
-
-function isAuditNumber(value: AuditJsonValue | undefined): value is number {
-  return typeof value === "number";
-}
-
-function isAuditString(value: AuditJsonValue | undefined): value is string {
-  return typeof value === "string";
-}
-
 function dateRangeChangeLabel(
   value: AuditJsonValue | undefined,
 ): string | null {
@@ -103,7 +91,7 @@ function dateChangeLabel(value: string, short: boolean): string | null {
 
 function formatChangeValue(value: AuditJsonValue | undefined): string {
   if (value === null || value === undefined || value === "") return "(empty)";
-  if (isAuditString(value)) {
+  if (typeof value === "string") {
     const date = dateChangeLabel(value, false);
     if (date !== null) return date;
   }
@@ -254,13 +242,13 @@ function formatLedgerValue(
   value: AuditJsonValue | undefined,
 ): LedgerValue | null {
   if (value === undefined || value === null || value === "") return null;
-  if (isAuditBoolean(value)) {
+  if (typeof value === "boolean") {
     return { text: value ? "yes" : "no", mono: false };
   }
-  if (isAuditNumber(value)) {
+  if (typeof value === "number") {
     return { text: formatCount(value, 2), mono: true };
   }
-  if (isAuditString(value)) {
+  if (typeof value === "string") {
     const date = dateChangeLabel(value, true);
     if (date !== null) return { text: date, mono: false };
     return {
@@ -280,7 +268,7 @@ function formatLedgerValue(
   // `Amount` is by far the most common object diff on the home feed — an
   // inventory quantity change is unreadable as raw JSON and obvious as "3 ea".
   const { value: quantity, unit } = value;
-  return isAuditNumber(quantity) && isAuditString(unit)
+  return typeof quantity === "number" && typeof unit === "string"
     ? { text: `${formatCount(quantity, 2)} ${unit}`, mono: true }
     : null;
 }

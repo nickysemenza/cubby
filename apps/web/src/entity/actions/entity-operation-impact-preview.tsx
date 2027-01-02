@@ -111,74 +111,49 @@ function ConnectionImpactGroups({
   );
 }
 
-/**
- * Delete impact preview for a single entity: its incoming connections and
- * what the delete would do to each, per the server's declared dispositions.
- * Advisory — it never disables or changes the caller's confirm action; the
- * delete itself re-checks before it runs.
- */
-function DeleteImpactPreview({
-  id,
-  operations,
-}: {
-  id: string;
-  operations?: ImpactPreviewOperations;
-}) {
-  return (
-    <Stack gap="sm" className="min-w-0 border-t border-border pt-2">
-      <ImpactRow
-        id={id}
-        operation="delete"
-        operations={operations}
-        heading={
-          <p className="text-xs font-medium text-muted-foreground">
-            Connections affected
-          </p>
-        }
-      />
-      <Description size="xs">
-        This preview is advisory; the delete re-checks before it runs.
-      </Description>
-    </Stack>
-  );
-}
-
 /** Rows beyond this get no per-row query: one `connections` call each adds up. */
 const MAX_PREVIEWED_DELETE_TARGETS = 5;
 
-/**
- * Delete impact for one or several rows in one block. A single row reads as
- * `DeleteImpactPreview` does; a selection lists each row's name over its own
- * incoming connections, capped so a large selection does not fan out queries.
- */
-export function DeleteImpactPreviewList({
+function ImpactPreviewList({
+  operation,
   targets,
   operations,
+  maxTargets,
+  showRowHeadings = true,
 }: {
+  operation: "delete" | "merge";
   targets: readonly { id: string; label: ReactNode }[];
   operations?: ImpactPreviewOperations;
+  maxTargets?: number;
+  showRowHeadings?: boolean;
 }) {
-  const [only, ...rest] = targets;
-  if (!only) return null;
-  if (rest.length === 0)
-    return <DeleteImpactPreview id={only.id} operations={operations} />;
-  const shown = targets.slice(0, MAX_PREVIEWED_DELETE_TARGETS);
+  if (targets.length === 0) return null;
+  const shown =
+    maxTargets === undefined ? targets : targets.slice(0, maxTargets);
   const hidden = targets.length - shown.length;
   return (
     <Stack gap="sm" className="min-w-0 border-t border-border pt-2">
-      <p className="text-xs font-medium text-muted-foreground">
-        Connections affected
-      </p>
+      {showRowHeadings && (
+        <p className="text-xs font-medium text-muted-foreground">
+          Connections affected
+        </p>
+      )}
       {shown.map((target) => (
         <ImpactRow
           key={target.id}
           id={target.id}
-          operation="delete"
+          operation={operation}
           operations={operations}
           heading={
-            <p className="min-w-0 truncate text-xs font-medium">
-              {target.label}
-            </p>
+            showRowHeadings ? (
+              <p className="min-w-0 truncate text-xs font-medium">
+                {target.label}
+              </p>
+            ) : (
+              <p className="text-xs font-medium text-muted-foreground">
+                Connections affected
+              </p>
+            )
           }
         />
       ))}
@@ -188,9 +163,32 @@ export function DeleteImpactPreviewList({
         </p>
       )}
       <Description size="xs">
-        This preview is advisory; the delete re-checks before it runs.
+        This preview is advisory; the {operation} re-checks before it runs.
       </Description>
     </Stack>
+  );
+}
+
+/**
+ * Delete impact for one or several rows in one block. A single row omits the
+ * per-row name heading; a selection lists each row's name over its own
+ * incoming connections, capped so a large selection does not fan out queries.
+ */
+export function DeleteImpactPreviewList({
+  targets,
+  operations,
+}: {
+  targets: readonly { id: string; label: ReactNode }[];
+  operations?: ImpactPreviewOperations;
+}) {
+  return (
+    <ImpactPreviewList
+      operation="delete"
+      targets={targets}
+      operations={operations}
+      maxTargets={MAX_PREVIEWED_DELETE_TARGETS}
+      showRowHeadings={targets.length > 1}
+    />
   );
 }
 
@@ -202,28 +200,11 @@ export function MergeImpactPreview({
   losers: readonly { id: string; label: ReactNode }[];
   operations?: ImpactPreviewOperations;
 }) {
-  if (losers.length === 0) return null;
   return (
-    <Stack gap="sm" className="min-w-0 border-t border-border pt-2">
-      <p className="text-xs font-medium text-muted-foreground">
-        Connections affected
-      </p>
-      {losers.map((loser) => (
-        <ImpactRow
-          key={loser.id}
-          id={loser.id}
-          operation="merge"
-          operations={operations}
-          heading={
-            <p className="min-w-0 truncate text-xs font-medium">
-              {loser.label}
-            </p>
-          }
-        />
-      ))}
-      <Description size="xs">
-        This preview is advisory; the merge re-checks before it runs.
-      </Description>
-    </Stack>
+    <ImpactPreviewList
+      operation="merge"
+      targets={losers}
+      operations={operations}
+    />
   );
 }
