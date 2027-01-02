@@ -30,6 +30,8 @@ const missingStorage = sqlEnumConstant(
 
 const IMAGE_QUALITY_RULES_VERSION = 3;
 
+const imageColumn = (column: string) => sql`"Image".${sql.identifier(column)}`;
+
 export const imageChecks = defineStoredEntityChecks({
   entity: "image",
   table: image,
@@ -99,16 +101,16 @@ async function loadImageQualityRecords(
       )`,
       hasLiveSighting: sql<boolean>`EXISTS (
         SELECT 1 FROM "ImageSighting" dq_image_sighting
-        WHERE dq_image_sighting."imageId" = ${image.id}
+        WHERE dq_image_sighting."imageId" = ${imageColumn("id")}
       )`,
       hasLiveAttachment: sql<boolean>`EXISTS (
         SELECT 1 FROM "EntityAttachment" dq_entity_attachment
-        WHERE dq_entity_attachment."imageId" = ${image.id}
+        WHERE dq_entity_attachment."imageId" = ${imageColumn("id")}
           AND ${notDeleted("dq_entity_attachment")}
       )`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "image",
-        image.id,
+        imageColumn("id"),
       )}`,
     })
     .from(image)

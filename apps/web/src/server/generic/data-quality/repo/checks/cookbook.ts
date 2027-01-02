@@ -20,6 +20,9 @@ const coverRole = sqlEnumConstant(
 
 const COOKBOOK_QUALITY_RULES_VERSION = 3;
 
+const cookbookColumn = (column: string) =>
+  sql`"Cookbook".${sql.identifier(column)}`;
+
 export const cookbookChecks = defineStoredEntityChecks({
   entity: "cookbook",
   table: cookbook,
@@ -58,16 +61,16 @@ async function loadCookbookQualityRecords(
           dq_cookbook_recipe."cookbookSourceRecipeId",
           'legacy:' || lower(trim(dq_cookbook_recipe.name))
         ))::int FROM "Recipe" dq_cookbook_recipe
-        WHERE dq_cookbook_recipe."cookbookId" = ${cookbook.id}
+        WHERE dq_cookbook_recipe."cookbookId" = ${cookbookColumn("id")}
           AND ${notDeleted("dq_cookbook_recipe")}
       )`,
       hasDisplayableCover: hasDisplayableAttachmentRoleSql(
-        cookbook.id,
+        cookbookColumn("id"),
         coverRole,
       ),
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "cookbook",
-        cookbook.id,
+        cookbookColumn("id"),
       )}`,
     })
     .from(cookbook)
