@@ -59,6 +59,7 @@ export const financialTransactionFormSchema = z
     ),
     notes: z.string().nullable(),
     expectedPurchaseRevision: z.string().optional(),
+    expectedPurchaseRevisionPurchaseId: z.string().optional(),
   })
   .refine(
     (transaction) =>
@@ -94,6 +95,7 @@ export const emptyFinancialTransactionForm: FinancialTransactionFormValues = {
 
 export const normalizeFinancialTransactionForm = ({
   expectedPurchaseRevision: rawExpectedPurchaseRevision,
+  expectedPurchaseRevisionPurchaseId: _expectedPurchaseRevisionPurchaseId,
   ...values
 }: FinancialTransactionFormValues) => {
   const purchaseId = values.purchaseId.trim() || null;
@@ -143,8 +145,6 @@ function formatPurchaseSummary(state: PurchasePaymentStateOut): string {
   }
   parts.push(
     `${countLabel(state.expenseCount, "expense")} (${formatCurrency(state.expenseTotal, 2, { fixedCents: true })})`,
-  );
-  parts.push(
     `${countLabel(state.paymentCount, "payment")} (${formatCurrency(state.paymentTotal, 2, { fixedCents: true })})`,
   );
   return parts.join(" · ");
@@ -174,6 +174,14 @@ export function FinancialTransactionFormFields({
   const merchant = useWatch({ control: form.control, name: "merchant" }) ?? "";
   const purchaseId =
     useWatch({ control: form.control, name: "purchaseId" }) ?? "";
+  const watchedRevision = useWatch({
+    control: form.control,
+    name: "expectedPurchaseRevision",
+  });
+  const watchedRevisionPurchaseId = useWatch({
+    control: form.control,
+    name: "expectedPurchaseRevisionPurchaseId",
+  });
   const parsedPurchase = parseShortcode(purchaseId.trim());
   const selectedPurchaseId =
     parsedPurchase?.type === "purchase" ? parsedPurchase.shortcode : null;
@@ -211,17 +219,22 @@ export function FinancialTransactionFormFields({
       form.setValue("expectedPurchaseRevision", undefined, {
         shouldDirty: false,
       });
+      form.setValue("expectedPurchaseRevisionPurchaseId", undefined, {
+        shouldDirty: false,
+      });
       return;
     }
     const controller = new AbortController();
     const isReload =
       reloadNonce > 0 && loadedPurchaseRef.current === selectedPurchaseId;
+    const isRetry = reloadNonce > 0;
     setPurchaseGuard({ status: "loading", purchaseId: selectedPurchaseId });
-    if (!isReload) {
-      form.setValue("expectedPurchaseRevision", undefined, {
-        shouldDirty: false,
-      });
-    }
+    form.setValue("expectedPurchaseRevision", undefined, {
+      shouldDirty: false,
+    });
+    form.setValue("expectedPurchaseRevisionPurchaseId", undefined, {
+      shouldDirty: false,
+    });
     void financialTransaction.purchasePaymentState
       .call({ purchaseId: selectedPurchaseId }, { signal: controller.signal })
       .then((next) => {
@@ -230,13 +243,20 @@ export function FinancialTransactionFormFields({
         form.setValue("expectedPurchaseRevision", next.revision, {
           shouldDirty: false,
         });
+        form.setValue(
+          "expectedPurchaseRevisionPurchaseId",
+          selectedPurchaseId,
+          {
+            shouldDirty: false,
+          },
+        );
         setPurchaseGuard({
           status: "ready",
           purchaseId: selectedPurchaseId,
           state: next,
           reloaded: isReload,
         });
-        if (isReload) {
+        if (isRetry) {
           void invalidateOperationTags(
             queryClient,
             exactRippleTags([["purchase"], ["financialTransaction"]]),
@@ -246,6 +266,12 @@ export function FinancialTransactionFormFields({
       })
       .catch((loadError: unknown) => {
         if (controller.signal.aborted) return;
+        form.setValue("expectedPurchaseRevision", undefined, {
+          shouldDirty: false,
+        });
+        form.setValue("expectedPurchaseRevisionPurchaseId", undefined, {
+          shouldDirty: false,
+        });
         setPurchaseGuard({
           status: "error",
           purchaseId: selectedPurchaseId,
@@ -254,6 +280,36 @@ export function FinancialTransactionFormFields({
       });
     return () => controller.abort();
   }, [form, mode, queryClient, reloadNonce, selectedPurchaseId]);
+
+  // Dialog-open resets can clear hidden form metadata after an initial load
+  // finishes; keep the form revision synced with the loaded Purchase guard.
+  useEffect(() => {
+    if (
+      mode !== "create" ||
+      selectedPurchaseId === null ||
+      purchaseGuard.status !== "ready" ||
+      purchaseGuard.purchaseId !== selectedPurchaseId
+    ) {
+      return;
+    }
+    if (watchedRevision !== purchaseGuard.state.revision) {
+      form.setValue("expectedPurchaseRevision", purchaseGuard.state.revision, {
+        shouldDirty: false,
+      });
+    }
+    if (watchedRevisionPurchaseId !== selectedPurchaseId) {
+      form.setValue("expectedPurchaseRevisionPurchaseId", selectedPurchaseId, {
+        shouldDirty: false,
+      });
+    }
+  }, [
+    form,
+    mode,
+    purchaseGuard,
+    selectedPurchaseId,
+    watchedRevision,
+    watchedRevisionPurchaseId,
+  ]);
 
   const saveBlocked =
     mode === "create" &&
@@ -389,6 +445,13 @@ export function FinancialTransactionFormFields({
                 clearable
               />
               {!hasStalePurchaseConflict &&
+              purchaseGuard.status === "loading" &&
+              purchaseGuard.purchaseId === selectedPurchaseId ? (
+                <output className="block text-xs text-muted-foreground">
+                  Checking current Purchase state…
+                </output>
+              ) : null}
+              {!hasStalePurchaseConflict &&
               purchaseGuard.status === "error" &&
               purchaseGuard.purchaseId === selectedPurchaseId ? (
                 <section
@@ -414,10 +477,7 @@ export function FinancialTransactionFormFields({
               purchaseGuard.status === "ready" &&
               purchaseGuard.reloaded &&
               purchaseGuard.purchaseId === selectedPurchaseId ? (
-                <output
-                  role="status"
-                  className="block space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground"
-                >
+                <output className="block space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
                   <p className="font-medium text-foreground">
                     Reloaded{" "}
                     <EntityRefLink

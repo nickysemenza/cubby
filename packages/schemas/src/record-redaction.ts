@@ -43,6 +43,7 @@ export function isCredentialField(field: string): boolean {
 }
 
 const orderLinkFields = new Set([
+  "orderurl",
   "permalinkurl",
   "orderstatusurl",
   "statusurl",

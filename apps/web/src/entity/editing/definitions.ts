@@ -873,6 +873,9 @@ const sourceReferenceDraft = z.object({
   source: z.string(),
   externalId: z.string(),
 });
+const allocationPurchaseDraft = z.object({
+  purchaseId: z.string(),
+});
 const normalizeFinancialTransaction = (
   patch: EntityEditValueBag,
 ): EntityEditValueBag => {
@@ -900,8 +903,18 @@ const normalizeFinancialTransaction = (
       : [];
   }
   if ("expectedPurchaseRevision" in patch) {
-    const purchaseId =
-      "purchaseId" in normalized ? normalized.purchaseId : null;
+    const directPurchaseId =
+      typeof normalized.purchaseId === "string" && normalized.purchaseId
+        ? normalized.purchaseId
+        : null;
+    const parsedAllocations = z
+      .array(allocationPurchaseDraft)
+      .safeParse(normalized.allocations);
+    const singleAllocationPurchaseId =
+      parsedAllocations.success && parsedAllocations.data.length === 1
+        ? parsedAllocations.data[0]!.purchaseId.trim() || null
+        : null;
+    const purchaseId = directPurchaseId ?? singleAllocationPurchaseId;
     const revision = String(patch.expectedPurchaseRevision ?? "").trim();
     if (purchaseId && revision) {
       normalized.expectedPurchaseRevision = revision;

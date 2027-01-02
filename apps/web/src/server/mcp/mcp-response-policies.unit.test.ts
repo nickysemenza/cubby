@@ -25,6 +25,10 @@ describe("MCP response policies", () => {
             id: "synthetic-order",
             details: [
               { url: "/orders/example?key=synthetic-secret&view=tracking" },
+              {
+                trackingUrl:
+                  "https://carrier.example/track?key=synthetic-secret&view=tracking",
+              },
             ],
           },
         ],
@@ -56,7 +60,16 @@ describe("MCP response policies", () => {
         expect(result.structuredContent).toMatchObject({
           ok: true,
           data: {
-            orders: [{ details: [{ url: "/orders/example?view=tracking" }] }],
+            orders: [
+              {
+                details: [
+                  { url: "[Redacted]" },
+                  {
+                    trackingUrl: "https://carrier.example/track?view=tracking",
+                  },
+                ],
+              },
+            ],
           },
         });
         expect(JSON.stringify(result)).not.toMatch(

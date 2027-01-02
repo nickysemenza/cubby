@@ -208,5 +208,66 @@ struct RecordStoryTests {
             raw: ["id": "IMG-TEST1", "embeddedMetadata": ["exif": 1], "images": ["raw"]])
         #expect(imageProjection.omittedKeys == ["embeddedMetadata", "images"])
         #expect(imageProjection.value["id"] == "IMG-TEST1")
+
+        let purchaseProjection = StoredRecordProjection(
+            entity: .purchase,
+            raw: [
+                "id": "PUR-TEST1",
+                "orderUrl": "https://vendor.example/account/receipt/abc123",
+                "note":
+                    "Link https://carrier.example/track#access_token=synthetic-frag&section=details and https://carrier.example/t#token=synthetic-only-frag and token=synthetic-inline key: \"synthetic-key\" authorization=synthetic-auth keep=yes",
+            ])
+        #expect(purchaseProjection.value["orderUrl"] == "Recorded")
+        let purchaseJson = RawEvidence.json(purchaseProjection.value)
+        #expect(!purchaseJson.contains("abc123"))
+        #expect(!purchaseJson.contains("synthetic-frag"))
+        #expect(!purchaseJson.contains("synthetic-only-frag"))
+        #expect(!purchaseJson.contains("synthetic-inline"))
+        #expect(!purchaseJson.contains("synthetic-key"))
+        #expect(!purchaseJson.contains("synthetic-auth"))
+        #expect(purchaseJson.contains("section=details"))
+        #expect(purchaseJson.contains("keep=yes"))
+
+        let nullOrderUrl = StoredRecordProjection(entity: .purchase, raw: ["orderUrl": nil])
+        #expect(nullOrderUrl.value["orderUrl"] == .null)
+    }
+
+    @Test
+    func staleQualityEnvelopeHidesStaleOneHundredOnSystemTypesAndRuns() {
+        let staleFields: JSONValue = [
+            "dataQuality": [
+                "current": [
+                    "assignment": nil,
+                    "controls": ["kind": "readonly", "reason": "computed"],
+                ],
+                "result": [
+                    "kind": "cached",
+                    "decision": [
+                        "outcome": ["kind": "value", "value": ["score": 100]],
+                        "provenance": ["kind": "computed"],
+                    ],
+                    "computedAt": "2027-01-01T10:00:00.000Z",
+                    "freshness": "stale",
+                ],
+            ]
+        ]
+        let deviceHeader = RecordHeaderScore(
+            descriptor: EntityCatalog[.device],
+            raw: [
+                "dataQuality": ["status": "complete", "score": 100, "totalWeight": 0],
+                "fields": staleFields,
+            ])
+        #expect(deviceHeader.score == nil)
+        #expect(deviceHeader.label == "Updating")
+
+        let runHeader = RecordHeaderScore(
+            descriptor: EntityCatalog[.run],
+            raw: [
+                "status": "completed",
+                "dataQuality": ["status": "complete", "score": 100, "totalWeight": 0],
+                "fields": staleFields,
+            ])
+        #expect(runHeader.score == nil)
+        #expect(runHeader.label == "Updating")
     }
 }

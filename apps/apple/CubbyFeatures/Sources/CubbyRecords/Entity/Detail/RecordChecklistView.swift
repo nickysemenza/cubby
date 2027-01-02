@@ -11,6 +11,9 @@ struct RecordHeaderScore {
 
     init(descriptor: EntityDescriptor, raw: JSONValue, explained: QualityScore? = nil) {
         let published = explained ?? QualityScore(row: raw)
+        let staleEnvelope =
+            explained == nil
+            && FieldEnvelope.of(raw, key: DetailQualityModel.fieldKey)?.isUpdating == true
         if descriptor.key == .run {
             let status =
                 raw.recordValue("displayStatus")?.stringValue
@@ -40,6 +43,11 @@ struct RecordHeaderScore {
                 return
             }
             progress = stateNote
+            if staleEnvelope, published?.score != nil {
+                score = nil
+                label = "Updating"
+                return
+            }
             score = published
             if let published, published.score != nil {
                 label = "Quality \(published.figure)/100"
@@ -66,6 +74,12 @@ struct RecordHeaderScore {
             progress = nil
         } else {
             progress = nil
+        }
+
+        if staleEnvelope, let published, published.score != nil, published.totalWeight == 0 {
+            score = nil
+            label = "Updating"
+            return
         }
 
         score = published

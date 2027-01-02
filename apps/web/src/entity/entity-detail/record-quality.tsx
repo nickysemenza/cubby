@@ -12,7 +12,10 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
-import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
+import {
+  fieldEnvelopeFor,
+  type ReadableFieldEnvelope,
+} from "@cubby/schemas/field-envelope";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { progressValueSchema } from "@cubby/schemas/progress";
 import { PAGE_HEADER } from "@cubby/schemas/record-page";
@@ -426,6 +429,29 @@ export function recordCheckCount(
   return base + defects;
 }
 
+function isStaleQualityEnvelope(
+  resolution?: ReadableFieldEnvelope | null,
+): boolean {
+  return (
+    resolution?.result.kind === "cached" &&
+    resolution.result.freshness === "stale"
+  );
+}
+
+function runProgressReason(record: object, state: string): string {
+  const progress = readRecordField(
+    record,
+    "progressMeter",
+    progressValueSchema.nullish(),
+  );
+  if (!progress) return state;
+  const completed =
+    progress.total == null
+      ? String(progress.done)
+      : `${progress.done} of ${progress.total}`;
+  return `${state} · ${completed} ${progress.unit} completed`;
+}
+
 /** A blank score explains the record's current state using its authorized detail. */
 export function recordScoreReason(
   entity: Entity,
@@ -451,12 +477,7 @@ export function recordScoreReason(
             : quality?.status === "defect"
               ? dataQualityBlankReasonLabel.failed
               : dataQualityBlankReasonLabel.not_checked;
-    if (!progress) return state;
-    const completed =
-      progress.total == null
-        ? String(progress.done)
-        : `${progress.done} of ${progress.total}`;
-    return `${state} · ${completed} ${progress.unit} completed`;
+    return runProgressReason(record, state);
   }
   if (quality?.blankReason)
     return dataQualityBlankReasonLabel[quality.blankReason];
@@ -476,15 +497,33 @@ export function RecordHeaderScore({
   entity,
   record,
   quality,
+  resolution,
   onOpen,
 }: {
   entity: Entity;
   record: object;
   quality?: DataQuality | null;
+  resolution?: ReadableFieldEnvelope;
   onOpen: () => void;
 }) {
-  const score = quality?.score;
+  const assessment = useContext(AssessmentContext);
+  const qualityEnvelope =
+    resolution ??
+    assessment?.resolution ??
+    fieldEnvelopeFor(record, "dataQuality");
   const problemOnly = isScored(entity) && isProblemOnlyEntity(entity);
+  const runStatus =
+    entity === "run"
+      ? (readRecordField(record, "displayStatus", runDisplayStatus.nullish()) ??
+        readRecordField(record, "status", runDisplayStatus.nullish()))
+      : null;
+  const uncompletedRun =
+    entity === "run" && runStatus != null && runStatus !== "completed";
+  const hideStaleScore =
+    isStaleQualityEnvelope(qualityEnvelope) &&
+    (problemOnly || entity === "run") &&
+    quality?.score != null;
+  const score = uncompletedRun || hideStaleScore ? null : quality?.score;
   const problems =
     quality?.gaps.filter(({ kind }) => kind === "defect").length ?? 0;
   const missing = problemOnly ? 0 : (quality?.missing ?? 0);
@@ -501,7 +540,13 @@ export function RecordHeaderScore({
         ? "All checked"
         : "Checklist";
   const reason =
-    score == null ? recordScoreReason(entity, record, quality) : null;
+    score == null
+      ? hideStaleScore && !uncompletedRun
+        ? entity === "run"
+          ? runProgressReason(record, "Updating")
+          : "Updating"
+        : recordScoreReason(entity, record, quality)
+      : null;
   const segments =
     quality && score != null
       ? segmentsFromQuality({
@@ -543,10 +588,21 @@ export function RecordHeaderScore({
 export function QualityTally() {
   const assessment = useContext(AssessmentContext);
   if (!assessment) return null;
+  const problemOnly =
+    isScored(assessment.entity) && isProblemOnlyEntity(assessment.entity);
+  const hideStaleScore =
+    isStaleQualityEnvelope(assessment.resolution) &&
+    (problemOnly || assessment.entity === "run") &&
+    assessment.quality?.score != null;
+  const effectiveScore = hideStaleScore
+    ? null
+    : (assessment.quality?.score ?? null);
   const tally = {
-    label: assessment.status
-      ? dataQualityStatusLabel(assessment.status)
-      : "Waiting",
+    label: hideStaleScore
+      ? "Updating"
+      : assessment.status
+        ? dataQualityStatusLabel(assessment.status)
+        : "Waiting",
     quality: assessment.quality,
     gaps: assessment.unresolved.length,
     asking: assessment.attention.length > 0,
@@ -564,8 +620,8 @@ export function QualityTally() {
               : "text-muted-foreground",
         )}
       >
-        {tally.quality && tally.quality.score !== null
-          ? `${tally.quality.score}/100 · ${tally.quality.passed} of ${tally.quality.passed + tally.quality.missing} · `
+        {tally.quality && effectiveScore !== null
+          ? `${effectiveScore}/100 · ${tally.quality.passed} of ${tally.quality.passed + tally.quality.missing} · `
           : tally.quality?.exempt
             ? "All exempt · "
             : null}
@@ -576,13 +632,13 @@ export function QualityTally() {
             ? countLabel(tally.gaps, "gap")
             : tally.label}
       </span>
-      {tally.quality && tally.quality.score !== null ? (
+      {tally.quality && effectiveScore !== null ? (
         // The trigger already reads the score; the bar is a glance.
         <span aria-hidden className="inline-flex w-16 self-center">
           <SegmentedScoreBar
             variant="mini"
             segments={segmentsFromQuality(tally.quality)}
-            label={`Score ${tally.quality.score} of 100 by check`}
+            label={`Score ${effectiveScore} of 100 by check`}
           />
         </span>
       ) : null}

@@ -284,4 +284,45 @@ describe("RecordChecklistTab", () => {
       ),
     ).toBeVisible();
   });
+
+  it("never falls back to a stale cached score when live breakdown explicitly returned score: null", async () => {
+    await renderChecklist({
+      entity: "run",
+      record: { id: "RUN-STALE", status: "completed" },
+      quality: {
+        status: "complete",
+        passed: 1,
+        missing: 0,
+        exempt: 0,
+        score: 100,
+        blankReason: null,
+        facets: [],
+        gaps: [],
+        exceptions: [],
+        relatedGaps: [],
+        relatedExceptions: [],
+      },
+      breakdown: {
+        status: "defect",
+        passed: 0,
+        missing: 1,
+        exempt: 0,
+        score: null,
+        blankReason: "failed",
+        earnedWeight: 0,
+        totalWeight: 0,
+        weightedScore: null,
+        scoreCap: null,
+        expectedWeight: 0,
+        satisfiedWeight: 0,
+        summary: "Saved result could not be verified.",
+        checks: [],
+      },
+    });
+    expect(await screen.findByText("Failed")).toBeVisible();
+    expect(screen.queryByText("100 of 100")).toBeNull();
+    expect(
+      screen.getByText("Failed · Saved result could not be verified."),
+    ).toBeVisible();
+  });
 });

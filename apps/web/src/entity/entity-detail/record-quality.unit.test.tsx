@@ -250,4 +250,82 @@ describe("RecordHeaderScore", () => {
     expect(screen.getByText("100 of 100")).toBeVisible();
     expect(screen.getByText("All checked")).toBeVisible();
   });
+
+  it("hides a stale 100 score on problem-only system types and Runs until fresh", () => {
+    const staleEnvelope = {
+      current: {
+        assignment: null,
+        controls: { kind: "readonly" as const, reason: "computed" as const },
+      },
+      result: {
+        kind: "cached" as const,
+        decision: {
+          outcome: { kind: "value" as const, value: { score: 100 } },
+          provenance: { kind: "computed" as const },
+        },
+        computedAt: "2027-01-01T10:00:00.000Z",
+        freshness: "stale" as const,
+      },
+    };
+    const { rerender } = render(
+      <RecordHeaderScore
+        entity="device"
+        record={{ fields: { dataQuality: staleEnvelope } }}
+        quality={baseQuality({
+          status: "complete",
+          passed: 1,
+          missing: 0,
+          exempt: 0,
+          score: 100,
+          earnedWeight: 0,
+          totalWeight: 0,
+        })}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("Updating")).toBeVisible();
+    expect(screen.queryByText("100 of 100")).toBeNull();
+    expect(screen.queryByText("All checked")).toBeNull();
+
+    rerender(
+      <RecordHeaderScore
+        entity="run"
+        record={{
+          status: "completed",
+          fields: { dataQuality: staleEnvelope },
+        }}
+        quality={baseQuality({
+          status: "complete",
+          passed: 1,
+          missing: 0,
+          exempt: 0,
+          score: 100,
+          earnedWeight: 0,
+          totalWeight: 0,
+        })}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("Updating")).toBeVisible();
+    expect(screen.queryByText("100 of 100")).toBeNull();
+
+    rerender(
+      <RecordHeaderScore
+        entity="run"
+        record={{ status: "running" }}
+        quality={baseQuality({
+          status: "complete",
+          passed: 1,
+          missing: 0,
+          exempt: 0,
+          score: 100,
+          earnedWeight: 0,
+          totalWeight: 0,
+        })}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("Running")).toBeVisible();
+    expect(screen.queryByText("100 of 100")).toBeNull();
+  });
 });

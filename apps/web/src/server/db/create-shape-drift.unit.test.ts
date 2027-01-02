@@ -68,6 +68,8 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
     allocations: "writes FinancialTransactionAllocation rows",
     sourceRefs:
       "assigns SourceTransactionRecord event acceptance or appends evidence aliases",
+    expectedPurchaseRevision:
+      "optimistic concurrency guard compared against the linked Purchase before inserting (#6004)",
   },
   ledgerTransfer: {
     sourceClaims: "writes LedgerSourceClaim provenance rows",

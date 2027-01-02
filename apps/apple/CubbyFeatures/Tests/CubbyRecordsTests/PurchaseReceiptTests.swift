@@ -224,6 +224,22 @@ struct PurchaseReceiptTests {
         #expect(PurchaseReceipt.hasNoPaymentFound(in: nonBankOnly))
         #expect(PurchaseReceipt.paymentStatus(in: nonBankOnly) == "No payment found")
 
+        let expectedOnlyOutstanding = try readRow(
+            .purchase,
+            """
+            {
+              "id": "PUR-TEST1B", "displayName": "Expected projection awaiting bank",
+              "financialReconciliation": {
+                "status": "pending", "transactionCount": 1, "bankTransactionCount": 0,
+                "postedTransactionCount": 0, "outstandingTransactionCount": 1,
+                "postedTotal": 0, "projectedTotal": 25, "expectedRemainder": 25,
+                "postedRefundTotal": 0, "delta": null
+              }
+            }
+            """)
+        #expect(PurchaseReceipt.hasNoPaymentFound(in: expectedOnlyOutstanding))
+        #expect(PurchaseReceipt.paymentStatus(in: expectedOnlyOutstanding) == "No payment found")
+
         let pendingShipment = try readRow(
             .purchase,
             """

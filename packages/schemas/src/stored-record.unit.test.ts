@@ -137,4 +137,22 @@ describe("Stored record", () => {
       buildStoredRecord("deviceInstall", { pushRegistration: null }).fields,
     ).toEqual({ pushRegistration: null });
   });
+
+  it("always masks purchase.orderUrl and scrubs credential fragments and free-text assignments", () => {
+    const { fields } = buildStoredRecord("purchase", {
+      id: "PUR-TEST",
+      orderUrl: "https://vendor.example/account/receipt/abc123",
+      notes:
+        'Tracking https://carrier.example/track#access_token=synthetic-frag&section=details token=synthetic-inline key:"synthetic-key"',
+    });
+    expect(fields).toEqual({
+      id: "PUR-TEST",
+      orderUrl: "Recorded",
+      notes:
+        "Tracking https://carrier.example/track#section=details token=[Redacted] key=[Redacted]",
+    });
+    expect(buildStoredRecord("purchase", { orderUrl: null }).fields).toEqual({
+      orderUrl: null,
+    });
+  });
 });

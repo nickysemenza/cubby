@@ -540,4 +540,169 @@ describe("manual payment conflict guard", () => {
       },
     });
   });
+
+  it("fails closed without firing a write while the Purchase revision is loading or errored, preserving typed values", async () => {
+    let resolveState!: (value: {
+      ok: true;
+      data: PurchasePaymentStateOut;
+    }) => void;
+    const pendingState = new Promise<{
+      ok: true;
+      data: PurchasePaymentStateOut;
+    }>((resolve) => {
+      resolveState = resolve;
+    });
+    const stateReads = vi
+      .fn()
+      .mockReturnValueOnce(pendingState)
+      .mockResolvedValueOnce({
+        ok: false,
+        error: {
+          code: "INTERNAL_SERVER_ERROR",
+          reason: "INTERNAL_ERROR",
+          message: "Purchase state temporarily unavailable.",
+        },
+      })
+      .mockResolvedValueOnce({ ok: true, data: openingState });
+    const writes = vi.fn().mockResolvedValue({
+      ok: true,
+      data: {
+        action: "create",
+        entity: "financialTransaction",
+        item: { id: CREATED_ID },
+        appliedFields: ["accountId", "purchaseId", "amount"],
+        sideEffects: {},
+      },
+    });
+
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "financialTransaction.purchasePaymentState") {
+        return await stateReads(input);
+      }
+      if (operation === "financialTransaction.vendorInference") {
+        return { ok: true, data: { status: "none", candidates: [] } };
+      }
+      if (operation === "entity.mutate") {
+        return await writes(input);
+      }
+      if (operation === "entity.detail") {
+        const parsed = z
+          .object({ entity: z.string(), shortcode: z.string() })
+          .parse(input);
+        if (parsed.entity === "purchase") {
+          return {
+            ok: true,
+            data: {
+              ...mock(entityFieldEnvelopeSchemas.purchase.detail, {
+                seed: 31,
+                overrides: {
+                  id: PURCHASE_ID,
+                  displayName: "Synthetic Hardware Order",
+                  vendorName: "Synthetic Hardware",
+                  date: "2026-08-10",
+                },
+              }),
+              actions: [],
+            },
+          };
+        }
+        return { ok: true, data: null };
+      }
+      if (operation === "entity.list") {
+        return {
+          ok: true,
+          data: {
+            items: [],
+            selectedFields: [],
+            meta: {
+              hasNextPage: false,
+              totalCount: 0,
+              pageIndex: 0,
+              pageSize: 20,
+            },
+          },
+        };
+      }
+      throw new Error(`Unexpected operation ${operation}`);
+    });
+
+    let firstRender!: ReturnType<typeof render>;
+    await act(async () => {
+      firstRender = render(<ManualPaymentDialog />, {
+        wrapper: harness.wrapper,
+      });
+    });
+
+    const amountInput = await screen.findByLabelText(/Amount/i);
+    const merchantInput = screen.getByLabelText(/Merchant/i);
+    const notesInput = screen.getByLabelText(/Notes/i);
+    const submitButton = screen.getByRole("button", { name: "Create" });
+
+    // 1. While the Purchase revision is still loading, submit is blocked and fails closed.
+    expect(submitButton).toBeDisabled();
+    expect(
+      await screen.findByText(/Checking current Purchase state/i),
+    ).toBeInTheDocument();
+
+    fireEvent.change(amountInput, { target: { value: "64" } });
+    fireEvent.change(merchantInput, { target: { value: "Synthetic Store" } });
+    fireEvent.change(notesInput, { target: { value: "Check payment" } });
+
+    const formElement = amountInput.closest("form");
+    expect(formElement).not.toBeNull();
+    fireEvent.submit(formElement!);
+
+    expect(
+      await screen.findByText(/Current Purchase state is not loaded yet/i),
+    ).toBeInTheDocument();
+    expect(writes).not.toHaveBeenCalled();
+    expect(amountInput).toHaveValue("64");
+    expect(merchantInput).toHaveValue("Synthetic Store");
+    expect(notesInput).toHaveValue("Check payment");
+
+    // Resolve initial load so we can test the error-on-load path in a fresh dialog.
+    await act(async () => {
+      resolveState({ ok: true, data: openingState });
+      await pendingState;
+    });
+    await waitFor(() => expect(submitButton).toBeEnabled());
+    firstRender.unmount();
+
+    // 2. Mount a second dialog whose Purchase state load fails; submit must still fail closed.
+    let secondRender!: ReturnType<typeof render>;
+    await act(async () => {
+      secondRender = render(<ManualPaymentDialog />, {
+        wrapper: harness.wrapper,
+      });
+    });
+    expect(
+      await screen.findByRole("alert", { name: "Purchase unavailable" }),
+    ).toBeInTheDocument();
+    const secondAmount = await screen.findByLabelText(/Amount/i);
+    const secondNotes = screen.getByLabelText(/Notes/i);
+    const secondSubmit = screen.getByRole("button", { name: "Create" });
+    expect(secondSubmit).toBeDisabled();
+    fireEvent.change(secondAmount, { target: { value: "72" } });
+    fireEvent.change(secondNotes, { target: { value: "Keep on error" } });
+
+    fireEvent.submit(secondAmount.closest("form")!);
+    expect(
+      await screen.findByText(/Current Purchase state is not loaded yet/i),
+    ).toBeInTheDocument();
+    expect(writes).not.toHaveBeenCalled();
+    expect(secondAmount).toHaveValue("72");
+    expect(secondNotes).toHaveValue("Keep on error");
+
+    // Retrying loads the revision and enables saving with typed values intact.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("alert", { name: "Purchase unavailable" }),
+      ).toBeNull(),
+    );
+    await waitFor(() => expect(secondSubmit).toBeEnabled());
+    expect(secondAmount).toHaveValue("72");
+    expect(secondNotes).toHaveValue("Keep on error");
+    secondRender.unmount();
+  });
 });

@@ -189,13 +189,13 @@ enum PurchaseReceipt {
     }
 
     static func paymentStatus(in row: EntityRow) -> String? {
+        if hasNoPaymentFound(in: row) {
+            return "No payment found"
+        }
         let settlement = row.raw.recordValue("financialReconciliation")
         let outstanding = settlement?["outstandingTransactionCount"]?.doubleValue ?? 0
         if outstanding > 0 && (settlement?["postedTransactionCount"]?.doubleValue ?? 0) == 0 {
             return "Awaiting bank posting"
-        }
-        if hasNoPaymentFound(in: row) {
-            return "No payment found"
         }
         guard let status = settlement?["status"]?.stringValue else { return nil }
         switch status {

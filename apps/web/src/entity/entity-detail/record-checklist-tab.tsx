@@ -93,7 +93,7 @@ export function RecordChecklistTab({
   const points = breakdown?.totalWeight ?? breakdown?.expectedWeight ?? 0;
   const earned = breakdown?.earnedWeight ?? breakdown?.satisfiedWeight ?? 0;
   const effectiveQuality = breakdown ?? quality;
-  const effectiveScore = breakdown?.score ?? quality?.score ?? null;
+  const effectiveScore = breakdown ? breakdown.score : (quality?.score ?? null);
   const blankReasonText =
     effectiveScore == null
       ? recordScoreReason(entity, record, effectiveQuality)

@@ -32,8 +32,8 @@ package struct StoredRecordProjection: Sendable, Hashable {
     private static let secretFields: Set<String> = [
         "accesskey", "accesstoken", "apikey", "auth", "authorization", "authtoken", "bearer",
         "clientsecret", "credential", "credentials", "hmac", "idtoken", "key", "orderstatustoken",
-        "orderstatusurl", "password", "permalinkurl", "privatekey", "pushregistration", "pushtoken",
-        "refreshtoken", "secret", "sessionkey", "sessiontoken", "shopifyaccesstoken",
+        "orderstatusurl", "orderurl", "password", "permalinkurl", "privatekey", "pushregistration",
+        "pushtoken", "refreshtoken", "secret", "sessionkey", "sessiontoken", "shopifyaccesstoken",
         "shopifyorderstatustoken", "sig", "signature", "signingkey", "statusurl", "token",
         "xamzcredential", "xamzsecuritytoken", "xamzsignature", "xgoogcredential", "xgoogsignature",
     ]
@@ -41,9 +41,13 @@ package struct StoredRecordProjection: Sendable, Hashable {
     private static let orderPathPattern =
         /(?:^|\/)(?:orders|order[-_]?status|checkouts)\/[^\/?#&]+/.ignoresCase()
     private static let embeddedLinkPattern =
-        /(?:https?:\/\/|\/(?:orders|order[-_]?status|checkouts)\/|\/[^\s"'<>?]*\?)[^\s"'<>]*/
+        /(?:https?:\/\/|\/(?:orders|order[-_]?status|checkouts)\/|\/[^\s"'<>?#]*[?#])[^\s"'<>]*/
         .ignoresCase()
     private static let bearerAuthPattern = /\b(?:Bearer|Basic)\s+[\w.~+\/=-]+/.ignoresCase()
+    private static let credentialAssignmentPattern =
+        /\b([\w-]+)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)/
+    private static let queryOrFragmentPattern = /[?&#][^?#\s"'<>]*/
+    private static let paramSeparatorPattern = /&(?:amp;)?/.ignoresCase()
 
     package init(entity: EntityKey? = nil, raw: JSONValue) {
         let topLevelUntyped =
@@ -116,7 +120,43 @@ package struct StoredRecordProjection: Sendable, Hashable {
             result = result.replacing(orderToken, with: "[Redacted]")
         }
         result = result.replacing(bearerAuthPattern, with: "[Redacted]")
+        result = result.replacing(credentialAssignmentPattern) { match in
+            let field = String(match.output.1)
+            return isSecretField(field) ? "\(field)=[Redacted]" : String(match.output.0)
+        }
         return result
+    }
+
+    private static func redactParameterString(_ raw: String) -> (value: String?, changed: Bool) {
+        let parts = raw.split(separator: paramSeparatorPattern, omittingEmptySubsequences: false)
+        var kept: [String] = []
+        var changed = false
+        for part in parts {
+            let text = String(part)
+            let rawName = text.split(separator: "=", maxSplits: 1).first.map(String.init) ?? text
+            let decodedName = rawName.removingPercentEncoding ?? rawName
+            if !decodedName.isEmpty && isSecretField(decodedName) {
+                changed = true
+            } else {
+                kept.append(text)
+            }
+        }
+        guard changed else { return (raw, false) }
+        return (kept.isEmpty ? nil : kept.joined(separator: "&"), true)
+    }
+
+    private static func redactFragment(_ raw: String) -> (value: String?, changed: Bool) {
+        if let queryStart = raw.firstIndex(of: "?") {
+            let prefix = String(raw[..<queryStart])
+            let suffix = String(raw[raw.index(after: queryStart)...])
+            let redacted = redactParameterString(suffix)
+            guard redacted.changed else { return (raw, false) }
+            if let kept = redacted.value {
+                return ("\(prefix)?\(kept)", true)
+            }
+            return (prefix.isEmpty ? nil : prefix, true)
+        }
+        return redactParameterString(raw)
     }
 
     private static func redactLink(_ link: String) -> String {
@@ -124,19 +164,34 @@ package struct StoredRecordProjection: Sendable, Hashable {
         if decoded.contains(orderPathPattern) {
             return "[Redacted]"
         }
-        guard var components = URLComponents(string: link) else { return link }
+        guard var components = URLComponents(string: link) else {
+            return link.replacing(queryOrFragmentPattern) { match in
+                let segment = String(match.output)
+                let prefix = String(segment.prefix(1))
+                let redacted = redactParameterString(String(segment.dropFirst()))
+                guard redacted.changed else { return segment }
+                return redacted.value.map { prefix + $0 } ?? ""
+            }
+        }
         var changed = false
         if components.user != nil || components.password != nil {
             components.user = nil
             components.password = nil
             changed = true
         }
-        if let items = components.queryItems,
-            items.contains(where: { isSecretField($0.name.removingPercentEncoding ?? $0.name) })
-        {
-            let kept = items.filter { !isSecretField($0.name.removingPercentEncoding ?? $0.name) }
-            components.queryItems = kept.isEmpty ? nil : kept
-            changed = true
+        if let query = components.percentEncodedQuery {
+            let redacted = redactParameterString(query)
+            if redacted.changed {
+                components.percentEncodedQuery = redacted.value
+                changed = true
+            }
+        }
+        if let fragment = components.percentEncodedFragment {
+            let redacted = redactFragment(fragment)
+            if redacted.changed {
+                components.percentEncodedFragment = redacted.value
+                changed = true
+            }
         }
         guard changed else { return link }
         return components.string ?? "[Redacted]"
