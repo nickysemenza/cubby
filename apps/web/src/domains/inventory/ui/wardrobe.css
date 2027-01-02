@@ -1,19 +1,25 @@
 .wardrobe-page {
   display: grid;
-  grid-template-columns: auto minmax(14rem, 30rem) 1fr;
-  grid-template-areas: "title search actions" "bands bands bands" "results results results";
-  align-items: center;
+  grid-template-columns: 13.5rem minmax(14rem, 30rem) 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas:
+    "title search actions"
+    "sidebar results results";
+  align-items: start;
+  min-height: 100%;
   background: var(--background);
 }
 
 .wardrobe-title {
   grid-area: title;
+  align-self: center;
   padding: 0.625rem 0.75rem 0.625rem 1.25rem;
   font-size: 1.125rem;
 }
 
 .wardrobe-actions {
   grid-area: actions;
+  align-self: center;
   justify-self: end;
   min-width: 0;
   padding: 0.5rem 1.25rem 0.5rem 0.75rem;
@@ -25,14 +31,21 @@
 
 .wardrobe-search {
   grid-area: search;
+  align-self: center;
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
 }
 
+.wardrobe-sidebar {
+  grid-area: sidebar;
+  min-height: 100%;
+  padding: 0.75rem 0.75rem 1rem 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
 .wardrobe-bands {
-  grid-area: bands;
-  display: flex;
+  display: none;
   min-inline-size: 0;
   overflow-x: auto;
   border-block: 1px solid var(--border);
@@ -67,6 +80,7 @@
   container-type: inline-size;
   min-inline-size: 0;
   padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
 }
 
 .wardrobe-grid {
@@ -86,7 +100,10 @@
 @media (width < 48rem) {
   .wardrobe-page {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "title actions" "results results";
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      "title actions"
+      "results results";
     padding-block-end: 6rem;
   }
 
@@ -95,6 +112,14 @@
   }
   .wardrobe-actions {
     padding-inline-end: 0.75rem;
+  }
+
+  .wardrobe-sidebar {
+    display: none;
+  }
+
+  .wardrobe-bands {
+    display: flex;
   }
 
   .wardrobe-filters {
@@ -112,6 +137,7 @@
   }
   .wardrobe-results {
     padding: 0 0.1875rem;
+    border-top: 0;
   }
 
   .wardrobe-grid {

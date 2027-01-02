@@ -23,6 +23,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { FilterSidebar } from "~/ui/surfaces/filter-sidebar";
 
 import { WardrobePhotoUpload } from "./wardrobe-photo-upload";
 
@@ -172,6 +173,7 @@ export function WardrobePage() {
     { value: undefined, hex: null, count: result?.total ?? 0 },
     ...(result?.colors ?? []),
   ];
+  const colorEntries = result?.colors ?? [];
   return (
     <div className="wardrobe-page">
       <h1 className="wardrobe-title flex items-baseline gap-2 font-semibold text-foreground-strong">
@@ -276,6 +278,49 @@ export function WardrobePage() {
           ))}
         </fieldset>
       </div>
+      <FilterSidebar
+        label="Primary color"
+        className="wardrobe-sidebar"
+        allItem={{
+          key: "all",
+          label: "All colors",
+          active: color === undefined,
+          onSelect: () => selectColor(undefined),
+          count: result ? formatCount(result.total) : "…",
+          ariaLabel: `All colors, ${formatCount(result?.total ?? 0)} ${(result?.total ?? 0) === 1 ? "item" : "items"}`,
+        }}
+        groups={
+          colorEntries.length > 0
+            ? [
+                {
+                  key: "colors",
+                  label: "Colors",
+                  items: colorEntries.map(({ value, hex, count }) => ({
+                    key: value,
+                    label: colorLabel(value),
+                    active: value === color,
+                    onSelect: () =>
+                      selectColor(value === color ? undefined : value),
+                    leading: hex ? (
+                      <span
+                        aria-hidden
+                        className="size-3.5 shrink-0 rounded-sm border border-hairline-soft"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ) : (
+                      <span
+                        aria-hidden
+                        className="size-3.5 shrink-0 rounded-sm border border-dashed border-muted-foreground/50"
+                      />
+                    ),
+                    count: formatCount(count),
+                    ariaLabel: `${colorLabel(value)}, ${formatCount(count)} ${count === 1 ? "item" : "items"}`,
+                  })),
+                },
+              ]
+            : []
+        }
+      />
       <div className="wardrobe-results" aria-busy={query.isPending}>
         <output className="sr-only">
           {result
