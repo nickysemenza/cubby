@@ -169,7 +169,6 @@ export const emailLinkedPurchaseEvidenceSql = (
     }
 `;
 
-/** All accepted, decided and suggested evidence for the correlated Email. */
 const emailPurchaseEvidenceSql = (): SQL => sql`
   ${emailLinkedPurchaseEvidenceSql()}
   UNION ALL
@@ -627,14 +626,23 @@ const statePriority = {
   dismissed: 3,
 } as const;
 
+function groupEvidenceBy(
+  rows: readonly EvidenceRow[],
+  keyOf: (row: EvidenceRow) => string,
+): Map<string, EvidenceRow[]> {
+  const groups = new Map<string, EvidenceRow[]>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
 /** Folds one Email's event-level evidence into its pairs, strongest first. */
 function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
-  const byPurchase = new Map<string, EvidenceRow[]>();
-  for (const row of rows) {
-    const group = byPurchase.get(row.purchaseId) ?? [];
-    group.push(row);
-    byPurchase.set(row.purchaseId, group);
-  }
+  const byPurchase = groupEvidenceBy(rows, (row) => row.purchaseId);
   const links: EmailPurchaseLink[] = [];
   for (const [purchaseId, pair] of byPurchase) {
     const linking = pair.filter(
@@ -735,12 +743,7 @@ export async function readEmailPurchaseLinks(
   _scope?: null,
 ): Promise<Map<string, EmailPurchaseLink[]>> {
   const rows = await readEmailPurchaseEvidence(db, emailIds, null);
-  const byEmail = new Map<string, EvidenceRow[]>();
-  for (const row of rows) {
-    const group = byEmail.get(row.emailId) ?? [];
-    group.push(row);
-    byEmail.set(row.emailId, group);
-  }
+  const byEmail = groupEvidenceBy(rows, (row) => row.emailId);
   return new Map(
     [...byEmail].map(([emailId, group]) => [emailId, foldPurchaseLinks(group)]),
   );
@@ -802,12 +805,7 @@ export async function readCachedEmailPurchaseLinks(
     "respect",
     "stored",
   );
-  const byEmail = new Map<string, EvidenceRow[]>();
-  for (const row of rows) {
-    const group = byEmail.get(row.emailId) ?? [];
-    group.push(row);
-    byEmail.set(row.emailId, group);
-  }
+  const byEmail = groupEvidenceBy(rows, (row) => row.emailId);
   const keep = pairInScope(scope, rows);
   return new Map(
     computed.map((email) => {

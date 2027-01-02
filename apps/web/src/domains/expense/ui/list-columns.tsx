@@ -162,10 +162,10 @@ function useExpenseFacetHints(filters: ExpenseFilters) {
 }
 
 /**
- * `currentFilters` is the ledger query's own filter object — including the
- * URL-only scopes that never enter the table's column filters — so the footer
- * line reports on exactly the rows above it. Prior values stay, dimmed by the
- * footer, while the next summary loads; a failed read says so.
+ * `filters` is the ledger query's own filter object — including the URL-only
+ * scopes that never enter the table's column filters — so the footer line
+ * reports on exactly the rows above it. Shows a skeleton while a new scope
+ * loads; a failed read says so.
  */
 export function ExpenseLedgerSummary({
   filters,

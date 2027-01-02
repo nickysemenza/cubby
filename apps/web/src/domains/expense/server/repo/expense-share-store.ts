@@ -79,12 +79,18 @@ const SHARE_PURCHASE_COLUMNS = [
 
 const SHARE_PRODUCT_COLUMNS = ["categoryId", "deletedAt"] as const;
 
+const dirtyColumnsOverlap = (
+  a: ReturnType<typeof sql.identifier>,
+  columns: readonly string[],
+): SQL =>
+  sql`(${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
+
 const dirtyMatchesColumns = (
   alias: string,
   columns: readonly string[],
 ): SQL => {
   const a = sql.identifier(alias);
-  return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
+  return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${dirtyColumnsOverlap(a, columns)})`;
 };
 
 const dirtyMatchesNarrowWrite = (
@@ -92,7 +98,7 @@ const dirtyMatchesNarrowWrite = (
   columns: readonly string[],
 ): SQL => {
   const a = sql.identifier(alias);
-  return sql`(${a}.op = ${sqlEnumConstant(derivedWriteOpSchema, "delete")} OR (${a}.op = ${sqlEnumConstant(derivedWriteOpSchema, "update")} AND (${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))))`;
+  return sql`(${a}.op = ${sqlEnumConstant(derivedWriteOpSchema, "delete")} OR (${a}.op = ${sqlEnumConstant(derivedWriteOpSchema, "update")} AND ${dirtyColumnsOverlap(a, columns)}))`;
 };
 
 const broadShareDirtyConditionSql = (): SQL =>

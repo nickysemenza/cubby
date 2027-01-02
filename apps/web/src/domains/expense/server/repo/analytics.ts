@@ -76,70 +76,81 @@ export async function expenseMonthlySummary(
   ]);
   const { where: whereClause } = read;
   const datedWhereClause = and(whereClause, isNotNull(expense.date));
-  if (guestBeneficiaryWeightsSql) {
-    if (daily) {
-      const { rows } = await executeExpenseDerivedBatch(
-        db,
-        read,
-        (batchRead) => ({
-          rows: batchRead
-            .select({
-              month: MONTH_BUCKET,
-              date: sql<string | null>`${expense.date}::text`,
-              ...batchRead.aggregate,
-            })
-            .where(datedWhereClause)
-            .groupBy(MONTH_BUCKET, sql`rollup(${expense.date})`)
-            .orderBy(MONTH_BUCKET, sql`${expense.date} nulls first`),
-        }),
-        { guestBeneficiaryWeightsSql },
-      );
-      const months: ExpenseMonthlySummaryOut = [];
-      for (const { month, date, ...totals } of rows) {
-        if (date === null) months.push({ month, ...totals, daily: [] });
-        else months.at(-1)?.daily?.push({ date, ...totals });
-      }
-      return months;
-    }
-    const { rows } = await executeExpenseDerivedBatch(
-      db,
-      read,
-      (batchRead) => ({
-        rows: batchRead
-          .select({ month: MONTH_BUCKET, ...batchRead.aggregate })
-          .where(datedWhereClause)
-          .groupBy(MONTH_BUCKET)
-          .orderBy(MONTH_BUCKET),
-      }),
-      { guestBeneficiaryWeightsSql },
-    );
-    return rows;
-  }
-  const aggregate = read.aggregate;
-  if (daily) {
-    // ROLLUP keeps monthly totals in the ledger's exact allocation arithmetic.
-    // The subtotal sorts before its days. Null-dated expenses are excluded above.
-    const rows = await read
-      .select({
-        month: MONTH_BUCKET,
-        date: sql<string | null>`${expense.date}::text`,
-        ...aggregate,
-      })
-      .where(datedWhereClause)
-      .groupBy(MONTH_BUCKET, sql`rollup(${expense.date})`)
-      .orderBy(MONTH_BUCKET, sql`${expense.date} nulls first`);
+  const foldDailyRows = (
+    rows: (ExpenseMonthlySummaryOut[number] & { date: string | null })[],
+  ): ExpenseMonthlySummaryOut => {
     const months: ExpenseMonthlySummaryOut = [];
     for (const { month, date, ...totals } of rows) {
       if (date === null) months.push({ month, ...totals, daily: [] });
       else months.at(-1)?.daily?.push({ date, ...totals });
     }
     return months;
-  }
-  return await read
-    .select({ month: MONTH_BUCKET, ...aggregate })
-    .where(datedWhereClause)
-    .groupBy(MONTH_BUCKET)
-    .orderBy(MONTH_BUCKET);
+  };
+  const runSummary = async (
+    selectRows: (
+      queryRead: typeof read,
+    ) => Promise<
+      (ExpenseMonthlySummaryOut[number] & { date: string | null })[]
+    >,
+    selectMonthly: (
+      queryRead: typeof read,
+    ) => Promise<ExpenseMonthlySummaryOut>,
+  ): Promise<ExpenseMonthlySummaryOut> => {
+    if (guestBeneficiaryWeightsSql) {
+      const { rows } = await executeExpenseDerivedBatch(
+        db,
+        read,
+        (batchRead) => ({
+          rows: daily
+            ? batchRead
+                .select({
+                  month: MONTH_BUCKET,
+                  date: sql<string | null>`${expense.date}::text`,
+                  ...batchRead.aggregate,
+                })
+                .where(datedWhereClause)
+                .groupBy(MONTH_BUCKET, sql`rollup(${expense.date})`)
+                .orderBy(MONTH_BUCKET, sql`${expense.date} nulls first`)
+            : batchRead
+                .select({ month: MONTH_BUCKET, ...batchRead.aggregate })
+                .where(datedWhereClause)
+                .groupBy(MONTH_BUCKET)
+                .orderBy(MONTH_BUCKET),
+        }),
+        { guestBeneficiaryWeightsSql },
+      );
+      return daily
+        ? foldDailyRows(
+            rows as (ExpenseMonthlySummaryOut[number] & {
+              date: string | null;
+            })[],
+          )
+        : rows;
+    }
+    return daily
+      ? foldDailyRows(await selectRows(read))
+      : await selectMonthly(read);
+  };
+  // ROLLUP keeps monthly totals in the ledger's exact allocation arithmetic.
+  // The subtotal sorts before its days. Null-dated expenses are excluded above.
+  return await runSummary(
+    (q) =>
+      q
+        .select({
+          month: MONTH_BUCKET,
+          date: sql<string | null>`${expense.date}::text`,
+          ...q.aggregate,
+        })
+        .where(datedWhereClause)
+        .groupBy(MONTH_BUCKET, sql`rollup(${expense.date})`)
+        .orderBy(MONTH_BUCKET, sql`${expense.date} nulls first`),
+    (q) =>
+      q
+        .select({ month: MONTH_BUCKET, ...q.aggregate })
+        .where(datedWhereClause)
+        .groupBy(MONTH_BUCKET)
+        .orderBy(MONTH_BUCKET),
+  );
 }
 
 /**

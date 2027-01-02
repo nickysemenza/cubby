@@ -164,10 +164,7 @@ function resolveEmailClassification(
   latestBySlot: ReadonlyMap<string, CurrentDecisionRow>,
   predictions: readonly (typeof emailClassificationObservation.$inferSelect)[],
 ) {
-  const prediction = predictions.find(
-    (value) =>
-      value.checksum === row.checksum && value.application === "applied",
-  );
+  const prediction = predictions[0];
   const held = (field: string) => latestBySlot.get(`assignment:${field}`);
   const text = (field: string, fallback: string | null): string | null => {
     const choice = held(field);
@@ -841,11 +838,6 @@ async function appendSuggestedPurchaseEvidence(
   }
 }
 
-/**
- * Direct transactional replacement for `emailState` reconciler (ADR 0036).
- * Collapses email state reconciliation to direct updates of `Email`,
- * `EmailPurchaseLink`, and `NeedsYouQuestion`.
- */
 type EmailLinkRowInput = {
   purchaseId: typeof purchase.$inferSelect.id;
   kind: EmailPurchaseFact["kind"];
@@ -1245,7 +1237,6 @@ async function reconcileEmailLocked(
     latestBySlot.set(`${d.channel}:${d.slot}`, d);
   }
 
-  // 1. Resolve classification (member override wins over latest prediction).
   const projectionOnly = Boolean(options?.projectionOnly);
   const resolvedClass = projectionOnly
     ? {
@@ -1262,7 +1253,6 @@ async function reconcileEmailLocked(
     version: nextVersion,
   } = resolvedClass;
 
-  // 2. Gather Purchase links from SourceOrderObservation, DecisionCurrentState link:*, and Shipments.
   const linkedPurchaseIds = new Set<string>();
   const factInputs: Array<{
     purchaseId: string;
@@ -1448,7 +1438,6 @@ async function reconcileEmailLocked(
   });
   const linked = links.some((l) => l.state === "linked");
 
-  // 3. Determine Email status and dismiss/open NeedsYouQuestion (skipped when projectionOnly).
   const { nextStatus, askingPurchaser } =
     await resolveEmailStatusAndPurchaserAsk(db, q, {
       row,
@@ -1460,7 +1449,6 @@ async function reconcileEmailLocked(
       options,
     });
 
-  // 4. Compute outcome and relational projection / funnel fields.
   const nextFunnelAccepted = links.some((l) => l.accepted);
   const outcomeDetail = emailOutcomeDetail({
     decision,

@@ -75,6 +75,101 @@ type InspectorConfig = {
   onClose: () => void;
 };
 
+function createWhoseColumn<TData>(
+  helper: ReturnType<typeof createCubbyColumnHelper<TData>>,
+  members: readonly MemberTarget[],
+  getMemberId: (row: TData) => string | undefined,
+) {
+  return helper.accessor(
+    (row) =>
+      members.find((m) => m.shortcode === getMemberId(row))?.name ??
+      "Household",
+    {
+      id: "whose",
+      header: "Whose",
+      size: 120,
+      meta: attachCubbyColumnMeta<TData>({}),
+      cell: ({ row: { original: row } }) => (
+        <OwnerCell memberId={getMemberId(row)} members={members} />
+      ),
+    },
+  );
+}
+
+function createChargesGapColumn<TData>(
+  helper: ReturnType<typeof createCubbyColumnHelper<TData>>,
+  {
+    hint,
+    size,
+    getAmount,
+    getCount,
+    hideZero = false,
+  }: {
+    hint: string;
+    size: number;
+    getAmount: (row: TData) => number;
+    getCount: (row: TData) => number;
+    hideZero?: boolean;
+  },
+) {
+  return helper.accessor(getAmount, {
+    id: "charges",
+    header: () => <ColumnHeader label="Charges, no order" hint={hint} />,
+    size,
+    sortDescFirst: true,
+    meta: attachCubbyColumnMeta<TData>({
+      numeric: true,
+      menuLabel: "Charges, no order",
+    }),
+    cell: ({ row: { original: row } }) =>
+      hideZero && !getCount(row) ? (
+        <StatusText tone="muted">—</StatusText>
+      ) : (
+        <StatusText
+          tone="warning"
+          className="font-mono whitespace-nowrap tabular-nums"
+        >
+          {formatChargeCurrency(getAmount(row))} · {formatCount(getCount(row))}
+        </StatusText>
+      ),
+  });
+}
+
+function createOrderMailGapColumn<TData>(
+  helper: ReturnType<typeof createCubbyColumnHelper<TData>>,
+  {
+    hint,
+    getCount,
+    getLinkRow,
+  }: {
+    hint: string;
+    getCount: (row: TData) => number;
+    getLinkRow: (row: TData) => MailCoverageRow | null;
+  },
+) {
+  return helper.accessor(getCount, {
+    id: "orderMail",
+    header: () => <ColumnHeader label="Order emails, unlinked" hint={hint} />,
+    size: 165,
+    sortDescFirst: true,
+    meta: attachCubbyColumnMeta<TData>({
+      numeric: true,
+      menuLabel: "Order emails, unlinked",
+    }),
+    cell: ({ row: { original: row } }) => {
+      const linkRow = getLinkRow(row);
+      const count = getCount(row);
+      return linkRow && count > 0 ? (
+        <CoverageCountLink row={linkRow} stage="retained">
+          <StatusText tone="warning">{formatCount(count)}</StatusText>
+        </CoverageCountLink>
+      ) : (
+        <StatusText tone="muted">—</StatusText>
+      );
+    },
+  });
+}
+
 const chargeHelper = createCubbyColumnHelper<ChargeGapRow>();
 
 export function ChargesTable({
@@ -153,74 +248,21 @@ export function ChargesTable({
           }),
         );
         if (isBoth) {
-          add(
-            chargeHelper.accessor(
-              (row) =>
-                members.find((m) => m.shortcode === row.memberId)?.name ??
-                "Household",
-              {
-                id: "whose",
-                header: "Whose",
-                size: 120,
-                meta: attachCubbyColumnMeta<ChargeGapRow>({}),
-                cell: ({ row: { original: row } }) => (
-                  <OwnerCell memberId={row.memberId} members={members} />
-                ),
-              },
-            ),
-          );
+          add(createWhoseColumn(chargeHelper, members, (row) => row.memberId));
         }
         add(
-          chargeHelper.accessor("chargeAmount", {
-            id: "charges",
-            header: () => (
-              <ColumnHeader
-                label="Charges, no order"
-                hint="Card charges with no linked Purchase"
-              />
-            ),
+          createChargesGapColumn(chargeHelper, {
+            hint: "Card charges with no linked Purchase",
             size: 170,
-            sortDescFirst: true,
-            meta: attachCubbyColumnMeta<ChargeGapRow>({
-              numeric: true,
-              menuLabel: "Charges, no order",
-            }),
-            cell: ({ row: { original: row } }) => (
-              <StatusText
-                tone="warning"
-                className="font-mono whitespace-nowrap tabular-nums"
-              >
-                {formatChargeCurrency(row.chargeAmount)} ·{" "}
-                {formatCount(row.chargeCount)}
-              </StatusText>
-            ),
+            getAmount: (row) => row.chargeAmount,
+            getCount: (row) => row.chargeCount,
           }),
         );
         add(
-          chargeHelper.accessor("unlinkedOrderEmails", {
-            id: "orderMail",
-            header: () => (
-              <ColumnHeader
-                label="Order emails, unlinked"
-                hint="Order emails not yet linked to a Purchase"
-              />
-            ),
-            size: 165,
-            sortDescFirst: true,
-            meta: attachCubbyColumnMeta<ChargeGapRow>({
-              numeric: true,
-              menuLabel: "Order emails, unlinked",
-            }),
-            cell: ({ row: { original: row } }) =>
-              row.kind === "vendor" && row.row.unlinkedOrderEmails > 0 ? (
-                <CoverageCountLink row={row.row} stage="retained">
-                  <StatusText tone="warning">
-                    {formatCount(row.row.unlinkedOrderEmails)}
-                  </StatusText>
-                </CoverageCountLink>
-              ) : (
-                <StatusText tone="muted">—</StatusText>
-              ),
+          createOrderMailGapColumn(chargeHelper, {
+            hint: "Order emails not yet linked to a Purchase",
+            getCount: (row) => row.unlinkedOrderEmails,
+            getLinkRow: (row) => (row.kind === "vendor" ? row.row : null),
           }),
         );
         add(
@@ -541,22 +583,7 @@ export function VendorCoverageTable({
           }),
         );
         if (isBoth) {
-          add(
-            vendorHelper.accessor(
-              (row) =>
-                members.find((m) => m.shortcode === row.memberId)?.name ??
-                "Household",
-              {
-                id: "whose",
-                header: "Whose",
-                size: 120,
-                meta: attachCubbyColumnMeta<MailCoverageRow>({}),
-                cell: ({ row: { original: row } }) => (
-                  <OwnerCell memberId={row.memberId} members={members} />
-                ),
-              },
-            ),
-          );
+          add(createWhoseColumn(vendorHelper, members, (row) => row.memberId));
         }
         if (view === "cant_search") {
           add(
@@ -577,59 +604,19 @@ export function VendorCoverageTable({
           );
         }
         add(
-          vendorHelper.accessor((row) => row.unallocatedCharges.amount, {
-            id: "charges",
-            header: () => (
-              <ColumnHeader
-                label="Charges, no order"
-                hint="Card charges at this Vendor with no linked Purchase"
-              />
-            ),
+          createChargesGapColumn(vendorHelper, {
+            hint: "Card charges at this Vendor with no linked Purchase",
             size: 160,
-            sortDescFirst: true,
-            meta: attachCubbyColumnMeta<MailCoverageRow>({
-              numeric: true,
-              menuLabel: "Charges, no order",
-            }),
-            cell: ({ row: { original: row } }) =>
-              row.unallocatedCharges.count ? (
-                <StatusText
-                  tone="warning"
-                  className="font-mono whitespace-nowrap tabular-nums"
-                >
-                  {formatChargeCurrency(row.unallocatedCharges.amount)} ·{" "}
-                  {formatCount(row.unallocatedCharges.count)}
-                </StatusText>
-              ) : (
-                <StatusText tone="muted">—</StatusText>
-              ),
+            getAmount: (row) => row.unallocatedCharges.amount,
+            getCount: (row) => row.unallocatedCharges.count,
+            hideZero: true,
           }),
         );
         add(
-          vendorHelper.accessor("unlinkedOrderEmails", {
-            id: "orderMail",
-            header: () => (
-              <ColumnHeader
-                label="Order emails, unlinked"
-                hint="Retained order emails not linked to a Purchase"
-              />
-            ),
-            size: 165,
-            sortDescFirst: true,
-            meta: attachCubbyColumnMeta<MailCoverageRow>({
-              numeric: true,
-              menuLabel: "Order emails, unlinked",
-            }),
-            cell: ({ row: { original: row } }) =>
-              row.unlinkedOrderEmails ? (
-                <CoverageCountLink row={row} stage="retained">
-                  <StatusText tone="warning">
-                    {formatCount(row.unlinkedOrderEmails)}
-                  </StatusText>
-                </CoverageCountLink>
-              ) : (
-                <StatusText tone="muted">—</StatusText>
-              ),
+          createOrderMailGapColumn(vendorHelper, {
+            hint: "Retained order emails not linked to a Purchase",
+            getCount: (row) => row.unlinkedOrderEmails,
+            getLinkRow: (row) => row,
           }),
         );
         add(
@@ -944,20 +931,7 @@ export function ShopOrdersTable({
         );
         if (isBoth) {
           add(
-            shopLeadHelper.accessor(
-              (lead) =>
-                members.find((m) => m.shortcode === lead.memberId)?.name ??
-                "Household",
-              {
-                id: "whose",
-                header: "Whose",
-                size: 120,
-                meta: attachCubbyColumnMeta<OrderCoverageLead>({}),
-                cell: ({ row: { original: lead } }) => (
-                  <OwnerCell memberId={lead.memberId} members={members} />
-                ),
-              },
-            ),
+            createWhoseColumn(shopLeadHelper, members, (lead) => lead.memberId),
           );
         }
         add(
@@ -1135,26 +1109,10 @@ export function UnknownSendersTable({
         );
         if (isBoth) {
           add(
-            senderHelper.accessor(
-              (row) => {
-                const memberId = mailboxById.get(row.mailboxId)?.memberId;
-                return (
-                  members.find((m) => m.shortcode === memberId)?.name ??
-                  "Household"
-                );
-              },
-              {
-                id: "whose",
-                header: "Whose",
-                size: 120,
-                meta: attachCubbyColumnMeta<MailCoverageSenderRow>({}),
-                cell: ({ row: { original: row } }) => (
-                  <OwnerCell
-                    memberId={mailboxById.get(row.mailboxId)?.memberId}
-                    members={members}
-                  />
-                ),
-              },
+            createWhoseColumn(
+              senderHelper,
+              members,
+              (row) => mailboxById.get(row.mailboxId)?.memberId,
             ),
           );
         }

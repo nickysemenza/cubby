@@ -17,6 +17,85 @@ import { Switch } from "~/ui/primitives/switch";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+export function useHouseholdReceiptLookupMutation(
+  queryKey: readonly unknown[],
+  options: { isOther: boolean; targetName?: string },
+) {
+  const queryClient = useQueryClient();
+  return useActionMutation({
+    mutationFn: () =>
+      purchaseImport.setHouseholdReceiptLookup.mutationOptions(),
+    success:
+      options.isOther && options.targetName
+        ? `Updated ${options.targetName}'s household receipt lookup`
+        : "Household receipt lookup updated",
+    error: "Couldn't update household receipt lookup",
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKey, data);
+    },
+  });
+}
+
+export function useMailHistoryMutation(
+  queryKey: readonly unknown[],
+  options?: { success?: string; error?: string },
+) {
+  const queryClient = useQueryClient();
+  return useActionMutation({
+    mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
+    success: options?.success ?? "Continuous history crawl updated",
+    error: options?.error ?? "Couldn't update history crawl",
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKey, data);
+    },
+  });
+}
+
+function HistoryCrawlToggle({
+  id,
+  description,
+  checked,
+  disabled,
+  onCheckedChange,
+}: {
+  id: string;
+  description: string;
+  checked: boolean;
+  disabled: boolean;
+  onCheckedChange: (enabled: boolean) => void;
+}) {
+  return (
+    <label
+      htmlFor={id}
+      className="flex min-h-11 items-center justify-between gap-4 text-sm"
+    >
+      <span className="min-w-0">
+        <span className="block font-medium">Continuous history crawl</span>
+        <span className="block text-xs text-muted-foreground">
+          {description}
+        </span>
+      </span>
+      <Switch
+        id={id}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onCheckedChange}
+      />
+    </label>
+  );
+}
+
+function MailSettingsFooterLinks() {
+  return (
+    <Row align="center" gap="md" wrap>
+      <NeedsYouLink />
+      <Link to="/work" className="text-xs underline underline-offset-2">
+        Work
+      </Link>
+    </Row>
+  );
+}
+
 /**
  * Only Emails the import routed to the member (`needs_member`) wait on them;
  * waiting and needs-research Emails are Cubby's or an agent's to settle.
@@ -92,26 +171,11 @@ function MailImportSettingsBody({
       queryClient.setQueryData(statusOptions.queryKey, data);
     },
   });
-  const householdLookupToggle = useActionMutation({
-    mutationFn: () =>
-      purchaseImport.setHouseholdReceiptLookup.mutationOptions(),
-    success:
-      isOther && target
-        ? `Updated ${target.name}'s household receipt lookup`
-        : "Household receipt lookup updated",
-    error: "Couldn't update household receipt lookup",
-    onSuccess: (data) => {
-      queryClient.setQueryData(statusOptions.queryKey, data);
-    },
-  });
-  const historicalToggle = useActionMutation({
-    mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
-    success: "Continuous history crawl updated",
-    error: "Couldn't update history crawl",
-    onSuccess: (data) => {
-      queryClient.setQueryData(statusOptions.queryKey, data);
-    },
-  });
+  const householdLookupToggle = useHouseholdReceiptLookupMutation(
+    statusOptions.queryKey,
+    { isOther, targetName: target?.name },
+  );
+  const historicalToggle = useMailHistoryMutation(statusOptions.queryKey);
   const syncNow = useActionMutation({
     mutationFn: () => purchaseImport.discoverMail.mutationOptions(),
     success:
@@ -249,38 +313,18 @@ function MailImportSettingsBody({
 
       {showHistoryCrawl && status.data ? (
         <div className="border-t border-border/60 pt-3">
-          <label
-            htmlFor="historical-mail-import"
-            className="flex min-h-11 items-center justify-between gap-4 text-sm"
-          >
-            <span className="min-w-0">
-              <span className="block font-medium">
-                Continuous history crawl
-              </span>
-              <span className="block text-xs text-muted-foreground">
-                Automatically crawls older mailbox history in the background.
-                Progress is saved when off.
-              </span>
-            </span>
-            <Switch
-              id="historical-mail-import"
-              checked={status.data.historicalEnabled}
-              disabled={historicalToggle.isPending}
-              onCheckedChange={(enabled) =>
-                historicalToggle.mutate({ enabled })
-              }
-            />
-          </label>
+          <HistoryCrawlToggle
+            id="historical-mail-import"
+            description="Automatically crawls older mailbox history in the background. Progress is saved when off."
+            checked={status.data.historicalEnabled}
+            disabled={historicalToggle.isPending}
+            onCheckedChange={(enabled) => historicalToggle.mutate({ enabled })}
+          />
         </div>
       ) : null}
 
       {showFooterLinks && mailboxes.length > 0 ? (
-        <Row align="center" gap="md" wrap>
-          <NeedsYouLink />
-          <Link to="/work" className="text-xs underline underline-offset-2">
-            Work
-          </Link>
-        </Row>
+        <MailSettingsFooterLinks />
       ) : null}
     </Stack>
   );
@@ -288,20 +332,12 @@ function MailImportSettingsBody({
 
 /** Shared household continuous-history crawl toggle for the side-by-side layout. */
 export function HouseholdHistoryCrawlSettings() {
-  const queryClient = useQueryClient();
   const statusOptions = purchaseImport.mailImport.queryOptions({});
   const status = useQuery({
     ...statusOptions,
     refetchOnMount: true,
   });
-  const historicalToggle = useActionMutation({
-    mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
-    success: "Continuous history crawl updated",
-    error: "Couldn't update history crawl",
-    onSuccess: (data) => {
-      queryClient.setQueryData(statusOptions.queryKey, data);
-    },
-  });
+  const historicalToggle = useMailHistoryMutation(statusOptions.queryKey);
 
   if (status.isLoading) {
     return <StatusText>Loading history crawl setting…</StatusText>;
@@ -312,30 +348,14 @@ export function HouseholdHistoryCrawlSettings() {
 
   return (
     <Stack gap="sm">
-      <label
-        htmlFor="household-historical-mail-import"
-        className="flex min-h-11 items-center justify-between gap-4 text-sm"
-      >
-        <span className="min-w-0">
-          <span className="block font-medium">Continuous history crawl</span>
-          <span className="block text-xs text-muted-foreground">
-            Automatically crawls older mailbox history across enabled household
-            mailboxes in the background. Progress is saved when off.
-          </span>
-        </span>
-        <Switch
-          id="household-historical-mail-import"
-          checked={status.data?.historicalEnabled ?? false}
-          disabled={historicalToggle.isPending}
-          onCheckedChange={(enabled) => historicalToggle.mutate({ enabled })}
-        />
-      </label>
-      <Row align="center" gap="md" wrap>
-        <NeedsYouLink />
-        <Link to="/work" className="text-xs underline underline-offset-2">
-          Work
-        </Link>
-      </Row>
+      <HistoryCrawlToggle
+        id="household-historical-mail-import"
+        description="Automatically crawls older mailbox history across enabled household mailboxes in the background. Progress is saved when off."
+        checked={status.data?.historicalEnabled ?? false}
+        disabled={historicalToggle.isPending}
+        onCheckedChange={(enabled) => historicalToggle.mutate({ enabled })}
+      />
+      <MailSettingsFooterLinks />
     </Stack>
   );
 }

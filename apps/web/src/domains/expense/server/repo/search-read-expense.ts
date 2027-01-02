@@ -10,7 +10,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { expense as searchTableexpense } from "~/server/db/schema";
 import { expense, purchase, vendor } from "~/server/db/schema";
 import { buildExpenseEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -78,13 +77,13 @@ export const expenseSearch = {
     const expenseNameIds = entityIds
       ? uuidArrayParam(entityIds)
       : page?.pageSize
-        ? sql`ARRAY(SELECT name_source.id FROM "Expense" name_source WHERE ${notDeleted(alias(searchTableexpense, "name_source"))} AND ${bounded(sql`name_source."createdAt"`)} ${page.cursor ? sql`AND (${entitySchema.enum.expense}::text, name_source.id) > (${page.cursor.entityKind}, ${page.cursor.entityId}::uuid)` : sql``} ORDER BY name_source.id LIMIT ${page.pageSize})`
+        ? sql`ARRAY(SELECT name_source.id FROM "Expense" name_source WHERE ${notDeleted(alias(expense, "name_source"))} AND ${bounded(sql`name_source."createdAt"`)} ${page.cursor ? sql`AND (${entitySchema.enum.expense}::text, name_source.id) > (${page.cursor.entityKind}, ${page.cursor.entityId}::uuid)` : sql``} ORDER BY name_source.id LIMIT ${page.pageSize})`
         : undefined;
     return sql`
       SELECT ${entitySchema.enum.expense}, e."id"::text, e."shortcode", e."name", names."projectNames", CASE WHEN e."lineKind" = ${expenseLineKindSchema.enum.principal} THEN e."costType" ELSE e."lineKind" END, ARRAY[]::text[], ARRAY[e."lineKind", ${effectiveExpenseTradeSql("e")}, e."costType", e."notes"]::text[]
       FROM "Expense" e
       LEFT JOIN (${expenseDerivedReadSql("names", { expenseIds: expenseNameIds })}) names ON names."expenseId" = e."id"
-      WHERE ${notDeleted(alias(searchTableexpense, "e"))} AND ${entitySchema.enum.expense} IN (${types}) AND ${requested?.match({ entity: "expense", id: sql`e."id"` }) ?? sql`TRUE`} AND ${bounded(sql`e."createdAt"`)}`;
+      WHERE ${notDeleted(alias(expense, "e"))} AND ${entitySchema.enum.expense} IN (${types}) AND ${requested?.match({ entity: "expense", id: sql`e."id"` }) ?? sql`TRUE`} AND ${bounded(sql`e."createdAt"`)}`;
   },
   embedding: loadEmbeddingText,
   // Document and embedding only left-join derived names, purchase, and vendor,

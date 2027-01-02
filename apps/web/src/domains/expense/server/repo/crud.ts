@@ -1091,27 +1091,11 @@ export const updateExpense = defineMutationWriter({
           await readNestedExpenseAudit(tx, state.id),
         );
       if (needsResolve || qualityCanChange) {
-        await touchUpdatedAt(
-          tx,
-          product,
-          [state.qualityBefore.productId, resolvedProductId].filter(
-            (value) => value != null,
-          ),
-        );
-        await touchUpdatedAt(
-          tx,
-          purchase,
-          [state.qualityBefore.purchaseId, nextPurchaseId].filter(
-            (value) => value != null,
-          ),
-        );
-        await touchUpdatedAt(
-          tx,
-          outing,
-          [state.qualityBefore.outingId, resolvedOutingId].filter(
-            (value) => value != null,
-          ),
-        );
+        await touchExpenseParents(tx, {
+          product: [state.qualityBefore.productId, resolvedProductId],
+          purchase: [state.qualityBefore.purchaseId, nextPurchaseId],
+          outing: [state.qualityBefore.outingId, resolvedOutingId],
+        });
       }
       const priceAffectedProductIds = await syncChangedEffectivePrices(
         tx,
@@ -1524,27 +1508,20 @@ async function writeExpenseSet(
   });
   await logAuditEntries(tx, actor, audits);
   const touches = rows.filter(({ touch }) => touch);
-  await touchUpdatedAt(
-    tx,
-    product,
-    touches.flatMap(({ before, update }) =>
-      [before.productId, update.productId].filter((id) => id != null),
-    ),
-  );
-  await touchUpdatedAt(
-    tx,
-    purchase,
-    touches.flatMap(({ before, update }) =>
-      [before.purchaseId, update.purchaseId].filter((id) => id != null),
-    ),
-  );
-  await touchUpdatedAt(
-    tx,
-    outing,
-    touches.flatMap(({ before, update }) =>
-      [before.outingId, update.outingId].filter((id) => id != null),
-    ),
-  );
+  await touchExpenseParents(tx, {
+    product: touches.flatMap(({ before, update }) => [
+      before.productId,
+      update.productId,
+    ]),
+    purchase: touches.flatMap(({ before, update }) => [
+      before.purchaseId,
+      update.purchaseId,
+    ]),
+    outing: touches.flatMap(({ before, update }) => [
+      before.outingId,
+      update.outingId,
+    ]),
+  });
   const priceAffectedProductIds = await syncChangedEffectivePrices(
     tx,
     pricesBefore,
@@ -1648,17 +1625,30 @@ export const createExpense = defineMutationWriter({
   },
 });
 
-/** Optional shortcodes resolved in one statement, in input order. */
-const resolveOptional = async <
-  E extends "product" | "project" | "outing" | "spendingCategory",
->(
-  db: Database | DrizzleTransaction,
-  entity: E,
-  codes: readonly (string | null | undefined)[],
-) => {
-  const ids = await resolveExpenseEditRefs(db, entity, codes);
-  return ids.map((id) => id ?? null);
-};
+async function touchExpenseParents(
+  tx: DrizzleTransaction,
+  ids: {
+    product: (string | null | undefined)[];
+    purchase: (string | null | undefined)[];
+    outing: (string | null | undefined)[];
+  },
+) {
+  await touchUpdatedAt(
+    tx,
+    product,
+    ids.product.filter((id): id is string => id != null),
+  );
+  await touchUpdatedAt(
+    tx,
+    purchase,
+    ids.purchase.filter((id): id is string => id != null),
+  );
+  await touchUpdatedAt(
+    tx,
+    outing,
+    ids.outing.filter((id): id is string => id != null),
+  );
+}
 
 type ExpenseReferences = {
   lineKind: ReturnType<typeof resolveExpenseLineKind>;
@@ -1762,11 +1752,13 @@ async function createExpenses(
   actor: ActorContext,
   classifyLineRole?: ExpenseLineRoleClassifier,
 ) {
-  const preflightProductIds = await resolveOptional(
-    db,
-    "product",
-    inputs.map((data) => data.productId),
-  );
+  const preflightProductIds = (
+    await resolveExpenseEditRefs(
+      db,
+      "product",
+      inputs.map((data) => data.productId),
+    )
+  ).map((id) => id ?? null);
   const lineKinds: ReturnType<typeof resolveExpenseLineKind>[] = [];
   for (const [index, data] of inputs.entries())
     lineKinds.push(
@@ -1801,21 +1793,27 @@ async function createExpenses(
               amountMinor: nullableWholeCentToMinor(data.cost),
             })) ?? null),
       );
-    const projectIds = await resolveOptional(
-      tx,
-      "project",
-      inputs.map((data) => data.projectId),
-    );
-    const productIds = await resolveOptional(
-      tx,
-      "product",
-      inputs.map((data) => data.productId),
-    );
-    const outingIds = await resolveOptional(
-      tx,
-      "outing",
-      inputs.map((data) => data.outingId),
-    );
+    const projectIds = (
+      await resolveExpenseEditRefs(
+        tx,
+        "project",
+        inputs.map((data) => data.projectId),
+      )
+    ).map((id) => id ?? null);
+    const productIds = (
+      await resolveExpenseEditRefs(
+        tx,
+        "product",
+        inputs.map((data) => data.productId),
+      )
+    ).map((id) => id ?? null);
+    const outingIds = (
+      await resolveExpenseEditRefs(
+        tx,
+        "outing",
+        inputs.map((data) => data.outingId),
+      )
+    ).map((id) => id ?? null);
     const tuples = inputs.map((data, index) => {
       const productId = productIds[index]!;
       if (productId !== preflightProductIds[index]) {
@@ -1837,11 +1835,13 @@ async function createExpenses(
       tx,
       pricingProductIds(productIds),
     );
-    const categoryIds = await resolveOptional(
-      tx,
-      "spendingCategory",
-      inputs.map((data) => data.spendingCategoryId),
-    );
+    const categoryIds = (
+      await resolveExpenseEditRefs(
+        tx,
+        "spendingCategory",
+        inputs.map((data) => data.spendingCategoryId),
+      )
+    ).map((id) => id ?? null);
     await assertAssignableSpendingCategories(tx, categoryIds);
     const created = await createPurchaseEventRecords(
       tx,
@@ -1856,21 +1856,11 @@ async function createExpenses(
     await validateProductPolicy(tx, {
       expenseIds: created.flatMap((row) => (row.productId ? [row.id] : [])),
     });
-    await touchUpdatedAt(
-      tx,
-      product,
-      uniq(productIds.filter((id) => id !== null)),
-    );
-    await touchUpdatedAt(
-      tx,
-      purchase,
-      uniq(purchaseIds.filter((id) => id !== null)),
-    );
-    await touchUpdatedAt(
-      tx,
-      outing,
-      uniq(outingIds.filter((id) => id !== null)),
-    );
+    await touchExpenseParents(tx, {
+      product: uniq(productIds),
+      purchase: uniq(purchaseIds),
+      outing: uniq(outingIds),
+    });
     await snapForeignPurchasesFxAfterCommit(
       tx,
       uniq(
@@ -1969,21 +1959,11 @@ const removeExpensesWithPurchaseEffects = async (
       actor,
     });
 
-    await touchUpdatedAt(
-      tx,
-      product,
-      qualityTargets.flatMap((row) => (row.productId ? [row.productId] : [])),
-    );
-    await touchUpdatedAt(
-      tx,
-      purchase,
-      qualityTargets.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
-    );
-    await touchUpdatedAt(
-      tx,
-      outing,
-      qualityTargets.flatMap((row) => (row.outingId ? [row.outingId] : [])),
-    );
+    await touchExpenseParents(tx, {
+      product: qualityTargets.map((row) => row.productId),
+      purchase: qualityTargets.map((row) => row.purchaseId),
+      outing: qualityTargets.map((row) => row.outingId),
+    });
 
     const purchases =
       affectedPurchaseDbIds.length === 0

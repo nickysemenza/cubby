@@ -114,7 +114,6 @@ function PartReferencePicker({
   );
 }
 
-/** One part being edited; every change goes up as a patch to the draft. */
 /** Typed source-currency text (`563.5`) as minor units; null while blank or mid-edit. */
 const sourceDraftMinor = (text: string | undefined, currency: string) => {
   const trimmed = text?.trim().replaceAll(",", "") ?? "";
@@ -126,6 +125,7 @@ const sourceDraftMinor = (text: string | undefined, currency: string) => {
   }
 };
 
+/** One part being edited; every change goes up as a patch to the draft. */
 function SplitPartCard({
   part,
   index,

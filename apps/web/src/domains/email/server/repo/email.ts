@@ -55,6 +55,7 @@ import {
   parseEmailImportOutcomeDetail,
 } from "~/domains/email/server/repo/import-outcome";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { loadShopOrdersByEmailIds } from "~/domains/shop/server/repo/shop-order-emails";
 import {
   emailRepositoryReadSchema,
@@ -713,8 +714,11 @@ export const emailScaffold = listScaffold("email", emailTable, {
         JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
         LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
         WHERE ${eligible}
-          AND (coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
-            OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
+          AND ${purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`p."purchaserOverrideId"`,
+            accountPartyId: sql`va."ledgerPartyId"`,
+            partyId: sql`${emailTable.ledgerPartyId}`,
+          })}
       )
       SELECT membership."owner", membership.vendor, stages.stage FROM membership
       JOIN ${emailTable} ON ${emailTable.id} = membership."owner"
@@ -729,8 +733,11 @@ export const emailScaffold = listScaffold("email", emailTable, {
           WHERE epl."emailId" = ${emailTable.id}
             AND p."vendorId" = membership.vendor
             AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-            AND (coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
-              OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
+            AND ${purchaseOwnerMatchesPartySql({
+              purchaserOverrideId: sql`p."purchaserOverrideId"`,
+              accountPartyId: sql`va."ledgerPartyId"`,
+              partyId: sql`${emailTable.ledgerPartyId}`,
+            })}
         ))
       ) stages(stage, included)
       WHERE stages.included ${requestedVendors ? sql`AND membership.vendor = ANY(${uuidArrayParam(requestedVendors)})` : sql``}

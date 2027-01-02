@@ -337,14 +337,12 @@ const emailFinancialAssociationProjection = (
    ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
    ${
      targets !== undefined
-       ? targets.length === 0
-         ? sql`AND false`
-         : targets.length === 1
-           ? sql`AND ${emailFinancialAssociationTargetPredicate(targets[0]!)}`
-           : sql`AND (${sql.join(
-               targets.map(emailFinancialAssociationTargetPredicate),
-               sql` OR `,
-             )})`
+       ? targets.length === 1
+         ? sql`AND ${emailFinancialAssociationTargetPredicate(targets[0]!)}`
+         : sql`AND (${sql.join(
+             targets.map(emailFinancialAssociationTargetPredicate),
+             sql` OR `,
+           )})`
        : sql``
    }
    -- A member's correction takes precedence over the session match for this original.

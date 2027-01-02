@@ -1,11 +1,15 @@
 import type { MailCoverage } from "@cubby/schemas/mail-coverage";
 import { mailCoverageLabel } from "@cubby/schemas/mail-coverage";
 import type { SourcesOverview } from "@cubby/schemas/observability";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo } from "react";
 
 import { SyncDayStrip } from "~/domains/account/ui/source-sync-card";
+import {
+  useHouseholdReceiptLookupMutation,
+  useMailHistoryMutation,
+} from "~/domains/email/ui/mail-import-card";
 import {
   HouseholdTag,
   type MemberTarget,
@@ -13,7 +17,6 @@ import {
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { firstNameOf } from "~/entity/components/member-full-name";
-import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -191,7 +194,6 @@ function MailboxReceiptLookupRow({
 }: {
   mailbox: MailCoverageMailbox;
 }) {
-  const queryClient = useQueryClient();
   const isOther = !mailbox.isSelf;
   const memberParam = isOther ? { member: mailbox.memberId } : {};
   const statusOptions = purchaseImport.mailImport.queryOptions(memberParam);
@@ -200,16 +202,9 @@ function MailboxReceiptLookupRow({
     enabled: mailbox.canControl,
     retry: false,
   });
-  const toggle = useActionMutation({
-    mutationFn: () =>
-      purchaseImport.setHouseholdReceiptLookup.mutationOptions(),
-    success: isOther
-      ? `Updated ${mailbox.memberName}’s household receipt lookup`
-      : "Household receipt lookup updated",
-    error: "Couldn't update household receipt lookup",
-    onSuccess: (data) => {
-      queryClient.setQueryData(statusOptions.queryKey, data);
-    },
+  const toggle = useHouseholdReceiptLookupMutation(statusOptions.queryKey, {
+    isOther,
+    targetName: mailbox.memberName,
   });
 
   const importMailbox = status.data?.mailboxes.find(
@@ -514,19 +509,14 @@ export function HouseholdMailControls({
   onRefresh: () => void;
 }) {
   const hydrated = useHydrated();
-  const queryClient = useQueryClient();
   const statusOptions = purchaseImport.mailImport.queryOptions({});
   const status = useQuery({
     ...statusOptions,
     retry: false,
   });
-  const historicalToggle = useActionMutation({
-    mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
+  const historicalToggle = useMailHistoryMutation(statusOptions.queryKey, {
     success: "Historical search updated",
     error: "Couldn't update historical search",
-    onSuccess: (data) => {
-      queryClient.setQueryData(statusOptions.queryKey, data);
-    },
   });
 
   return (

@@ -8,12 +8,15 @@ import {
 } from "@cubby/schemas/field-explanation";
 import {
   parseEntityId,
-  parseShortcodeFor,
   type SpendingCategoryId,
 } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import {
+  findSolePaymentAccount,
+  loadLedgerPartiesById,
+} from "~/domains/expense/server/repo/report-summary";
 import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
@@ -600,37 +603,12 @@ export async function loadExpenseProvenance(
   ]);
   const resolvedSpendingCategory = resolvedSpendingCategoryRows[0];
 
-  const effectivePartyIds = [
-    ...new Set(
-      effectiveAllocations.flatMap((row) =>
-        row.ledgerPartyId ? [row.ledgerPartyId] : [],
-      ),
-    ),
-  ];
-  const effectivePartyRows =
-    effectivePartyIds.length > 0
-      ? await client
-          .select({
-            id: ledgerParty.id,
-            shortcode: ledgerParty.shortcode,
-            name: ledgerParty.name,
-          })
-          .from(ledgerParty)
-          .where(
-            and(
-              inArray(ledgerParty.id, effectivePartyIds),
-              notDeleted(ledgerParty),
-            ),
-          )
-      : [];
-  const effectiveParties = new Map(
-    effectivePartyRows.map((row) => [
-      row.id,
-      {
-        shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
-        name: row.name,
-      },
-    ]),
+  const effectivePartyIds = effectiveAllocations.flatMap((row) =>
+    row.ledgerPartyId ? [row.ledgerPartyId] : [],
+  );
+  const effectiveParties = await loadLedgerPartiesById(
+    client,
+    effectivePartyIds,
   );
 
   const ownershipTraces =
@@ -711,20 +689,9 @@ export async function loadExpenseProvenance(
     effectiveBeneficiaryRows.find((row) => row.basis !== "recorded")?.basis ??
     null;
 
-  const distinctSettlementAccounts = new Map<
-    string,
-    { accountShortcode: string; accountName: string }
-  >();
-  for (const txRow of settlement?.transactions ?? []) {
-    distinctSettlementAccounts.set(txRow.accountShortcode, {
-      accountShortcode: txRow.accountShortcode,
-      accountName: txRow.accountName,
-    });
-  }
-  const soleSettlementAccount =
-    distinctSettlementAccounts.size === 1
-      ? [...distinctSettlementAccounts.values()][0]!
-      : null;
+  const soleSettlementAccount = findSolePaymentAccount(
+    settlement?.transactions ?? [],
+  );
 
   const beneficiarySource: {
     tier: ProvenanceLayerTier;
