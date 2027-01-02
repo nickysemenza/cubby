@@ -4,6 +4,7 @@ import { useState } from "react";
 import { IngredientUsagePanel } from "~/domains/ingredient/ui/ingredient-usage-panel";
 import { CookbookSelect } from "~/domains/recipe/ui/cookbook-select";
 import IngredientNetwork from "~/domains/recipe/ui/ingredient-network";
+import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import { Page } from "~/entity/page/page";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -57,6 +58,10 @@ export function RecipeInsights() {
     </Stack>
   );
 }
+
+export const recipeListSlots = {
+  insights: RecipeInsights,
+} satisfies Record<"insights", ListSlotComponent>;
 
 export function RecipeInsightsPage() {
   return (
