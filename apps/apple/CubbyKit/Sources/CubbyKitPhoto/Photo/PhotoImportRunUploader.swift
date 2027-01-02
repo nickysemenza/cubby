@@ -282,13 +282,25 @@ public actor PhotoImportRunUploader {
                 checkpoint = state
                 applyCheckpoint(state)
                 photos = restored
-                positions = Dictionary(
-                    uniqueKeysWithValues: photos.enumerated().map { ($1.id, positionOffset + $0) })
+                rebuildPositions()
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 // A selection cancelled before its first run checkpoint has no server work.
             }
         }
         checkpoint?.cancelled = true
+        try saveCheckpoint()
+    }
+
+    private func rebuildPositions() {
+        positions = Dictionary(
+            uniqueKeysWithValues: photos.enumerated().map { ($1.id, positionOffset + $0) })
+    }
+
+    private func applyAdmission(positionOffset: Int, isLegacy: Bool) throws {
+        self.positionOffset = positionOffset
+        legacy = isLegacy
+        rebuildPositions()
+        admitted = true
         try saveCheckpoint()
     }
 
@@ -317,12 +329,9 @@ public actor PhotoImportRunUploader {
                 let admission = try await client.admitPhotoImportBatch(
                     .init(
                         runId: resolved, clientBatchId: activeBatchID, imageCount: photos.count))
-                positionOffset = admission.positionOffset
-                legacy = admission.lifecycle.processor == nil
-                positions = Dictionary(
-                    uniqueKeysWithValues: photos.enumerated().map { ($1.id, positionOffset + $0) })
-                admitted = true
-                try saveCheckpoint()
+                try applyAdmission(
+                    positionOffset: admission.positionOffset,
+                    isLegacy: admission.lifecycle.processor == nil)
             }
         }
         if let runID, admitted, !sealed {
@@ -382,7 +391,7 @@ public actor PhotoImportRunUploader {
         applyCheckpoint(state)
         photos = try state.materializedPhotos(at: checkpointURL)
         try Self.validateUniqueIDs(photos)
-        positions = Dictionary(uniqueKeysWithValues: photos.enumerated().map { ($1.id, positionOffset + $0) })
+        rebuildPositions()
         try await cancelRemaining()
     }
 
@@ -561,8 +570,7 @@ public actor PhotoImportRunUploader {
                 staged: source.staged?.sha256 == hash ? source.staged : nil)
         }
         try seedPreparedStaging()
-        positions = Dictionary(
-            uniqueKeysWithValues: self.photos.enumerated().map { ($1.id, positionOffset + $0) })
+        rebuildPositions()
         let resolvedRunID = try await resolveRun(
             runID: runID, createRun: checkpoint?.createRun ?? createRunIntent)
         try Task.checkCancellation()
@@ -573,12 +581,9 @@ public actor PhotoImportRunUploader {
                 try await client.admitPhotoImportBatch(
                     .init(runId: resolvedRunID, clientBatchId: activeBatchID, imageCount: self.photos.count))
             }
-            positionOffset = admission.positionOffset
-            legacy = admission.lifecycle.processor == nil
-            positions = Dictionary(
-                uniqueKeysWithValues: self.photos.enumerated().map { ($1.id, positionOffset + $0) })
-            admitted = true
-            try saveCheckpoint()
+            try applyAdmission(
+                positionOffset: admission.positionOffset,
+                isLegacy: admission.lifecycle.processor == nil)
         }
         try await uploadRemainingChunks(runID: resolvedRunID, report: reportProgress)
         try Task.checkCancellation()

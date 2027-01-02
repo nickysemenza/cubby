@@ -42,33 +42,12 @@ public enum DisplayMediaRepresentation {
     /// original photo; compact catalog avatars and vendor logos may use the
     /// vetted transparent cutout unless overridden.
     public static func url(
-        original: String?,
-        preferred: String?,
-        surface: DisplayMediaSurface,
-        entityKind: EntityKey? = nil,
-        forceOriginal: Bool = false
-    ) -> String? {
-        selectedURL(
-            original: original, preferred: preferred, surface: surface, entityKind: entityKind,
-            useOriginal: forceOriginal)
-    }
-
-    public static func url(
         original: URL?,
         preferred: URL?,
         surface: DisplayMediaSurface,
         entityKind: EntityKey? = nil,
         useOriginal: Bool = false
     ) -> URL? {
-        selectedURL(
-            original: original, preferred: preferred, surface: surface, entityKind: entityKind,
-            useOriginal: useOriginal)
-    }
-
-    private static func selectedURL<Value>(
-        original: Value?, preferred: Value?, surface: DisplayMediaSurface, entityKind: EntityKey?,
-        useOriginal: Bool
-    ) -> Value? {
         if !useOriginal, surface == .avatar || surface == .hero,
             let entityKind, cutoutEligibleEntities.contains(entityKind)
         {

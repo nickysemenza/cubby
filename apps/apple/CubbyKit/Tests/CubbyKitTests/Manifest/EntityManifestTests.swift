@@ -273,12 +273,12 @@ struct EntityManifestTests {
                 sums: ["cost": 51]
             ) == .init(value: 51, kind: .sum))
         #expect(
-            RelationSectionModel.relationMoneyTotal(
+            RelationSectionModel.relationMoneySummary(
                 target: EntityCatalog[.product],
                 columns: ["name", "expenseTotal"],
                 backReferenceColumn: nil,
                 sums: ["expenseTotal": 120]
-            ) == nil)
+            )?.value == nil)
         #expect(
             RelationSectionModel.relationMoneySummary(
                 target: EntityCatalog[.price],

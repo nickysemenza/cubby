@@ -489,9 +489,7 @@ public final class PendingPhotoCommitQueue {
             id: id, title: title, createdAt: now(), work: work, sources: sources)
         // A record another job already created (an earlier tap on the same source and day)
         // is attached to instead of created again.
-        record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
-            current
-        }
+        mergeKnownCreatedDestinations(into: &record)
         do {
             try store?.save(record)
         } catch {
@@ -674,12 +672,16 @@ public final class PendingPhotoCommitQueue {
 
     // MARK: Running
 
+    private func mergeKnownCreatedDestinations(into record: inout PendingPhotoCommitRecord) {
+        record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
+            current
+        }
+    }
+
     private func run(_ id: String, mode: Mode) async {
         guard !suspended, !Task.isCancelled, var record = records[id] else { return }
         if mode == .commit {
-            record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
-                current
-            }
+            mergeKnownCreatedDestinations(into: &record)
             records[id] = record
         }
         if mode == .commit, let blocker = blockingJob(for: id) {
@@ -702,9 +704,7 @@ public final class PendingPhotoCommitQueue {
             }
         }
         if mode == .commit {
-            record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
-                current
-            }
+            mergeKnownCreatedDestinations(into: &record)
         }
         records[id] = record
         do {

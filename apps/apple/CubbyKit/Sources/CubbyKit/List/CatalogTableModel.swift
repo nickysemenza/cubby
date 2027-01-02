@@ -141,6 +141,21 @@ public struct CatalogHomeNode: Identifiable, Hashable, Sendable {
     public let coverUrls: [String]
     public let children: [CatalogHomeNode]
 
+    fileprivate var leafCopy: CatalogHomeNode {
+        CatalogHomeNode(
+            id: id,
+            name: name,
+            emoji: emoji,
+            parentId: parentId,
+            groupOnly: groupOnly,
+            directProductCount: directProductCount,
+            productCount: directProductCount,
+            tableTitles: tableTitles,
+            coverUrls: coverUrls,
+            children: []
+        )
+    }
+
     public init(
         id: String,
         name: String,
@@ -482,19 +497,7 @@ public enum CatalogTableModel {
             var subgroups: [CatalogHomeSubgroup] = []
 
             if root.directProductCount > 0, rootMatches {
-                tiles.append(
-                    CatalogHomeNode(
-                        id: root.id,
-                        name: root.name,
-                        emoji: root.emoji,
-                        parentId: root.parentId,
-                        groupOnly: root.groupOnly,
-                        directProductCount: root.directProductCount,
-                        productCount: root.directProductCount,
-                        tableTitles: root.tableTitles,
-                        coverUrls: root.coverUrls,
-                        children: []
-                    ))
+                tiles.append(root.leafCopy)
             }
 
             for child in nonEmptyChildren {
@@ -505,19 +508,7 @@ public enum CatalogTableModel {
                 } else {
                     var subTiles: [CatalogHomeNode] = []
                     if child.directProductCount > 0, childMatches {
-                        subTiles.append(
-                            CatalogHomeNode(
-                                id: child.id,
-                                name: child.name,
-                                emoji: child.emoji,
-                                parentId: child.parentId,
-                                groupOnly: child.groupOnly,
-                                directProductCount: child.directProductCount,
-                                productCount: child.directProductCount,
-                                tableTitles: child.tableTitles,
-                                coverUrls: child.coverUrls,
-                                children: []
-                            ))
+                        subTiles.append(child.leafCopy)
                     }
                     subTiles.append(
                         contentsOf: nonEmptyGrandchildren.filter { childMatches || matches($0) }

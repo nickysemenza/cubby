@@ -726,10 +726,14 @@ public actor LocalCatalogStore {
                facts_json, revision
         """
 
-    private nonisolated static let exactAliasUnscopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
+    private nonisolated static let aliasedItemSelectColumns = """
+        i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
                i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
                i.emoji, i.cover_image_key, i.facts_json, i.revision
+        """
+
+    private nonisolated static let exactAliasUnscopedSearchSQL = """
+        SELECT \(aliasedItemSelectColumns)
         FROM catalog_exact_alias a
         JOIN catalog_item i ON i.entity_id = a.entity_id
         WHERE a.normalized_term = ?
@@ -737,9 +741,7 @@ public actor LocalCatalogStore {
         """
 
     private nonisolated static let exactAliasScopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
-               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
-               i.emoji, i.cover_image_key, i.facts_json, i.revision
+        SELECT \(aliasedItemSelectColumns)
         FROM catalog_exact_alias a
         JOIN catalog_item i ON i.entity_id = a.entity_id
         WHERE a.normalized_term = ? AND i.entity_kind = ?
@@ -747,9 +749,7 @@ public actor LocalCatalogStore {
         """
 
     private nonisolated static let ftsUnscopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
-               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
-               i.emoji, i.cover_image_key, i.facts_json, i.revision,
+        SELECT \(aliasedItemSelectColumns),
                bm25(catalog_fts, 10.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) AS rank
         FROM catalog_fts
         JOIN catalog_item i ON i.rowid = catalog_fts.rowid
@@ -759,9 +759,7 @@ public actor LocalCatalogStore {
         """
 
     private nonisolated static let ftsScopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
-               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
-               i.emoji, i.cover_image_key, i.facts_json, i.revision,
+        SELECT \(aliasedItemSelectColumns),
                bm25(catalog_fts, 10.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) AS rank
         FROM catalog_fts
         JOIN catalog_item i ON i.rowid = catalog_fts.rowid

@@ -233,10 +233,6 @@ public final class ReportBatchModel: PolledReadOwner {
         presentationSettings[slot] ?? nil
     }
 
-    /// Reads the batch, splitting requests into chunks of at most `RunReportBatch.maxBatchSize`
-    /// (`REPORT_BATCH_LIMIT`). Concurrent refreshes requested while one is in flight coalesce into
-    /// one follow-up read, so a change made just before (an action) is never hidden behind a stale
-    /// poll and multiple callers never trigger duplicate reads.
     /// Updates `setting` (such as a recipe's scale or line decisions) and rereads every slot in the
     /// batch when it changed.
     public func setSetting(_ next: ReportSetting?) async {
@@ -325,6 +321,10 @@ public final class ReportBatchModel: PolledReadOwner {
         }
     }
 
+    /// Reads the batch, splitting requests into chunks of at most `RunReportBatch.maxBatchSize`
+    /// (`REPORT_BATCH_LIMIT`). Concurrent refreshes requested while one is in flight coalesce into
+    /// one follow-up read, so a change made just before (an action) is never hidden behind a stale
+    /// poll and multiple callers never trigger duplicate reads.
     public func refresh() async {
         await poll.refresh { [self] in
             let sentAt = ContinuousClock.now

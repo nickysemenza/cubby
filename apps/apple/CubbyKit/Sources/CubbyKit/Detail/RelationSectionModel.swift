@@ -259,19 +259,6 @@ public final class RelationSectionModel: Identifiable {
         return nil
     }
 
-    nonisolated public static func relationMoneyTotal(
-        target: EntityDescriptor,
-        columns: [String]?,
-        backReferenceColumn: String?,
-        sums: [String: Double]
-    ) -> Double? {
-        relationMoneySummary(
-            target: target,
-            columns: columns,
-            backReferenceColumn: backReferenceColumn,
-            sums: sums)?.value
-    }
-
     public func loadConnectionEvidence() async {
         connectionEvidenceGeneration += 1
         let generation = connectionEvidenceGeneration

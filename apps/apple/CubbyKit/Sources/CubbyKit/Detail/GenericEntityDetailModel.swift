@@ -73,15 +73,6 @@ public final class GenericEntityDetailModel {
         }
     }
 
-    /// Compatibility for existing callers. Repeated loads of the same record are refreshes.
-    public func load(id: String) async {
-        if loadedID == id {
-            await refresh(id: id)
-        } else {
-            await loadInitial(id: id)
-        }
-    }
-
     private func request(id: String, retainingContent: Bool) async {
         guard descriptor.key.nativeActions.contains(.get) else {
             cancelRequest()

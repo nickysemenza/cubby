@@ -291,7 +291,6 @@ public struct PhotoFile: Sendable, Hashable {
         let formatter = DateFormatter()  // display-format-ok: EXIF parse
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
         if let offset = exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String,
             offset.range(of: #"^[+-][0-9]{2}:?[0-9]{2}$"#, options: .regularExpression) != nil,
             let hours = Int(offset.dropFirst().prefix(2)), hours < 24,

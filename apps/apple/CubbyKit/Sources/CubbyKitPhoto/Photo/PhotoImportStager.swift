@@ -1006,7 +1006,8 @@ public actor PhotoImportCommitTransaction {
             guard let detail = details[entry.item.staged.imageID] else {
                 throw PhotoImportCommitFailure.commitInvariant(imageIDs)
             }
-            if entry.destination == .unattached {
+            switch entry.destination {
+            case .unattached:
                 // Existing uploaded status predates the request and cannot confirm its sighting.
                 guard !entry.item.staged.reusedExisting else {
                     throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs)
@@ -1014,14 +1015,12 @@ public actor PhotoImportCommitTransaction {
                 guard detail.status == .uploaded else {
                     throw PhotoImportCommitFailure.commitInvariant(imageIDs)
                 }
-                continue
-            }
-            guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == entry.routeID }) else {
-                throw PhotoImportCommitFailure.commitInvariant(imageIDs)
-            }
-            let associations = detail.associations.filter { $0.entityKind.rawValue == route.target.rawValue }
-            switch entry.destination {
             case .create(let draftID):
+                guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == entry.routeID })
+                else {
+                    throw PhotoImportCommitFailure.commitInvariant(imageIDs)
+                }
+                let associations = detail.associations.filter { $0.entityKind.rawValue == route.target.rawValue }
                 // An already-active image may carry an older association of the same type; without
                 // a known created id that cannot prove this commit won.
                 if entry.item.staged.reusedExisting {
@@ -1036,10 +1035,13 @@ public actor PhotoImportCommitTransaction {
                 }
                 recovered[draftID] = created
             case .existing(let candidateID):
+                guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == entry.routeID })
+                else {
+                    throw PhotoImportCommitFailure.commitInvariant(imageIDs)
+                }
+                let associations = detail.associations.filter { $0.entityKind.rawValue == route.target.rawValue }
                 guard detail.status == .uploaded, associations.contains(where: { $0.entityId == candidateID })
                 else { throw PhotoImportCommitFailure.commitInvariant(imageIDs) }
-            case .unattached:
-                break
             }
         }
         for (draftID, created) in recovered where journal.createdDestinations[draftID] == nil {

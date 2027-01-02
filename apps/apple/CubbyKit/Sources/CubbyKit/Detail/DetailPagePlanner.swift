@@ -347,18 +347,14 @@ public enum DetailPagePlanner {
             }
 
             if let policy {
-                if policy.place == .record {
-                    place(.record)
-                    continue
-                }
-                if policy.place == .tab || planned.viewAll == .tab {
+                if policy.place != .record, policy.place == .tab || planned.viewAll == .tab {
                     tabs.append(planned.asFullTab)
                 }
                 switch policy.place {
                 case .main: place(.main); main.append(planned)
                 case .side: place(.side); side.append(planned)
                 case .tab: place(.tab)
-                case .record: break
+                case .record: place(.record)
                 }
                 continue
             }

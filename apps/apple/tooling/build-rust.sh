@@ -247,11 +247,10 @@ rm -rf "$XCFRAMEWORK_OUT"
 mkdir -p "$(dirname "$XCFRAMEWORK_OUT")"
 
 # Every platform slice shares the same headers: the C ABI does not vary
-# across targets, only the compiled code does. Each slice gets its own copy
-# of the headers directory because -create-xcframework wants one per
-# -library argument; the modulemap uniffi-bindgen wrote is renamed to the
-# name Xcode looks for (module.modulemap) so the binary target's headers
-# resolve as a Clang module.
+# across targets, only the compiled code does. A single staged headers
+# directory is passed to each -library argument; the modulemap uniffi-bindgen
+# wrote is renamed to module.modulemap so the binary target's headers resolve
+# as a Clang module.
 HEADERS_STAGE="$BINDINGS_DIR/Headers"
 mkdir -p "$HEADERS_STAGE"
 cp "$GENERATED_HEADER" "$HEADERS_STAGE/"

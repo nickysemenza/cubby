@@ -323,6 +323,24 @@ public final class GenericEntityListModel {
         return selectable
     }
 
+    private func applyFoldedOutcome(
+        _ outcome: Result<[EntityRow], Error>, for leaderID: String, generation: Int
+    ) {
+        guard generation == foldedGroupGeneration else { return }
+        switch outcome {
+        case .success(let items):
+            foldedGroupMembers[leaderID] = .loaded(items)
+        case .failure(is CancellationError):
+            // Clear stuck `.loading` when cancelled under the same generation so the group can load again.
+            if foldedGroupMembers[leaderID] == .loading {
+                foldedGroupMembers.removeValue(forKey: leaderID)
+                expandedFoldedGroupIDs.remove(leaderID)
+            }
+        case .failure(let error):
+            foldedGroupMembers[leaderID] = .failed(error.userMessage)
+        }
+    }
+
     private func fetchFoldedGroupMembers(leaderID: String) async {
         foldedGroupMembers[leaderID] = .loading
         let generation = foldedGroupGeneration
@@ -331,22 +349,16 @@ public final class GenericEntityListModel {
         let sort = sort
         let filters = filters
         let resultMembership = resultMembership
+        let outcome: Result<[EntityRow], Error>
         do {
             let items = try await Self.foldedMembers(
                 client: client, descriptor: descriptor, sort: sort, filters: filters,
                 resultMembership: resultMembership, foldGroupLeaderId: leaderID)
-            guard generation == foldedGroupGeneration else { return }
-            foldedGroupMembers[leaderID] = .loaded(items)
-        } catch is CancellationError {
-            // Clear stuck `.loading` when cancelled under the same generation so the group can load again.
-            if generation == foldedGroupGeneration, foldedGroupMembers[leaderID] == .loading {
-                foldedGroupMembers.removeValue(forKey: leaderID)
-                expandedFoldedGroupIDs.remove(leaderID)
-            }
+            outcome = .success(items)
         } catch {
-            guard generation == foldedGroupGeneration else { return }
-            foldedGroupMembers[leaderID] = .failed(error.userMessage)
+            outcome = .failure(error)
         }
+        applyFoldedOutcome(outcome, for: leaderID, generation: generation)
     }
 
     private static func foldedMembers(
@@ -390,18 +402,7 @@ public final class GenericEntityListModel {
                 }
             }
             for await (leaderID, outcome) in group {
-                guard foldGen == foldedGroupGeneration else { continue }
-                switch outcome {
-                case .success(let items):
-                    foldedGroupMembers[leaderID] = .loaded(items)
-                case .failure(is CancellationError):
-                    if foldedGroupMembers[leaderID] == .loading {
-                        foldedGroupMembers.removeValue(forKey: leaderID)
-                        expandedFoldedGroupIDs.remove(leaderID)
-                    }
-                case .failure(let error):
-                    foldedGroupMembers[leaderID] = .failed(error.userMessage)
-                }
+                applyFoldedOutcome(outcome, for: leaderID, generation: foldGen)
             }
         }
     }
@@ -410,6 +411,14 @@ public final class GenericEntityListModel {
         foldedGroupGeneration += 1
         expandedFoldedGroupIDs = []
         foldedGroupMembers = [:]
+    }
+
+    private func resetTimeline() {
+        timelineGeneration += 1
+        timeline = nil
+        timelineError = nil
+        timelineQuery.pageIndex = 0
+        isLoadingTimeline = false
     }
 
     /// Whether the tree folds automatic siblings into batch rows: a declared `list.tree.batch`,
@@ -693,11 +702,7 @@ public final class GenericEntityListModel {
         hasLoaded = false
         // A timeline describes the declared filters, never an injected scope: drop a loaded one
         // and let a pending response fail its generation check.
-        timelineGeneration += 1
-        timeline = nil
-        timelineError = nil
-        timelineQuery.pageIndex = 0
-        isLoadingTimeline = false
+        resetTimeline()
         if let searchPage = newSource.searchPage, let searchModel {
             searchModel.setLoader(searchPage, discardingRows: true)
         } else {
@@ -790,11 +795,7 @@ public final class GenericEntityListModel {
         phase = .idle
         refreshError = nil
         nextPageError = nil
-        timelineGeneration += 1
-        timeline = nil
-        timelineError = nil
-        timelineQuery.pageIndex = 0
-        isLoadingTimeline = false
+        resetTimeline()
         searchModel?.setLoader(
             Self.searchLoader(
                 descriptor: descriptor, client: client, filters: filters,
@@ -990,11 +991,7 @@ public final class GenericEntityListModel {
             branches = [:]
             hasLoaded = false
         }
-        timelineGeneration += 1
-        timeline = nil
-        timelineError = nil
-        timelineQuery.pageIndex = 0
-        isLoadingTimeline = false
+        resetTimeline()
         meta = nil
         if source == nil {
             searchModel?.setLoader(
