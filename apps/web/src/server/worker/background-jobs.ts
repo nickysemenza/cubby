@@ -53,6 +53,7 @@ const derivedSnapshotJobSchema = z.strictObject({
   kind: z.literal("derived_snapshot"),
   reason: z.string().min(1).optional(),
   cursor: z.json().nullable().optional(),
+  leaseToken: z.string().min(1).optional(),
 });
 
 /**
@@ -70,6 +71,7 @@ const derivedTargetSweepJobSchema = z.strictObject({
   kind: z.literal("derived_target_sweep"),
   target: z.string().min(1),
   cursor: z.json().nullable().optional(),
+  leaseToken: z.string().min(1).optional(),
 });
 
 const derivedCatchUpJobSchema = z.strictObject({
@@ -78,6 +80,7 @@ const derivedCatchUpJobSchema = z.strictObject({
   entity: z.string().min(1).optional(),
   recordId: z.string().min(1).optional(),
   cursor: z.json().nullable().optional(),
+  leaseToken: z.string().min(1).optional(),
 });
 
 const embeddingSyncJobSchema = z.strictObject({
@@ -86,6 +89,7 @@ const embeddingSyncJobSchema = z.strictObject({
   entity: z.string().min(1).optional(),
   recordId: z.string().min(1).optional(),
   cursor: z.json().nullable().optional(),
+  leaseToken: z.string().min(1).optional(),
 });
 
 const photoEmbeddingSyncJobSchema = z.strictObject({
@@ -93,6 +97,7 @@ const photoEmbeddingSyncJobSchema = z.strictObject({
   kind: z.literal("photo_embedding_sync"),
   imageId: z.string().min(1).optional(),
   cursor: z.json().nullable().optional(),
+  leaseToken: z.string().min(1).optional(),
 });
 
 const imageMetadataJobSchema = z.strictObject({
@@ -144,6 +149,7 @@ const scheduledJobSchema = z.strictObject({
   kind: z.literal("scheduled_job"),
   jobKey: scheduledJobKeySchema,
   cursor: z.json().nullable().optional(),
+  leaseToken: z.string().min(1).optional(),
   /** A member's Run now: runs even during quiet hours. */
   manual: z.boolean().optional(),
 });
@@ -238,6 +244,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
     version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
     kind: z.enum(["derived_quality", "derived_conversions"]),
     cursor: z.json().nullable().optional(),
+    leaseToken: z.string().min(1).optional(),
   }),
   embeddingSyncJobSchema,
   photoEmbeddingSyncJobSchema,

@@ -16,7 +16,7 @@ import {
 import { shipmentTimeBasis } from "@cubby/schemas/shipment-evidence";
 import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -89,6 +89,9 @@ type PushPorts = {
   requireEnabled?: boolean;
   expectedRegistration?: string;
 };
+/** Maximum delivery attempts before an alert batch is dead-lettered so later alerts proceed. */
+export const MAX_ALERT_ATTEMPTS = 10;
+
 const claimRow = z.object({
   ageMs: z.number(),
   id: z.uuid(),
@@ -97,6 +100,7 @@ const claimRow = z.object({
   registration: z.uuid(),
   batchId: z.uuid(),
   creationKey: z.string(),
+  attempts: z.number().int(),
 });
 
 /** Session and current owner must still match the login which registered the credential. */
@@ -672,25 +676,50 @@ async function claimNextAlertBatch(
   token: string,
 ): Promise<ClaimedAlertRow[]> {
   return withTransactionDatabase(db, async (tx) => {
+    const expiredExhausted = await getDb(tx)
+      .update(deviceAlertDelivery)
+      .set({
+        deadAt: sql`now()`,
+        claimToken: null,
+        lastError: sql`coalesce(${deviceAlertDelivery.lastError}, ${"Delivery attempt limit reached"})`,
+      })
+      .where(
+        and(
+          isNull(deviceAlertDelivery.acceptedAt),
+          isNull(deviceAlertDelivery.deadAt),
+          gte(deviceAlertDelivery.attempts, MAX_ALERT_ATTEMPTS),
+          lte(deviceAlertDelivery.availableAt, sql`now()`),
+        ),
+      )
+      .returning({ id: deviceAlertDelivery.id });
+    if (expiredExhausted.length > 0) {
+      log.warn("alert_delivery_dead_lettered_expired", {
+        count: expiredExhausted.length,
+        maxAttempts: MAX_ALERT_ATTEMPTS,
+      });
+    }
     const result = await getDb(tx).execute<z.input<typeof claimRow>>(sql`
       WITH candidate AS (
         SELECT di.id FROM "DeviceInstall" di
         JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
         WHERE ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts"
         AND (SELECT a."availableAt" FROM "DeviceAlertDelivery" a
-          WHERE a."deviceId" = di.id AND a."acceptedAt" IS NULL
+          WHERE a."deviceId" = di.id AND a."acceptedAt" IS NULL AND a."deadAt" IS NULL
           ORDER BY a."createdAt", a.id LIMIT 1) <= now()
         ORDER BY di.id FOR UPDATE OF di SKIP LOCKED LIMIT 1
       ), first_batch AS (
         SELECT a."batchId", a.registration, a."createdAt" + interval '2 minutes' AS cutoff FROM "DeviceAlertDelivery" a JOIN candidate c ON c.id = a."deviceId"
-        WHERE a."acceptedAt" IS NULL ORDER BY a."createdAt", a.id LIMIT 1
+        WHERE a."acceptedAt" IS NULL AND a."deadAt" IS NULL ORDER BY a."createdAt", a.id LIMIT 1
       )
       UPDATE "DeviceAlertDelivery" a SET "batchId" = coalesce((SELECT "batchId" FROM first_batch), ${crypto.randomUUID()}::uuid),
-        "claimToken" = ${token}::uuid, "availableAt" = now() + interval '5 minutes'
-      FROM candidate c WHERE a."deviceId" = c.id AND a."acceptedAt" IS NULL
+        "claimToken" = ${token}::uuid,
+        "availableAt" = now() + interval '5 minutes',
+        "attempts" = a."attempts" + 1
+      FROM candidate c WHERE a."deviceId" = c.id AND a."acceptedAt" IS NULL AND a."deadAt" IS NULL
+        AND a."attempts" < ${MAX_ALERT_ATTEMPTS}
         AND ((a."batchId" = (SELECT "batchId" FROM first_batch)) OR ((SELECT "batchId" FROM first_batch) IS NULL AND a."batchId" IS NULL AND a.registration = (SELECT registration FROM first_batch) AND a."createdAt" <= (SELECT cutoff FROM first_batch)))
-        AND NOT EXISTS (SELECT 1 FROM "DeviceAlertDelivery" busy WHERE busy."deviceId" = c.id AND busy."claimToken" IS NOT NULL AND busy."availableAt" > now() AND busy."acceptedAt" IS NULL)
-      RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration, a."creationKey",
+        AND NOT EXISTS (SELECT 1 FROM "DeviceAlertDelivery" busy WHERE busy."deviceId" = c.id AND busy."claimToken" IS NOT NULL AND busy."availableAt" > now() AND busy."acceptedAt" IS NULL AND busy."deadAt" IS NULL)
+      RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration, a."creationKey", a."attempts",
         (1000 * extract(epoch from now() - a."createdAt"))::float8 AS "ageMs"`);
     return z.array(claimRow).parse(result.rows);
   });
@@ -773,32 +802,63 @@ async function dispatchOneAlertBatch(
   const first = claimed[0];
   if (!first) return false;
 
-  const live = await livePushInstall(db, first.deviceId);
-  const current =
-    live &&
-    live.row.backgroundAlerts &&
-    live.registration.generation === first.registration
-      ? live
+  let outcome: {
+    accepted: boolean;
+    error: string | null;
+    registration?: string;
+  };
+  let settled: boolean;
+  try {
+    const live = await livePushInstall(db, first.deviceId);
+    const current =
+      live &&
+      live.row.backgroundAlerts &&
+      live.registration.generation === first.registration
+        ? live
+        : null;
+
+    const payload = current
+      ? await resolveClaimedAlertPayload(db, claimed, first, current)
       : null;
+    outcome = payload?.content
+      ? await sendDeviceAlert(
+          db,
+          first.deviceId,
+          payload.content,
+          payload.collapseId,
+          {
+            ...ports,
+            requireEnabled: true,
+            expectedRegistration: first.registration,
+          },
+        )
+      : { accepted: true, error: null, registration: undefined };
+    settled = outcome.accepted || outcome.registration === undefined;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log.warn("alert_delivery_batch_failed", {
+      batchId: first.batchId,
+      attempts: first.attempts,
+      maxAttempts: MAX_ALERT_ATTEMPTS,
+      error: message.slice(0, 500),
+    });
+    outcome = {
+      accepted: false,
+      error: message.slice(0, 1000),
+      registration: first.registration,
+    };
+    settled = false;
+  }
 
-  const payload = current
-    ? await resolveClaimedAlertPayload(db, claimed, first, current)
-    : null;
-  const outcome = payload?.content
-    ? await sendDeviceAlert(
-        db,
-        first.deviceId,
-        payload.content,
-        payload.collapseId,
-        {
-          ...ports,
-          requireEnabled: true,
-          expectedRegistration: first.registration,
-        },
-      )
-    : { accepted: true, error: null, registration: undefined };
-
-  const settled = outcome.accepted || outcome.registration === undefined;
+  const deadLettered = !settled && first.attempts >= MAX_ALERT_ATTEMPTS;
+  if (deadLettered) {
+    log.error("alert_delivery_dead_lettered", {
+      batchId: first.batchId,
+      attempts: first.attempts,
+      maxAttempts: MAX_ALERT_ATTEMPTS,
+      lastError: outcome.error,
+    });
+  }
   await getDb(db)
     .update(deviceAlertDelivery)
     .set({
@@ -806,6 +866,7 @@ async function dispatchOneAlertBatch(
       lastError: outcome.error,
       availableAt: nextAlertAvailableAt(first.ageMs),
       ...(settled ? { acceptedAt: new Date() } : {}),
+      ...(deadLettered ? { deadAt: new Date() } : {}),
     })
     .where(
       and(
@@ -839,7 +900,7 @@ export async function dispatchBackgroundAlerts(
   const next = await getDb(db)
     .select({
       at: sql<Date | null>`min((SELECT a."availableAt" FROM "DeviceAlertDelivery" a
-        WHERE a."deviceId" = ${outer(deviceInstall.id)} AND a."acceptedAt" IS NULL
+        WHERE a."deviceId" = ${outer(deviceInstall.id)} AND a."acceptedAt" IS NULL AND a."deadAt" IS NULL
         ORDER BY a."createdAt", a.id LIMIT 1))`.mapWith(
         deviceAlertDelivery.availableAt,
       ),

@@ -22,6 +22,7 @@ import { latestImageExecutionReceipt } from "./execution-receipts";
 import {
   claimImageProcessingJob,
   claimImageProcessingOrphans,
+  cleanupClaimedImageProcessingOrphans,
   completeImageProcessingJob,
   createImageProcessingJob,
   createImageProcessingJobs,
@@ -457,5 +458,60 @@ describe("image attempt retirement", () => {
       leaseUntil: null,
       attemptId: null,
     });
+  });
+
+  it("leases expired orphans outside the R2 delete call, removes succeeded rows on partial failure, and keeps failed rows leased", async () => {
+    const expiredAt = new Date(Date.now() - 20 * 60_000);
+    const okKey = `tests/orphan-ok-${crypto.randomUUID()}.png`;
+    const failKey = `tests/orphan-fail-${crypto.randomUUID()}.png`;
+    await getDb(ctx.db)
+      .insert(imageProcessingOrphan)
+      .values([
+        { key: okKey, reason: "Superseded output", createdAt: expiredAt },
+        { key: failKey, reason: "Superseded output", createdAt: expiredAt },
+      ]);
+
+    const seenDuringDelete: string[][] = [];
+    await expect(
+      cleanupClaimedImageProcessingOrphans(ctx.db, 10, async (key) => {
+        // Concurrent claim while R2 delete is in flight must not see leased rows.
+        seenDuringDelete.push(await claimImageProcessingOrphans(ctx.db, 10));
+        if (key === failKey) throw new Error("Synthetic R2 delete failure");
+      }),
+    ).rejects.toThrow("Synthetic R2 delete failure");
+
+    for (const snapshot of seenDuringDelete) {
+      expect(snapshot).not.toContain(okKey);
+      expect(snapshot).not.toContain(failKey);
+    }
+
+    // The succeeded row was deleted; the failed row stays leased until claimedUntil expires.
+    const remaining = await getDb(ctx.db)
+      .select({
+        key: imageProcessingOrphan.key,
+        claimToken: imageProcessingOrphan.claimToken,
+        claimedUntil: imageProcessingOrphan.claimedUntil,
+      })
+      .from(imageProcessingOrphan);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.key).toBe(failKey);
+    expect(remaining[0]?.claimToken).toBeTruthy();
+    expect(remaining[0]?.claimedUntil).toBeInstanceOf(Date);
+    expect(await claimImageProcessingOrphans(ctx.db, 10)).not.toContain(
+      failKey,
+    );
+
+    // Once the lease expires, a later cleanup pass claims and deletes it.
+    await getDb(ctx.db)
+      .update(imageProcessingOrphan)
+      .set({ claimedUntil: new Date(Date.now() - 1_000) })
+      .where(eq(imageProcessingOrphan.key, failKey));
+    const deletedKeys: string[] = [];
+    expect(
+      await cleanupClaimedImageProcessingOrphans(ctx.db, 10, async (key) => {
+        deletedKeys.push(key);
+      }),
+    ).toBe(1);
+    expect(deletedKeys).toEqual([failKey]);
   });
 });

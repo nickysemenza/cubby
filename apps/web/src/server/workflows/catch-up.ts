@@ -262,7 +262,7 @@ export async function reconcileOrphanedHostedRuns(
           })
           .from(runTable)
           .where(eq(runTable.id, row.id))
-          .for("update");
+          .for("no key update");
         if (
           !locked ||
           locked.deletedAt ||

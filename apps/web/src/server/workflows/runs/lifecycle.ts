@@ -359,7 +359,7 @@ export async function launchWorkflowRun(
       .select()
       .from(runTable)
       .where(eq(runTable.id, input.runId))
-      .for("update");
+      .for("no key update");
     if (!owner) throw new Error("Run no longer exists");
     const historyParked = owner.failureCode === HISTORICAL_MAIL_IMPORT_OFF;
     if (!(await canLaunchMailDiscovery(tx, owner, input, historyParked)))
@@ -557,7 +557,7 @@ async function launchPassRun(
       .select()
       .from(runTable)
       .where(eq(runTable.id, input.runId))
-      .for("update");
+      .for("no key update");
     if (!owner) throw new Error("Run no longer exists");
     if (
       input.automatic &&
@@ -598,7 +598,7 @@ export async function parkHistoricalMailDiscovery(
       .select()
       .from(runTable)
       .where(eq(runTable.id, runId))
-      .for("update");
+      .for("no key update");
     if (!row || row.deletedAt || row.retiredAt) return false;
     if (!(await historyDisabledForRun(tx, runId))) return "enabled";
     if (
@@ -672,7 +672,7 @@ export async function recheckRunningMailDiscoveryAdmission(
         })
         .from(runTable)
         .where(eq(runTable.id, runId))
-        .for("update");
+        .for("no key update");
       if (
         !owner ||
         owner.status !== "running" ||
@@ -908,7 +908,7 @@ export async function resumeClaimedWorkflowRun(
             })
             .from(runTable)
             .where(eq(runTable.id, runId))
-            .for("update")
+            .for("no key update")
         : [];
       if (
         mailOwner &&
@@ -1216,7 +1216,7 @@ export async function saveMonotonicMailDiscoveryCursor(
       })
       .from(runTable)
       .where(eq(runTable.id, input.runId))
-      .for("update");
+      .for("no key update");
     if (
       !locked ||
       locked.deletedAt ||

@@ -10,13 +10,22 @@ import type {
   ShipmentTrackingPortalKind,
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentTrackingIdentityNumber } from "@cubby/schemas/shipment-fields";
-import { and, asc, eq, inArray, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  inArray,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
 import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import {
@@ -46,6 +55,8 @@ import {
 const HOUR = 3_600_000;
 
 const CADENCE_HOURS = [6, 12, 24] as const;
+/** Short claim lease that keeps concurrent workers from polling the same due link twice. */
+const TRACKING_LINK_CLAIM_LEASE_MS = 5 * 60_000;
 /** Checks after which a link that keeps failing stops polling. */
 const MAX_FAILING_ATTEMPTS = 4;
 const FAILING = new Set<ShipmentTrackingLinkOutcome | null>([
@@ -160,6 +171,9 @@ export async function registerTrackingLinks(
         purchaseId: sql`coalesce(${shipmentTrackingLink.purchaseId}, excluded."purchaseId")`,
         updatedAt: now,
       },
+      setWhere: sql`coalesce(${shipmentTrackingLink.emailId}, excluded."emailId") IS DISTINCT FROM ${shipmentTrackingLink.emailId}
+        OR coalesce(${shipmentTrackingLink.shipmentId}, excluded."shipmentId") IS DISTINCT FROM ${shipmentTrackingLink.shipmentId}
+        OR coalesce(${shipmentTrackingLink.purchaseId}, excluded."purchaseId") IS DISTINCT FROM ${shipmentTrackingLink.purchaseId}`,
     });
 }
 
@@ -198,43 +212,71 @@ export async function getTrackingLink(
   return row ?? null;
 }
 
-/** Closes active links past their lifetime and returns the active due ones. */
+/** Closes active links past their lifetime and atomically leases due ones. */
 export async function claimDueTrackingLinks(
   db: Database,
   now: Date,
   limit: number,
 ): Promise<TrackingLinkRow[]> {
-  const database = getDb(db);
-  await database
-    .update(shipmentTrackingLink)
-    .set({ status: "expired", nextCheckAt: null, updatedAt: now })
-    .where(
-      and(
-        eq(shipmentTrackingLink.status, "active"),
-        lte(shipmentTrackingLink.expiresAt, now),
-      ),
+  return withTransactionDatabase(db, async (tx) => {
+    const database = getDb(tx);
+    await database
+      .update(shipmentTrackingLink)
+      .set({ status: "expired", nextCheckAt: null, updatedAt: now })
+      .where(
+        and(
+          eq(shipmentTrackingLink.status, "active"),
+          lte(shipmentTrackingLink.expiresAt, now),
+        ),
+      );
+    // A tracking API already polls the carrier for a Shipment that has its own
+    // tracking number and an active registration. The public page stays the
+    // fallback for links still waiting on a Shipment, trackingless Shipments,
+    // carriers the API does not cover and accounts since disconnected (their
+    // registrations turn `disconnected`).
+    const next = database.$with("next").as(
+      database
+        .select({
+          id: shipmentTrackingLink.id,
+          dueAt: sql<Date>`${shipmentTrackingLink.nextCheckAt}`.as("due_at"),
+        })
+        .from(shipmentTrackingLink)
+        .where(
+          and(
+            eq(shipmentTrackingLink.status, "active"),
+            lte(shipmentTrackingLink.nextCheckAt, now),
+            sql`NOT EXISTS (SELECT 1 FROM ${shipmentTrackingRegistration} r
+              JOIN "Shipment" tracked ON tracked.id = r."shipmentId" AND tracked."trackingNumber" IS NOT NULL
+                AND ${notDeleted("tracked")}
+              WHERE r."shipmentId" = ${shipmentTrackingLink.shipmentId}
+                AND r.status IN (${sqlEnumList(shipmentTrackingRegistrationStatus, ACTIVE_TRACKING_REGISTRATION_STATUSES)}))`,
+          ),
+        )
+        .orderBy(
+          asc(shipmentTrackingLink.nextCheckAt),
+          asc(shipmentTrackingLink.id),
+        )
+        .limit(limit)
+        .for("update", { skipLocked: true }),
     );
-  // A tracking API already polls the carrier for a Shipment that has its own
-  // tracking number and an active registration. The public page stays the
-  // fallback for links still waiting on a Shipment, trackingless Shipments,
-  // carriers the API does not cover and accounts since disconnected (their
-  // registrations turn `disconnected`).
-  return database
-    .select()
-    .from(shipmentTrackingLink)
-    .where(
-      and(
-        eq(shipmentTrackingLink.status, "active"),
-        lte(shipmentTrackingLink.nextCheckAt, now),
-        sql`NOT EXISTS (SELECT 1 FROM ${shipmentTrackingRegistration} r
-          JOIN "Shipment" tracked ON tracked.id = r."shipmentId" AND tracked."trackingNumber" IS NOT NULL
-            AND ${notDeleted("tracked")}
-          WHERE r."shipmentId" = ${shipmentTrackingLink.shipmentId}
-            AND r.status IN (${sqlEnumList(shipmentTrackingRegistrationStatus, ACTIVE_TRACKING_REGISTRATION_STATUSES)}))`,
-      ),
-    )
-    .orderBy(asc(shipmentTrackingLink.nextCheckAt))
-    .limit(limit);
+    const leaseUntil = new Date(now.getTime() + TRACKING_LINK_CLAIM_LEASE_MS);
+    const claimed = await database
+      .with(next)
+      .update(shipmentTrackingLink)
+      .set({ nextCheckAt: leaseUntil, updatedAt: now })
+      .from(next)
+      .where(eq(shipmentTrackingLink.id, next.id))
+      .returning({
+        ...getTableColumns(shipmentTrackingLink),
+        dueAt: next.dueAt,
+      });
+    claimed.sort((left, right) => {
+      const leftTime = left.dueAt ? new Date(left.dueAt).getTime() : 0;
+      const rightTime = right.dueAt ? new Date(right.dueAt).getTime() : 0;
+      return leftTime - rightTime || left.id.localeCompare(right.id);
+    });
+    return claimed.map(({ dueAt: _dueAt, ...row }) => row);
+  });
 }
 
 /** The member user who owns a link's Email, or null when it has none. */

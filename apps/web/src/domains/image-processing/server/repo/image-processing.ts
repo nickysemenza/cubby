@@ -490,7 +490,7 @@ export async function getUploadedImageProcessingSource(
     .from(image)
     .where(and(eq(image.id, imageId), notDeleted(image)))
     .limit(1);
-  const [source] = lock ? await query.for("update") : await query;
+  const [source] = lock ? await query.for("no key update") : await query;
   if (!source || source.status !== "UPLOADED" || !source.sha256) return null;
   return {
     id: parseEntityId("image", source.id),
@@ -547,7 +547,7 @@ export async function createImageProcessingJob(
       .select({ status: image.status, sha256: image.sha256 })
       .from(image)
       .where(and(eq(image.id, input.imageId), notDeleted(image)))
-      .for("update");
+      .for("no key update");
     if (
       liveImage?.status !== "UPLOADED" ||
       liveImage.sha256 !== input.sourceContentHash
@@ -707,7 +707,7 @@ export async function createImageProcessingJobs(
       .from(image)
       .where(and(inArray(image.id, imageIds), notDeleted(image)))
       .orderBy(asc(image.id))
-      .for("update");
+      .for("no key update");
     const liveById = new Map(live.map((row) => [row.id, row]));
     const current = inputs.filter((input) => {
       const row = liveById.get(input.imageId);
@@ -1607,7 +1607,7 @@ export async function claimImageProcessingJob(
           // An exact-attempt recovery waits for the row instead of skipping it:
           // a skipped lapsed attempt would otherwise wait for the hourly cron.
           .for(
-            "update",
+            "no key update",
             input.attemptId
               ? { of: [imageProcessingJob, image] }
               : { of: [imageProcessingJob, image], skipLocked: true },
@@ -1657,7 +1657,6 @@ export async function claimImageProcessingJob(
       const { attemptId: previousAttemptId, leaseUntil: previousLease } =
         candidate;
       const attemptId = crypto.randomUUID();
-      const leaseExpiresAt = new Date(now.getTime() + input.leaseMs);
       // A cloud job queued before a processor change runs the current one, so
       // its result must be recorded, and adopted, under that revision.
       const processorRevision =
@@ -1687,9 +1686,6 @@ export async function claimImageProcessingJob(
           reason: expiredReason,
           requireRunning: true,
         });
-      // A device lease can lapse while every device idles; the ring covers it.
-      if (candidate.lane === "device" && !input.deviceBatch)
-        await ringDeviceWorkAt(tx, leaseExpiresAt);
       let derivativeId = candidate.derivativeId;
       let derivativeKey = candidate.derivativeKey;
       let derivativeStatus = candidate.derivativeStatus;
@@ -1728,20 +1724,26 @@ export async function claimImageProcessingJob(
             .where(eq(imageDerivative.id, derivativeId));
         }
       }
-      await tx
+      const [claimedJob] = await tx
         .update(imageProcessingJob)
         .set({
           attemptId,
           processorRevision,
           dispatchedAt: now,
-          leaseUntil: leaseExpiresAt,
+          leaseUntil: sql`clock_timestamp() + ${input.leaseMs} * interval '1 millisecond'`,
           waitReason: null,
           ...(derivativeId !== candidate.derivativeId ? { derivativeId } : {}),
           ...(reclaimFailure
             ? { failures: sql`${imageProcessingJob.failures} + 1` }
             : {}),
         })
-        .where(eq(imageProcessingJob.id, candidate.id));
+        .where(eq(imageProcessingJob.id, candidate.id))
+        .returning({ leaseUntil: imageProcessingJob.leaseUntil });
+      const leaseExpiresAt =
+        claimedJob?.leaseUntil ?? new Date(now.getTime() + input.leaseMs);
+      // A device lease can lapse while every device idles; the ring covers it.
+      if (candidate.lane === "device" && !input.deviceBatch)
+        await ringDeviceWorkAt(tx, leaseExpiresAt);
       // Write positive per-attempt-token start evidence in the same transaction
       // as the cloud claim so a failed marker write rolls back the claim too.
       if (candidate.lane === "cloud") {
@@ -1806,7 +1808,9 @@ export async function finalizeCompanionImageLeases(
   );
   const renewed = await getDb(db)
     .update(imageProcessingJob)
-    .set({ leaseUntil: expires })
+    .set({
+      leaseUntil: sql`clock_timestamp() + ${input.leaseMs} * interval '1 millisecond'`,
+    })
     .where(
       and(
         eq(imageProcessingJob.state, "pending"),
@@ -1815,12 +1819,19 @@ export async function finalizeCompanionImageLeases(
         sql`EXISTS (SELECT 1 FROM ${claims.from} WHERE claims."jobId" = ${imageProcessingJob.id} AND claims."attemptId" = ${imageProcessingJob.attemptId})`,
       ),
     )
-    .returning({ id: imageProcessingJob.id });
+    .returning({
+      id: imageProcessingJob.id,
+      leaseUntil: imageProcessingJob.leaseUntil,
+    });
   if (renewed.length !== input.claims.length)
     throw new Error(
       "Companion image batch lost a prepared lease before hand-off",
     );
-  return expires;
+  return renewed.reduce(
+    (earliest, row) =>
+      row.leaseUntil && row.leaseUntil < earliest ? row.leaseUntil : earliest,
+    renewed[0]!.leaseUntil ?? expires,
+  );
 }
 
 /**
@@ -2019,7 +2030,7 @@ export async function retryImageProcessingNow(
         ),
       )
       .orderBy(asc(imageProcessingJob.id))
-      .for("update", { skipLocked: true });
+      .for("no key update", { skipLocked: true });
     if (!rows.length) return [];
     const replaced = await replaceOutdatedSubjectLifts(tx, {
       jobIds: rows.filter(isOutdatedSubjectLift).map((row) => row.id),
@@ -2518,7 +2529,7 @@ async function applyImageCompletion(
         and(eq(image.id, imageProcessingJob.imageId), notDeleted(image)),
       )
       .where(eq(imageProcessingJob.id, input.result.jobId))
-      .for("update", { of: [imageProcessingJob, image] });
+      .for("no key update", { of: [imageProcessingJob, image] });
     if (!canAdoptCompletion(job, input)) {
       await recordImageProcessingEvent(tx, {
         jobId: input.result.jobId,
@@ -2669,6 +2680,10 @@ function expiredImageProcessingOrphansWhere() {
   return and(
     lte(imageProcessingOrphan.createdAt, expiredBefore),
     notInArray(imageProcessingOrphan.reason, [...MAIL_UPLOAD_REASONS]),
+    or(
+      isNull(imageProcessingOrphan.claimedUntil),
+      lte(imageProcessingOrphan.claimedUntil, sql`clock_timestamp()`),
+    ),
   );
 }
 
@@ -2697,27 +2712,71 @@ export async function claimImageProcessingOrphans(
 }
 
 /**
- * Lock expired orphan rows with `FOR UPDATE SKIP LOCKED`, delete their objects
- * while the row locks are held so concurrent cleanup runs claim disjoint rows,
- * then delete the finalized orphan records in the same transaction.
+ * Lease expired orphan rows in tx 1 (`FOR UPDATE SKIP LOCKED` + `claimToken` /
+ * `claimedUntil`), delete their objects in R2 outside any DB transaction, then
+ * delete only the succeeded rows fenced on `claimToken` in tx 2.
  */
 export async function cleanupClaimedImageProcessingOrphans(
   db: Database,
   limit: number,
   deleteObject: (key: string) => Promise<void>,
 ): Promise<number> {
-  return await withTransaction(db, async (tx) => {
+  const claimToken = crypto.randomUUID();
+  const claimed = await withTransaction(db, async (tx) => {
     const rows = await lockExpiredImageProcessingOrphans(tx, limit);
-    if (!rows.length) return 0;
-    await Promise.all(rows.map((row) => deleteObject(row.key)));
-    await tx.delete(imageProcessingOrphan).where(
-      inArray(
-        imageProcessingOrphan.id,
-        rows.map((row) => row.id),
-      ),
-    );
-    return rows.length;
+    if (!rows.length) return [];
+    return tx
+      .update(imageProcessingOrphan)
+      .set({
+        claimToken,
+        claimedUntil: sql`clock_timestamp() + interval '5 minutes'`,
+      })
+      .where(
+        inArray(
+          imageProcessingOrphan.id,
+          rows.map((row) => row.id),
+        ),
+      )
+      .returning({
+        id: imageProcessingOrphan.id,
+        key: imageProcessingOrphan.key,
+      });
   });
+  if (!claimed.length) return 0;
+
+  const settled = await Promise.allSettled(
+    claimed.map(async (row) => {
+      await deleteObject(row.key);
+      return row.id;
+    }),
+  );
+  const succeededIds: string[] = [];
+  let hasFailure = false;
+  let firstFailure: unknown;
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") {
+      succeededIds.push(outcome.value);
+    } else if (!hasFailure) {
+      hasFailure = true;
+      firstFailure = outcome.reason;
+    }
+  }
+
+  if (succeededIds.length) {
+    await withTransaction(db, async (tx) => {
+      await tx
+        .delete(imageProcessingOrphan)
+        .where(
+          and(
+            inArray(imageProcessingOrphan.id, succeededIds),
+            eq(imageProcessingOrphan.claimToken, claimToken),
+          ),
+        );
+    });
+  }
+
+  if (hasFailure) throw firstFailure;
+  return succeededIds.length;
 }
 
 type DescriptionAnalysis = {
@@ -3181,12 +3240,19 @@ export async function renewAssignedImageProcessingLease(
         and(imageJobReference(input.jobId), currentImageProcessingProcessor()),
       );
     if (!source) return { ok: false as const, reason: "job_obsolete" as const };
-    const leaseUntil = new Date(Date.now() + DEVICE_LEASE_RENEWAL_MS);
-    await tx
+    const [renewed] = await tx
       .update(imageProcessingJob)
-      .set({ leaseUntil })
-      .where(imageJobReference(input.jobId));
-    return { ok: true as const, leaseExpiresAt: leaseUntil.toISOString() };
+      .set({
+        leaseUntil: sql`clock_timestamp() + ${DEVICE_LEASE_RENEWAL_MS} * interval '1 millisecond'`,
+      })
+      .where(imageJobReference(input.jobId))
+      .returning({ leaseUntil: imageProcessingJob.leaseUntil });
+    if (!renewed?.leaseUntil)
+      return { ok: false as const, reason: "lease_lost" as const };
+    return {
+      ok: true as const,
+      leaseExpiresAt: renewed.leaseUntil.toISOString(),
+    };
   });
 }
 

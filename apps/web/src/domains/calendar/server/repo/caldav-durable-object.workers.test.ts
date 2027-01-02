@@ -1157,4 +1157,46 @@ describe("CalendarFeedDurableObject in workerd", () => {
       await state.storage.deleteAlarm();
     });
   });
+
+  it("refuses operator SQL queries and writes while allowing schema inspection", async () => {
+    const stub = await seededStub();
+    expect(await stub.operatorSql({ kind: "schema" })).toMatchObject({
+      ok: true,
+    });
+    expect(
+      await stub.operatorSql({
+        kind: "query",
+        sql: "SELECT token FROM calendar_meta",
+      }),
+    ).toEqual({
+      ok: false,
+      error: "Operator SQL queries are disabled on CalendarFeedDurableObject",
+    });
+    expect(
+      await stub.operatorSql({
+        kind: "execute",
+        sql: "DELETE FROM calendar_meta",
+      }),
+    ).toEqual({
+      ok: false,
+      error: "Operator SQL queries are disabled on CalendarFeedDurableObject",
+    });
+  });
+
+  it("verifies subscription feed tokens in constant time and rejects empty or mismatched tokens", async () => {
+    const stub = await seededStub();
+    // Before a token is configured, even an empty string is refused.
+    expect(await stub.read("", "all", null)).toEqual({ result: "not_found" });
+    await runInDurableObject(stub, (_instance, state) => {
+      new CalendarSqlStore(state.storage).setToken(subscriptionToken);
+    });
+    expect(await stub.read("", "all", null)).toEqual({ result: "not_found" });
+    expect(await stub.read("wrong-token", "all", null)).toEqual({
+      result: "not_found",
+    });
+    expect(await stub.read(subscriptionToken, "all", null)).toMatchObject({
+      result: "served",
+      etag: '"all"',
+    });
+  });
 });

@@ -257,7 +257,7 @@ const withLockedProduct = <Result>(
       .select({ id: product.id })
       .from(product)
       .where(eq(product.id, productId))
-      .for("update");
+      .for("no key update");
     await tx
       .select({ id: inventoryEntry.id })
       .from(inventoryEntry)

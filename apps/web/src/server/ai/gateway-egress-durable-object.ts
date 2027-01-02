@@ -390,19 +390,21 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
    * adding to it, so concurrent claims each see the others.
    */
   async claimWorkersAiNeurons(day: string, eventId: string, neurons: number) {
-    // Workers AI's allowance resets at 00:00 UTC.
-    const today = new Date().toISOString().slice(0, 10);
+    // Workers AI's allowance resets at 00:00 UTC. Retain yesterday alongside
+    // today so claims racing UTC midnight or retrying yesterday's events are
+    // not pruned mid-flight; prune only days older than yesterday.
+    const cutoff = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
     const microNeurons = Math.max(
       0,
       Math.round(neurons * MICRO_NEURONS_PER_NEURON),
     );
     this.db
       .delete(workersAiDailyNeuronClaims)
-      .where(lt(workersAiDailyNeuronClaims.day, today))
+      .where(lt(workersAiDailyNeuronClaims.day, cutoff))
       .run();
     this.db
       .delete(workersAiDailyNeurons)
-      .where(lt(workersAiDailyNeurons.day, today))
+      .where(lt(workersAiDailyNeurons.day, cutoff))
       .run();
     const claimed = this.db
       .select({

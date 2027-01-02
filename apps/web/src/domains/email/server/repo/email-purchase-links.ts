@@ -253,6 +253,7 @@ export const offerPurchases = (
     .onConflictDoUpdate({
       target: [orderMailEvent.orderMailId, orderMailEvent.sourceKey],
       set: { payload: { offeredPurchaseIds } },
+      setWhere: sql`${orderMailEvent.payload} IS DISTINCT FROM excluded.payload`,
     });
 
 const exactOrderLinkCandidate = z.object({

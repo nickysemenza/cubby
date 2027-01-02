@@ -415,7 +415,7 @@ export async function updateFileImportRunWorkProgress(
       .from(runTable)
       .where(active)
       .limit(1)
-      .for("update");
+      .for("no key update");
     if (!current) return;
 
     const previousLive = current.liveProgress;
@@ -518,7 +518,7 @@ export async function finishCookbookExtractionRunRecord(
       .from(runTable)
       .where(and(eq(runTable.shortcode, input.runId), notDeleted(runTable)))
       .limit(1)
-      .for("update");
+      .for("no key update");
     if (!row) {
       throw createAppError("RUN_NOT_FOUND", `Run ${input.runId} not found`);
     }

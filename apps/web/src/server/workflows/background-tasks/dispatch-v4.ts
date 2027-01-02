@@ -394,8 +394,6 @@ const MESSAGE_INTAKE_RETENTION_DAYS = 30;
 const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const IMAGE_EVENT_PRUNE_PAGE_SIZE = 500;
 const SWEEP_SLOT_HOLDER_ID = "singleton";
-/** A sweep chain's pages share one token, so each page renews the chain's lease. */
-const SWEEP_SLOT_LEASE_TOKEN = "sweep-chain";
 /** A sweep page stops publishing well before its slot lapses: `SWEEP_PAGE_MAX_MS`. */
 export const SWEEP_SLOT_LEASE_MS = 60_000;
 const DISCOVERY_POOL = "purchase_discovery";
@@ -788,38 +786,73 @@ async function runSingletonSweepPage(
     budgetMs?: number;
     maxPages?: number;
     passName: string;
-    next: (cursor: PageJson | null) => BackgroundJobMessage;
+    leaseToken?: string;
+    next: (
+      cursor: PageJson | null,
+      leaseToken?: string,
+    ) => BackgroundJobMessage;
   },
 ): Promise<DirectPageResult | null> {
   const stub = getCronGateStub();
+  const deferFreshOverlap = async () => {
+    // An older sweep may already have passed a kind or phase whose inputs changed.
+    if (pool === "derived_quality" || pool === "derived_catch_up") {
+      const delaySeconds = pool === "derived_catch_up" ? 15 : 60;
+      const sent = await enqueueBackgroundJob(options.next(null), {
+        delaySeconds,
+      });
+      if (!sent)
+        throw new Error(
+          `Could not defer the overlapping ${pool === "derived_catch_up" ? "catch-up" : "quality"} refresh.`,
+        );
+    }
+  };
   if (cursor === null && !options.allowWhenActive && stub) {
     const active = await stub.activeSlotCount(pool).catch(() => 0);
     if (active > 0) {
-      // An older sweep may already have passed a kind or phase whose inputs changed.
-      if (pool === "derived_quality" || pool === "derived_catch_up") {
-        const delaySeconds = pool === "derived_catch_up" ? 15 : 60;
-        const sent = await enqueueBackgroundJob(options.next(null), {
-          delaySeconds,
-        });
-        if (!sent)
-          throw new Error(
-            `Could not defer the overlapping ${pool === "derived_catch_up" ? "catch-up" : "quality"} refresh.`,
-          );
-      }
+      await deferFreshOverlap();
       return null;
     }
   }
-  await acquireCronGateSlot(
+  const token = options.leaseToken ?? crypto.randomUUID();
+  const slot = await acquireCronGateSlot(
     stub,
     pool,
     SWEEP_SLOT_HOLDER_ID,
-    SWEEP_SLOT_LEASE_TOKEN,
+    token,
     {
       maxSlots: 1,
       leaseMs: SWEEP_SLOT_LEASE_MS,
       progress: { fresh: cursor === null, ...cursorProgress(cursor) },
     },
   );
+  if (!slot.acquired) {
+    if (cursor === null) {
+      await deferFreshOverlap();
+      return null;
+    }
+    // An in-flight pre-deploy continuation without `leaseToken` (or a raced
+    // twin) can meet an existing live lease. Re-enqueue after that lease's
+    // expiry so continuations crossing deploy are not dropped.
+    const delaySeconds = Math.min(
+      MAX_QUEUE_DELAY_SECONDS,
+      Math.max(
+        5,
+        slot.earliestExpiryMs !== null
+          ? Math.ceil((slot.earliestExpiryMs - Date.now()) / 1000)
+          : Math.ceil(SWEEP_SLOT_LEASE_MS / 1000),
+      ),
+    );
+    const sent = await enqueueBackgroundJob(
+      options.next(cursor, options.leaseToken),
+      { delaySeconds },
+    );
+    if (!sent)
+      throw new Error(
+        `Could not defer the overlapping ${options.passName} continuation.`,
+      );
+    return null;
+  }
   let slotHeld = true;
   try {
     const { last, next } = await runSweepPages(
@@ -830,29 +863,20 @@ async function runSingletonSweepPage(
     );
     if (next) {
       const { cursor: nextCursor, delaySeconds } = next;
+      let handoffToken: string | undefined = token;
       if (nextCursor === null) {
-        await releaseCronGateSlot(
-          stub,
-          pool,
-          SWEEP_SLOT_HOLDER_ID,
-          SWEEP_SLOT_LEASE_TOKEN,
-        );
+        await releaseCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID, token);
         slotHeld = false;
+        handoffToken = undefined;
       } else if (delaySeconds > 0) {
-        await acquireCronGateSlot(
-          stub,
-          pool,
-          SWEEP_SLOT_HOLDER_ID,
-          SWEEP_SLOT_LEASE_TOKEN,
-          {
-            maxSlots: 1,
-            leaseMs: delaySeconds * 1000 + SWEEP_SLOT_LEASE_MS,
-            progress: { fresh: false, ...cursorProgress(nextCursor) },
-          },
-        );
+        await acquireCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID, token, {
+          maxSlots: 1,
+          leaseMs: delaySeconds * 1000 + SWEEP_SLOT_LEASE_MS,
+          progress: { fresh: false, ...cursorProgress(nextCursor) },
+        });
       }
       const sent = await enqueueBackgroundJob(
-        options.next(nextCursor),
+        options.next(nextCursor, handoffToken),
         delaySeconds > 0 ? { delaySeconds } : undefined,
       );
       // The continuation holds the slot from here.
@@ -865,12 +889,7 @@ async function runSingletonSweepPage(
     return last;
   } finally {
     if (slotHeld) {
-      await releaseCronGateSlot(
-        stub,
-        pool,
-        SWEEP_SLOT_HOLDER_ID,
-        SWEEP_SLOT_LEASE_TOKEN,
-      );
+      await releaseCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID, token);
     }
   }
 }
@@ -1222,15 +1241,24 @@ const QUIET_HOURS_SINGLETON_SWEEPS = new Set<SingletonSweepPool>([
   "photo_embedding_sync",
 ]);
 
-const singletonSweep = (pool: SingletonSweepPool, manual = false) => ({
+const singletonSweep = (
+  pool: SingletonSweepPool,
+  manual = false,
+  leaseToken?: string,
+) => ({
   passName: SWEEP_PASS_NAMES[pool],
   respectQuietHours:
     QUIET_HOURS_SINGLETON_SWEEPS.has(pool) &&
     !(pool === "derived_snapshot" && manual),
-  next: (cursor: PageJson | null): BackgroundJobMessage => ({
+  leaseToken,
+  next: (
+    cursor: PageJson | null,
+    nextLeaseToken?: string,
+  ): BackgroundJobMessage => ({
     version: 4,
     kind: pool,
     cursor,
+    ...(nextLeaseToken ? { leaseToken: nextLeaseToken } : {}),
     // Carry the member request through every page, including across quiet hours.
     ...(pool === "derived_snapshot" && manual ? { reason: "manual" } : {}),
   }),
@@ -1307,6 +1335,7 @@ async function runDerivedSnapshotSweep(
   db: Database,
   cursor: PageJson | null,
   manual: boolean,
+  leaseToken?: string,
 ): Promise<void> {
   const computes = await loadDerivedComputes();
   await runSingletonSweepPage(
@@ -1315,7 +1344,7 @@ async function runDerivedSnapshotSweep(
     cursor,
     (currentCursor, claim) =>
       rebuildSnapshotPage(db, computes, currentCursor, claim),
-    singletonSweep("derived_snapshot", manual),
+    singletonSweep("derived_snapshot", manual, leaseToken),
   );
 }
 
@@ -1325,6 +1354,7 @@ async function runScheduledJob(
   cursor: PageJson | null = null,
   manual = false,
   messageId?: string,
+  leaseToken?: string,
 ): Promise<BackgroundJobDeferral | undefined> {
   const startedAtMs = Date.now();
   const stub = getCronGateStub();
@@ -1498,11 +1528,13 @@ async function runScheduledJob(
           {
             passName: "retention",
             respectQuietHours: !manual,
-            next: (nextCursor) => ({
+            leaseToken,
+            next: (nextCursor, nextLeaseToken) => ({
               version: 4,
               kind: "scheduled_job",
               jobKey: "retention",
               cursor: nextCursor,
+              ...(nextLeaseToken ? { leaseToken: nextLeaseToken } : {}),
               ...(manual ? { manual: true } : {}),
             }),
           },
@@ -1623,6 +1655,7 @@ export async function executeBackgroundJobV4(
         message.cursor ?? null,
         message.manual === true,
         messageId,
+        message.leaseToken,
       ),
     );
   });
@@ -1637,6 +1670,7 @@ async function runQualitySweep(
   db: Database,
   raw: PageJson | undefined,
   kind: "derived_quality" | "derived_conversions" = "derived_quality",
+  leaseToken?: string,
 ) {
   const cursor = raw ?? null;
   await runSingletonSweepPage(
@@ -1647,7 +1681,7 @@ async function runQualitySweep(
       kind === "derived_quality"
         ? catchUpQualityPage(db, currentCursor, claim.deadline.getTime())
         : renewConversionPage(db, currentCursor),
-    singletonSweep(kind),
+    singletonSweep(kind, false, leaseToken),
   );
 }
 
@@ -1936,12 +1970,18 @@ async function runBackgroundJobV4(
       return;
     case "derived_conversions":
     case "derived_quality":
-      return runQualitySweep(db, message.cursor, message.kind);
+      return runQualitySweep(
+        db,
+        message.cursor,
+        message.kind,
+        message.leaseToken,
+      );
     case "derived_snapshot": {
       await runDerivedSnapshotSweep(
         db,
         message.cursor ?? null,
         message.reason === "manual",
+        message.leaseToken,
       );
       return;
     }
@@ -1960,11 +2000,13 @@ async function runBackgroundJobV4(
         {
           // Per target, so Pass pages shows which declaration a sweep's time goes to.
           passName: `derived.target-sweep:${target}`,
-          next: (cursor) => ({
+          leaseToken: message.leaseToken,
+          next: (cursor, nextLeaseToken) => ({
             version: 4,
             kind: "derived_target_sweep",
             target,
             cursor,
+            ...(nextLeaseToken ? { leaseToken: nextLeaseToken } : {}),
           }),
         },
       );
@@ -1993,7 +2035,12 @@ async function runBackgroundJobV4(
     case "derived_catch_up": {
       // Continuations queued by a pre-split Worker retain their exact position.
       if (cursorProgress(message.cursor ?? null).phase === "quality") {
-        return runQualitySweep(db, message.cursor);
+        return runQualitySweep(
+          db,
+          message.cursor,
+          "derived_quality",
+          message.leaseToken,
+        );
       }
       const initialCursor =
         message.cursor ??
@@ -2018,7 +2065,7 @@ async function runBackgroundJobV4(
           catchUpDerivedPage(db, computes, currentCursor, claim),
         {
           allowWhenActive: initialCursor !== null,
-          ...singletonSweep("derived_catch_up"),
+          ...singletonSweep("derived_catch_up", false, message.leaseToken),
         },
       );
       if (catchUpPage?.done) {
@@ -2032,7 +2079,7 @@ async function runBackgroundJobV4(
         "embedding_sync",
         message.cursor ?? null,
         (currentCursor, claim) => syncEmbeddings(db, currentCursor, claim),
-        singletonSweep("embedding_sync"),
+        singletonSweep("embedding_sync", false, message.leaseToken),
       );
       return;
     case "photo_embedding_sync":
@@ -2041,7 +2088,7 @@ async function runBackgroundJobV4(
         "photo_embedding_sync",
         message.cursor ?? null,
         (currentCursor, claim) => syncPhotoEmbeddings(db, currentCursor, claim),
-        singletonSweep("photo_embedding_sync"),
+        singletonSweep("photo_embedding_sync", false, message.leaseToken),
       );
       return;
     case "image_metadata":
@@ -2086,15 +2133,21 @@ async function runBackgroundJobV4(
       await ringDueDeviceWork(db);
       return;
     case "push_deliver": {
-      await dispatchBackgroundAlerts(db);
+      const alertWakeAt = await dispatchBackgroundAlerts(db);
       const liveActivity = await syncDeliveryLiveActivities(db);
-      if (liveActivity.nextWakeAt) {
+      const nextWakeAt = [alertWakeAt, liveActivity.nextWakeAt]
+        .filter((at): at is Date => at instanceof Date)
+        .reduce<Date | null>(
+          (earliest, at) =>
+            earliest === null || at.getTime() < earliest.getTime()
+              ? at
+              : earliest,
+          null,
+        );
+      if (nextWakeAt) {
         const delaySeconds = Math.min(
           43_200,
-          Math.max(
-            5,
-            Math.ceil((liveActivity.nextWakeAt.getTime() - Date.now()) / 1000),
-          ),
+          Math.max(5, Math.ceil((nextWakeAt.getTime() - Date.now()) / 1000)),
         );
         await enqueueBackgroundJob(
           { version: 4, kind: "push_deliver" },

@@ -123,6 +123,16 @@ export async function appendOrderEvidence(
   inputs: readonly OrderEvidenceInput[],
 ) {
   if (!inputs.length) return [];
+  const primaryDocumentImageIds = [
+    ...new Set(
+      inputs.flatMap(({ input }) =>
+        typeof input.primaryDocumentImageId === "string"
+          ? [input.primaryDocumentImageId]
+          : [],
+      ),
+    ),
+  ];
+  await refuseBlankPrimaryDocuments(db, primaryDocumentImageIds);
   return withMoneyLock(db, (tx) =>
     appendOrderEvidenceInTransaction(tx, inputs),
   );
@@ -302,14 +312,6 @@ async function appendOrderEvidenceInTransaction(
       for (const row of group) row.answerHash = MAIL_BATCH_PREFIX + digest;
     }
   }
-  await refuseBlankPrimaryDocuments(
-    db,
-    appended.flatMap((values) =>
-      typeof values.primaryDocumentImageId === "string"
-        ? [values.primaryDocumentImageId]
-        : [],
-    ),
-  );
   if (appended.length) {
     await repositoryQueries(db)
       .insert(sourceOrderObservation)
@@ -317,29 +319,33 @@ async function appendOrderEvidenceInTransaction(
       .onConflictDoNothing();
   }
   const candidates = await readCandidates();
-  const observations = await Promise.all(
-    rows.map(async (values) => {
-      const observation = candidates.find((row) => matches(row, values));
-      if (!observation) throw new Error("Accepted extraction is missing");
-      // A replay that is held holds the stored row too, and adds what this
-      // reading found to a hold it has: `needs_review` is always durable.
-      const incoming = values.extraction.browserReviewHold;
-      if (!incoming) return observation;
-      const extraction = holdForReview(observation.extraction, incoming);
-      if (
-        isEqual(
-          extraction.browserReviewHold,
-          observation.extraction.browserReviewHold,
-        )
+  const observations: (typeof sourceOrderObservation.$inferSelect)[] = [];
+  for (const values of rows) {
+    const observation = candidates.find((row) => matches(row, values));
+    if (!observation) throw new Error("Accepted extraction is missing");
+    // A replay that is held holds the stored row too, and adds what this
+    // reading found to a hold it has: `needs_review` is always durable.
+    const incoming = values.extraction.browserReviewHold;
+    if (!incoming) {
+      observations.push(observation);
+      continue;
+    }
+    const extraction = holdForReview(observation.extraction, incoming);
+    if (
+      isEqual(
+        extraction.browserReviewHold,
+        observation.extraction.browserReviewHold,
       )
-        return observation;
-      await repositoryQueries(db)
-        .update(sourceOrderObservation)
-        .set({ extraction })
-        .where(eq(sourceOrderObservation.id, observation.id));
-      return { ...observation, extraction };
-    }),
-  );
+    ) {
+      observations.push(observation);
+      continue;
+    }
+    await repositoryQueries(db)
+      .update(sourceOrderObservation)
+      .set({ extraction })
+      .where(eq(sourceOrderObservation.id, observation.id));
+    observations.push({ ...observation, extraction });
+  }
   await appendOrderPayments(db, observations);
   return observations;
 }

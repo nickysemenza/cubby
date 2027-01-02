@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { UserId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -6,6 +8,10 @@ import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import { SqlDurableObject } from "~/server/durable-sql-object";
+import type {
+  DurableSqlOperation,
+  DurableSqlResult,
+} from "~/server/durable-sql-rpc";
 import { withWorkerInvocation } from "~/server/observability/isolate-activity";
 import { withTrace } from "~/server/observability/tracing";
 
@@ -94,6 +100,18 @@ export class CalendarFeedDurableObject
         throw error;
       });
     return this.runtime;
+  }
+  /**
+   * Operator SQL sees the schema only: `calendar_meta` and `caldav_credentials`
+   * hold subscription tokens and credential hashes, so queries and writes are
+   * refused.
+   */
+  override operatorSql(operation: DurableSqlOperation): DurableSqlResult {
+    if (operation?.kind === "schema") return super.operatorSql(operation);
+    return {
+      ok: false,
+      error: "Operator SQL queries are disabled on CalendarFeedDurableObject",
+    };
   }
   async fetch(request: Request) {
     return withTrace("caldav.request", async (span) => {
@@ -239,7 +257,17 @@ export class CalendarFeedDurableObject
     ifNoneMatch: string | null,
   ): Promise<CalendarFeedReadResult> {
     const { store, contracts } = await this.getRuntime();
-    if (token !== store.meta().token) return { result: "not_found" };
+    const stored = store.meta().token;
+    if (!stored || !token) return { result: "not_found" };
+    const [actualHash, expectedHash] = await Promise.all([
+      sha256Hex(token),
+      sha256Hex(stored),
+    ]);
+    const valid = timingSafeEqual(
+      new TextEncoder().encode(actualHash),
+      new TextEncoder().encode(expectedHash),
+    );
+    if (!valid) return { result: "not_found" };
     const document = store.document(feed);
     if (!document) return { result: "unavailable" };
     return contracts.etagMatches(ifNoneMatch, document.etag)

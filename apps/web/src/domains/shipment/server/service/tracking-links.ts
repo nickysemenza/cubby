@@ -506,17 +506,41 @@ export async function pollDueTrackingLinks(
       polled.push(await pollTrackingLink(db, link, ports, now));
     } catch (error) {
       const url = redactTrackingUrl(link.url);
+      const durationMs = Date.now() - started;
+      const detail = getErrorMessage(error)
+        .replaceAll(link.url, url)
+        .slice(0, 500);
       log.warn("tracking_link_poll_failed", {
         linkId: link.id,
         errorName: error instanceof Error ? error.name : "Unknown",
       });
+      try {
+        await recordTrackingLinkCheck(
+          db,
+          link,
+          {
+            outcome: "error",
+            delivered: false,
+            error: detail,
+            durationMs,
+            shipmentId: null,
+          },
+          now,
+        );
+      } catch (recordError) {
+        log.warn("tracking_link_poll_failure_record_failed", {
+          linkId: link.id,
+          errorName:
+            recordError instanceof Error ? recordError.name : "Unknown",
+        });
+      }
       polled.push({
         url,
         outcome: "error",
         shipmentIds: [],
         insertedObservations: 0,
-        durationMs: Date.now() - started,
-        detail: getErrorMessage(error).replaceAll(link.url, url).slice(0, 500),
+        durationMs,
+        detail,
       });
     }
   }

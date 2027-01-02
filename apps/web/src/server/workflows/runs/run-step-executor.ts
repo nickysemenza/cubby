@@ -2206,7 +2206,7 @@ async function commitShopSyncPage(
         })
         .from(runTable)
         .where(eq(runTable.id, ctx.row.id))
-        .for("update");
+        .for("no key update");
       if (
         !locked ||
         locked.deletedAt ||
