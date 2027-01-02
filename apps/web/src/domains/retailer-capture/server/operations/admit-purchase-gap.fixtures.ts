@@ -31,6 +31,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  browserRepairProposal,
   email,
   expense,
   externalSource,
@@ -69,15 +70,16 @@ type TestContext = ReturnType<typeof withTestDb>;
 export async function discardSyntheticAdmission(db: Database, where: SQL) {
   await withTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
+    const runIds = q.select({ id: run.id }).from(run).where(where);
+    await q
+      .delete(browserRepairProposal)
+      .where(inArray(browserRepairProposal.runId, runIds));
     await q
       .delete(runOperation)
       .where(
         and(
           eq(runOperation.kind, PURCHASE_REPAIR_PICK),
-          inArray(
-            runOperation.runId,
-            q.select({ id: run.id }).from(run).where(where),
-          ),
+          inArray(runOperation.runId, runIds),
         ),
       );
     await q.delete(run).where(where);
