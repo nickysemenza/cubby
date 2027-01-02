@@ -464,7 +464,7 @@ export function ScheduleGrid({
                       )}
                     </button>
                   )}
-                  <span className="min-w-0 flex-1 [&_a]:inline-flex [&_a]:min-h-11 [&_a]:max-w-full [&_a]:items-center">
+                  <span className="min-w-0 flex-1 [&_a]:relative [&_a]:inline-flex [&_a]:max-w-full [&_a]:items-center [&_a]:[@media(pointer:coarse)]:after:absolute [&_a]:[@media(pointer:coarse)]:after:top-1/2 [&_a]:[@media(pointer:coarse)]:after:left-1/2 [&_a]:[@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [&_a]:[@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [&_a]:[@media(pointer:coarse)]:after:-translate-x-1/2 [&_a]:[@media(pointer:coarse)]:after:-translate-y-1/2">
                     {rowLabel(row)}
                   </span>
                 </span>

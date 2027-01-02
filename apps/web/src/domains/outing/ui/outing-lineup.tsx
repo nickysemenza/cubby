@@ -35,11 +35,12 @@ import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import type { MemberEditorProps } from "./outing-editor";
+import { type MemberEditorProps, useOutingFieldId } from "./outing-editor";
 
 const SET_TYPE_OPTIONS: readonly PickerOption[] = outingSetTypeValues.map(
   (value) => ({
@@ -93,6 +94,13 @@ function setDraftFromOut(set: OutingSetOut): SetDraft {
   };
 }
 
+function setDisplayName(set: OutingSetOut): string {
+  if (set.artists.length > 0) {
+    return set.artists.map((artist) => artist.artistName).join(" b2b ");
+  }
+  return set.placeholderLabel ?? "Unbilled set";
+}
+
 function SetRatingInlineForm({
   outingId,
   set,
@@ -106,6 +114,7 @@ function SetRatingInlineForm({
   defaultMemberId: LedgerPartyShortcode | null;
   onDone: () => void;
 }) {
+  const fieldId = useOutingFieldId();
   const initialMemberId =
     defaultMemberId ?? set.attendances[0]?.ledgerPartyId ?? null;
   const initialRow = set.attendances.find(
@@ -145,8 +154,9 @@ function SetRatingInlineForm({
       <Stack gap="sm">
         <Row align="end" wrap gap="sm">
           <Stack gap="xs" className="min-w-36 flex-1">
-            <Label>Member</Label>
+            <Label htmlFor={fieldId("member")}>Member</Label>
             <Picker
+              inputId={fieldId("member")}
               mode="choose"
               options={memberOptions}
               value={memberId}
@@ -155,8 +165,9 @@ function SetRatingInlineForm({
             />
           </Stack>
           <Stack gap="xs" className="w-28">
-            <Label>Rating (optional, 1–10)</Label>
+            <Label htmlFor={fieldId("rating")}>Rating (optional, 1–10)</Label>
             <NumberInput
+              id={fieldId("rating")}
               value={rating}
               onValueChange={setRating}
               min={1}
@@ -166,8 +177,9 @@ function SetRatingInlineForm({
             />
           </Stack>
           <Stack gap="xs" className="min-w-44 flex-[2]">
-            <Label>Set notes</Label>
+            <Label htmlFor={fieldId("notes")}>Set notes</Label>
             <Input
+              id={fieldId("notes")}
               value={notes}
               onChange={(event) => setNotes(event.target.value)}
               placeholder="Highlight, encore, sound quality…"
@@ -208,12 +220,17 @@ export function OutingLineup({
   memberOptions,
   defaultMemberId,
 }: MemberEditorProps) {
+  const fieldId = useOutingFieldId();
+
   const [setDraft, setSetDraft] = useState<SetDraft | null>(null);
   const setDraftRef = useRef<SetDraft | null>(null);
   setDraftRef.current = setDraft;
   const [artistPickerValue, setArtistPickerValue] =
     useState<ComboboxItem<ArtistShortcode> | null>(null);
   const [ratingSetId, setRatingSetId] = useState<string | null>(null);
+  const [pendingDeleteSet, setPendingDeleteSet] = useState<OutingSetOut | null>(
+    null,
+  );
 
   const upsertSet = useMutation({
     ...outing.upsertSet.mutationOptions(),
@@ -321,7 +338,9 @@ export function OutingLineup({
           >
             <Stack gap="sm">
               <Stack gap="xs">
-                <Label>Artists (in billing order)</Label>
+                <Label htmlFor={fieldId("artists")}>
+                  Artists (in billing order)
+                </Label>
                 {setDraft.artists.length > 0 && (
                   <Row wrap gap="xs">
                     {setDraft.artists.map((artist, idx) => (
@@ -355,6 +374,7 @@ export function OutingLineup({
                   </Row>
                 )}
                 <EntityReferencePicker
+                  inputId={fieldId("artists")}
                   entity="artist"
                   label="Add billed artist"
                   placeholder="Search artist to add…"
@@ -381,8 +401,9 @@ export function OutingLineup({
 
               <Row wrap gap="sm">
                 <Stack gap="xs" className="min-w-40 flex-1">
-                  <Label>Date</Label>
+                  <Label htmlFor={fieldId("date")}>Date</Label>
                   <DatePickerInput
+                    id={fieldId("date")}
                     value={setDraft.date}
                     onChange={(next) => {
                       if (next) {
@@ -394,8 +415,9 @@ export function OutingLineup({
                   />
                 </Stack>
                 <Stack gap="xs" className="min-w-32 flex-1">
-                  <Label>Set type</Label>
+                  <Label htmlFor={fieldId("set-type")}>Set type</Label>
                   <Picker
+                    inputId={fieldId("set-type")}
                     mode="choose"
                     options={SET_TYPE_OPTIONS}
                     value={setDraft.setType}
@@ -411,8 +433,9 @@ export function OutingLineup({
                   />
                 </Stack>
                 <Stack gap="xs" className="w-24">
-                  <Label>Order</Label>
+                  <Label htmlFor={fieldId("order")}>Order</Label>
                   <NumberInput
+                    id={fieldId("order")}
                     value={setDraft.sortOrder}
                     onValueChange={(next) =>
                       setSetDraft((prev) =>
@@ -429,8 +452,9 @@ export function OutingLineup({
 
               <Row wrap gap="sm">
                 <Stack gap="xs" className="min-w-40 flex-1">
-                  <Label>Stage</Label>
+                  <Label htmlFor={fieldId("stage")}>Stage</Label>
                   <Input
+                    id={fieldId("stage")}
                     value={setDraft.stage}
                     onChange={(event) =>
                       setSetDraft((prev) =>
@@ -441,8 +465,11 @@ export function OutingLineup({
                   />
                 </Stack>
                 <Stack gap="xs" className="min-w-48 flex-1">
-                  <Label>Venue override</Label>
+                  <Label htmlFor={fieldId("venue-override")}>
+                    Venue override
+                  </Label>
                   <EntityReferencePicker
+                    inputId={fieldId("venue-override")}
                     entity="place"
                     label="Venue override"
                     placeholder="Inherits outing place"
@@ -459,8 +486,11 @@ export function OutingLineup({
 
               <Row wrap gap="sm">
                 <Stack gap="xs" className="min-w-40 flex-1">
-                  <Label>Placeholder label (if unbilled)</Label>
+                  <Label htmlFor={fieldId("placeholder-label")}>
+                    Placeholder label (if unbilled)
+                  </Label>
                   <Input
+                    id={fieldId("placeholder-label")}
                     value={setDraft.placeholderLabel}
                     onChange={(event) =>
                       setSetDraft((prev) =>
@@ -473,8 +503,9 @@ export function OutingLineup({
                   />
                 </Stack>
                 <Stack gap="xs" className="min-w-40 flex-1">
-                  <Label>Public slug</Label>
+                  <Label htmlFor={fieldId("public-slug")}>Public slug</Label>
                   <Input
+                    id={fieldId("public-slug")}
                     readOnly={outingRecord.sets.some(
                       (set) => set.id === setDraft.id && set.publicSlug != null,
                     )}
@@ -617,14 +648,10 @@ export function OutingLineup({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      aria-label="Remove set"
+                      className="hover:bg-destructive-surface hover:text-destructive"
+                      aria-label={`Remove ${setDisplayName(set)} set`}
                       disabled={deleteSet.isPending}
-                      onClick={() =>
-                        deleteSet.mutate({
-                          outingId: outingRecord.id,
-                          setId: set.id,
-                        })
-                      }
+                      onClick={() => setPendingDeleteSet(set)}
                     >
                       <DeleteIcon />
                     </Button>
@@ -647,6 +674,39 @@ export function OutingLineup({
           </RecordList>
         )}
       </Stack>
+      <ConfirmDialog
+        open={pendingDeleteSet !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteSet(null);
+        }}
+        irreversible={true}
+        title={
+          pendingDeleteSet
+            ? `Remove ${setDisplayName(pendingDeleteSet)}?`
+            : "Remove set?"
+        }
+        description="This removes the set and any logged member ratings or notes for it."
+        action="Remove set"
+        pendingAction="Removing…"
+        pending={deleteSet.isPending}
+        onConfirm={() => {
+          if (!pendingDeleteSet) return;
+          const target = pendingDeleteSet;
+          deleteSet.mutate(
+            {
+              outingId: outingRecord.id,
+              setId: target.id,
+            },
+            {
+              onSuccess: () => {
+                setPendingDeleteSet((current) =>
+                  current?.id === target.id ? null : current,
+                );
+              },
+            },
+          );
+        }}
+      />
     </Stack>
   );
 }

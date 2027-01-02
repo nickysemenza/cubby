@@ -7,10 +7,11 @@ import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { compactEstimateText } from "~/lib/nutrition-format";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
 
@@ -182,8 +183,9 @@ export function LateOverflowNotice({ count }: { count?: number }) {
   if (!count) return null;
   return (
     <p className="shrink-0 px-2 py-1 text-xs text-urgency">
-      {count} more overdue {count === 1 ? "item was" : "items were"} left out
-      across the household, before member filters.
+      {formatCount(count)} more overdue{" "}
+      {count === 1 ? "item was" : "items were"} left out across the household,
+      before member filters.
     </p>
   );
 }
@@ -209,11 +211,12 @@ function daySummaryLine(
   const expectedCount = items.filter(
     (item) => item.kind === "shipment" && item.stage === "eta",
   ).length;
-  if (deliveredCount > 0) parts.push(`${deliveredCount} delivered`);
-  if (expectedCount > 0) parts.push(`${expectedCount} expected`);
+  if (deliveredCount > 0)
+    parts.push(`${formatCount(deliveredCount)} delivered`);
+  if (expectedCount > 0) parts.push(`${formatCount(expectedCount)} expected`);
   if (summary.taskCount)
     parts.push(
-      `${summary.taskCount} ${summary.taskCount === 1 ? "task" : "tasks"}`,
+      `${formatCount(summary.taskCount)} ${summary.taskCount === 1 ? "task" : "tasks"}`,
     );
   if (
     summary.mealKcal.status !== "unavailable" &&
@@ -223,9 +226,9 @@ function daySummaryLine(
   }
   if (parts.length === 0) {
     if (activeCount > 0) {
-      return `${activeCount} ${activeCount === 1 ? "item" : "items"}`;
+      return `${formatCount(activeCount)} ${activeCount === 1 ? "item" : "items"}`;
     }
-    return `${items.length} ongoing`;
+    return `${formatCount(items.length)} ongoing`;
   }
   return parts.join(" · ");
 }
@@ -260,7 +263,7 @@ function GroupTitle({ label, count }: { label: string; count: number }) {
     <span className="flex items-baseline gap-1.5 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
       <span>{label}</span>
       <span className="font-mono font-normal tracking-normal tabular-nums">
-        {count}
+        {formatCount(count)}
       </span>
     </span>
   );
@@ -327,7 +330,12 @@ function DayGroups({
 export type CalendarPanelStatus =
   | { kind: "ready" }
   | { kind: "loading" }
-  | { kind: "error"; onRetry: () => void };
+  | {
+      kind: "error";
+      error?: unknown;
+      isRetrying?: boolean;
+      onRetry: () => void;
+    };
 
 function PanelStatus({
   status,
@@ -344,17 +352,13 @@ function PanelStatus({
     );
   if (status.kind === "error")
     return (
-      <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-muted-foreground">
-        <p>This day could not be read.</p>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          onClick={status.onRetry}
-        >
-          Try again
-        </Button>
-      </div>
+      <InlineLoadFailure
+        error={status.error ?? new Error("Could not load this day.")}
+        title="this day"
+        onRetry={status.onRetry}
+        isRetrying={status.isRetrying}
+        className="px-4 py-6"
+      />
     );
   return (
     <div className="px-4 py-8 text-center text-xs text-muted-foreground">
@@ -427,10 +431,8 @@ export function CalendarDayPanel({
           />
         }
         headerRow={
-          <fieldset
-            aria-label="Add to this day"
-            className="mt-1.5 flex flex-wrap items-center gap-0.5"
-          >
+          <fieldset className="mt-1.5 flex flex-wrap items-center gap-0.5 pointer-coarse:gap-1">
+            <legend className="sr-only">Add to this day</legend>
             <AddIcon
               className="me-0.5 size-3 text-muted-foreground"
               aria-hidden
@@ -443,8 +445,9 @@ export function CalendarDayPanel({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  mobileSize="touch"
                   aria-label={`Add ${CREATE_LABELS[kind]}`}
-                  className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground-strong"
+                  className="min-h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground-strong pointer-coarse:min-h-11"
                   onClick={() => onCreate(kind)}
                 >
                   <Icon className="size-3" aria-hidden />

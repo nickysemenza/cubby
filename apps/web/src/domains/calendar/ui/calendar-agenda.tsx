@@ -11,7 +11,7 @@ import { Fragment, type ReactNode } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import {
@@ -198,7 +198,7 @@ function EarlierTotals({
   );
   const done = completedTaskCount(days);
   const parts = [
-    done > 0 ? `${done} done` : null,
+    done > 0 ? `${formatCount(done)} done` : null,
     actualSpend ? formatCurrency(actualSpend) : null,
   ].filter(Boolean);
   if (parts.length === 0) return null;
@@ -308,7 +308,7 @@ function AgendaDay({
             className="flex min-h-11 items-center px-2 text-xs font-medium text-urgency outline-none hover:underline focus-visible:ring-2 focus-visible:ring-primary"
             onClick={() => onDayClick(day)}
           >
-            +{lateOverflow} more late
+            +{formatCount(lateOverflow)} more late
           </button>
         )}
         <CalendarDayList items={rest} renderItem={row} />

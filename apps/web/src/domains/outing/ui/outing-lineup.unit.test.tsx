@@ -92,4 +92,43 @@ describe("OutingLineup", () => {
     // The new draft opened while set A was saving must remain intact.
     expect(screen.getByDisplayValue("Synthetic Late Guest")).toBeVisible();
   });
+
+  it("requires confirmation before deleting a set", async ({
+    onTestFinished,
+  }) => {
+    const harness = createBrowserTestHarness();
+    const deleteFn = vi.fn().mockResolvedValue({ outing: makeOutingRecord() });
+    const baseOptions = outing.deleteSet.mutationOptions();
+    vi.spyOn(outing.deleteSet, "mutationOptions").mockReturnValue({
+      ...baseOptions,
+      mutationFn: deleteFn as never,
+    });
+    onTestFinished(() => {
+      harness.dispose();
+    });
+
+    render(
+      <OutingLineup
+        outingRecord={makeOutingRecord()}
+        memberOptions={[]}
+        defaultMemberId={null}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Remove Synthetic Opener set",
+      }),
+    );
+    expect(deleteFn).not.toHaveBeenCalled();
+    expect(
+      await screen.findByRole("heading", { name: "Remove Synthetic Opener?" }),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove set" }));
+    await waitFor(() => {
+      expect(deleteFn).toHaveBeenCalledTimes(1);
+    });
+  });
 });

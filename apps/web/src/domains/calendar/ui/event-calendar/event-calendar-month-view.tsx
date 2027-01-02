@@ -58,6 +58,7 @@ import type {
   EventCalendarSegment,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-types";
 import { formatPlainDate } from "~/lib/plain-date";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 import "../calendar-event.css";
@@ -606,14 +607,7 @@ function CalendarGridDisclosure({
       aria-expanded={expanded}
       onClick={(event) => onToggle(event.currentTarget)}
     >
-      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12">
-        <path
-          d="M4 2.5 7.5 6 4 9.5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-        />
-      </svg>
+      <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
       {children}
     </button>
   );
@@ -1052,12 +1046,12 @@ function EventCalendarMonthCell({
         <span
           data-slot="event-calendar-month-day-number"
           className={cn(
-            "flex h-5 items-center justify-center rounded-chip px-1 text-xs font-medium tabular-nums",
+            "flex h-5 items-center justify-center rounded-chip text-xs font-medium tabular-nums",
             adaptive ? "min-w-0" : "min-w-5 shrink-0",
             outside && "text-muted-foreground",
             // the fill marks today; a lighter weight cancels the way white
             // digits on the fill read bolder than the digits around them
-            isToday && "bg-primary font-normal text-primary-foreground",
+            isToday && "bg-primary px-1 font-normal text-primary-foreground",
           )}
         >
           {adaptive && (zonedDay.getDate() === 1 || isFirst) && (

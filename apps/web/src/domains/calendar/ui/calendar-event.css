@@ -32,7 +32,7 @@
 
 [data-slot="event-calendar-month-view"][data-adaptive] {
   overflow-y: auto;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: auto;
   scroll-padding-block-start: 24px;
 }
 

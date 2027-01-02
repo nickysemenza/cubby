@@ -336,7 +336,11 @@ export function GoogleCalendarPicker({
             >
               <SyncIcon
                 aria-hidden
-                className={cn("size-3", discover.isPending && "animate-spin")}
+                className={cn(
+                  "size-3",
+                  discover.isPending &&
+                    "animate-spin motion-reduce:animate-none",
+                )}
               />
               {discover.isPending ? "Refreshing…" : "Refresh list"}
             </Button>
@@ -392,7 +396,7 @@ export function GoogleCalendarPicker({
                 onChange={(event) => setFilter(event.target.value)}
                 placeholder="Filter calendars…"
                 aria-label="Filter Google calendars"
-                className="h-7 w-48 text-xs"
+                className="h-7 w-48 text-xs max-md:h-auto max-md:min-h-11 max-md:w-full"
               />
             )}
           </div>
@@ -401,7 +405,7 @@ export function GoogleCalendarPicker({
             rowKey={({ source }) => source.id}
             aria-label="Google calendars"
             containerClassName={cn(
-              "rounded-md border border-hairline-soft bg-card",
+              "rounded-well border border-hairline-soft bg-card",
               compact && "max-h-72 overflow-y-auto",
             )}
             rowClassName={({ blocked }) => (blocked ? "opacity-60" : undefined)}
@@ -431,7 +435,7 @@ export function GoogleCalendarPicker({
                           "shrink-0 text-2xs font-normal",
                           source.enabled
                             ? "text-warning-ink"
-                            : "rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground",
+                            : "rounded-chip bg-muted px-1.5 py-0.5 text-muted-foreground",
                         )}
                         title={
                           source.enabled
