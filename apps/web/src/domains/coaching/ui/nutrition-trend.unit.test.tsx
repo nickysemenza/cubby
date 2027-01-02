@@ -858,7 +858,7 @@ describe("NutritionTrend", () => {
         ["2026-04-04", { low: 2300, high: 2500 }],
       ]),
     );
-    expect(band.base).toEqual([2200, 2250, null, 2300]);
-    expect(band.span).toEqual([400, 300, null, 200]);
+    expect(band.low).toEqual([2200, 2250, null, 2300]);
+    expect(band.high).toEqual([2600, 2550, null, 2500]);
   });
 });
