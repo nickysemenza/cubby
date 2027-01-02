@@ -26,11 +26,7 @@ import {
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import {
-  advisoryXactLock,
-  tryAdvisoryXactLock,
-} from "~/server/db/advisory-lock";
-import { arrayElement } from "~/server/db/helpers/array-param";
+import { tryAdvisoryXactLock } from "~/server/db/advisory-lock";
 import {
   boundTransaction,
   getDb,
@@ -53,14 +49,21 @@ import { createAppError } from "~/server/errors/app-error";
 import { createMemoryR2Bucket } from "~/server/generic/blob-storage/repo/memory-r2-bucket";
 import { createLogger } from "~/server/observability/log";
 
+import {
+  UUID_QUERY_CHUNK_SIZE,
+  isLiveSampleSurvivor,
+  loadHotAndTombstoneState,
+  loadTombstonesForUuids,
+  orderedArrayLiteral,
+  withHealthStreamLocks,
+} from "./archive-shared";
 import { originHash, type Origin } from "./detail-codec";
 
-export { createMemoryR2Bucket };
+export { UUID_QUERY_CHUNK_SIZE, createMemoryR2Bucket };
 
 const log = createLogger("health-archive-r2");
 
 const MONTH_KEY_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
-export const UUID_QUERY_CHUNK_SIZE = 2_000;
 const HOT_STREAM_PAGE_SIZE = UUID_QUERY_CHUNK_SIZE;
 const ENCODE_RECORD_CHUNK_SIZE = 500;
 const DECODE_INPUT_CHUNK_BYTES = 64 * 1024;
@@ -1138,18 +1141,19 @@ export async function ensureHealthOrigins(
   return ids;
 }
 
-const orderedArrayLiteral = (
-  values: readonly (string | number | Date | null | undefined)[],
-) =>
-  `{${values
-    .map((v) =>
-      v === null || v === undefined
-        ? "NULL"
-        : arrayElement(
-            v instanceof Date ? v.toISOString().replace("Z", "") : String(v),
-          ),
-    )
-    .join(",")}}`;
+type SegmentManifestRow = Pick<
+  HealthArchiveSegmentRow,
+  | "id"
+  | "objectKey"
+  | "byteSize"
+  | "sha256"
+  | "sampleCount"
+  | "minStart"
+  | "maxStart"
+  | "minEnd"
+  | "maxEnd"
+  | "erasedAt"
+>;
 
 interface ExpectedSegmentManifest {
   segmentId: string;
@@ -1162,6 +1166,21 @@ interface ExpectedSegmentManifest {
   minEnd: Date;
   maxEnd: Date;
   erasedAt?: Date | null;
+}
+
+function toSegmentManifest(seg: SegmentManifestRow): ExpectedSegmentManifest {
+  return {
+    segmentId: seg.id,
+    objectKey: seg.objectKey,
+    byteSize: seg.byteSize,
+    sha256: seg.sha256,
+    sampleCount: seg.sampleCount,
+    minStart: seg.minStart,
+    maxStart: seg.maxStart,
+    minEnd: seg.minEnd,
+    maxEnd: seg.maxEnd,
+    erasedAt: seg.erasedAt,
+  };
 }
 
 interface VerifiedSegmentPayload {
@@ -1484,41 +1503,17 @@ export async function recomputeCoverageBounds(
       { throwIfMissing: true },
     )) {
       const batchUuids = [...new Set(batch.map((r) => r.uuid.toLowerCase()))];
-      const [hotRows, tombstoneRows] = await Promise.all([
-        client
-          .select({ uuid: healthReading.uuid })
-          .from(healthReading)
-          .where(
-            and(
-              eq(healthReading.streamId, streamId),
-              inArray(healthReading.uuid, batchUuids),
-            ),
-          ),
-        client
-          .select({
-            uuid: healthReadingTombstone.uuid,
-            activeMonthKey: healthReadingTombstone.activeMonthKey,
-          })
-          .from(healthReadingTombstone)
-          .where(
-            and(
-              eq(healthReadingTombstone.streamId, streamId),
-              inArray(healthReadingTombstone.uuid, batchUuids),
-            ),
-          ),
-      ]);
-      const hotSet = new Set(hotRows.map((row) => row.uuid.toLowerCase()));
-      const tombstoneByUuid = new Map<string, string | null>();
-      for (const row of tombstoneRows) {
-        tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
-      }
+      const { hotSet, tombstoneByUuid } = await loadHotAndTombstoneState(
+        client,
+        streamId,
+        batchUuids,
+      );
 
       for (const rec of batch) {
-        const uuid = rec.uuid.toLowerCase();
-        if (hotSet.has(uuid)) continue;
-        if (tombstoneByUuid.has(uuid)) {
-          const activeMonth = tombstoneByUuid.get(uuid);
-          if (activeMonth === null || activeMonth !== seg.monthKey) continue;
+        if (
+          !isLiveSampleSurvivor(rec.uuid, seg.monthKey, hotSet, tombstoneByUuid)
+        ) {
+          continue;
         }
         const ms = Date.parse(rec.start);
         if (!Number.isFinite(ms)) continue;
@@ -1602,18 +1597,7 @@ export async function verifyHealthArchiveSegment(
   }
   const { verification } = await verifyArchiveObject(
     bucket,
-    {
-      segmentId: seg.id,
-      objectKey: seg.objectKey,
-      byteSize: seg.byteSize,
-      sha256: seg.sha256,
-      sampleCount: seg.sampleCount,
-      minStart: seg.minStart,
-      maxStart: seg.maxStart,
-      minEnd: seg.minEnd,
-      maxEnd: seg.maxEnd,
-      erasedAt: seg.erasedAt,
-    },
+    toSegmentManifest(seg),
     { collectRecords: false },
   );
   return verification;
@@ -1737,20 +1721,16 @@ export async function syncHealthTombstones(
   for (const s of streamsWithLegacyTombstones.rows) {
     if (options.pruneSyncedTombstones) {
       if (remainingBatches <= 0) break;
-      const result = await withTransactionDatabase(db, async (tx) => {
-        const txClient = getDb(tx);
-        await advisoryXactLock(txClient, "health-member", s.memberId, "shared");
-        await advisoryXactLock(
-          txClient,
-          "health-type",
-          `${s.memberId}/${s.type}`,
-        );
-        return syncStreamTombstones(tx, Number(s.id), {
-          pruneSyncedTombstones: true,
-          batchSize,
-          maxBatches: remainingBatches,
-        });
-      });
+      const result = await withHealthStreamLocks(
+        db,
+        { memberId: s.memberId, type: s.type },
+        async (tx) =>
+          syncStreamTombstones(tx, Number(s.id), {
+            pruneSyncedTombstones: true,
+            batchSize,
+            maxBatches: remainingBatches,
+          }),
+      );
       syncedCount += result.syncedCount;
       prunedCount += result.prunedCount;
       const batchesUsed = Math.max(
@@ -1995,19 +1975,8 @@ async function* iterateMonthHotSamples(
       .filter((row) => row.parts > 0)
       .map((row) => row.uuid);
 
-    const [tombstoneRows, partRows] = await Promise.all([
-      txClient
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, pageUuids),
-          ),
-        ),
+    const [tombstoneByUuid, partRows] = await Promise.all([
+      loadTombstonesForUuids(txClient, streamId, pageUuids),
       multipartUuids.length > 0
         ? txClient
             .select({
@@ -2026,10 +1995,6 @@ async function* iterateMonthHotSamples(
         : Promise.resolve([]),
     ]);
 
-    const tombstoneByUuid = new Map<string, string | null>();
-    for (const row of tombstoneRows) {
-      tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
-    }
     const partsByUuid = new Map<string, string[]>();
     for (const partRow of partRows) {
       const key = partRow.uuid.toLowerCase();
@@ -2108,46 +2073,11 @@ async function* iteratePredecessorSamples(
       uuid: rec.uuid.toLowerCase(),
     }));
     const batchUuids = normalized.map((rec) => rec.uuid);
-    const [hotShadowed, tombstoneRows] = await Promise.all([
-      txClient
-        .select({ uuid: healthReading.uuid })
-        .from(healthReading)
-        .where(
-          and(
-            eq(healthReading.streamId, streamId),
-            inArray(healthReading.uuid, batchUuids),
-          ),
-        ),
-      txClient
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, batchUuids),
-          ),
-        ),
-    ]);
-    const shadowedSet = new Set(
-      hotShadowed.map((row) => row.uuid.toLowerCase()),
+    const { hotSet: shadowedSet, tombstoneByUuid } =
+      await loadHotAndTombstoneState(txClient, streamId, batchUuids);
+    return normalized.filter((rec) =>
+      isLiveSampleSurvivor(rec.uuid, monthKey, shadowedSet, tombstoneByUuid),
     );
-    const tombstoneByUuid = new Map<string, string | null>();
-    for (const row of tombstoneRows) {
-      tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
-    }
-    const survivors: ArchivedHealthSample[] = [];
-    for (const rec of normalized) {
-      if (shadowedSet.has(rec.uuid)) continue;
-      if (tombstoneByUuid.has(rec.uuid)) {
-        const activeMonth = tombstoneByUuid.get(rec.uuid);
-        if (activeMonth === null || activeMonth !== monthKey) continue;
-      }
-      survivors.push(rec);
-    }
-    return survivors;
   };
 
   if (!isSortedDesc) {
@@ -2231,364 +2161,346 @@ export async function archiveHealthStreamMonth(
   let putStarted = false;
 
   try {
-    return await withTransactionDatabase(db, async (tx) => {
-      const txClient = getDb(tx);
-
-      // Acquire member-shared then type-exclusive locks BEFORE reading samples
-      // and hold both through R2 upload, pre-publication verification,
-      // HealthArchiveSegment publication, and optional verified pruning so
-      // archival cannot race with consent erasure or concurrent uploads.
-      await advisoryXactLock(
-        txClient,
-        "health-member",
-        initialStream.memberId,
-        "shared",
-      );
-      await advisoryXactLock(
-        txClient,
-        "health-type",
-        `${initialStream.memberId}/${initialStream.type}`,
-      );
-      // Coordinate with drainPendingHealthArchiveDeletions via a per-object
-      // exclusive transaction lock so no drainer can delete this object while
-      // upload, verification, or publication is still in flight.
-      await advisoryXactLock(txClient, "health-archive-object", objectKey);
-
-      // Re-verify stream still exists under all locks (guards against concurrent erase).
-      const [streamRow] = await txClient
-        .select({
-          id: healthStream.id,
-          memberId: healthStream.memberId,
-          type: healthStream.type,
-          daysRolledUp: healthStream.daysRolledUp,
-          rollupVersion: healthStream.rollupVersion,
-        })
-        .from(healthStream)
-        .where(eq(healthStream.id, streamId))
-        .limit(1);
-      if (!streamRow) {
-        throw new Error(`HealthStream ${streamId} was erased during archival.`);
-      }
-
-      // Ensure our pre-upload cleanup reservation is still present under the
-      // per-object lock before any bytes are written to R2.
-      const [reservation] = await txClient
-        .select({ objectKey: healthArchiveDeletion.objectKey })
-        .from(healthArchiveDeletion)
-        .where(eq(healthArchiveDeletion.objectKey, objectKey))
-        .limit(1);
-      if (!reservation) {
-        throw new Error(
-          `Pre-upload cleanup reservation for ${objectKey} was cleared before lock acquisition.`,
-        );
-      }
-
-      // Recheck pending unreconciled tombstones UNDER the archival locks before
-      // reading/merging any rows or touching R2 so compaction cannot discard
-      // cold evidence still required by reconcilePendingHealthTombstones.
-      const [pendingUnreconciled] = await txClient
-        .select({ uuid: healthReadingTombstone.uuid })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            isNull(healthReadingTombstone.reconciledAt),
-          ),
-        )
-        .limit(1);
-      if (pendingUnreconciled) {
-        await txClient
-          .delete(healthArchiveDeletion)
-          .where(eq(healthArchiveDeletion.objectKey, objectKey));
-        return null;
-      }
-
-      // Sync any legacy tombstones (`start IS NULL`) for this stream into
-      // HealthReadingTombstone (and prune them when pruneAfterArchive is true).
-      await syncHealthTombstones(tx, streamId, {
-        pruneSyncedTombstones: pruneAfterArchive,
-      });
-
-      const [existingLiveSegments, hotCountRows] = await Promise.all([
-        txClient
-          .select()
-          .from(healthArchiveSegment)
-          .where(
-            and(
-              eq(healthArchiveSegment.streamId, streamId),
-              eq(healthArchiveSegment.monthKey, monthKey),
-              isNull(healthArchiveSegment.supersededAt),
-              isNull(healthArchiveSegment.erasedAt),
-            ),
-          )
-          .orderBy(desc(healthArchiveSegment.generation))
-          .limit(1),
-        txClient
-          .select({ n: sql<number>`count(*)::int` })
-          .from(healthReading)
-          .where(
-            and(
-              eq(healthReading.streamId, streamId),
-              isNotNull(healthReading.start),
-              isNotNull(healthReading.end),
-              gte(healthReading.start, monthStart),
-              lt(healthReading.start, nextMonthStart),
-            ),
-          ),
-      ]);
-
-      const prevLiveSegment = existingLiveSegments[0] ?? null;
-      const hotMonthCount = Number(hotCountRows[0]?.n ?? 0);
-
-      let prevIsSortedDesc = true;
-      if (prevLiveSegment) {
-        const { verification: prevVerification, isSortedDesc } =
-          await verifyArchiveObject(
-            bucket,
-            {
-              segmentId: prevLiveSegment.id,
-              objectKey: prevLiveSegment.objectKey,
-              byteSize: prevLiveSegment.byteSize,
-              sha256: prevLiveSegment.sha256,
-              sampleCount: prevLiveSegment.sampleCount,
-              minStart: prevLiveSegment.minStart,
-              maxStart: prevLiveSegment.maxStart,
-              minEnd: prevLiveSegment.minEnd,
-              maxEnd: prevLiveSegment.maxEnd,
-              erasedAt: prevLiveSegment.erasedAt,
-            },
-            { collectRecords: false },
-          );
-        if (!prevVerification.ok) {
+    // Acquire member-shared, type-exclusive, and per-object locks BEFORE
+    // reading samples and hold all three through R2 upload, pre-publication
+    // verification, HealthArchiveSegment publication, and optional verified
+    // pruning so archival cannot race with consent erasure, concurrent uploads,
+    // or drainPendingHealthArchiveDeletions.
+    return await withHealthStreamLocks(
+      db,
+      {
+        memberId: initialStream.memberId,
+        type: initialStream.type,
+        archiveObjectKey: objectKey,
+      },
+      async (tx, txClient) => {
+        // Re-verify stream still exists under all locks (guards against concurrent erase).
+        const [streamRow] = await txClient
+          .select({
+            id: healthStream.id,
+            memberId: healthStream.memberId,
+            type: healthStream.type,
+            daysRolledUp: healthStream.daysRolledUp,
+            rollupVersion: healthStream.rollupVersion,
+          })
+          .from(healthStream)
+          .where(eq(healthStream.id, streamId))
+          .limit(1);
+        if (!streamRow) {
           throw new Error(
-            `Predecessor segment ${prevLiveSegment.id} failed verification before compaction: ${prevVerification.errors.join("; ")}`,
+            `HealthStream ${streamId} was erased during archival.`,
           );
         }
-        prevIsSortedDesc = isSortedDesc;
-      }
 
-      let hasTombstonedHotRows = false;
-      const hotIterator = iterateMonthHotSamples(
-        txClient,
-        streamId,
-        monthKey,
-        monthStart,
-        nextMonthStart,
-        () => {
-          hasTombstonedHotRows = true;
-        },
-      );
-      const predecessorIterator = prevLiveSegment
-        ? iteratePredecessorSamples(
-            txClient,
-            bucket,
-            streamId,
-            monthKey,
-            prevLiveSegment,
-            prevIsSortedDesc,
+        // Ensure our pre-upload cleanup reservation is still present under the
+        // per-object lock before any bytes are written to R2.
+        const [reservation] = await txClient
+          .select({ objectKey: healthArchiveDeletion.objectKey })
+          .from(healthArchiveDeletion)
+          .where(eq(healthArchiveDeletion.objectKey, objectKey))
+          .limit(1);
+        if (!reservation) {
+          throw new Error(
+            `Pre-upload cleanup reservation for ${objectKey} was cleared before lock acquisition.`,
+          );
+        }
+
+        // Recheck pending unreconciled tombstones UNDER the archival locks before
+        // reading/merging any rows or touching R2 so compaction cannot discard
+        // cold evidence still required by reconcilePendingHealthTombstones.
+        const [pendingUnreconciled] = await txClient
+          .select({ uuid: healthReadingTombstone.uuid })
+          .from(healthReadingTombstone)
+          .where(
+            and(
+              eq(healthReadingTombstone.streamId, streamId),
+              isNull(healthReadingTombstone.reconciledAt),
+            ),
           )
-        : null;
+          .limit(1);
+        if (pendingUnreconciled) {
+          await txClient
+            .delete(healthArchiveDeletion)
+            .where(eq(healthArchiveDeletion.objectKey, objectKey));
+          return null;
+        }
 
-      const [latestGenRow] = await txClient
-        .select({ generation: healthArchiveSegment.generation })
-        .from(healthArchiveSegment)
-        .where(
-          and(
-            eq(healthArchiveSegment.streamId, streamId),
-            eq(healthArchiveSegment.monthKey, monthKey),
-          ),
-        )
-        .orderBy(desc(healthArchiveSegment.generation))
-        .limit(1);
-      const committedGeneration = (latestGenRow?.generation ?? 0) + 1;
+        // Sync any legacy tombstones (`start IS NULL`) for this stream into
+        // HealthReadingTombstone (and prune them when pruneAfterArchive is true).
+        await syncHealthTombstones(tx, streamId, {
+          pruneSyncedTombstones: pruneAfterArchive,
+        });
 
-      const expectedSampleCount = Math.max(
-        1,
-        hotMonthCount + (prevLiveSegment?.sampleCount ?? 0),
-      );
-      const encoded = await streamMergeAndUploadHealthArchiveSegment(
-        hotIterator,
-        predecessorIterator,
-        expectedSampleCount,
-        {
-          bucket,
-          objectKey,
-          streamId,
-          monthKey,
-          generation: committedGeneration,
-          onBeforeR2Write: async () => {
-            // Durably refresh reservationExpiresAt on the outer auto-committed
-            // connection immediately before R2 write starts so slow pre-write
-            // merge/encode work never eats into the post-write cleanup grace window.
-            const refreshedReservationExpiresAt = new Date(
-              Date.now() + reservationGraceMs,
-            );
-            const reservationDb = boundTransaction(db) ? txClient : getDb(db);
-            const refreshedReservation = await reservationDb
-              .update(healthArchiveDeletion)
-              .set({ reservationExpiresAt: refreshedReservationExpiresAt })
-              .where(eq(healthArchiveDeletion.objectKey, objectKey))
-              .returning({ objectKey: healthArchiveDeletion.objectKey });
-            if (refreshedReservation.length === 0) {
-              throw new Error(
-                `Pre-upload cleanup reservation for ${objectKey} disappeared before R2 upload.`,
-              );
-            }
-            putStarted = true;
-          },
-        },
-      );
+        const [existingLiveSegments, hotCountRows] = await Promise.all([
+          txClient
+            .select()
+            .from(healthArchiveSegment)
+            .where(
+              and(
+                eq(healthArchiveSegment.streamId, streamId),
+                eq(healthArchiveSegment.monthKey, monthKey),
+                isNull(healthArchiveSegment.supersededAt),
+                isNull(healthArchiveSegment.erasedAt),
+              ),
+            )
+            .orderBy(desc(healthArchiveSegment.generation))
+            .limit(1),
+          txClient
+            .select({ n: sql<number>`count(*)::int` })
+            .from(healthReading)
+            .where(
+              and(
+                eq(healthReading.streamId, streamId),
+                isNotNull(healthReading.start),
+                isNotNull(healthReading.end),
+                gte(healthReading.start, monthStart),
+                lt(healthReading.start, nextMonthStart),
+              ),
+            ),
+        ]);
 
-      const canPrune =
-        pruneAfterArchive &&
-        streamRow.rollupVersion >= CURRENT_HEALTH_ROLLUP_VERSION &&
-        streamRow.daysRolledUp;
-      if (encoded.sampleCount === 0) {
-        // Supersede any prior live segment whose samples were all deleted/moved.
+        const prevLiveSegment = existingLiveSegments[0] ?? null;
+        const hotMonthCount = Number(hotCountRows[0]?.n ?? 0);
+
+        let prevIsSortedDesc = true;
         if (prevLiveSegment) {
-          await supersedeLiveMonthSegments(
-            txClient,
-            streamId,
-            streamRow.memberId,
-            monthKey,
-            new Date(),
-          );
+          const { verification: prevVerification, isSortedDesc } =
+            await verifyArchiveObject(
+              bucket,
+              toSegmentManifest(prevLiveSegment),
+              { collectRecords: false },
+            );
+          if (!prevVerification.ok) {
+            throw new Error(
+              `Predecessor segment ${prevLiveSegment.id} failed verification before compaction: ${prevVerification.errors.join("; ")}`,
+            );
+          }
+          prevIsSortedDesc = isSortedDesc;
         }
-        if (canPrune && hasTombstonedHotRows) {
-          await pruneMonthHotRowsInBatches(
-            txClient,
-            streamId,
-            monthKey,
-            monthStart,
-            nextMonthStart,
-            true,
-          );
-        }
-        if (prevLiveSegment || hasTombstonedHotRows) {
-          await refreshInitializedCoverageBounds(
-            tx,
-            streamRow.memberId,
-            streamId,
-            streamRow.type,
-            bucket,
-          );
-        }
-        // Nothing was uploaded to R2; release the unused cleanup reservation.
-        await txClient
-          .delete(healthArchiveDeletion)
-          .where(eq(healthArchiveDeletion.objectKey, objectKey));
-        return null;
-      }
 
-      const minStart = encoded.minStart!;
-      const maxStart = encoded.maxStart!;
-      const minEnd = encoded.minEnd!;
-      const maxEnd = encoded.maxEnd!;
-
-      // Verify R2 object integrity BEFORE publishing HealthArchiveSegment or
-      // pruning any hot rows (`collectRecords: false` avoids duplicating the
-      // full sample array in memory). Any mismatch rolls back without mutating
-      // Postgres while the pre-committed HealthArchiveDeletion reservation
-      // guarantees durable cleanup until `reservationExpiresAt`.
-      const { verification } = await verifyArchiveObject(
-        bucket,
-        {
-          segmentId,
-          objectKey,
-          byteSize: encoded.byteSize,
-          sha256: encoded.sha256,
-          sampleCount: encoded.sampleCount,
-          minStart,
-          maxStart,
-          minEnd,
-          maxEnd,
-          erasedAt: null,
-        },
-        { collectRecords: false },
-      );
-      if (!verification.ok) {
-        throw new Error(
-          `Archived segment ${segmentId} failed verification: ${verification.errors.join("; ")}`,
-        );
-      }
-
-      const now = new Date();
-      // 1) Mark any prior live segment for (streamId, monthKey) as superseded
-      //    and enqueue its R2 object key into HealthArchiveDeletion so the
-      //    unique partial index admits the new live segment and the old R2
-      //    object is durably deleted by drainPendingHealthArchiveDeletions.
-      await supersedeLiveMonthSegments(
-        txClient,
-        streamId,
-        streamRow.memberId,
-        monthKey,
-        now,
-      );
-
-      // 2) Insert the new live HealthArchiveSegment with its exact UUID Bloom filter.
-      const [createdSegment] = await txClient
-        .insert(healthArchiveSegment)
-        .values({
-          id: segmentId,
-          streamId,
-          monthKey,
-          generation: committedGeneration,
-          objectKey,
-          byteSize: encoded.byteSize,
-          sampleCount: encoded.sampleCount,
-          minStart,
-          maxStart,
-          minEnd,
-          maxEnd,
-          sha256: encoded.sha256,
-          uuidBloom: encoded.uuidBloom,
-          archivedAt: now,
-          supersededAt: null,
-          erasedAt: null,
-        })
-        .returning();
-
-      // 3) Release the pre-upload cleanup reservation atomically with segment publication.
-      await txClient
-        .delete(healthArchiveDeletion)
-        .where(eq(healthArchiveDeletion.objectKey, objectKey));
-
-      // 4) Verified prune: ONLY when pruneAfterArchive is true AND HealthDay v2
-      //    rollup is complete on this stream, delete the exact archived (and
-      //    permanently tombstoned) hot HealthReadingPart and HealthReading rows
-      //    for this month in bounded batches.
-      let prunedReadings = 0;
-      let prunedParts = 0;
-      if (canPrune && hotMonthCount > 0) {
-        const pruned = await pruneMonthHotRowsInBatches(
+        let hasTombstonedHotRows = false;
+        const hotIterator = iterateMonthHotSamples(
           txClient,
           streamId,
           monthKey,
           monthStart,
           nextMonthStart,
-          false,
+          () => {
+            hasTombstonedHotRows = true;
+          },
         );
-        prunedReadings = pruned.prunedReadings;
-        prunedParts = pruned.prunedParts;
-      }
+        const predecessorIterator = prevLiveSegment
+          ? iteratePredecessorSamples(
+              txClient,
+              bucket,
+              streamId,
+              monthKey,
+              prevLiveSegment,
+              prevIsSortedDesc,
+            )
+          : null;
 
-      // 5) Recompute authoritative HealthCoverage bounds whenever earliest/latest
-      //    is already initialized (preserving NULL on legacy un-backfilled rows).
-      await refreshInitializedCoverageBounds(
-        tx,
-        streamRow.memberId,
-        streamId,
-        streamRow.type,
-        bucket,
-      );
+        const [latestGenRow] = await txClient
+          .select({ generation: healthArchiveSegment.generation })
+          .from(healthArchiveSegment)
+          .where(
+            and(
+              eq(healthArchiveSegment.streamId, streamId),
+              eq(healthArchiveSegment.monthKey, monthKey),
+            ),
+          )
+          .orderBy(desc(healthArchiveSegment.generation))
+          .limit(1);
+        const committedGeneration = (latestGenRow?.generation ?? 0) + 1;
 
-      return {
-        segment: createdSegment!,
-        verification,
-        prunedReadings,
-        prunedParts,
-      };
-    });
+        const expectedSampleCount = Math.max(
+          1,
+          hotMonthCount + (prevLiveSegment?.sampleCount ?? 0),
+        );
+        const encoded = await streamMergeAndUploadHealthArchiveSegment(
+          hotIterator,
+          predecessorIterator,
+          expectedSampleCount,
+          {
+            bucket,
+            objectKey,
+            streamId,
+            monthKey,
+            generation: committedGeneration,
+            onBeforeR2Write: async () => {
+              // Durably refresh reservationExpiresAt on the outer auto-committed
+              // connection immediately before R2 write starts so slow pre-write
+              // merge/encode work never eats into the post-write cleanup grace window.
+              const refreshedReservationExpiresAt = new Date(
+                Date.now() + reservationGraceMs,
+              );
+              const reservationDb = boundTransaction(db) ? txClient : getDb(db);
+              const refreshedReservation = await reservationDb
+                .update(healthArchiveDeletion)
+                .set({ reservationExpiresAt: refreshedReservationExpiresAt })
+                .where(eq(healthArchiveDeletion.objectKey, objectKey))
+                .returning({ objectKey: healthArchiveDeletion.objectKey });
+              if (refreshedReservation.length === 0) {
+                throw new Error(
+                  `Pre-upload cleanup reservation for ${objectKey} disappeared before R2 upload.`,
+                );
+              }
+              putStarted = true;
+            },
+          },
+        );
+
+        const canPrune =
+          pruneAfterArchive &&
+          streamRow.rollupVersion >= CURRENT_HEALTH_ROLLUP_VERSION &&
+          streamRow.daysRolledUp;
+        if (encoded.sampleCount === 0) {
+          // Supersede any prior live segment whose samples were all deleted/moved.
+          if (prevLiveSegment) {
+            await supersedeLiveMonthSegments(
+              txClient,
+              streamId,
+              streamRow.memberId,
+              monthKey,
+              new Date(),
+            );
+          }
+          if (canPrune && hasTombstonedHotRows) {
+            await pruneMonthHotRowsInBatches(
+              txClient,
+              streamId,
+              monthKey,
+              monthStart,
+              nextMonthStart,
+              true,
+            );
+          }
+          if (prevLiveSegment || hasTombstonedHotRows) {
+            await refreshInitializedCoverageBounds(
+              tx,
+              streamRow.memberId,
+              streamId,
+              streamRow.type,
+              bucket,
+            );
+          }
+          // Nothing was uploaded to R2; release the unused cleanup reservation.
+          await txClient
+            .delete(healthArchiveDeletion)
+            .where(eq(healthArchiveDeletion.objectKey, objectKey));
+          return null;
+        }
+
+        const minStart = encoded.minStart!;
+        const maxStart = encoded.maxStart!;
+        const minEnd = encoded.minEnd!;
+        const maxEnd = encoded.maxEnd!;
+
+        // Verify R2 object integrity BEFORE publishing HealthArchiveSegment or
+        // pruning any hot rows (`collectRecords: false` avoids duplicating the
+        // full sample array in memory). Any mismatch rolls back without mutating
+        // Postgres while the pre-committed HealthArchiveDeletion reservation
+        // guarantees durable cleanup until `reservationExpiresAt`.
+        const { verification } = await verifyArchiveObject(
+          bucket,
+          {
+            segmentId,
+            objectKey,
+            byteSize: encoded.byteSize,
+            sha256: encoded.sha256,
+            sampleCount: encoded.sampleCount,
+            minStart,
+            maxStart,
+            minEnd,
+            maxEnd,
+            erasedAt: null,
+          },
+          { collectRecords: false },
+        );
+        if (!verification.ok) {
+          throw new Error(
+            `Archived segment ${segmentId} failed verification: ${verification.errors.join("; ")}`,
+          );
+        }
+
+        const now = new Date();
+        // 1) Mark any prior live segment for (streamId, monthKey) as superseded
+        //    and enqueue its R2 object key into HealthArchiveDeletion so the
+        //    unique partial index admits the new live segment and the old R2
+        //    object is durably deleted by drainPendingHealthArchiveDeletions.
+        await supersedeLiveMonthSegments(
+          txClient,
+          streamId,
+          streamRow.memberId,
+          monthKey,
+          now,
+        );
+
+        // 2) Insert the new live HealthArchiveSegment with its exact UUID Bloom filter.
+        const [createdSegment] = await txClient
+          .insert(healthArchiveSegment)
+          .values({
+            id: segmentId,
+            streamId,
+            monthKey,
+            generation: committedGeneration,
+            objectKey,
+            byteSize: encoded.byteSize,
+            sampleCount: encoded.sampleCount,
+            minStart,
+            maxStart,
+            minEnd,
+            maxEnd,
+            sha256: encoded.sha256,
+            uuidBloom: encoded.uuidBloom,
+            archivedAt: now,
+            supersededAt: null,
+            erasedAt: null,
+          })
+          .returning();
+
+        // 3) Release the pre-upload cleanup reservation atomically with segment publication.
+        await txClient
+          .delete(healthArchiveDeletion)
+          .where(eq(healthArchiveDeletion.objectKey, objectKey));
+
+        // 4) Verified prune: ONLY when pruneAfterArchive is true AND HealthDay v2
+        //    rollup is complete on this stream, delete the exact archived (and
+        //    permanently tombstoned) hot HealthReadingPart and HealthReading rows
+        //    for this month in bounded batches.
+        let prunedReadings = 0;
+        let prunedParts = 0;
+        if (canPrune && hotMonthCount > 0) {
+          const pruned = await pruneMonthHotRowsInBatches(
+            txClient,
+            streamId,
+            monthKey,
+            monthStart,
+            nextMonthStart,
+            false,
+          );
+          prunedReadings = pruned.prunedReadings;
+          prunedParts = pruned.prunedParts;
+        }
+
+        // 5) Recompute authoritative HealthCoverage bounds whenever earliest/latest
+        //    is already initialized (preserving NULL on legacy un-backfilled rows).
+        await refreshInitializedCoverageBounds(
+          tx,
+          streamRow.memberId,
+          streamId,
+          streamRow.type,
+          bucket,
+        );
+
+        return {
+          segment: createdSegment!,
+          verification,
+          prunedReadings,
+          prunedParts,
+        };
+      },
+    );
   } catch (error) {
     if (!putStarted) {
       // No bytes ever started uploading to R2; drop the unused reservation immediately.
@@ -2896,18 +2808,7 @@ export async function verifyAndRestoreHealthSegment(
 
   const { verification, records } = await verifyArchiveObject(
     bucket,
-    {
-      segmentId: seg.id,
-      objectKey: seg.objectKey,
-      byteSize: seg.byteSize,
-      sha256: seg.sha256,
-      sampleCount: seg.sampleCount,
-      minStart: seg.minStart,
-      maxStart: seg.maxStart,
-      minEnd: seg.minEnd,
-      maxEnd: seg.maxEnd,
-      erasedAt: seg.erasedAt,
-    },
+    toSegmentManifest(seg),
     { collectRecords: true },
   );
   if (!verification.ok) {
@@ -2916,131 +2817,91 @@ export async function verifyAndRestoreHealthSegment(
     );
   }
 
-  return withTransactionDatabase(db, async (tx) => {
-    const txClient = getDb(tx);
-    await advisoryXactLock(txClient, "health-member", seg.memberId, "shared");
-    await advisoryXactLock(
-      txClient,
-      "health-type",
-      `${seg.memberId}/${seg.type}`,
-    );
-
-    const [liveSeg] = await txClient
-      .select({
-        id: healthArchiveSegment.id,
-        supersededAt: healthArchiveSegment.supersededAt,
-      })
-      .from(healthArchiveSegment)
-      .where(
-        and(
-          eq(healthArchiveSegment.id, segmentId),
-          isNull(healthArchiveSegment.erasedAt),
-        ),
-      )
-      .limit(1);
-    if (!liveSeg) {
-      throw new Error(
-        `HealthArchiveSegment ${segmentId} was erased during restore.`,
-      );
-    }
-
-    // A superseded segment has been replaced by a newer generation for this
-    // stream-month; never restore samples from it.
-    if (liveSeg.supersededAt !== null) {
-      return {
-        segmentId: seg.id,
-        verified: true,
-        totalInSegment: records.length,
-        restoredSamples: 0,
-        skippedTombstones: 0,
-        skippedExisting: 0,
-        skippedSuperseded: records.length,
-        restoredParts: 0,
-      };
-    }
-
-    const uuids = records.map((r) => r.uuid.toLowerCase());
-    const tombstoned = new Set<string>();
-    const movedElsewhere = new Set<string>();
-    const existingLive = new Set<string>();
-
-    if (uuids.length > 0) {
-      for (let i = 0; i < uuids.length; i += UUID_QUERY_CHUNK_SIZE) {
-        const chunk = uuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
-        const [existingReadings, tombstoneRows] = await Promise.all([
-          txClient
-            .select({ uuid: healthReading.uuid, start: healthReading.start })
-            .from(healthReading)
-            .where(
-              and(
-                eq(healthReading.streamId, seg.streamId),
-                inArray(healthReading.uuid, chunk),
-              ),
-            ),
-          txClient
-            .select({
-              uuid: healthReadingTombstone.uuid,
-              activeMonthKey: healthReadingTombstone.activeMonthKey,
-            })
-            .from(healthReadingTombstone)
-            .where(
-              and(
-                eq(healthReadingTombstone.streamId, seg.streamId),
-                inArray(healthReadingTombstone.uuid, chunk),
-              ),
-            ),
-        ]);
-        for (const row of tombstoneRows) {
-          const key = row.uuid.toLowerCase();
-          if (row.activeMonthKey === null) tombstoned.add(key);
-          else if (row.activeMonthKey !== seg.monthKey) movedElsewhere.add(key);
-        }
-        for (const row of existingReadings) {
-          const key = row.uuid.toLowerCase();
-          if (row.start === null) tombstoned.add(key);
-          else existingLive.add(key);
-        }
+  return withHealthStreamLocks(
+    db,
+    { memberId: seg.memberId, type: seg.type },
+    async (tx, txClient) => {
+      const [liveSeg] = await txClient
+        .select({
+          id: healthArchiveSegment.id,
+          supersededAt: healthArchiveSegment.supersededAt,
+        })
+        .from(healthArchiveSegment)
+        .where(
+          and(
+            eq(healthArchiveSegment.id, segmentId),
+            isNull(healthArchiveSegment.erasedAt),
+          ),
+        )
+        .limit(1);
+      if (!liveSeg) {
+        throw new Error(
+          `HealthArchiveSegment ${segmentId} was erased during restore.`,
+        );
       }
-    }
 
-    let skippedTombstones = 0;
-    let skippedExisting = 0;
-    let skippedSuperseded = 0;
-    const toRestore: ArchivedHealthSample[] = [];
-    for (const record of records) {
-      const key = record.uuid.toLowerCase();
-      if (tombstoned.has(key)) {
-        skippedTombstones++;
-      } else if (existingLive.has(key)) {
-        skippedExisting++;
-      } else if (movedElsewhere.has(key)) {
-        skippedSuperseded++;
-      } else {
-        toRestore.push({ ...record, uuid: key });
-      }
-    }
-
-    let restoredSamples = 0;
-    let restoredParts = 0;
-
-    if (toRestore.length > 0) {
-      const originsMap = new Map<string, Origin>();
-      const hashByUuid = new Map<string, string>();
-      for (const sample of toRestore) {
-        const originObj: Origin = {
-          source: sample.source,
-          unit: sample.unit,
-          envelope: sample.envelope,
+      // A superseded segment has been replaced by a newer generation for this
+      // stream-month; never restore samples from it.
+      if (liveSeg.supersededAt !== null) {
+        return {
+          segmentId: seg.id,
+          verified: true,
+          totalInSegment: records.length,
+          restoredSamples: 0,
+          skippedTombstones: 0,
+          skippedExisting: 0,
+          skippedSuperseded: records.length,
+          restoredParts: 0,
         };
-        const hash = originHash(originObj);
-        originsMap.set(hash, originObj);
-        hashByUuid.set(sample.uuid, hash);
       }
-      const originIds = await ensureHealthOrigins(tx, seg.streamId, originsMap);
 
-      for (let i = 0; i < toRestore.length; i += RESTORE_CHUNK_SIZE) {
-        const chunk = toRestore.slice(i, i + RESTORE_CHUNK_SIZE);
-        const inserted = await txClient.execute<{ uuid: string }>(sql`
+      const uuids = records.map((r) => r.uuid.toLowerCase());
+      const { hotSet, hotLegacyTombstones, tombstoneByUuid } =
+        await loadHotAndTombstoneState(txClient, seg.streamId, uuids);
+
+      let skippedTombstones = 0;
+      let skippedExisting = 0;
+      let skippedSuperseded = 0;
+      const toRestore: ArchivedHealthSample[] = [];
+      for (const record of records) {
+        const key = record.uuid.toLowerCase();
+        const activeMonth = tombstoneByUuid.get(key);
+        if (activeMonth === null || hotLegacyTombstones.has(key)) {
+          skippedTombstones++;
+        } else if (hotSet.has(key)) {
+          skippedExisting++;
+        } else if (activeMonth !== undefined && activeMonth !== seg.monthKey) {
+          skippedSuperseded++;
+        } else {
+          toRestore.push({ ...record, uuid: key });
+        }
+      }
+
+      let restoredSamples = 0;
+      let restoredParts = 0;
+
+      if (toRestore.length > 0) {
+        const originsMap = new Map<string, Origin>();
+        const hashByUuid = new Map<string, string>();
+        for (const sample of toRestore) {
+          const originObj: Origin = {
+            source: sample.source,
+            unit: sample.unit,
+            envelope: sample.envelope,
+          };
+          const hash = originHash(originObj);
+          originsMap.set(hash, originObj);
+          hashByUuid.set(sample.uuid, hash);
+        }
+        const originIds = await ensureHealthOrigins(
+          tx,
+          seg.streamId,
+          originsMap,
+        );
+
+        for (let i = 0; i < toRestore.length; i += RESTORE_CHUNK_SIZE) {
+          const chunk = toRestore.slice(i, i + RESTORE_CHUNK_SIZE);
+          const inserted = await txClient.execute<{ uuid: string }>(sql`
           INSERT INTO "HealthReading" (
             "streamId", uuid, start, "end", value, "originId", parts, flags, label, extra
           )
@@ -3061,49 +2922,50 @@ export async function verifyAndRestoreHealthSegment(
           ON CONFLICT ("streamId", uuid) DO NOTHING
           RETURNING uuid::text AS uuid
         `);
-        restoredSamples += inserted.rows.length;
-      }
+          restoredSamples += inserted.rows.length;
+        }
 
-      const partValues: Array<{
-        streamId: number;
-        uuid: string;
-        index: number;
-        data: string;
-      }> = [];
-      for (const sample of toRestore) {
-        if (sample.parts > 0 && sample.partPayloads) {
-          for (const [index, data] of sample.partPayloads.entries()) {
-            partValues.push({
-              streamId: seg.streamId,
-              uuid: sample.uuid,
-              index,
-              data,
-            });
+        const partValues: Array<{
+          streamId: number;
+          uuid: string;
+          index: number;
+          data: string;
+        }> = [];
+        for (const sample of toRestore) {
+          if (sample.parts > 0 && sample.partPayloads) {
+            for (const [index, data] of sample.partPayloads.entries()) {
+              partValues.push({
+                streamId: seg.streamId,
+                uuid: sample.uuid,
+                index,
+                data,
+              });
+            }
           }
         }
+        for (let i = 0; i < partValues.length; i += RESTORE_CHUNK_SIZE) {
+          const chunk = partValues.slice(i, i + RESTORE_CHUNK_SIZE);
+          const insertedParts = await txClient
+            .insert(healthReadingPart)
+            .values(chunk)
+            .onConflictDoNothing()
+            .returning({ uuid: healthReadingPart.uuid });
+          restoredParts += insertedParts.length;
+        }
       }
-      for (let i = 0; i < partValues.length; i += RESTORE_CHUNK_SIZE) {
-        const chunk = partValues.slice(i, i + RESTORE_CHUNK_SIZE);
-        const insertedParts = await txClient
-          .insert(healthReadingPart)
-          .values(chunk)
-          .onConflictDoNothing()
-          .returning({ uuid: healthReadingPart.uuid });
-        restoredParts += insertedParts.length;
-      }
-    }
 
-    return {
-      segmentId: seg.id,
-      verified: true,
-      totalInSegment: records.length,
-      restoredSamples,
-      skippedTombstones,
-      skippedExisting,
-      skippedSuperseded,
-      restoredParts,
-    };
-  });
+      return {
+        segmentId: seg.id,
+        verified: true,
+        totalInSegment: records.length,
+        restoredSamples,
+        skippedTombstones,
+        skippedExisting,
+        skippedSuperseded,
+        restoredParts,
+      };
+    },
+  );
 }
 
 /**
