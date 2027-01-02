@@ -409,16 +409,16 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
   return null;
 }
 
-async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
-  if (batch.queue !== QUEUE_NAMES.background || !batch.messages.length)
+function isStaleRoutineBatch(
+  partitioned: ReturnType<typeof partitionBackgroundMessages>,
+  messageCount: number,
+): boolean {
+  if (messageCount === 0) return false;
+  if (partitioned.r2Events.length > 0 || partitioned.unparseable.length > 0)
     return false;
-  const { r2Events, v4Jobs, unparseable } = partitionBackgroundMessages(
-    batch.messages,
-  );
-  if (r2Events.length > 0 || unparseable.length > 0) return false;
-  if (v4Jobs.length === 0) return true;
+  if (partitioned.v4Jobs.length === 0) return true;
   if (!quietHoursEnd()) return false;
-  return v4Jobs.every((entry) => quietHoursDrop(entry.job));
+  return partitioned.v4Jobs.every((entry) => quietHoursDrop(entry.job));
 }
 
 // A background batch wakes the bounded kernel runner; the kernel rows own
@@ -471,7 +471,14 @@ async function runQueueInvocation(
               batch.queue !== QUEUE_NAMES.background
             )
               throw new Error(`Unexpected queue: ${batch.queue}`);
-            if (await staleRoutineBatch(batch)) {
+            const partitioned =
+              batch.queue === QUEUE_NAMES.background
+                ? partitionBackgroundMessages(batch.messages)
+                : { r2Events: [], v4Jobs: [], retired: [], unparseable: [] };
+            if (
+              batch.queue === QUEUE_NAMES.background &&
+              isStaleRoutineBatch(partitioned, batch.messages.length)
+            ) {
               for (const message of batch.messages) message.ack();
               return;
             }
@@ -482,11 +489,6 @@ async function runQueueInvocation(
               (await forwardBackgroundQueue(batch, env))
             )
               return;
-
-            const partitioned =
-              batch.queue === QUEUE_NAMES.background
-                ? partitionBackgroundMessages(batch.messages)
-                : { r2Events: [], v4Jobs: [], retired: [], unparseable: [] };
             for (const retired of partitioned.retired) retired.ack();
             for (const entry of partitioned.unparseable) {
               const metadata = extractQueueMessageMetadata(entry.message.body);

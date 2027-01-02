@@ -23,7 +23,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
-import type { SelectedFields } from "drizzle-orm/pg-core";
+import type { AnyPgColumn, SelectedFields } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { getDb } from "~/server/db/helpers/core";
@@ -168,6 +168,88 @@ function checkPage<T extends { ts: Date; key: string }, P>(
   };
 }
 
+async function pollKeysetEvents<Row extends { ts: Date; key: string }, Payload>(
+  ctx: CheckContext,
+  cursor: string | null,
+  {
+    stream,
+    timestampColumn,
+    keyColumn,
+    basePredicates,
+    queryLatest,
+    queryPage,
+    querySkipped,
+    toEvent,
+  }: {
+    stream: string;
+    timestampColumn: AnyPgColumn;
+    keyColumn: AnyPgColumn;
+    basePredicates: readonly (SQL | undefined)[];
+    queryLatest: (input: {
+      where: SQL | undefined;
+      orderBy: [SQL, SQL];
+    }) => Promise<{ ts: Date | null; key: string } | undefined>;
+    queryPage: (input: {
+      where: SQL | undefined;
+      orderBy: [SQL, SQL];
+      limit: number;
+    }) => Promise<readonly Row[]>;
+    querySkipped: (where: SQL | undefined) => Promise<readonly unknown[]>;
+    toEvent: (row: Row) => EventResult<Payload>["events"][number];
+  },
+): Promise<EventResult<Payload>> {
+  // Cursor timestamps have millisecond precision, including the bootstrap.
+  const cursorTimestamp = sql`date_trunc('milliseconds', ${timestampColumn})`;
+  if (cursor === null) {
+    const latest = await queryLatest({
+      where: and(...basePredicates),
+      orderBy: [desc(cursorTimestamp), desc(keyColumn)],
+    });
+    return {
+      events: [],
+      cursor: encodeEventCursor(
+        stream,
+        latest?.ts ?? new Date(),
+        latest?.key ?? "",
+      ),
+      nextPollMs: DEFAULT_NEXT_POLL_MS,
+    };
+  }
+
+  const decoded = decodeEventCursor(cursor, stream);
+  const limit = effectiveLimit(ctx);
+  const floor = maxAgeFloor(ctx);
+  const since = sql.param(decoded.timestamp, timestampColumn);
+  const cursorPredicate = and(
+    gte(timestampColumn, decoded.timestamp),
+    or(
+      gt(cursorTimestamp, since),
+      and(eq(cursorTimestamp, since), gt(keyColumn, decoded.key)),
+    ),
+  );
+  const [rows, skipped] = await Promise.all([
+    queryPage({
+      where: and(
+        ...basePredicates,
+        cursorPredicate,
+        ...(floor ? [gte(timestampColumn, floor)] : []),
+      ),
+      orderBy: [asc(cursorTimestamp), asc(keyColumn)],
+      limit: limit + 1,
+    }),
+    floor && floor.getTime() > decoded.timestamp.getTime()
+      ? querySkipped(
+          and(...basePredicates, cursorPredicate, lt(timestampColumn, floor)),
+        )
+      : Promise.resolve([]),
+  ]);
+
+  return checkPage(stream, rows, limit, cursor, toEvent, {
+    truncated: skipped.length > 0,
+    floor,
+  });
+}
+
 function selectRuns<Fields extends SelectedFields>(
   db: ReturnType<typeof getDb>,
   fields: Fields,
@@ -213,67 +295,35 @@ async function pollRunEvents<
 ): Promise<EventResult<Payload>> {
   const principal = requireEventsPrincipal();
   const db = getDb(principal.context.db);
-  const basePredicates = [
-    isNull(runTable.deletedAt),
-    lifecyclePredicate,
-    inArray(runTable.status, args.status ? [args.status] : statuses),
-    runVisibleToMember(principal.context.actorContext.userId),
-    ...(args.purpose ? [eq(runTable.purpose, args.purpose)] : []),
-  ];
-
-  const cursorTimestamp = sql`date_trunc('milliseconds', ${timestampColumn})`;
-  if (cursor === null) {
-    const [latest] = await selectRuns(db, {
-      timestamp: timestampColumn,
-    })
-      .where(and(...basePredicates))
-      .orderBy(desc(cursorTimestamp), desc(runTable.shortcode))
-      .limit(1);
-    return {
-      events: [],
-      cursor: encodeEventCursor(
-        stream,
-        latest?.timestamp ?? new Date(),
-        latest?.shortcode ?? "",
+  return pollKeysetEvents(ctx, cursor, {
+    stream,
+    timestampColumn,
+    keyColumn: runTable.shortcode,
+    basePredicates: [
+      isNull(runTable.deletedAt),
+      lifecyclePredicate,
+      inArray(runTable.status, args.status ? [args.status] : statuses),
+      runVisibleToMember(principal.context.actorContext.userId),
+      ...(args.purpose ? [eq(runTable.purpose, args.purpose)] : []),
+    ],
+    queryLatest: async ({ where, orderBy }) => {
+      const [latest] = await selectRuns(db, { timestamp: timestampColumn })
+        .where(where)
+        .orderBy(...orderBy)
+        .limit(1);
+      return latest
+        ? { ts: latest.timestamp, key: latest.shortcode }
+        : undefined;
+    },
+    queryPage: async ({ where, orderBy, limit }) =>
+      parseRows(
+        await selectRuns(db, fields)
+          .where(where)
+          .orderBy(...orderBy)
+          .limit(limit),
       ),
-      nextPollMs: DEFAULT_NEXT_POLL_MS,
-    };
-  }
-
-  const decoded = decodeEventCursor(cursor, stream);
-  const limit = effectiveLimit(ctx);
-  const floor = maxAgeFloor(ctx);
-  const since = sql.param(decoded.timestamp, timestampColumn);
-  const cursorPredicate = and(
-    gte(timestampColumn, decoded.timestamp),
-    or(
-      gt(cursorTimestamp, since),
-      and(eq(cursorTimestamp, since), gt(runTable.shortcode, decoded.key)),
-    ),
-  );
-  const [rows, skipped] = await Promise.all([
-    selectRuns(db, fields)
-      .where(
-        and(
-          ...basePredicates,
-          cursorPredicate,
-          ...(floor ? [gte(timestampColumn, floor)] : []),
-        ),
-      )
-      .orderBy(asc(cursorTimestamp), asc(runTable.shortcode))
-      .limit(limit + 1),
-    floor && floor.getTime() > decoded.timestamp.getTime()
-      ? selectRuns(db, {})
-          .where(
-            and(...basePredicates, cursorPredicate, lt(timestampColumn, floor)),
-          )
-          .limit(1)
-      : Promise.resolve([]),
-  ]);
-
-  return checkPage(stream, parseRows(rows), limit, cursor, toEvent, {
-    truncated: skipped.length > 0,
-    floor,
+    querySkipped: (where) => selectRuns(db, {}).where(where).limit(1),
+    toEvent,
   });
 }
 
@@ -396,93 +446,60 @@ export function createCubbyEventsExtension(): EventsExtension {
       const memberPartyId = direct
         ? (await principal.context.currentParty())?.id
         : undefined;
-      const basePredicates = [
-        openNeedsYouInScope({
-          memberPartyId,
-          directMember: memberPartyId != null,
-        }),
-        ...(args.urgency ? [eq(needsYouQuestion.urgency, args.urgency)] : []),
-        ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),
-      ];
-
-      // Cursor timestamps have millisecond precision, including the bootstrap.
-      const openedAt = sql`date_trunc('milliseconds', ${needsYouQuestion.createdAt})`;
-      if (cursor === null) {
-        const [latest] = await db
-          .select({
-            createdAt: needsYouQuestion.createdAt,
-            dedupeKey: needsYouQuestion.dedupeKey,
-          })
-          .from(needsYouQuestion)
-          .where(and(...basePredicates))
-          .orderBy(desc(openedAt), desc(needsYouQuestion.dedupeKey))
-          .limit(1);
-        return {
-          events: [],
-          cursor: encodeEventCursor(
-            "cubby.needs_you.opened",
-            latest?.createdAt ?? new Date(),
-            latest?.dedupeKey ?? "",
-          ),
-          nextPollMs: DEFAULT_NEXT_POLL_MS,
-        };
-      }
-
-      const decoded = decodeEventCursor(cursor, "cubby.needs_you.opened");
-      const limit = effectiveLimit(ctx);
-      const floor = maxAgeFloor(ctx);
-      const since = sql.param(decoded.timestamp, needsYouQuestion.createdAt);
-      const cursorPredicate = and(
-        gte(needsYouQuestion.createdAt, decoded.timestamp),
-        or(
-          gt(openedAt, since),
-          and(eq(openedAt, since), gt(needsYouQuestion.dedupeKey, decoded.key)),
-        ),
-      );
-      const [rows, skipped] = await Promise.all([
-        db
-          .select({
-            dedupeKey: needsYouQuestion.dedupeKey,
-            kind: needsYouQuestion.kind,
-            urgency: needsYouQuestion.urgency,
-            prompt: needsYouQuestion.prompt,
-            primaryEntity: needsYouQuestion.primaryEntity,
-            primaryShortcode: needsYouQuestion.primaryShortcode,
-            secondaryEntity: needsYouQuestion.secondaryEntity,
-            secondaryShortcode: needsYouQuestion.secondaryShortcode,
-            createdAt: needsYouQuestion.createdAt,
-          })
-          .from(needsYouQuestion)
-          .where(
-            and(
-              ...basePredicates,
-              cursorPredicate,
-              ...(floor ? [gte(needsYouQuestion.createdAt, floor)] : []),
-            ),
-          )
-          .orderBy(asc(openedAt), asc(needsYouQuestion.dedupeKey))
-          .limit(limit + 1),
-        floor && floor.getTime() > decoded.timestamp.getTime()
-          ? db
-              .select({ dedupeKey: needsYouQuestion.dedupeKey })
-              .from(needsYouQuestion)
-              .where(
-                and(
-                  ...basePredicates,
-                  cursorPredicate,
-                  lt(needsYouQuestion.createdAt, floor),
-                ),
-              )
-              .limit(1)
-          : Promise.resolve([]),
-      ]);
-
-      return checkPage(
-        "cubby.needs_you.opened",
-        rows.map((row) => ({ ...row, ts: row.createdAt, key: row.dedupeKey })),
-        limit,
-        cursor,
-        (row) => ({
+      return pollKeysetEvents(ctx, cursor, {
+        stream: "cubby.needs_you.opened",
+        timestampColumn: needsYouQuestion.createdAt,
+        keyColumn: needsYouQuestion.dedupeKey,
+        basePredicates: [
+          openNeedsYouInScope({
+            memberPartyId,
+            directMember: memberPartyId != null,
+          }),
+          ...(args.urgency ? [eq(needsYouQuestion.urgency, args.urgency)] : []),
+          ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),
+        ],
+        queryLatest: async ({ where, orderBy }) => {
+          const [latest] = await db
+            .select({
+              ts: needsYouQuestion.createdAt,
+              key: needsYouQuestion.dedupeKey,
+            })
+            .from(needsYouQuestion)
+            .where(where)
+            .orderBy(...orderBy)
+            .limit(1);
+          return latest;
+        },
+        queryPage: async ({ where, orderBy, limit }) => {
+          const rows = await db
+            .select({
+              dedupeKey: needsYouQuestion.dedupeKey,
+              kind: needsYouQuestion.kind,
+              urgency: needsYouQuestion.urgency,
+              prompt: needsYouQuestion.prompt,
+              primaryEntity: needsYouQuestion.primaryEntity,
+              primaryShortcode: needsYouQuestion.primaryShortcode,
+              secondaryEntity: needsYouQuestion.secondaryEntity,
+              secondaryShortcode: needsYouQuestion.secondaryShortcode,
+              createdAt: needsYouQuestion.createdAt,
+            })
+            .from(needsYouQuestion)
+            .where(where)
+            .orderBy(...orderBy)
+            .limit(limit);
+          return rows.map((row) => ({
+            ...row,
+            ts: row.createdAt,
+            key: row.dedupeKey,
+          }));
+        },
+        querySkipped: (where) =>
+          db
+            .select({ dedupeKey: needsYouQuestion.dedupeKey })
+            .from(needsYouQuestion)
+            .where(where)
+            .limit(1),
+        toEvent: (row) => ({
           eventId: `needs_you:${row.dedupeKey}`,
           timestamp: row.createdAt.toISOString(),
           data: {
@@ -497,8 +514,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             createdAt: row.createdAt.toISOString(),
           },
         }),
-        { truncated: skipped.length > 0, floor },
-      );
+      });
     },
   });
 
@@ -623,95 +639,59 @@ export function createCubbyEventsExtension(): EventsExtension {
       const principal = requireEventsPrincipal();
       const db = getDb(principal.context.db);
       const hasGapPredicate = sql`jsonb_path_exists(${qualitySnapshot.checks}, '$.* ? (@ == "gap")')`;
-      const basePredicates = [
-        eq(qualitySnapshot.kind, "purchase"),
-        hasGapPredicate,
-        isNull(purchase.deletedAt),
-        ...(args.gap
-          ? [
-              sql`${qualitySnapshot.checks} ->> ${args.gap} = ${entityQualityCheckState.enum.gap}`,
-            ]
-          : []),
-      ];
-
-      const cursorComputedAt = sql`date_trunc('milliseconds', ${qualitySnapshot.computedAt})`;
-      if (cursor === null) {
-        const [latest] = await db
-          .select({
-            computedAt: qualitySnapshot.computedAt,
-            shortcode: purchase.shortcode,
-          })
-          .from(qualitySnapshot)
-          .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
-          .where(and(...basePredicates))
-          .orderBy(desc(cursorComputedAt), desc(purchase.shortcode))
-          .limit(1);
-        return {
-          events: [],
-          cursor: encodeEventCursor(
-            "cubby.purchase.gap_detected",
-            latest?.computedAt ?? new Date(),
-            latest?.shortcode ?? "",
-          ),
-          nextPollMs: DEFAULT_NEXT_POLL_MS,
-        };
-      }
-
-      const decoded = decodeEventCursor(cursor, "cubby.purchase.gap_detected");
-      const limit = effectiveLimit(ctx);
-      const floor = maxAgeFloor(ctx);
-      const since = sql.param(decoded.timestamp, qualitySnapshot.computedAt);
-      const cursorPredicate = and(
-        gte(qualitySnapshot.computedAt, decoded.timestamp),
-        or(
-          gt(cursorComputedAt, since),
-          and(eq(cursorComputedAt, since), gt(purchase.shortcode, decoded.key)),
-        ),
-      );
-      const [rows, skipped] = await Promise.all([
-        db
-          .select({
-            shortcode: purchase.shortcode,
-            checks: qualitySnapshot.checks,
-            computedAt: qualitySnapshot.computedAt,
-          })
-          .from(qualitySnapshot)
-          .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
-          .where(
-            and(
-              ...basePredicates,
-              cursorPredicate,
-              ...(floor ? [gte(qualitySnapshot.computedAt, floor)] : []),
-            ),
-          )
-          .orderBy(asc(cursorComputedAt), asc(purchase.shortcode))
-          .limit(limit + 1),
-        floor && floor.getTime() > decoded.timestamp.getTime()
-          ? db
-              .select({ shortcode: purchase.shortcode })
-              .from(qualitySnapshot)
-              .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
-              .where(
-                and(
-                  ...basePredicates,
-                  cursorPredicate,
-                  lt(qualitySnapshot.computedAt, floor),
-                ),
-              )
-              .limit(1)
-          : Promise.resolve([]),
-      ]);
-
-      return checkPage(
-        "cubby.purchase.gap_detected",
-        rows.map((row) => ({
-          ...row,
-          ts: row.computedAt,
-          key: row.shortcode,
-        })),
-        limit,
-        cursor,
-        (row) => {
+      return pollKeysetEvents(ctx, cursor, {
+        stream: "cubby.purchase.gap_detected",
+        timestampColumn: qualitySnapshot.computedAt,
+        keyColumn: purchase.shortcode,
+        basePredicates: [
+          eq(qualitySnapshot.kind, "purchase"),
+          hasGapPredicate,
+          isNull(purchase.deletedAt),
+          ...(args.gap
+            ? [
+                sql`${qualitySnapshot.checks} ->> ${args.gap} = ${entityQualityCheckState.enum.gap}`,
+              ]
+            : []),
+        ],
+        queryLatest: async ({ where, orderBy }) => {
+          const [latest] = await db
+            .select({
+              ts: qualitySnapshot.computedAt,
+              key: purchase.shortcode,
+            })
+            .from(qualitySnapshot)
+            .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
+            .where(where)
+            .orderBy(...orderBy)
+            .limit(1);
+          return latest;
+        },
+        queryPage: async ({ where, orderBy, limit }) => {
+          const rows = await db
+            .select({
+              shortcode: purchase.shortcode,
+              checks: qualitySnapshot.checks,
+              computedAt: qualitySnapshot.computedAt,
+            })
+            .from(qualitySnapshot)
+            .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
+            .where(where)
+            .orderBy(...orderBy)
+            .limit(limit);
+          return rows.map((row) => ({
+            ...row,
+            ts: row.computedAt,
+            key: row.shortcode,
+          }));
+        },
+        querySkipped: (where) =>
+          db
+            .select({ shortcode: purchase.shortcode })
+            .from(qualitySnapshot)
+            .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
+            .where(where)
+            .limit(1),
+        toEvent: (row) => {
           const gaps = Object.entries(row.checks)
             .filter(([, state]) => state === "gap")
             .map(([name]) => name)
@@ -726,8 +706,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             },
           };
         },
-        { truncated: skipped.length > 0, floor },
-      );
+      });
     },
   });
 
@@ -741,101 +720,65 @@ export function createCubbyEventsExtension(): EventsExtension {
     check: async (ctx, args, cursor) => {
       const principal = requireEventsPrincipal();
       const db = getDb(principal.context.db);
-      const basePredicates = [
-        isNull(shipment.deletedAt),
-        ...(args.unlinkedOnly
-          ? [
-              isNull(shipment.purchaseId),
-              eq(shipment.purchaseAssociationReviewed, false),
-            ]
-          : []),
-      ];
-
-      const cursorUpdatedAt = sql`date_trunc('milliseconds', ${shipment.updatedAt})`;
-      if (cursor === null) {
-        const [latest] = await db
-          .select({
-            updatedAt: shipment.updatedAt,
-            shortcode: shipment.shortcode,
-          })
-          .from(shipment)
-          .where(and(...basePredicates))
-          .orderBy(desc(cursorUpdatedAt), desc(shipment.shortcode))
-          .limit(1);
-        return {
-          events: [],
-          cursor: encodeEventCursor(
-            "cubby.shipment.updated",
-            latest?.updatedAt ?? new Date(),
-            latest?.shortcode ?? "",
-          ),
-          nextPollMs: DEFAULT_NEXT_POLL_MS,
-        };
-      }
-
-      const decoded = decodeEventCursor(cursor, "cubby.shipment.updated");
-      const limit = effectiveLimit(ctx);
-      const floor = maxAgeFloor(ctx);
-      const since = sql.param(decoded.timestamp, shipment.updatedAt);
-      const cursorPredicate = and(
-        gte(shipment.updatedAt, decoded.timestamp),
-        or(
-          gt(cursorUpdatedAt, since),
-          and(eq(cursorUpdatedAt, since), gt(shipment.shortcode, decoded.key)),
-        ),
-      );
-      const [rows, skipped] = await Promise.all([
-        db
-          .select({
-            shortcode: shipment.shortcode,
-            name: shipment.name,
-            purpose: shipment.purpose,
-            trackingNumber: shipment.trackingNumber,
-            purchaseShortcode: purchase.shortcode,
-            purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
-            eventSummary: shipmentReadSnapshot.eventSummary,
-            updatedAt: shipment.updatedAt,
-          })
-          .from(shipment)
-          .leftJoin(purchase, eq(purchase.id, shipment.purchaseId))
-          .leftJoin(
-            shipmentReadSnapshot,
-            eq(shipmentReadSnapshot.entityId, shipment.id),
-          )
-          .where(
-            and(
-              ...basePredicates,
-              cursorPredicate,
-              ...(floor ? [gte(shipment.updatedAt, floor)] : []),
-            ),
-          )
-          .orderBy(asc(cursorUpdatedAt), asc(shipment.shortcode))
-          .limit(limit + 1),
-        floor && floor.getTime() > decoded.timestamp.getTime()
-          ? db
-              .select({ shortcode: shipment.shortcode })
-              .from(shipment)
-              .where(
-                and(
-                  ...basePredicates,
-                  cursorPredicate,
-                  lt(shipment.updatedAt, floor),
-                ),
-              )
-              .limit(1)
-          : Promise.resolve([]),
-      ]);
-
-      return checkPage(
-        "cubby.shipment.updated",
-        rows.map((row) => ({
-          ...row,
-          ts: row.updatedAt,
-          key: row.shortcode,
-        })),
-        limit,
-        cursor,
-        (row) => ({
+      return pollKeysetEvents(ctx, cursor, {
+        stream: "cubby.shipment.updated",
+        timestampColumn: shipment.updatedAt,
+        keyColumn: shipment.shortcode,
+        basePredicates: [
+          isNull(shipment.deletedAt),
+          ...(args.unlinkedOnly
+            ? [
+                isNull(shipment.purchaseId),
+                eq(shipment.purchaseAssociationReviewed, false),
+              ]
+            : []),
+        ],
+        queryLatest: async ({ where, orderBy }) => {
+          const [latest] = await db
+            .select({
+              ts: shipment.updatedAt,
+              key: shipment.shortcode,
+            })
+            .from(shipment)
+            .where(where)
+            .orderBy(...orderBy)
+            .limit(1);
+          return latest;
+        },
+        queryPage: async ({ where, orderBy, limit }) => {
+          const rows = await db
+            .select({
+              shortcode: shipment.shortcode,
+              name: shipment.name,
+              purpose: shipment.purpose,
+              trackingNumber: shipment.trackingNumber,
+              purchaseShortcode: purchase.shortcode,
+              purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
+              eventSummary: shipmentReadSnapshot.eventSummary,
+              updatedAt: shipment.updatedAt,
+            })
+            .from(shipment)
+            .leftJoin(purchase, eq(purchase.id, shipment.purchaseId))
+            .leftJoin(
+              shipmentReadSnapshot,
+              eq(shipmentReadSnapshot.entityId, shipment.id),
+            )
+            .where(where)
+            .orderBy(...orderBy)
+            .limit(limit);
+          return rows.map((row) => ({
+            ...row,
+            ts: row.updatedAt,
+            key: row.shortcode,
+          }));
+        },
+        querySkipped: (where) =>
+          db
+            .select({ shortcode: shipment.shortcode })
+            .from(shipment)
+            .where(where)
+            .limit(1),
+        toEvent: (row) => ({
           eventId: `shipment:${row.shortcode}:${row.updatedAt.toISOString()}`,
           timestamp: row.updatedAt.toISOString(),
           data: {
@@ -850,8 +793,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             updatedAt: row.updatedAt.toISOString(),
           },
         }),
-        { truncated: skipped.length > 0, floor },
-      );
+      });
     },
   });
 

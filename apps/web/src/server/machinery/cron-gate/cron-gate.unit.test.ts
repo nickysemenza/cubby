@@ -441,6 +441,77 @@ describe("CronGateDurableObjectImpl", () => {
     expect(await claim("mail", "m5", "t10", 99_000)).toMatchObject(began);
   });
 
+  it("finishes an in-flight mail-only sweep before running a queued targeted check", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const pool = "purchase_discovery";
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "mail",
+        from: "m1",
+        token: "t1",
+        leaseMs: 10_000,
+        nowMs: 1_000,
+      }),
+    ).toMatchObject({
+      status: "owned",
+      full: false,
+      targeted: false,
+      mail: true,
+    });
+
+    // A targeted request arriving during mail-only work is queued in `wanted`.
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "targeted",
+        from: "m2",
+        token: "t2",
+        leaseMs: 10_000,
+        nowMs: 2_000,
+      }),
+    ).toEqual({ status: "noted" });
+
+    // Continuing the mail-only pass preserves the queued targeted check.
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "continue",
+        from: "t1",
+        token: "t3",
+        leaseMs: 10_000,
+        nowMs: 3_000,
+      }),
+    ).toMatchObject({
+      status: "owned",
+      full: false,
+      targeted: false,
+      restart: false,
+    });
+
+    expect(
+      await gate.settleSweep(
+        pool,
+        "t3",
+        { done: true, leaseMs: 10_000 },
+        4_000,
+      ),
+    ).toEqual({ held: true, more: true });
+
+    // Once mail finishes, the next step runs the queued targeted pass.
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "continue",
+        from: "t3",
+        token: "t4",
+        leaseMs: 10_000,
+        nowMs: 5_000,
+      }),
+    ).toMatchObject({
+      status: "owned",
+      full: false,
+      targeted: true,
+      restart: true,
+    });
+  });
+
   it("gives abandoned work to a member and retires the old continuation", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const pool = "purchase_discovery";

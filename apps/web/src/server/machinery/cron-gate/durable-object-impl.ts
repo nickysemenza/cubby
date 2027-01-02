@@ -44,11 +44,6 @@ const DEFAULT_LEASE_MS = 10 * 60_000;
 const PURCHASE_DISCOVERY_JOB = "purchase-discovery";
 const PURCHASE_DISCOVERY_POOL = "purchase_discovery";
 
-// Leases once lived in `cron_state` under `slot:<pool>:<holder>` keys; the
-// `[slot:, slot;)` half-open range (`;` follows `:`) names those legacy rows.
-const LEGACY_SLOT_KEY_PREFIX = "slot:";
-const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
-
 const EVERY_FIFTEEN_MINUTES_JOBS: readonly CronGateJobKey[] =
   EVERY_FIFTEEN_MINUTES_JOB_KEYS;
 const EVERY_TWO_HOURS_JOBS: readonly CronGateJobKey[] =
@@ -107,7 +102,6 @@ type CronRow = {
   last_finished_at_ms: number | null;
   last_status: string | null;
   last_error: string | null;
-  expires_at_ms: number | null;
   updated_at_ms: number;
 };
 
@@ -127,7 +121,6 @@ const SCHEMA_SQL = [
     last_finished_at_ms INTEGER,
     last_status TEXT,
     last_error TEXT,
-    expires_at_ms INTEGER,
     updated_at_ms INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS slot_lease (
@@ -244,18 +237,12 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   private ensureSchema(): void {
     if (this.initialized) return;
     for (const statement of SCHEMA_SQL) this.sql.exec(statement);
-    // Legacy `cron_state` leases carry no token; they are short-lived, so drop them.
-    this.sql.exec(
-      `DELETE FROM cron_state WHERE key >= ? AND key < ?`,
-      LEGACY_SLOT_KEY_PREFIX,
-      LEGACY_SLOT_KEY_PREFIX_END,
-    );
     this.initialized = true;
   }
 
   /**
    * Read-only schema check for `status()` so observing a cold Durable Object
-   * never writes DDL or deletes legacy rows.
+   * never writes DDL.
    */
   private hasReadTables(): boolean {
     if (this.initialized) return true;
@@ -272,7 +259,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   private getCronRow(key: string): CronRow | null {
     const rows = [
       ...this.sql.exec<CronRow>(
-        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, expires_at_ms, updated_at_ms
+        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, updated_at_ms
          FROM cron_state WHERE key = ?`,
         key,
       ),
@@ -858,11 +845,9 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
           : OWES_MAIL);
     const remainingWanted = walking
       ? chain.wanted & (OWES_FULL | OWES_TARGETED | OWES_SCHEDULED)
-      : runningMailOnly
-        ? chain.wanted & (OWES_FULL | OWES_TARGETED | OWES_SCHEDULED)
-        : runningTargeted
-          ? chain.wanted & OWES_TARGETED
-          : 0;
+      : runningMailOnly || runningTargeted
+        ? chain.wanted & OWES_TARGETED
+        : 0;
     const expiresAtMs = now + input.leaseMs;
     this.sql.exec(
       `INSERT INTO sweep_chain (pool, token, claimed_by, doing, wanted, walk_started_at_ms)
@@ -1167,7 +1152,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
 
     const cronRows = [
       ...this.sql.exec<CronRow>(
-        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, expires_at_ms, updated_at_ms
+        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, updated_at_ms
          FROM cron_state`,
       ),
     ];

@@ -69,6 +69,7 @@ import type {
   KernelUnitRunner,
 } from "~/server/mcp/kernel-actions";
 import { assertPiWriteScope } from "~/server/mcp/pi-write-scope";
+import { isMcpPrincipal } from "~/server/mcp/principal-context";
 import {
   executePurchaseAgentMutation,
   purchaseAgentSelfGoverned,
@@ -166,18 +167,8 @@ function principalFromExtra(extra: ToolExtra): Principal {
 
 function principalInExtra(extra: ToolExtra): Principal | undefined {
   const candidate: unknown = extra.http?.authInfo?.extra?.principal;
-  return isPrincipal(candidate) ? candidate : undefined;
+  return isMcpPrincipal(candidate) ? candidate : undefined;
 }
-
-const principalFields = z.looseObject({
-  channel: z.string(),
-  context: z.looseObject({
-    db: z.custom((value) => value !== undefined),
-    actorContext: z.custom((value) => value !== undefined),
-  }),
-});
-const isPrincipal = (value: unknown): value is Principal =>
-  principalFields.safeParse(value).success;
 
 const toolEntityExtractors = new WeakMap<
   McpServer,
