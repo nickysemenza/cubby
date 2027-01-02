@@ -1,11 +1,9 @@
-import { resolve } from "node:path";
-
 import { combineLegacySize } from "@cubby/schemas/size";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 
 import { withMigrationDatabase } from "../test/test-database-lease";
-import { migrateDatabase } from "./db-migrate";
+import { migrateThrough } from "./migration-test-helpers";
 
 const PREDECESSOR = "20261231021301_sync_catalog_delta";
 const MIGRATION = "20261231042730_retire_product_size_system";
@@ -13,13 +11,8 @@ const MIGRATION = "20261231042730_retire_product_size_system";
 it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and rolls back on unique-key collision", async () => {
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
-    const migrateThrough = (through: string) =>
-      migrateDatabase(db, {
-        migrationsFolder: resolve(import.meta.dirname, "../../drizzle"),
-        through,
-      });
 
-    await migrateThrough(PREDECESSOR);
+    await migrateThrough(db, PREDECESSOR);
 
     await client.query(`
       SELECT set_config('cubby.derived_capture', 'off', true);
@@ -89,7 +82,7 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
     const unchangedXminBefore = xminBeforeRows[0]!.xmin;
 
     // 1. Collision between PRD-C001 (IT + 38 -> IT 38) and PRD-C002 (IT 38) refuses and rolls back.
-    await expect(migrateThrough(MIGRATION)).rejects.toMatchObject({
+    await expect(migrateThrough(db, MIGRATION)).rejects.toMatchObject({
       cause: {
         message:
           "Refusing to retire Product.sizeSystem: 1 live Product_name_brandId_key collision(s) after folding",
@@ -110,8 +103,8 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
     await client.query(
       `UPDATE "Product" SET "deletedAt" = now() WHERE shortcode = 'PRD-C002'`,
     );
-    await migrateThrough(MIGRATION);
-    await migrateThrough(MIGRATION);
+    await migrateThrough(db, MIGRATION);
+    await migrateThrough(db, MIGRATION);
 
     expect(
       (

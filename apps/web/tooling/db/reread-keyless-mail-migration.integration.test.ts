@@ -1,24 +1,15 @@
-import { readdirSync } from "node:fs";
-import { resolve } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
-import { migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "../test/test-database-lease";
+import { migrateThrough, predecessorMigration } from "./migration-test-helpers";
 
 const MIGRATION = "20261223163638_reread_keyless_mail";
 
 it("asks to read keyless related mail again and keeps its stored keys in use", async () => {
-  const root = resolve(import.meta.dirname, "../../drizzle");
-  const folders = readdirSync(root)
-    .filter((folder) => /^\d+_/.test(folder))
-    .sort();
-  const targetIndex = folders.indexOf(MIGRATION);
-  const previous = targetIndex > 0 ? folders[targetIndex - 1] : undefined;
-  if (!previous)
-    throw new Error(`Missing predecessor migration before ${MIGRATION}`);
+  const previous = predecessorMigration(MIGRATION);
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
-    await migrateDatabase(db, { migrationsFolder: root, through: previous });
+    await migrateThrough(db, previous);
     await client.query(`
  INSERT INTO "Entity"(id,kind,shortcode) VALUES (gen_random_uuid(),'ledgerParty','LPY-SYN1');
  INSERT INTO "LedgerParty"(id,shortcode,name,kind) SELECT id,shortcode,'Synthetic Member','member' FROM "Entity" WHERE shortcode='LPY-SYN1';
@@ -44,7 +35,7 @@ it("asks to read keyless related mail again and keeps its stored keys in use", a
       ).rows;
     const before = await read();
     const writes = await captured();
-    await migrateDatabase(db, { migrationsFolder: root });
+    await migrateThrough(db);
     expect(await read()).toEqual([
       {
         ...(before[0] as object),

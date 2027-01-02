@@ -1,8 +1,7 @@
-import { resolve } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 import { withMigrationDatabase } from "../test/test-database-lease";
-import { migrateDatabase } from "./db-migrate";
+import { migrateThrough } from "./migration-test-helpers";
 
 const PREDECESSOR = "20261229195200_single_sender";
 const MIGRATION = "20261229195300_purchase_snapshot_inputs";
@@ -12,12 +11,7 @@ const BROAD = "00000000-0000-0000-0000-000000000000";
 it("renews the purchase sweep fence and captures former source owners on upgrade", async () => {
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
-    const migrateThrough = (through: string) =>
-      migrateDatabase(db, {
-        migrationsFolder: resolve(import.meta.dirname, "../../drizzle"),
-        through,
-      });
-    await migrateThrough(PREDECESSOR);
+    await migrateThrough(db, PREDECESSOR);
 
     await client.query(`
       SELECT set_config('cubby.derived_capture', 'off', true);
@@ -71,7 +65,7 @@ it("renews the purchase sweep fence and captures former source owners on upgrade
     );
     const [leasedSweep, narrowWrite] = await readPurchaseWork();
 
-    await migrateThrough(MIGRATION);
+    await migrateThrough(db, MIGRATION);
     const [queuedSweep, retainedWrite] = await readPurchaseWork();
     expect(retainedWrite).toEqual(narrowWrite);
     expect(queuedSweep).toEqual({
@@ -89,7 +83,7 @@ it("renews the purchase sweep fence and captures former source owners on upgrade
         )
       ).rowCount,
     ).toBe(0);
-    await migrateThrough(MIGRATION);
+    await migrateThrough(db, MIGRATION);
     expect(await readPurchaseWork()).toEqual([queuedSweep, retainedWrite]);
 
     const oldExpense = await client.query<{ id: string }>(

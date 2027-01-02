@@ -1,5 +1,3 @@
-import { resolve } from "node:path";
-
 import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -19,7 +17,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { seedBaseWorld } from "../factories/base-world";
 import { fixtureDatabase } from "../test/mcp-request-database";
 import { withMigrationDatabase } from "../test/test-database-lease";
-import { migrateDatabase } from "./db-migrate";
+import { migrateThrough } from "./migration-test-helpers";
 import { createPostgresPool } from "./postgres-pool";
 
 const PREDECESSOR = "20261230053859_price_free";
@@ -29,13 +27,8 @@ const TEST_USER_ID = "migration-test-user";
 it("archives deleted priced Products, refuses live priced Products, and keeps writes and derived price refreshes working", async () => {
   await withMigrationDatabase(async (client, databaseUrl) => {
     const db = drizzle({ client, paramsInErrors: true });
-    const migrateThrough = (through: string) =>
-      migrateDatabase(db, {
-        migrationsFolder: resolve(import.meta.dirname, "../../drizzle"),
-        through,
-      });
 
-    await migrateThrough(PREDECESSOR);
+    await migrateThrough(db, PREDECESSOR);
 
     // Seed synthetic predecessor rows:
     // - PRD-SYN1: soft-deleted with a non-null price (must be archived)
@@ -66,7 +59,7 @@ it("archives deleted priced Products, refuses live priced Products, and keeps wr
     expect(deletedPriced.rows).toHaveLength(1);
 
     // 1. Live priced Product makes the migration refuse and roll back completely.
-    await expect(migrateThrough(MIGRATION)).rejects.toMatchObject({
+    await expect(migrateThrough(db, MIGRATION)).rejects.toMatchObject({
       cause: {
         message:
           "Refusing to drop Product.price: 1 live Product row(s) still have a non-null price",
@@ -100,8 +93,8 @@ it("archives deleted priced Products, refuses live priced Products, and keeps wr
     await client.query(
       `UPDATE "Product" SET price = NULL WHERE shortcode = 'PRD-SYN4'`,
     );
-    await migrateThrough(MIGRATION);
-    await migrateThrough(MIGRATION);
+    await migrateThrough(db, MIGRATION);
+    await migrateThrough(db, MIGRATION);
 
     expect(
       (
@@ -128,9 +121,7 @@ it("archives deleted priced Products, refuses live priced Products, and keeps wr
 
     // 3. Migrate to current HEAD before exercising current application code:
     // Product create & update, Price create, and Expense create work and refresh derived price.
-    await migrateDatabase(db, {
-      migrationsFolder: resolve(import.meta.dirname, "../../drizzle"),
-    });
+    await migrateThrough(db);
     const pool = createPostgresPool({ connectionString: databaseUrl });
     try {
       const poolDb = drizzle({ client: pool, paramsInErrors: true });

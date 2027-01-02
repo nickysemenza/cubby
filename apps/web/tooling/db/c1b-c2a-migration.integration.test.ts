@@ -1,31 +1,18 @@
-import { readdirSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 
-import { migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "../test/test-database-lease";
+import { migrateThrough, predecessorMigration } from "./migration-test-helpers";
 
-const DRIZZLE_DIR = resolve(import.meta.dirname, "../../drizzle");
 const RETIRE_MIGRATION =
   "20261219075836_retire_run_operation_and_email_triggers";
 
 it("migrates populated predecessor RunOperation rows to STORED generated columns and retires email/name triggers cleanly", async () => {
-  const migrationTags = readdirSync(DRIZZLE_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
-  const retireIndex = migrationTags.indexOf(RETIRE_MIGRATION);
-  expect(retireIndex).toBeGreaterThan(0);
-  const predecessorTag = migrationTags[retireIndex - 1]!;
+  const predecessorTag = predecessorMigration(RETIRE_MIGRATION);
 
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
-    await migrateDatabase(db, {
-      migrationsFolder: DRIZZLE_DIR,
-      through: predecessorTag,
-    });
+    await migrateThrough(db, predecessorTag);
 
     const partyId = "11111111-1111-4111-8111-111111111111";
     const runId = "66666666-6666-4666-8666-666666666666";
@@ -68,10 +55,7 @@ it("migrates populated predecessor RunOperation rows to STORED generated columns
       `);
 
     // Apply the retirement migration on top of populated predecessor rows.
-    await migrateDatabase(db, {
-      migrationsFolder: DRIZZLE_DIR,
-      through: RETIRE_MIGRATION,
-    });
+    await migrateThrough(db, RETIRE_MIGRATION);
 
     const after = await client.query(`
         SELECT "operationId", "targetEntityId", "targetEntityKind", "hasMailOutcome"

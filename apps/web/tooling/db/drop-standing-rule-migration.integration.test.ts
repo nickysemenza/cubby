@@ -1,10 +1,8 @@
-import { resolve } from "node:path";
-
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 
 import { withMigrationDatabase } from "../test/test-database-lease";
-import { migrateDatabase } from "./db-migrate";
+import { migrateThrough } from "./migration-test-helpers";
 
 const PREDECESSOR = "20261230071715_drop_product_price";
 const MIGRATION = "20261230162120_drop_standing_rule";
@@ -12,13 +10,8 @@ const MIGRATION = "20261230162120_drop_standing_rule";
 it("refuses to drop StandingRule while any live or soft-deleted row exists, and drops it once empty", async () => {
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
-    const migrateThrough = (through: string) =>
-      migrateDatabase(db, {
-        migrationsFolder: resolve(import.meta.dirname, "../../drizzle"),
-        through,
-      });
 
-    await migrateThrough(PREDECESSOR);
+    await migrateThrough(db, PREDECESSOR);
 
     // 1. A live row blocks the drop and rolls back cleanly.
     await client.query(`
@@ -33,7 +26,7 @@ it("refuses to drop StandingRule while any live or soft-deleted row exists, and 
       );
     `);
 
-    await expect(migrateThrough(MIGRATION)).rejects.toMatchObject({
+    await expect(migrateThrough(db, MIGRATION)).rejects.toMatchObject({
       cause: {
         message: "Refusing to drop StandingRule: 1 row(s) still present",
       },
@@ -58,7 +51,7 @@ it("refuses to drop StandingRule while any live or soft-deleted row exists, and 
     await client.query(
       `UPDATE "StandingRule" SET "deletedAt" = now() WHERE shortcode = 'RUL-SYN1'`,
     );
-    await expect(migrateThrough(MIGRATION)).rejects.toMatchObject({
+    await expect(migrateThrough(db, MIGRATION)).rejects.toMatchObject({
       cause: {
         message: "Refusing to drop StandingRule: 1 row(s) still present",
       },
@@ -73,8 +66,8 @@ it("refuses to drop StandingRule while any live or soft-deleted row exists, and 
 
     // 3. Once empty, the migration drops StandingRule and re-running is a no-op.
     await client.query(`DELETE FROM "StandingRule"`);
-    await migrateThrough(MIGRATION);
-    await migrateThrough(MIGRATION);
+    await migrateThrough(db, MIGRATION);
+    await migrateThrough(db, MIGRATION);
 
     expect(
       (

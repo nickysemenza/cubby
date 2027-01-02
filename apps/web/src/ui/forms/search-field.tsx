@@ -1,44 +1,12 @@
 import { cn } from "cn";
-import { type RefObject, useEffect, useRef } from "react";
+import { useRef } from "react";
 
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
 
 import { RemoveButton } from "./remove-button";
-
-/** `/` focuses the search when the person is not already typing somewhere. */
-function useSlashHotkey(
-  input: RefObject<HTMLInputElement | null>,
-  enabled: boolean,
-) {
-  useEffect(() => {
-    if (!enabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "/" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.defaultPrevented
-      )
-        return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          target.closest("input, textarea, select, [role='combobox']"))
-      )
-        return;
-      const element = input.current;
-      if (!element || element.getClientRects().length === 0) return;
-      event.preventDefault();
-      element.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [input, enabled]);
-}
 
 /**
  * The one search input: a magnifier, the query, and Clear once it has text.
@@ -64,7 +32,16 @@ export function SearchField({
   className?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  useSlashHotkey(inputRef, hotkey);
+  useScopedHotkeys(
+    (event) => {
+      if (event.key !== "/") return false;
+      const element = inputRef.current;
+      if (!element || element.getClientRects().length === 0) return false;
+      element.focus();
+      return true;
+    },
+    { enabled: hotkey, ownerRef: inputRef },
+  );
   const clear = () => {
     onClear();
     inputRef.current?.focus();

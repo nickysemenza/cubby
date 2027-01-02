@@ -1,8 +1,7 @@
-import { resolve } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
-import { migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "../test/test-database-lease";
+import { migrateThrough } from "./migration-test-helpers";
 
 const PREDECESSOR = "20261229174439_wardrobe";
 const MIGRATION = "20261229195100_evidence_integrity";
@@ -10,13 +9,8 @@ const MIGRATION = "20261229195100_evidence_integrity";
 it("validates existing evidence atomically and enforces complete evidence on later writes", async () => {
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
-    const migrateThrough = (through: string) =>
-      migrateDatabase(db, {
-        migrationsFolder: resolve(import.meta.dirname, "../../drizzle"),
-        through,
-      });
 
-    await migrateThrough(PREDECESSOR);
+    await migrateThrough(db, PREDECESSOR);
     await client.query(`
       INSERT INTO "ExternalSource" (slug, label) VALUES ('synthetic', 'Synthetic');
       INSERT INTO "Entity" (id, kind, shortcode) VALUES
@@ -131,7 +125,7 @@ it("validates existing evidence atomically and enforces complete evidence on lat
     for (const { update, previous, constraint } of invalidWrites) {
       expect((await client.query(update, [null])).rowCount).toBe(1);
       const invalid = await readEvidence();
-      await expect(migrateThrough(MIGRATION)).rejects.toMatchObject({
+      await expect(migrateThrough(db, MIGRATION)).rejects.toMatchObject({
         cause: { code: "23514", constraint },
       });
       expect(await readEvidence()).toEqual(invalid);
@@ -146,8 +140,8 @@ it("validates existing evidence atomically and enforces complete evidence on lat
       await client.query(update, [previous]);
     }
 
-    await migrateThrough(MIGRATION);
-    await migrateThrough(MIGRATION);
+    await migrateThrough(db, MIGRATION);
+    await migrateThrough(db, MIGRATION);
     expect(await readEvidence()).toEqual(before);
 
     for (const { update, constraint } of invalidWrites) {
