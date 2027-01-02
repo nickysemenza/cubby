@@ -42,6 +42,9 @@ package struct FoodEditUndoSection: View {
         .task(id: LoadKey(subject: subject, refreshToken: refreshToken, localRevision: localRevision)) {
             await load()
         }
+        .reloadsForEntityChanges(of: [.product, .ingredient, .recipe, .meal]) {
+            localRevision += 1
+        }
     }
 
     @ViewBuilder
@@ -206,7 +209,13 @@ package struct FoodEditUndoSection: View {
             let latest = try await appModel.client.latestFoodEditUndo(.init(subject: subject))
             guard !Task.isCancelled else { return }
             let latestID = receiptId(of: latest)
-            if latestID != sessionReceiptId {
+            let clearedBlocker: Bool
+            if case .refused = sessionOutcome, case .undoable = latest {
+                clearedBlocker = true
+            } else {
+                clearedBlocker = false
+            }
+            if latestID != sessionReceiptId || clearedBlocker {
                 sessionOutcome = nil
                 sessionReceiptId = nil
                 recalculationOverride = nil

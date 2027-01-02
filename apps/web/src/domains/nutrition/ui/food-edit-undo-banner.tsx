@@ -208,7 +208,8 @@ export function FoodEditUndoBanner({
   const activeSession =
     sessionState &&
     sessionState.subjectKey === subjectKey &&
-    (latestReceiptId === null || latestReceiptId === sessionState.receiptId)
+    (latestReceiptId === null || latestReceiptId === sessionState.receiptId) &&
+    !(sessionState.outcome.status === "refused" && data?.status === "undoable")
       ? sessionState
       : null;
   const activeRetryRecalc =

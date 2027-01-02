@@ -521,12 +521,21 @@ async function checkProductStateAndDependencies(
       ? (before.fdc_id ?? null)
       : live.fdc_id;
     try {
-      await assertProductCategoryChange(
+      const admittedCategoryId = await assertProductCategoryChange(
         db,
         loaded.entityId as ProductId,
         live.categoryId,
         { ingredientId: restoredIngredientId, fdc_id: restoredFdcId },
       );
+      if (admittedCategoryId !== live.categoryId) {
+        conflicts.push({
+          kind: "value_changed",
+          entity: "product",
+          id: subject.shortcode,
+          detail:
+            "Product classification conflicts with its restored food identity.",
+        });
+      }
     } catch (error) {
       if (!(error instanceof AppError)) throw error;
       conflicts.push({

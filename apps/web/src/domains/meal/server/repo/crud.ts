@@ -121,31 +121,36 @@ async function validateRecipeProductChoices(
   const db = databaseForTransaction(tx);
   const rootRecipeIds = [...new Set(withDecisions.map((e) => e.recipeId))];
   // Fence against concurrent recipe structure edits / Undo: lock the recipe
-  // graph FOR SHARE in deterministic ID order, then re-read and validate.
-  const initialRoots = await getRecipesForCosting(db, rootRecipeIds);
-  const initialClosure = await getSubRecipeClosure(db, initialRoots);
-  const graphIds = [
-    ...new Set([
-      ...rootRecipeIds,
-      ...initialRoots.map((r) => r.internalId),
-      ...Object.values(initialClosure).map((r) => r.internalId),
-    ]),
-  ].sort((a, b) => a.localeCompare(b));
-  if (graphIds.length > 0) {
+  // graph FOR SHARE in deterministic ID order, re-read, and lock any newly
+  // discovered sub-recipes before validating.
+  const lockedGraphIds = new Set<RecipeId>();
+  let roots = await getRecipesForCosting(db, rootRecipeIds);
+  let closure = await getSubRecipeClosure(db, roots);
+  for (;;) {
+    const missing = [
+      ...new Set([
+        ...rootRecipeIds,
+        ...roots.map((r) => r.internalId),
+        ...Object.values(closure).map((r) => r.internalId),
+      ]),
+    ]
+      .filter((id) => !lockedGraphIds.has(id))
+      .sort((a, b) => a.localeCompare(b));
+    if (missing.length === 0) break;
     await tx
       .select({ id: recipe.id })
       .from(recipe)
-      .where(and(inArray(recipe.id, graphIds), notDeleted(recipe)))
+      .where(and(inArray(recipe.id, missing), notDeleted(recipe)))
       .orderBy(asc(recipe.id))
       .for("share");
+    for (const id of missing) lockedGraphIds.add(id);
+    roots = await getRecipesForCosting(db, rootRecipeIds);
+    closure = await getSubRecipeClosure(db, roots);
   }
-
-  const roots = await getRecipesForCosting(db, rootRecipeIds);
   const recipesById = new Map(roots.map((root) => [root.internalId, root]));
-  const closure = await getSubRecipeClosure(db, roots);
 
   // Resolve each entry once against the locked graph, verifying every new or
-  // changed decision path and collecting product choices for validation.
+  // changed decision path and option index, and collecting product choices.
   const resolvedEntries = withDecisions.map(
     ({ recipeId, decisions, previous }) => {
       const root = recipesById.get(recipeId);
@@ -157,7 +162,13 @@ async function validateRecipeProductChoices(
       );
       for (const [path, entry] of Object.entries(decisions ?? {})) {
         if (isEqual(previous?.[path], entry)) continue;
-        if (!resolvedByPath.has(path)) {
+        const resolved = resolvedByPath.get(path);
+        if (
+          !resolved ||
+          (typeof entry.optionIndex === "number" &&
+            entry.substituteIngredientId === undefined &&
+            resolved.activeOptionIndex !== entry.optionIndex)
+        ) {
           throw createAppError(
             "CONSTRAINT_VIOLATION",
             "This recipe changed. Reload the meal before saving preparation choices.",

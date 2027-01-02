@@ -270,13 +270,31 @@ const readIngredientFoodColumns = async (
   return row ?? null;
 };
 
+function ingredientPatchTouchesDerived(
+  data: Parameters<typeof ENTITY_STORED_WRITES.ingredient.updateById>[2],
+): boolean {
+  return (
+    data.derivedFromIngredientId !== undefined ||
+    data.yieldFactor !== undefined ||
+    data.nutritionMode !== undefined ||
+    data.derivedPart !== undefined
+  );
+}
+
 async function runIngredientUpdateWithReceipt<T>(
   db: Database | DrizzleTransaction,
   id: IngredientId,
   actor: Parameters<typeof baseUpdateIngredient>[3],
+  touchesDerived: boolean,
   run: (tx: DrizzleTransaction) => Promise<T>,
 ): Promise<T> {
   return withTransactionOn(db, async (tx) => {
+    // Follow ADR 0036 lock ordering: acquire the derivation money scope before
+    // taking the Ingredient FOR UPDATE row lock so concurrent updateIngredient
+    // and undoFoodEditReceipt cannot AB-BA deadlock.
+    if (touchesDerived) {
+      await acquireMoneyScope(tx, ["ingredient:derivation"]);
+    }
     const beforeRow = await readIngredientFoodColumns(tx, id, true);
     const { result, auditIds } = await withAuditReceipts(() => run(tx));
     const afterRow = await readIngredientFoodColumns(tx, id, false);
@@ -299,8 +317,12 @@ const updateIngredientWithOutput: typeof baseUpdateIngredient.withOutput = (
   data,
   actor,
 ) =>
-  runIngredientUpdateWithReceipt(db, id, actor, (tx) =>
-    baseUpdateIngredient.withOutput(output, tx, id, data, actor),
+  runIngredientUpdateWithReceipt(
+    db,
+    id,
+    actor,
+    ingredientPatchTouchesDerived(data),
+    (tx) => baseUpdateIngredient.withOutput(output, tx, id, data, actor),
   );
 
 /** Ingredient imports can join the caller's transaction for atomic recipe edits. */
@@ -311,8 +333,12 @@ export const updateIngredient: typeof baseUpdateIngredient = Object.assign(
     data: Parameters<typeof baseUpdateIngredient>[2],
     actor: Parameters<typeof baseUpdateIngredient>[3],
   ) =>
-    runIngredientUpdateWithReceipt(db, id, actor, (tx) =>
-      baseUpdateIngredient(tx, id, data, actor),
+    runIngredientUpdateWithReceipt(
+      db,
+      id,
+      actor,
+      ingredientPatchTouchesDerived(data),
+      (tx) => baseUpdateIngredient(tx, id, data, actor),
     ),
   {
     read: Object.assign(
@@ -323,8 +349,12 @@ export const updateIngredient: typeof baseUpdateIngredient = Object.assign(
         data: Parameters<typeof baseUpdateIngredient.read>[3],
         actor: Parameters<typeof baseUpdateIngredient.read>[4],
       ) =>
-        runIngredientUpdateWithReceipt(db, id, actor, (tx) =>
-          baseUpdateIngredient.read(fields, tx, id, data, actor),
+        runIngredientUpdateWithReceipt(
+          db,
+          id,
+          actor,
+          ingredientPatchTouchesDerived(data),
+          (tx) => baseUpdateIngredient.read(fields, tx, id, data, actor),
         ),
       baseUpdateIngredient.read,
     ),

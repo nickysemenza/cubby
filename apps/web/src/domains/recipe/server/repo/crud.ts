@@ -79,6 +79,7 @@ import {
   findLiveRecipesBySourceUrls,
   normalizeRecipeSourceUrl,
 } from "~/domains/recipe/server/repo/source-url";
+import { loadOrderedRecipeStructureRows } from "~/domains/recipe/server/repo/structure-rows";
 import { recipeRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.recipe.gen";
 import {
   collectSubRecipeIds,
@@ -272,94 +273,11 @@ export const getRecipesForCosting = async (
       if (recipeRows.length === 0) return [];
 
       const loadedRecipeIds = recipeRows.map((row) => row.id);
-      const sectionRows = await client
-        .select({
-          id: recipeSection.id,
-          recipeId: recipeSection.recipeId,
-          name: recipeSection.name,
-        })
-        .from(recipeSection)
-        .where(
-          and(
-            inArray(recipeSection.recipeId, loadedRecipeIds),
-            notDeleted(recipeSection),
-          ),
-        )
-        .orderBy(
-          asc(recipeSection.sortOrder),
-          asc(recipeSection.createdAt),
-          asc(recipeSection.id),
-        );
-
-      const sectionIds = sectionRows.map((row) => row.id);
-      const lineRows =
-        sectionIds.length > 0
-          ? await client
-              .select({
-                id: recipeSectionIngredient.id,
-                recipeSectionId: recipeSectionIngredient.recipeSectionId,
-                ingredientId: recipeSectionIngredient.ingredientId,
-                subRecipeId: recipeSectionIngredient.subRecipeId,
-                amounts: recipeSectionIngredient.amounts,
-                rawLine: recipeSectionIngredient.rawLine,
-                modifier: recipeSectionIngredient.modifier,
-                parserVersion: recipeSectionIngredient.parserVersion,
-                optional: recipeSectionIngredient.optional,
-                usage: recipeSectionIngredient.usage,
-                form: recipeSectionIngredient.form,
-                densityQualifier: recipeSectionIngredient.densityQualifier,
-                itemsRelation: recipeSectionIngredient.itemsRelation,
-                quantity: recipeSectionIngredient.quantity,
-                parseQuality: recipeSectionIngredient.parseQuality,
-                retainedFraction: recipeSectionIngredient.retainedFraction,
-                createdAt: recipeSectionIngredient.createdAt,
-                updatedAt: recipeSectionIngredient.updatedAt,
-              })
-              .from(recipeSectionIngredient)
-              .where(
-                and(
-                  inArray(recipeSectionIngredient.recipeSectionId, sectionIds),
-                  notDeleted(recipeSectionIngredient),
-                ),
-              )
-              .orderBy(
-                asc(recipeSectionIngredient.sortOrder),
-                asc(recipeSectionIngredient.createdAt),
-                asc(recipeSectionIngredient.id),
-              )
-          : [];
-
-      const lineIds = lineRows.map((row) => row.id);
-      const optionRows =
-        lineIds.length > 0
-          ? await client
-              .select({
-                id: recipeSectionIngredientOption.id,
-                recipeSectionIngredientId:
-                  recipeSectionIngredientOption.recipeSectionIngredientId,
-                sortOrder: recipeSectionIngredientOption.sortOrder,
-                ingredientId: recipeSectionIngredientOption.ingredientId,
-                subRecipeId: recipeSectionIngredientOption.subRecipeId,
-                amounts: recipeSectionIngredientOption.amounts,
-                quantity: recipeSectionIngredientOption.quantity,
-                modifier: recipeSectionIngredientOption.modifier,
-              })
-              .from(recipeSectionIngredientOption)
-              .where(
-                and(
-                  inArray(
-                    recipeSectionIngredientOption.recipeSectionIngredientId,
-                    lineIds,
-                  ),
-                  notDeleted(recipeSectionIngredientOption),
-                ),
-              )
-              .orderBy(
-                asc(recipeSectionIngredientOption.sortOrder),
-                asc(recipeSectionIngredientOption.createdAt),
-                asc(recipeSectionIngredientOption.id),
-              )
-          : [];
+      const {
+        sections: sectionRows,
+        lines: lineRows,
+        options: optionRows,
+      } = await loadOrderedRecipeStructureRows(db, loadedRecipeIds);
 
       const referencedIngredientIds = uniq([
         ...recipeRows.flatMap((row) =>

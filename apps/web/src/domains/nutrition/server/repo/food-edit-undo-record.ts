@@ -4,9 +4,10 @@ import type {
   ProductId,
   RecipeId,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 
+import { loadOrderedRecipeStructureRows } from "~/domains/recipe/server/repo/structure-rows";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -15,9 +16,6 @@ import {
   product,
   productUnitMappings,
   recipe,
-  recipeSection,
-  recipeSectionIngredient,
-  recipeSectionIngredientOption,
   writeReceipt,
   writeReceiptEntry,
 } from "~/server/db/schema";
@@ -117,48 +115,10 @@ export async function readRecipeUndoSnapshot(
     .limit(1);
   if (!recipeRow) return null;
 
-  const sections = await client
-    .select()
-    .from(recipeSection)
-    .where(and(eq(recipeSection.recipeId, recipeId), notDeleted(recipeSection)))
-    .orderBy(asc(recipeSection.sortOrder), asc(recipeSection.id));
-
-  const sectionIds = sections.map((section) => section.id);
-  const lines =
-    sectionIds.length > 0
-      ? await client
-          .select()
-          .from(recipeSectionIngredient)
-          .where(
-            and(
-              inArray(recipeSectionIngredient.recipeSectionId, sectionIds),
-              notDeleted(recipeSectionIngredient),
-            ),
-          )
-          .orderBy(
-            asc(recipeSectionIngredient.sortOrder),
-            asc(recipeSectionIngredient.id),
-          )
-      : [];
-
-  const options = lines.length
-    ? await client
-        .select()
-        .from(recipeSectionIngredientOption)
-        .where(
-          and(
-            inArray(
-              recipeSectionIngredientOption.recipeSectionIngredientId,
-              lines.map(({ id }) => id),
-            ),
-            notDeleted(recipeSectionIngredientOption),
-          ),
-        )
-        .orderBy(
-          asc(recipeSectionIngredientOption.sortOrder),
-          asc(recipeSectionIngredientOption.id),
-        )
-    : [];
+  const { sections, lines, options } = await loadOrderedRecipeStructureRows(
+    db,
+    [recipeId],
+  );
 
   const optionsByLine = new Map<string, RecipeOptionUndoSnapshot[]>();
   for (const opt of options) {

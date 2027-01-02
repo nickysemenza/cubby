@@ -16,7 +16,11 @@ import type { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-c
 import { selectStaleRecipeIds } from "~/domains/recipe/server/repo/totals";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { unwrapDb } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -29,6 +33,17 @@ import {
   recipeSectionIngredient,
   recipeSectionIngredientOption,
 } from "~/server/db/schema";
+import {
+  contributingCaptureTables,
+  rebuildDeclarations,
+  requestDerivedCatchUp,
+} from "~/server/generic/derived/repo/rebuild";
+import {
+  captureSourceRevisionFence,
+  publishFencedProjectionObligation,
+  StaleSourceRevision,
+  withoutDerivedCapture,
+} from "~/server/generic/derived/repo/write-capture";
 
 import {
   pickRecipeLineColumns,
@@ -249,15 +264,57 @@ export async function runRecalculationForSubject(
     const postRecipe = await inspectRecalculationState(db, input);
     let recomputedMealRecipes = 0;
     if (postRecipe.staleMealRecipeIds.length > 0) {
+      const recipeTotalsDecl = rebuildDeclarations().find(
+        (entry) => entry.compute === "recipe.totals",
+      );
+      const mealDecisionTables = [
+        ...new Set([
+          ...(recipeTotalsDecl
+            ? contributingCaptureTables(recipeTotalsDecl)
+            : [
+                "EntityExternalId",
+                "Ingredient",
+                "Product",
+                "ProductUnitMapping",
+                "Recipe",
+                "RecipeSection",
+                "RecipeSectionIngredient",
+                "RecipeSectionIngredientOption",
+              ]),
+          "MealRecipe",
+        ]),
+      ].sort();
+      const fence = await captureSourceRevisionFence(
+        db,
+        mealDecisionTables,
+        [],
+        undefined,
+        { trackDrainXmin: true },
+      );
       const prepared = await prepareMealRecipeDecisionTotals(
         db,
         services.recipeCosting,
         postRecipe.staleMealRecipeIds,
       );
-      recomputedMealRecipes = await commitMealRecipeDecisionTotals(
-        db,
-        prepared,
-      );
+      try {
+        recomputedMealRecipes = await withTransaction(db, (tx) =>
+          publishFencedProjectionObligation(tx, fence, () =>
+            withoutDerivedCapture(tx, () =>
+              commitMealRecipeDecisionTotals(
+                databaseForTransaction(tx),
+                prepared,
+              ),
+            ),
+          ),
+        );
+      } catch (error) {
+        if (error instanceof StaleSourceRevision) {
+          await requestDerivedCatchUp(db);
+          recomputedMealRecipes = 0;
+        } else {
+          throw error;
+        }
+      }
     }
     const after = await inspectRecalculationState(db, input);
     return {

@@ -568,16 +568,19 @@ export class RecipeCostingService {
     const ids = uniq(recipeIds);
     if (ids.length === 0) return 0;
     const recipeTotalsDecl = rebuildDeclarations().find(
-      (decl) => decl.target === "recipe.totals",
+      (decl) => decl.compute === "recipe.totals",
     );
     const contributingTables = recipeTotalsDecl
       ? contributingCaptureTables(recipeTotalsDecl)
       : [
+          "EntityExternalId",
+          "Ingredient",
+          "Product",
+          "ProductUnitMapping",
           "Recipe",
           "RecipeSection",
           "RecipeSectionIngredient",
-          "Ingredient",
-          "Product",
+          "RecipeSectionIngredientOption",
         ];
     const fence = await captureSourceRevisionFence(
       this.db,
