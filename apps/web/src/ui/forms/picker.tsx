@@ -522,7 +522,7 @@ const fieldFrameClass = (compact: boolean | undefined) =>
 const popupClass = cn(
   popoverElevationClassName,
   "flex max-h-[min(var(--available-height),calc(var(--app-viewport-height,100dvh)_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_1rem),28rem)] origin-(--transform-origin) flex-col overflow-hidden overscroll-contain rounded-sheet border border-border bg-sheet text-popover-foreground outline-none",
-  "transition-[opacity,transform,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit)",
+  "transition-[opacity,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit)",
   "data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0",
   "data-[side=bottom]:data-ending-style:-translate-y-1 data-[side=bottom]:data-starting-style:-translate-y-1",
   "data-[side=top]:data-ending-style:translate-y-1 data-[side=top]:data-starting-style:translate-y-1",
@@ -717,6 +717,77 @@ function PickerRowPreamble({
 function rowStyle(item: ComboboxItem) {
   const depth = item.presentation?.depth ?? 0;
   return depth > 0 ? { paddingInlineStart: 6 + depth * 12 } : undefined;
+}
+
+function PickerComboboxRows<TId extends string>({
+  orderedItems,
+  renderItem,
+  layout,
+  query,
+  restingId,
+  checklist,
+}: {
+  orderedItems: ComboboxItem<TId>[];
+  renderItem?: (item: ComboboxItem<TId>) => React.ReactNode;
+  layout: PickerRowLayout;
+  query: string;
+  restingId?: TId;
+  checklist?: boolean;
+}) {
+  const highlightTerms = splitHighlightTerms(query);
+  return orderedItems.map((item, index) => (
+    <React.Fragment key={item.id}>
+      <PickerRowPreamble item={item} previous={orderedItems[index - 1]} />
+      <ComboboxPrimitive.Item
+        value={item}
+        disabled={item.presentation?.disabledReason != null}
+        aria-label={rowAriaLabel(item)}
+        className={cn(
+          rowClass(item.presentation?.meta === true, renderItem != null),
+          // Enter picks this row; it reads active, never selected.
+          restingId !== undefined &&
+            item.id === restingId &&
+            "bg-menu-focus text-foreground",
+          checklist && "min-h-6 py-0",
+        )}
+        style={rowStyle(item)}
+      >
+        {checklist && (
+          <span
+            aria-hidden
+            className="flex size-3.5 shrink-0 items-center justify-center rounded-chip border border-input-border in-aria-selected:border-foreground in-aria-selected:bg-foreground in-aria-selected:text-background"
+          >
+            <ComboboxPrimitive.ItemIndicator>
+              <CheckIcon className="size-3" />
+            </ComboboxPrimitive.ItemIndicator>
+          </span>
+        )}
+        {(!checklist || !renderItem) && (
+          <span
+            className={cn(
+              "flex shrink-0 items-center justify-center",
+              checklist ? "w-4" : "w-5",
+            )}
+          >
+            <PickerVisual item={item} size={checklist ? 16 : 20} />
+          </span>
+        )}
+        <PickerRowContent
+          item={item}
+          renderItem={renderItem}
+          layout={layout}
+          highlightTerms={highlightTerms}
+        />
+        {!checklist && (
+          <span className="flex w-3.5 shrink-0 items-center justify-center">
+            <ComboboxPrimitive.ItemIndicator>
+              <CheckIcon className="size-3.5" />
+            </ComboboxPrimitive.ItemIndicator>
+          </span>
+        )}
+      </ComboboxPrimitive.Item>
+    </React.Fragment>
+  ));
 }
 
 function CaretGlyph({ open }: { open: boolean }) {
@@ -1130,43 +1201,13 @@ function SearchPickerPopup<TId extends string>({
             className={listClass}
             onScroll={paging.onScroll}
           >
-            {orderedItems.map((item, index) => (
-              <React.Fragment key={item.id}>
-                <PickerRowPreamble
-                  item={item}
-                  previous={orderedItems[index - 1]}
-                />
-                <ComboboxPrimitive.Item
-                  value={item}
-                  disabled={item.presentation?.disabledReason != null}
-                  aria-label={rowAriaLabel(item)}
-                  className={cn(
-                    rowClass(
-                      item.presentation?.meta === true,
-                      renderItem != null,
-                    ),
-                    // Enter picks this row; it reads active, never selected.
-                    item.id === restingId && "bg-menu-focus text-foreground",
-                  )}
-                  style={rowStyle(item)}
-                >
-                  <span className="flex w-5 shrink-0 items-center justify-center">
-                    <PickerVisual item={item} size={20} />
-                  </span>
-                  <PickerRowContent
-                    item={item}
-                    renderItem={renderItem}
-                    layout={layout}
-                    highlightTerms={splitHighlightTerms(query)}
-                  />
-                  <span className="flex w-3.5 shrink-0 items-center justify-center">
-                    <ComboboxPrimitive.ItemIndicator>
-                      <CheckIcon className="size-3.5" />
-                    </ComboboxPrimitive.ItemIndicator>
-                  </span>
-                </ComboboxPrimitive.Item>
-              </React.Fragment>
-            ))}
+            <PickerComboboxRows
+              orderedItems={orderedItems}
+              renderItem={renderItem}
+              layout={layout}
+              query={query}
+              restingId={restingId}
+            />
             {create ? (
               <ComboboxPrimitive.Item
                 value={create.row}
@@ -1773,55 +1814,13 @@ function InlinePicker<TId extends string>({
         onScroll={paging.onScroll}
         className="max-h-64 overflow-y-auto overscroll-contain rounded-control outline-none [input:focus-visible+&]:ring-2 [input:focus-visible+&]:ring-ring"
       >
-        {orderedItems.map((item, index) => (
-          <React.Fragment key={item.id}>
-            <PickerRowPreamble item={item} previous={orderedItems[index - 1]} />
-            <ComboboxPrimitive.Item
-              value={item}
-              disabled={item.presentation?.disabledReason != null}
-              aria-label={rowAriaLabel(item)}
-              className={cn(
-                rowClass(item.presentation?.meta === true, renderItem != null),
-                checklist && "min-h-6 py-0",
-              )}
-              style={rowStyle(item)}
-            >
-              {checklist && (
-                <span
-                  aria-hidden
-                  className="flex size-3.5 shrink-0 items-center justify-center rounded-chip border border-input-border in-aria-selected:border-foreground in-aria-selected:bg-foreground in-aria-selected:text-background"
-                >
-                  <ComboboxPrimitive.ItemIndicator>
-                    <CheckIcon className="size-3" />
-                  </ComboboxPrimitive.ItemIndicator>
-                </span>
-              )}
-              {(!checklist || !renderItem) && (
-                <span
-                  className={cn(
-                    "flex shrink-0 items-center justify-center",
-                    checklist ? "w-4" : "w-5",
-                  )}
-                >
-                  <PickerVisual item={item} size={checklist ? 16 : 20} />
-                </span>
-              )}
-              <PickerRowContent
-                item={item}
-                renderItem={renderItem}
-                layout={layout}
-                highlightTerms={splitHighlightTerms(query)}
-              />
-              {!checklist && (
-                <span className="flex w-3.5 shrink-0 items-center justify-center">
-                  <ComboboxPrimitive.ItemIndicator>
-                    <CheckIcon className="size-3.5" />
-                  </ComboboxPrimitive.ItemIndicator>
-                </span>
-              )}
-            </ComboboxPrimitive.Item>
-          </React.Fragment>
-        ))}
+        <PickerComboboxRows
+          orderedItems={orderedItems}
+          renderItem={renderItem}
+          layout={layout}
+          query={query}
+          checklist={checklist}
+        />
       </ComboboxPrimitive.List>
       <PickerRosterStatus
         isLoading={isLoading}

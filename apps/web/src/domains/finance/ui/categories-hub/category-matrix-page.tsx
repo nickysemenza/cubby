@@ -13,8 +13,9 @@ import { suggestedSpendText } from "~/lib/suggested-spend";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
-  flattenMatrixTree,
+  filterMatrixRows,
   type MatrixTreeNode,
+  toggleMatrixSelection,
 } from "~/ui/data-ink/matrix/matrix-tree";
 import {
   type CrossTabFooterRow,
@@ -239,45 +240,27 @@ function CategoryMatrixWorkspace() {
 
   const tree = useMatrixTreeState(productNodes);
 
-  const queryTerm = search.trim().toLowerCase();
-  const hasFilter = queryTerm.length > 0 || onlyIssues;
+  const hasFilter = search.trim().length > 0 || onlyIssues;
 
   const rows = useMemo(
     () =>
-      flattenMatrixTree(productNodes, {
+      filterMatrixRows(productNodes, {
         expandedIds: tree.expandedIds,
-        expandMatchingAncestors: queryTerm.length > 0,
-        predicate: hasFilter
+        query: search,
+        scopeFilter: onlyIssues
           ? (node) => {
               const cat = node.data;
-              if (
-                queryTerm &&
-                !cat.name.toLowerCase().includes(queryTerm) &&
-                !cat.id.toLowerCase().includes(queryTerm)
-              ) {
-                return false;
-              }
-              if (onlyIssues) {
-                const count = fieldValueOf(cat.fields.productCount) ?? 0;
-                return (
-                  workspace.hasSpendDivergence(cat.id) ||
-                  workspace.hasProductGap(cat) ||
-                  count === 0
-                );
-              }
-              return true;
+              const count = fieldValueOf(cat.fields.productCount) ?? 0;
+              return (
+                workspace.hasSpendDivergence(cat.id) ||
+                workspace.hasProductGap(cat) ||
+                count === 0
+              );
             }
           : undefined,
         compare: (a, b) => a.data.name.localeCompare(b.data.name),
       }),
-    [
-      productNodes,
-      tree.expandedIds,
-      hasFilter,
-      queryTerm,
-      onlyIssues,
-      workspace,
-    ],
+    [productNodes, tree.expandedIds, search, onlyIssues, workspace],
   );
 
   const columns = useMemo((): RelationalMatrixColumn<SpendingColumnData>[] => {
@@ -470,6 +453,7 @@ function CategoryMatrixWorkspace() {
           type="button"
           size="xs"
           variant={onlyIssues ? "default" : "outline"}
+          aria-pressed={onlyIssues}
           onClick={() => {
             const next = !onlyIssues;
             setOnlyIssues(next);
@@ -635,13 +619,7 @@ function CategoryMatrixWorkspace() {
           selection={selection}
           onClearSelection={() => setSelection(null)}
           onSelect={(next) =>
-            setSelection((current) =>
-              current &&
-              current.rowId === next.rowId &&
-              current.columnKey === next.columnKey
-                ? null
-                : next,
-            )
+            setSelection((current) => toggleMatrixSelection(current, next))
           }
           footer={footer}
           emptyMessage="No Item categories match the current filter."

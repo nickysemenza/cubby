@@ -563,7 +563,8 @@ it("sends record search to the ledger operation and filters the live observation
     readOnly: true,
   });
   expect(screen.queryByText(/Showing the first .* live item/)).toBeNull();
-  fireEvent.click(screen.getByRole("combobox", { name: "State" }));
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  fireEvent.click(await screen.findByRole("button", { name: "State" }));
   const waitingOption = await screen.findByRole("option", { name: "Waiting" });
   fireEvent.mouseMove(waitingOption);
   fireEvent.click(waitingOption);
@@ -573,12 +574,12 @@ it("sends record search to the ledger operation and filters the live observation
   expect(
     screen.getByRole("button", { name: /Synthetic parcel check/ }),
   ).toBeVisible();
-  fireEvent.click(screen.getByRole("combobox", { name: "State" }));
-  const anyStateOption = await screen.findByRole("option", {
-    name: "Any state",
-  });
-  fireEvent.mouseMove(anyStateOption);
-  fireEvent.click(anyStateOption);
+  fireEvent.click(screen.getByRole("button", { name: "Clear State filter" }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: /Synthetic lamp/ }),
+    ).toBeVisible(),
+  );
   fireEvent.change(screen.getByRole("textbox", { name: "Search outcomes" }), {
     target: { value: "lamp" },
   });

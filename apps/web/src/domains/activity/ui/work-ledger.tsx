@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
 import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
@@ -26,12 +26,19 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import {
+  columnFiltersToStringMap,
+  type Filter,
+  type FilterBarField,
+  filterStateToBarFilters,
+  normalizeBarFilters,
+  stringRecordToColumnFilters,
+} from "~/ui/data-ink/table/filter-bar-core";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
-import { Picker } from "~/ui/forms/picker";
-import { SearchField } from "~/ui/forms/search-field";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
@@ -41,6 +48,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Overlay } from "~/ui/surfaces/overlay";
 
+import { domainEntityFilterOptions } from "./handled-page";
 import {
   RecordCaseHistory,
   WorkCasebook,
@@ -121,48 +129,6 @@ const workColumns = [
   className: string;
   sort?: WorkSort;
 }[];
-
-function LedgerSearch({
-  query,
-  onSearch,
-}: {
-  query: string;
-  onSearch: (query?: string) => void;
-}) {
-  const [draft, setDraft] = useState(query);
-  return (
-    <search aria-label="Search Work" className="min-w-0 flex-1">
-      <form
-        className="flex min-w-0 items-center gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onSearch(draft.trim().slice(0, 200) || undefined);
-        }}
-      >
-        <SearchField
-          label="Search outcomes"
-          placeholder="Find work"
-          value={draft}
-          onChange={setDraft}
-          onClear={() => {
-            setDraft("");
-            onSearch(undefined);
-          }}
-          className="w-40 min-w-0 flex-1"
-          hotkey
-        />
-        <Button
-          type="submit"
-          variant="outline"
-          size="sm"
-          className="max-sm:min-h-11"
-        >
-          Search
-        </Button>
-      </form>
-    </search>
-  );
-}
 
 function WorkEntryMark({ entry }: { entry: WorkEntry }) {
   const record = entry.record;
@@ -560,6 +526,92 @@ function LedgerToolbar({
   ];
   const observed = ledger.data?.pages[0]?.observedAt;
   const quiet = overview.data?.data?.sharedLimits.quietHours;
+  const filterFields = useMemo<FilterBarField[]>(
+    () => [
+      {
+        key: "query",
+        label: "outcomes",
+        type: "text",
+        valueType: "text",
+        placeholder: "Search outcomes",
+      },
+      {
+        key: "entity",
+        label: "Record type",
+        type: "select",
+        valueType: "enum",
+        shelf: "index",
+        omnibarScopeLabel: "Type",
+        shelfLabel: "Record types",
+        allOption: { label: "All types" },
+        options: domainEntityFilterOptions(entities),
+      },
+      {
+        key: "state",
+        label: "State",
+        type: "select",
+        valueType: "enum",
+        options: workStates.map(({ value, label }) => ({ value, label })),
+      },
+      ...(search.state === "decision"
+        ? [
+            {
+              key: "domain",
+              label: "Decision domain",
+              type: "select" as const,
+              valueType: "enum" as const,
+              options: [{ value: "finance", label: "Finance" }],
+            },
+          ]
+        : []),
+      {
+        key: "knownGain",
+        label: "Known gain",
+        type: "select",
+        valueType: "enum",
+        options: [{ value: "true", label: "Known gain only" }],
+      },
+    ],
+    [entities, search.state],
+  );
+  const barFilters = useMemo(
+    () =>
+      filterStateToBarFilters(
+        stringRecordToColumnFilters({
+          query: search.query,
+          entity: search.entity,
+          state: search.state,
+          domain: search.state === "decision" ? search.domain : undefined,
+          knownGain: search.knownGain ? "true" : undefined,
+        }),
+        filterFields,
+      ),
+    [
+      filterFields,
+      search.domain,
+      search.entity,
+      search.knownGain,
+      search.query,
+      search.state,
+    ],
+  );
+  const handleFiltersChange = (nextFilters: Filter[]) => {
+    const { columnFilters } = normalizeBarFilters(nextFilters, filterFields);
+    const values = columnFiltersToStringMap(columnFilters);
+    const nextState = workStates.find(
+      ({ value }) => value === values.get("state"),
+    )?.value;
+    onFilter({
+      query: values.get("query")?.trim().slice(0, 200) || undefined,
+      entity: entities.find((entity) => entity === values.get("entity")),
+      state: nextState,
+      domain:
+        nextState === "decision" && values.get("domain") === "finance"
+          ? "finance"
+          : undefined,
+      knownGain: values.get("knownGain") === "true" ? true : undefined,
+    });
+  };
   return (
     <header className="mb-3 grid min-w-0 gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -631,90 +683,44 @@ function LedgerToolbar({
         </nav>
       </div>
       {diagnosticsOpen && <LedgerDiagnostics />}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="w-full sm:w-auto">
-          <LedgerSearch
-            key={search.query ?? ""}
-            query={search.query ?? ""}
-            onSearch={(query) => onFilter({ query })}
-          />
-        </div>
-        <Picker
-          mode="choose"
-          compact
-          label="Record type"
-          className="min-w-32 max-sm:flex-1 sm:w-36"
-          options={[
-            { value: "all", label: "All types" },
-            ...entities.map((entity) => ({
-              value: entity,
-              label: entityRoster[entity].plural,
-            })),
-          ]}
-          value={search.entity ?? "all"}
-          onValueChange={(next) =>
-            onFilter({ entity: entities.find((entity) => entity === next) })
-          }
-        />
-        <Picker
-          mode="choose"
-          compact
-          label="State"
-          className="min-w-32 max-sm:flex-1 sm:w-36"
-          options={[{ value: "all", label: "Any state" }, ...workStates]}
-          value={search.state ?? "all"}
-          onValueChange={(next) =>
-            onFilter({
-              state: workStates.find(({ value }) => value === next)?.value,
-              ...(next === "decision" ? {} : { domain: undefined }),
-            })
-          }
-        />
-        {search.state === "decision" && (
-          <Picker
-            mode="choose"
-            compact
-            label="Decision domain"
-            className="w-32"
-            options={[
-              { value: "all", label: "All decisions" },
-              { value: "finance", label: "Finance" },
-            ]}
-            value={search.domain ?? "all"}
-            onValueChange={(next) =>
-              onFilter({ domain: next === "finance" ? "finance" : undefined })
-            }
-          />
-        )}
-        <Button
-          variant="outline"
-          size="sm"
-          aria-pressed={Boolean(search.knownGain)}
-          onClick={() =>
-            onFilter({ knownGain: search.knownGain ? undefined : true })
-          }
-        >
-          Known gain
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-pressed={Boolean(search.group)}
-          onClick={() => onFilter({ group: search.group ? undefined : true })}
-        >
-          Group by record
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-pressed={Boolean(search.possible)}
-          onClick={() =>
-            onFilter({ possible: search.possible ? undefined : true })
-          }
-        >
-          Possible duplicates
-        </Button>
-      </div>
+      <FilterBar
+        fields={filterFields}
+        filters={barFilters}
+        onChange={handleFiltersChange}
+        searchKey="query"
+        searchPlaceholder="Search outcomes"
+        searchRoleLabel="Search Work"
+        searchSubmitMode="submit"
+        defaultShelfOpen={false}
+        trailingSlot={
+          <>
+            <Button
+              variant={search.group ? "secondary" : "outline"}
+              size="sm"
+              mobileSize="compact"
+              aria-pressed={Boolean(search.group)}
+              onClick={() =>
+                onFilter({ group: search.group ? undefined : true })
+              }
+              className="min-h-(--input-height) shrink-0 aria-pressed:border-hairline-strong max-sm:min-h-11 pointer-coarse:min-h-11"
+            >
+              Group by record
+            </Button>
+            <Button
+              variant={search.possible ? "secondary" : "outline"}
+              size="sm"
+              mobileSize="compact"
+              aria-pressed={Boolean(search.possible)}
+              onClick={() =>
+                onFilter({ possible: search.possible ? undefined : true })
+              }
+              className="min-h-(--input-height) shrink-0 aria-pressed:border-hairline-strong max-sm:min-h-11 pointer-coarse:min-h-11"
+            >
+              Possible duplicates
+            </Button>
+          </>
+        }
+      />
       {quiet?.active && (
         <p className="text-xs text-muted-foreground">{quiet.summary}</p>
       )}
