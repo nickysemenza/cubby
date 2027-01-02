@@ -170,7 +170,7 @@ export async function orderProofDependencies(
           WHERE (r."ledgerPartyId", r."vendorId", r."orderKey")
             IS DISTINCT FROM (o."ledgerPartyId", o."vendorId", o."orderKey")
             AND CASE WHEN jsonb_typeof(r.extraction->'candidate'->'printedGrandTotal') = ${"number"}
-              AND r.extraction->'candidate'->>'currency' = ${"USD"}
+              AND coalesce(upper(r.extraction->'candidate'->>'currency'), ${"USD"}) = ${"USD"}
               THEN round((r.extraction->'candidate'->>'printedGrandTotal')::numeric * 100) = t."amountMinor"
               ELSE false END
             AND (placed.ordered IS NULL OR placed.ordered

@@ -204,5 +204,41 @@ describe("orderProofDependencies source-head and rival currency checks", () => {
       "admission",
     );
     expect(depsAfterActiveSupersede.get(obsId)).toContain("source");
+
+    // A same-total rival whose currency is null/unknown MUST still count as a
+    // rival and raise the "exclusive" gap rather than failing open.
+    const nullCurrencyObsId = randomUUID();
+    await db.insert(sourceOrderObservation).values({
+      id: nullCurrencyObsId,
+      vendorId: vendor.id,
+      orderKey: "SYN-PM-NULL-CCY",
+      sourceKind: "vendor_export",
+      sourceExternalKey: "export:pm-null-ccy",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      checksum: "e".repeat(64),
+      contentFingerprint: "f".repeat(64),
+      extraction: {
+        status: "ready",
+        candidate: {
+          orderId: "SYN-PM-NULL-CCY",
+          merchant: "Synthetic Match Merchant",
+          orderedAt: orderDate,
+          currency: null,
+          printedGrandTotal: 42,
+          sourceEvent: "confirmation",
+          lines: [],
+          payments: [],
+        },
+      },
+      productBindings: [],
+      factKeys: [`row:SourceOrderObservation:${nullCurrencyObsId}`],
+    });
+    const depsWithNullCurrencyRival = await orderProofDependencies(
+      repositoryQueries(ctx.db),
+      [{ sourceOrderId: obsId, purchaseId: targetCode, postingId: tx.id }],
+      "admission",
+    );
+    expect(depsWithNullCurrencyRival.get(obsId)).toContain("exclusive");
   });
 });
